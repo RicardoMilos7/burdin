@@ -7,6 +7,10 @@ Radish's headless tests use Carrot code and the real software renderer. They do
 not drive a browser or require a display server. A test can build a real app
 model, send input to the retained tree, and assert on the next view and pixels.
 
+On the [Examples page](../../examples/), open **Code** and choose **Copy**.
+If clipboard access is blocked, the page focuses the source and selects it for
+manual copying with Ctrl+C or Command+C.
+
 ## Run the examples and capture pipeline
 
 From a Carrot source checkout that contains Radish:

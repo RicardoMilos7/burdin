@@ -136,9 +136,10 @@ const guideHref = example.guide ? base + 'radish/' + example.guide.href : undefi
 			<span class="rdx-code-file">{example.file}</span>
 			<span class="rdx-code-tools">
 				<span class="rdx-lang">CARROT</span>
-				<button class="rdx-copy" type="button" data-example-copy>Copy</button>
+				{example.source.trim() && <button class="rdx-copy" type="button" data-example-copy>Copy</button>}
 			</span>
 		</div>
+		<span class="rdx-copy-status" role="status" aria-live="polite" aria-atomic="true" data-copy-status></span>
 		<pre tabindex="0"><code class="rdx-source" set:html={sourceHtml} /></pre>
 	</section>
 </article>
@@ -402,6 +403,12 @@ const guideHref = example.guide ? base + 'radish/' + example.guide.href : undefi
 	.rdx-copy:hover {
 		border-color: var(--ui-accent);
 		color: var(--ui-accent);
+	}
+	.rdx-copy-status:not(:empty) {
+		display: block;
+		padding: 0.4rem 0.9rem 0;
+		color: var(--ui-ink);
+		font-size: 0.85rem;
 	}
 	.rdx-code pre {
 		max-height: 26rem;

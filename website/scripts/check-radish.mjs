@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import './check-example-copy.mjs';
 
 const read = (path) => readFileSync(new URL('../dist/' + path, import.meta.url), 'utf8');
 const html = read('radish/index.html');
@@ -64,6 +65,14 @@ assert.match(html, /alt="[^"]*STRASSE[^"]*Straße[^"]*marked Recent\./);
 assert.ok(data.includes('id="find-a-record-by-name"'), 'missing Find guide section');
 assert.ok(data.includes('#capture-find-commands'), 'missing Find software capture link');
 assert.ok(styling.includes('#capture-find-commands'), 'missing recent commands software capture link');
+
+// Every card that offers copy ships an initially empty live region and focusable source.
+for (const card of examples.match(/<article\b[^>]*data-example-card[^>]*>[\s\S]*?<\/article>/g) ?? []) {
+    if (!card.includes('data-example-copy')) continue;
+    assert.match(card, /<span\b(?=[^>]*role="status")(?=[^>]*aria-live="polite")(?=[^>]*data-copy-status)[^>]*><\/span>/);
+    assert.match(card, /<pre\b[^>]*tabindex="0"[^>]*><code\b/);
+}
+assert.ok(examples.includes('data-example-copy'), 'expected copyable examples');
 
 // Every real capture ships at the documented 900 x 532 size.
 const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'find-commands', 'filters', 'reorder', 'navigation', 'dual-search', 'inspector', 'unsaved-note', 'undo-notice'];

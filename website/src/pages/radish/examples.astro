@@ -50,52 +50,21 @@ const base = import.meta.env.BASE_URL;
 </RadishLayout>
 
 <script>
+	import { installExampleCopy } from '../../scripts/example-copy';
 	const initExamples = () => {
 		const cards = document.querySelectorAll<HTMLElement>('[data-example-card]');
 		for (const card of cards) {
 			const toggle = card.querySelector<HTMLButtonElement>('[data-example-toggle]');
 			const panel = card.querySelector<HTMLElement>('[data-example-code]');
-			const copy = card.querySelector<HTMLButtonElement>('[data-example-copy]');
+			const clearCopy = panel ? installExampleCopy(panel) : undefined;
 
 			if (toggle && panel) {
 				toggle.addEventListener('click', () => {
 					const open = toggle.getAttribute('aria-expanded') !== 'true';
 					toggle.setAttribute('aria-expanded', String(open));
 					panel.hidden = !open;
+					if (!open) clearCopy?.();
 					card.classList.toggle('is-open', open);
-				});
-			}
-
-			if (copy && panel) {
-				let reset: ReturnType<typeof setTimeout> | undefined;
-				copy.addEventListener('click', async () => {
-					const code = panel.querySelector('code')?.textContent ?? '';
-					let copied = false;
-					try {
-						if (navigator.clipboard?.writeText) {
-							await navigator.clipboard.writeText(code);
-							copied = true;
-						} else {
-							const area = document.createElement('textarea');
-							area.value = code;
-							area.setAttribute('readonly', '');
-							area.style.position = 'fixed';
-							area.style.opacity = '0';
-							document.body.appendChild(area);
-							area.select();
-							copied = document.execCommand('copy');
-							area.remove();
-						}
-					} catch {
-						copied = false;
-					}
-					copy.textContent = copied ? 'Copied' : 'Press Ctrl+C';
-					if (reset) clearTimeout(reset);
-					if (copied) {
-						reset = setTimeout(() => {
-							copy.textContent = 'Copy';
-						}, 1400);
-					}
 				});
 			}
 		}
