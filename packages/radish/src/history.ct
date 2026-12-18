@@ -1,5 +1,6 @@
 //! Bounded app-owned undo state. This module never replays effects or editor state.
 priv use std.mem
+priv use std.sync.Shared
 
 priv use platform_menu.{MenuCommand, valid_label}
 
@@ -8,6 +9,29 @@ priv struct Snapshot<T> {
     bytes: usize,
     version: u64,
     label: String,
+}
+
+/// An owned token for one explicit grouping interval on one History.
+/// Clones address that same interval, never a later gesture or another model.
+struct HistoryGroup : Clone {
+    priv identity: Shared<u8>,
+}
+
+priv enum GroupProgress : Copy {
+    Fresh,
+    Retained,
+    Unavailable,
+}
+
+priv enum Grouping {
+    Named(String),
+    Scoped(HistoryGroup, GroupProgress),
+}
+
+priv enum Retention : Copy {
+    Record,
+    Merge,
+    Skip,
 }
 
 /// Undo/redo for owned model snapshots, independent of the text editor's history.
@@ -20,7 +44,7 @@ struct History<T> {
     priv version: u64,
     priv next_version: u64,
     priv saved_version: u64,
-    priv group: Option<String>,
+    priv group: Option<Grouping>,
     priv past: List<Snapshot<T>>,
     priv future: List<Snapshot<T>>,
     priv retained: usize,
@@ -109,6 +133,69 @@ History<T> {
         self.group = Option.None
     }
 
+    /// Start a distinct grouping interval. An unfinished group is ended,
+    /// but its already applied changes and undo entry stay intact.
+    ///
+    /// ```
+    /// use radish.History
+    /// let mut history = History<i32>.new(10, 4)
+    /// let drag = history.begin_group()
+    /// assert(history.apply_in_group(&drag, 20, 4, "Change volume"))
+    /// assert(history.apply_in_group(&drag, 30, 4, "Change volume"))
+    /// assert(history.end_group_for(&drag))
+    /// assert(history.undo())
+    /// assert_eq(*history.current(), 10)
+    /// ```
+    fn begin_group(&mut self): HistoryGroup {
+        let group = HistoryGroup { identity: Shared.new(0 as u8) }
+        self.group = Option.Some(Grouping.Scoped(group.clone(), GroupProgress.Fresh))
+        group
+    }
+
+    /// End this interval only if it is still active. A late release
+    /// from an older gesture cannot interrupt a newer gesture.
+    fn end_group_for(&mut self, group: &HistoryGroup): bool {
+        if self.group_progress(group).is_none() {
+            return false
+        }
+        self.end_group()
+        true
+    }
+
+    priv fn group_progress(&self, group: &HistoryGroup): Option<GroupProgress> {
+        if let Option.Some(Grouping.Scoped(active, progress)) = self.group {
+            if Shared<u8>.ptr_eq(&active.identity, &group.identity) {
+                return Option.Some(progress)
+            }
+        }
+        Option.None
+    }
+
+    /// Commit a replacement to the active interval. The first accepted
+    /// change retains its pre-edit state; later changes update the label
+    /// and undo together. If the starting state did not fit the budget,
+    /// the entire interval remains non-undoable, not just its first edit.
+    ///
+    /// Returns false without changing this history if the token is not
+    /// active here or no fresh version remains. A regular apply, checkpoint,
+    /// clear, undo or redo ends the interval; they never resurrect a token.
+    fn apply_in_group(&mut self, group: &HistoryGroup, next: T, bytes: usize, label: str): bool {
+        let progress = self.group_progress(group) orelse return false
+        let retain = match progress {
+            GroupProgress.Fresh => Retention.Record,
+            GroupProgress.Retained => Retention.Merge,
+            GroupProgress.Unavailable => Retention.Skip,
+        }
+        if !self.commit(next, bytes, label, retain) {
+            return false
+        }
+        if let GroupProgress.Fresh = progress {
+            let progress = if self.can_undo() { GroupProgress.Retained } else { GroupProgress.Unavailable }
+            self.group = Option.Some(Grouping.Scoped((*group).clone(), progress))
+        }
+        true
+    }
+
     /// Forget both stacks without treating unsaved changes as saved.
     fn clear(&mut self) {
         self.clear_past()
@@ -162,30 +249,47 @@ History<T> {
     /// transaction on the model first, then apply its combined result once.
     /// Returns false only if no fresh version identity remains.
     fn apply(&mut self, next: T, bytes: usize, label: str, group: str = ""): bool {
+        let group = if group.len() > 128 { "" } else { group }
+        let same = match self.group {
+            Option.Some(Grouping.Named(key)) => key.as_str() == group,
+            _ => false,
+        }
+        let retain = if !group.is_empty() && same && self.can_undo() && self.dirty() {
+            Retention.Merge
+        } else {
+            Retention.Record
+        }
+        if !self.commit(next, bytes, label, retain) {
+            return false
+        }
+        self.group = if group.is_empty() { Option.None } else { Option.Some(Grouping.Named(group.to_string())) }
+        true
+    }
+
+    priv fn commit(&mut self, next: T, bytes: usize, label: str, retain: Retention): bool {
         if self.next_version == u64.MAX {
             return false
         }
-        let label = if label.len() > 256 || !valid_label(label) { "Change" } else { label }
-        let group = if group.len() > 128 { "" } else { group }
         self.clear_future()
-        let merge =
-            !group.is_empty()
-            && !self.past.is_empty()
-            && self.dirty()
-            && self.group.is_some_and(|key| key.as_str() == group)
         let old = mem.replace(&mut self.state, next)
         let previous = self.bytes
         self.bytes = bytes
         let version = self.version
         self.version = self.next_version
         self.next_version += 1
-        if merge {
-            let end = self.past.len() - 1
-            self.past[end].label = label.to_string()
-        } else {
-            self.retain(Snapshot<T> { state: old, bytes: previous, version, label: label.to_string() }, false)
+        let label = if label.len() > 256 || !valid_label(label) { "Change" } else { label }
+        match retain {
+            Retention.Record => {
+                self.retain(Snapshot<T> { state: old, bytes: previous, version, label: label.to_string() }, false)
+            }
+            Retention.Merge => {
+                if self.can_undo() {
+                    let end = self.past.len() - 1
+                    self.past[end].label = label.to_string()
+                }
+            }
+            Retention.Skip => {}
         }
-        self.group = if group.is_empty() { Option.None } else { Option.Some(group.to_string()) }
         true
     }
 
@@ -259,6 +363,85 @@ test "app history groups edits until released or checkpointed" {
     assert(history.apply(4, 4, "Released", group: "volume"))?
     assert(history.undo())?
     assert_eq(*history.current(), 2)?
+}
+
+test "scoped history groups distinguish repeat edits, owners and late releases" {
+    let mut history = History<i32>.new(0, 4)
+    let first = history.begin_group()
+    let repeat = first.clone()
+    assert(history.apply_in_group(&first, 1, 4, "Move left"))?
+    assert(history.apply_in_group(&repeat, 2, 4, "Move row"))?
+    assert_eq(history.retained_bytes(), 4)?
+    assert_eq(history.undo_label().as_str(), "Undo Move row")?
+
+    let second = history.begin_group()
+    let mut other = History<i32>.new(0, 4)
+    let foreign = other.begin_group()
+    let unchanged = history.version()
+    assert(!history.apply_in_group(&repeat, 7, 4, "Late move"))?
+    assert(!history.end_group_for(&first))?
+    assert(!history.apply_in_group(&foreign, 8, 4, "Different model"))?
+    assert(!other.apply_in_group(&second, 9, 4, "Different model"))?
+    assert_eq(history.version(), unchanged)?
+    assert_eq(*history.current(), 2)?
+
+    assert(history.apply_in_group(&second, 3, 4, "Resize row"))?
+    assert(history.apply_in_group(&second, 4, 4, "Set row height"))?
+    let final_version = history.version()
+    assert(history.end_group_for(&second))?
+    assert(history.undo())?
+    assert_eq(*history.current(), 2)?
+    assert_eq(history.redo_label().as_str(), "Redo Set row height")?
+    assert(history.redo())?
+    assert_eq(history.version(), final_version)?
+    assert_eq(*history.current(), 4)?
+    assert(history.undo() && history.undo())?
+    assert_eq(*history.current(), 0)?
+    assert(!history.can_undo() && !history.dirty())?
+}
+
+test "checkpoint, ordinary edit, clear and undo retire explicit groups" {
+    let mut history = History<i32>.new(0, 4)
+    let saved = history.begin_group()
+    assert(history.apply_in_group(&saved, 1, 4, "Saved gesture"))?
+    history.checkpoint()
+    let version = history.version()
+    assert(!history.apply_in_group(&saved, 3, 4, "Late after save"))?
+    assert(!history.dirty())?
+    assert_eq(history.version(), version)?
+
+    let ended = history.begin_group()
+    assert(history.apply_in_group(&ended, 2, 4, "Another gesture"))?
+    assert(history.apply(3, 4, "Separate edit"))?
+    assert(!history.apply_in_group(&ended, 4, 4, "Late after separate edit"))?
+    let pending = history.begin_group()
+    assert(history.undo())?
+    assert(!history.apply_in_group(&pending, 4, 4, "Late after undo"))?
+    assert_eq(history.redo_label().as_str(), "Redo Separate edit")?
+    let pending_redo = history.begin_group()
+    assert(history.redo())?
+    assert(!history.apply_in_group(&pending_redo, 4, 4, "Late after redo"))?
+    let cleared = history.begin_group()
+    history.clear()
+    assert(!history.apply_in_group(&cleared, 4, 4, "Late after clear"))?
+    assert(!history.can_undo() && !history.can_redo())?
+    assert_eq(*history.current(), 3)?
+}
+
+test "scoped history cannot retain an interior step when the gesture start did not fit" {
+    let mut history = History<i32>.new(0, 11, 3, 10)
+    let group = history.begin_group()
+    assert(history.apply_in_group(&group, 1, 5, "Part one"))?
+    assert(history.apply_in_group(&group, 2, 5, "Part two"))?
+    assert_eq(*history.current(), 2)?
+    assert_eq(history.retained_bytes(), 0)?
+    assert(!history.can_undo())?
+    assert(history.end_group_for(&group))?
+    assert(history.apply(3, 5, "Separate edit"))?
+    assert(history.undo())?
+    assert_eq(*history.current(), 2)?
+    assert(!history.undo())?
+    assert(history.dirty())?
 }
 
 test "app history enforces entry and byte limits without skipping missing steps" {

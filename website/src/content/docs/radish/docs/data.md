@@ -35,6 +35,34 @@ burst; call `end_group()` when it ends. `checkpoint()` marks the current
 version saved and splits the group. `dirty()` tracks that saved version even
 when you undo or redo; pair it with the app's normal `CloseGuard` flow.
 
+If repeat updates can arrive late, keep a `HistoryGroup` token for each
+gesture. `apply_in_group` and `end_group_for` return false for an old token,
+even after a new gesture starts on the same control. They do not change the
+model, version, labels or redo stack on rejection.
+
+```carrot
+use radish.History
+
+fn main(): Result<()> {
+    let mut volume = History<i32>.new(25, 4)
+    let drag = volume.begin_group()
+    assert(volume.apply_in_group(&drag, 30, 4, "Change volume"))?
+    assert(volume.apply_in_group(&drag, 45, 4, "Change volume"))?
+    assert(volume.end_group_for(&drag))?
+    assert(!volume.apply_in_group(&drag, 50, 4, "Late drag event"))?
+    assert(volume.undo())?
+    assert_eq(*volume.current(), 25)?
+    assert(volume.redo())?
+    assert_eq(*volume.current(), 45)?
+    Result.Ok(())
+}
+```
+
+A fresh gesture ends the previous one. A regular `apply`, save checkpoint,
+undo, redo or history clear also retires its token. If the first change in an
+interval cannot retain the starting state, updates still take effect but
+undo won't claim it can restore a partially recorded gesture.
+
 The entry and estimated-byte limits apply across both undo and redo stacks,
 not the current model. Estimate all retained backing allocations in `bytes`.
 The journal never replays requests, timers or other effects. Keep selections,
