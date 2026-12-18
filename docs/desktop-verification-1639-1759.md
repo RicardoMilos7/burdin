@@ -119,6 +119,22 @@ target/ci/carrot run packages/radish/examples/native_services.ct -- wayland
 
 ## Other desktop-only checks
 
+### #1732: focused field submit and IME
+
+```sh
+target/ci/carrot run packages/radish/examples/editor_submit.ct
+```
+
+- [ ] In Name, type a draft and press Enter or keypad Enter. The counter
+  should increment once per key down and the draft should remain.
+- [ ] In Note, press Enter to insert a newline, then Ctrl+Enter to submit
+  without adding a newline. The example deliberately keeps both drafts.
+- [ ] With an IME candidate open, Enter should commit the candidate without
+  submitting. A distinct Enter after composition should submit the field.
+
+These actions have headless coverage; real desktop/IME behavior remains
+unchecked. On Windows, use `.\target\ci\carrot.exe` for the same example.
+
 ### #1731: logical startup size at fractional DPI
 
 The conversion is tested with synthetic SDL geometry. Check the real content

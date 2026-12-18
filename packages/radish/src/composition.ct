@@ -1,5 +1,6 @@
 //! Compose owned child views without adding indirection to ordinary elements.
 
+priv use editor_submit.map_submit
 priv use events.{EventHandler, Input}
 priv use reveal.DeferredView
 priv use tree.{Element, Rect}
@@ -64,6 +65,9 @@ priv fn map_event<M, N>(handler: Option<EventHandler<M>>, route: &Shared<Fn(M): 
                 )
                 Option.Some(EventHandler.Bounds(mapped))
             }
+            EventHandler.Submit(policy) => Option.Some(
+                EventHandler.Submit(Shared.new(map_submit(policy.get(), &owner))),
+            ),
         }
     }
     Option.None

@@ -1,0 +1,82 @@
+//! Explicit submit bindings for the currently focused native editor.
+priv use std.sync.Shared
+
+priv use events.{EventHandler, Input, Modifiers}
+priv use tree.{Element, Kind, Rect}
+
+struct SubmitPolicy<M> {
+    callback: Shared<Fn(String): M>,
+    modifiers: Modifiers,
+    previous: Option<Shared<Fn(Input, Rect): Option<M>>>,
+}
+
+priv fn wrap_event<M>(handler: EventHandler<M>): Shared<Fn(Input, Rect): Option<M>> {
+    let run: Fn(Input, Rect): Option<M> = |input: Input, bounds: Rect| handler.invoke(input, bounds)
+    Shared.new(run)
+}
+
+fn replace_event<M>(old: Option<EventHandler<M>>, next: EventHandler<M>): EventHandler<M> {
+    match old {
+        Option.Some(EventHandler.Submit(policy)) => {
+            let config = policy.get()
+            EventHandler.Submit(Shared.new(SubmitPolicy<M> {
+                    callback: config.callback.clone(),
+                    modifiers: config.modifiers,
+                    previous: Option.Some(wrap_event(next)),
+                }))
+        }
+        _ => next,
+    }
+}
+
+Element<M> {
+    /// Submit the focused editor's current text: Enter for a single-line
+    /// input, Ctrl+Enter for a text area. Plain Enter in a text area remains
+    /// a newline. The callback never clears the draft; the app decides.
+    fn on_submit(self, callback: Fn(String): M): Element<M> {
+        let mut mods = Modifiers.none()
+        mods.ctrl = self.kind == Kind.TextArea
+        self.on_submit_with(mods, callback)
+    }
+
+    /// Submit on Enter or keypad Enter with exactly these modifiers. Use on
+    /// text inputs and text areas. Disabled, read-only, modal-covered, and
+    /// IME-composing fields do not submit. Existing event handlers stay active.
+    fn on_submit_with(self, mods: Modifiers, callback: Fn(String): M): Element<M> {
+        let mut out = self
+        if out.kind != Kind.Input && out.kind != Kind.TextArea {
+            return out
+        }
+        let previous = match out.event_handler.take() {
+            Option.Some(EventHandler.Submit(current)) => current.get().previous.clone(),
+            Option.Some(handler) => Option.Some(wrap_event(handler)),
+            Option.None => Option.None,
+        }
+        out.event_handler = Option.Some(EventHandler.Submit(Shared.new(SubmitPolicy<M> {
+                    callback: Shared.new(callback),
+                    modifiers: mods,
+                    previous,
+                })))
+        out
+    }
+}
+
+fn map_submit<M, N>(policy: &SubmitPolicy<M>, route: &Shared<Fn(M): N>): SubmitPolicy<N> {
+    let callback = policy.callback.clone()
+    let lift = (*route).clone()
+    let submit: Fn(String): N = |text: String| lift.get()(callback.get()(text))
+    let previous = match policy.previous.clone() {
+        Option.Some(handler) => {
+            let lift = (*route).clone()
+            let mapped: Fn(Input, Rect): Option<N> = |input: Input, bounds: Rect| {
+                match handler.get()(input, bounds) {
+                    Option.Some(message) => Option.Some(lift.get()(message)),
+                    Option.None => Option.None,
+                }
+            }
+            Option.Some(Shared.new(mapped))
+        }
+        Option.None => Option.None,
+    }
+    SubmitPolicy<N> { callback: Shared.new(submit), modifiers: policy.modifiers, previous }
+}

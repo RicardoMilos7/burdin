@@ -1,0 +1,55 @@
+//! Desktop verification for field-local Enter and Ctrl+Enter handling.
+use radish.{App, Element, column, run, text, text_area, text_input}
+
+priv enum Message : Clone {
+    EditName(String),
+    EditNote(String),
+    Submit(String),
+}
+
+priv struct Form {
+    name: String,
+    note: String,
+    submitted: usize,
+    status: String,
+}
+
+Form : App<Message> {
+    fn view(&self): Element<Message> {
+        column([
+            text<Message>("Field-local submit"),
+            text_input<Message>(self.name.as_str(), "Name: Enter to submit")
+                .named("Name")
+                .width(420.0)
+                .on_input(Message.EditName)
+                .on_submit(Message.Submit),
+            text_area<Message>(self.note.as_str(), "Note: Ctrl+Enter to submit")
+                .named("Note")
+                .width(420.0)
+                .height(110.0)
+                .on_input(Message.EditNote)
+                .on_submit(Message.Submit),
+            text<Message>(self.status.as_str()).live_region(),
+        ]).padding(18.0).spacing(10.0)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.EditName(value) => { self.name = value }
+            Message.EditNote(value) => { self.note = value }
+            Message.Submit(value) => {
+                self.submitted += 1
+                self.status = format("Submitted {} ({} bytes); draft kept", self.submitted, value.len())
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    run<Form, Message>(
+        Form { name: String.new(), note: String.new(), submitted: 0, status: "Nothing submitted".to_string() },
+        "Radish editor submit",
+        480,
+        300,
+    )
+}

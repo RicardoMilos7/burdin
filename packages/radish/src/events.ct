@@ -1,5 +1,6 @@
 //! Input values are independent of any desktop, device or native event loop.
 priv use desktop_keys.{desktop_key_label, normalize_key, typing_key}
+priv use editor_submit.{SubmitPolicy, replace_event}
 priv use scrollbar.{Axis, Bar}
 
 /// Logical keys shared by the headless driver and the platform adapter.
@@ -152,6 +153,7 @@ enum EventHandler<M> {
     Window(Fn(Input): Option<M>),
     Local(Fn(Input, Rect): Option<M>),
     Bounds(Fn(Input, Rect): Option<M>),
+    Submit(Shared<SubmitPolicy<M>>),
 }
 
 EventHandler<M> {
@@ -163,6 +165,10 @@ EventHandler<M> {
                 Rect.new(0.0, 0.0, bounds.width, bounds.height),
             ),
             EventHandler.Bounds(callback) => callback(input, bounds),
+            EventHandler.Submit(policy) => match policy.get().previous.clone() {
+                Option.Some(callback) => callback.get()(input, bounds),
+                Option.None => Option.None,
+            }
         }
     }
 }
@@ -171,7 +177,7 @@ Element<M> {
     /// Handle low-level input. Return None to allow the normal widget action and bubbling.
     fn on_event(self, handler: Fn(Input): Option<M>): Element<M> {
         let mut out = self
-        out.event_handler = Option.Some(EventHandler.Window(handler))
+        out.event_handler = Option.Some(replace_event(out.event_handler.take(), EventHandler.Window(handler)))
         out
     }
 
@@ -181,7 +187,7 @@ Element<M> {
     /// This replaces any previous on_event/on_local_event callback.
     fn on_local_event(self, handler: Fn(Input, Rect): Option<M>): Element<M> {
         let mut out = self
-        out.event_handler = Option.Some(EventHandler.Local(handler))
+        out.event_handler = Option.Some(replace_event(out.event_handler.take(), EventHandler.Local(handler)))
         out
     }
 
@@ -1091,6 +1097,19 @@ Tree<M> where M: Clone {
                         return self.edit(i, event)
                     }
                     return Option.None
+                }
+                if enter
+                    && i >= modal
+                    && i < self.nodes[modal].end
+                    && self.enabled_at(i)
+                    && !self.nodes[i].editing[0].readonly {
+                    if let Option.Some(EventHandler.Submit(owner)) = self.nodes[i].element.event_handler {
+                        let policy = owner.get()
+                        if policy.modifiers == mods {
+                            let submit = policy.callback.get()
+                            return Option.Some(submit(self.nodes[i].editing[0].text.clone()))
+                        }
+                    }
                 }
                 if mods.ctrl || mods.meta {
                     if let Key.Letter(ch) = key {
