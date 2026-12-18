@@ -148,6 +148,7 @@ typedef int (*CwxErrorHandler)(CwxDisplay *, CwxErrorEvent *);
     X(int, PutImage, (CwxDisplay *, CwxWindow, CwxGC, CwxImage *, int, int, int, int, unsigned int, unsigned int)) \
     X(int, Pending, (CwxDisplay *)) \
     X(int, NextEvent, (CwxDisplay *, CwxEvent *)) \
+    X(unsigned long, NextRequest, (CwxDisplay *)) \
     X(int, PeekEvent, (CwxDisplay *, CwxEvent *)) \
     X(CwxKeySym, LookupKeysym, (CwxKeyEvent *, int)) \
     X(int, LookupString, (CwxKeyEvent *, char *, int, CwxKeySym *, void *)) \

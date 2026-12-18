@@ -58,7 +58,9 @@ Neither an app's C files nor `CARROT_PACKAGES` can replace it. Linux loads syste
 `capabilities()` reports implemented transport services, not desktop test evidence.
 The X11 slice provides real Xlib handles, lifetime/event routing, ordinary keys,
 XIM committed text when available (Latin-1 fallback otherwise), pointer events,
-and software submission. X11 live monitor scaling remains pending. XIM callback preedit/caret and committed text are implemented when a compatible input method is present.
+and software submission. X11 follows screen-wide desktop preferred scale rather
+than guessing per-monitor UI DPI. XIM callback preedit/caret and committed text
+are implemented when a compatible input method is present.
 The X11 clipboard implements explicit UTF-8 CLIPBOARD ownership and bounded
 ICCCM normal/INCR transfers; it does not spawn a clipboard manager. XDND v3-v5
 accepts local file URI batches as Copy only, never deletes or opens a source
@@ -155,3 +157,22 @@ extension/provider/window selection is unavailable, existing core pointer masks
 remain active; no fake touch is generated. Pressure remains unspecified. The
 pure tests cover cookie ownership, high-bit raw IDs, multitouch, cancellation,
 smooth-scroll records and fallback masks, not physical hardware behavior.
+
+X11 preferred scale is read from the current screen's XSETTINGS selection owner:
+`Gdk/WindowScalingFactor` takes precedence over fixed-point `Xft/DPI`, then exact
+root `RESOURCE_MANAGER` `Xft.dpi`, then 1.0. No monitor millimeters/EDID-derived UI
+scale or shell query is substituted. Root manager notifications are subscribed
+before bounded selection-owner lookup/subscription/revalidation; ownership churn
+is retried through queued manager notifications without a global server grab.
+Both property byte orders are supported with bounded complete-snapshot parsing.
+A malformed update from the current owner preserves its previous valid value.
+
+Logical initial sizes/constraints become physical extents using that preference.
+Live changes request a resize preserving logical size; actual `ConfigureNotify`
+with a request serial no older than the current scale request confirms the new
+framebuffer extent before `CW_SCALE`. Older queued acknowledgments cannot apply
+a newer preference; a compensating resize is sent if an in-flight preference is
+reverted. A rounded unchanged extent can update scale directly when no resize
+is in flight. All pointer/touch positions and software frames remain physical.
+This screen-wide policy is not independent per-output scale negotiation or a
+claim of native display/session verification.

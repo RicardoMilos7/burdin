@@ -109,6 +109,7 @@ static void cwx_selection_request(CwxLoop *loop, const CwxSelectionRequest *requ
                         long mask = 4194304L;
                         CwxHost *native = cwx_find(loop, request->requestor);
                         if (native) mask |= native->event_mask;
+                        if (request->requestor == loop->root) mask |= loop->root_mask;
                         loop->api.SelectInput(loop->display, request->requestor, mask);
                         unsigned long length = (unsigned long)clipboard->length;
                         loop->api.ChangeProperty(loop->display, request->requestor, property, clipboard->incr, 32, 0,

@@ -46,11 +46,12 @@ physical framebuffer pixels; global placement uses each OS's desktop coordinates
 The foundational X11 slice implements real connection/window handles, multiple
 window lifetimes, close/resize/focus/expose events, ordinary keyboard input,
 optional XIM committed text, pointer events and opaque software presentation.
-X11 scale is currently 1.0; it does not pretend to implement live monitor DPI.
+X11 uses the desktop's screen-wide preferred scale, with a 1.0 fallback.
 Native UTF-8 CLIPBOARD snapshots/ownership and bounded ICCCM incremental
 transfers are implemented, together with XDND v3-v5 local-file drop reception.
-Live monitor scaling, touch and gamepads are still
-pending for that slice. Other OS transports are being added in separate increments.
+XInput2 touch/smooth scrolling and focused Linux gamepads are implemented in
+separate opt-in provider paths. Independent per-monitor UI scale is not invented
+from monitor dimensions. Other OS transports are being added in separate increments.
 Use `capabilities()` to distinguish implemented services from missing ones.
 
 Full Radish integration, accessibility and native GPU presentation remain separate
@@ -156,3 +157,29 @@ axes use their advertised increments and suppress duplicate wheel emulation.
 Older/missing providers keep the existing core pointer path without pretending
 to produce touch. No physical touchscreen, touchpad or multi-seat desktop was
 available for verification; the tests inject protocol records and cookie data.
+
+### X11 preferred scale
+
+Initial logical sizes and constraints use the active screen's desktop scale.
+The preference order is XSETTINGS `Gdk/WindowScalingFactor`, then XSETTINGS
+`Xft/DPI` divided by 1024 and 96, then the root `RESOURCE_MANAGER` property's
+exact `Xft.dpi` resource divided by 96. A missing usable preference means 1.0.
+These are screen-wide settings, not an assertion that every monitor has the same
+physical DPI. The transport does not infer a UI scale from EDID/millimeters,
+change desktop settings or invoke `xrdb`/other helpers.
+
+The current settings-selection owner is queried and revalidated after event
+subscription; root manager notifications cover replacement. Complete bounded
+snapshots are parsed before applying an update. Runtime changes request a new
+physical extent preserving the current logical size and scaled constraints.
+`ScaleFactorChanged` contains actual native dimensions after a sufficiently
+new `ConfigureNotify`, not the requested dimensions before the window manager
+acts. A rounded no-size-change update uses the already known physical extent.
+Positioning remains in native desktop pixels.
+
+A desktop's scale policy, window manager resize/constraint behavior and mixed
+monitor interactions still need real-session tests. Pure tests cover both byte
+orders, malformed/truncated settings, owner-change revalidation and stale resize
+acknowledgments; they do not prove compositor or per-monitor interoperability.
+See the [XSETTINGS protocol](https://specifications.freedesktop.org/xsettings/latest/)
+for the underlying screen-wide configuration format.

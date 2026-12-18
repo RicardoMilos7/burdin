@@ -446,6 +446,79 @@ static void xi_touch_tests(void) {
     cookie.cookie.extension = 999; assert(!cwx_touch_event(loop, &cookie) && xi_cookie_freed == 2);
     cwx_touch_close(loop); assert(!loop->xi); free(loop);
 }
+static void setting_u32(unsigned char *out, uint32_t value, int order) {
+    for (unsigned i = 0; i < 4; ++i) out[i] = (unsigned char)(value >> (order ? 24 - i * 8 : i * 8));
+}
+static size_t setting_int(unsigned char *out, size_t at, const char *name, int32_t value, int order) {
+    size_t n = strlen(name); out[at] = 0; out[at + 1] = 0;
+    out[at + 2] = (unsigned char)(order ? n >> 8 : n); out[at + 3] = (unsigned char)(order ? n : n >> 8); at += 4;
+    memcpy(out + at, name, n); at = (at + n + 3) & ~(size_t)3;
+    setting_u32(out + at, 1, order); setting_u32(out + at + 4, (uint32_t)value, order); return at + 8;
+}
+static int scale_width, scale_height, scale_resize_count;
+static unsigned long scale_serial = 100;
+static unsigned long scale_next_request(CwxDisplay *display) { (void)display; return scale_serial++; }
+static void scale_hints(CwxDisplay *display, CwxWindow window, CwxSizeHints *hints) { (void)display; assert(window == 42); assert(hints->min_width > 0 && hints->max_width <= 32768); }
+static int scale_resize(CwxDisplay *display, CwxWindow window, unsigned width, unsigned height) {
+    (void)display; assert(window == 42); scale_width = (int)width; scale_height = (int)height; ++scale_resize_count; return 1;
+}
+static unsigned subscription_calls;
+static CwxWindow scale_owner(CwxDisplay *display, CwxAtom selection) { (void)display; (void)selection; return subscription_calls++ == 0 ? 99 : 100; }
+static void scale_tests(void) {
+    unsigned char bytes[256] = {0}; double scale = 0.0;
+    for (int order = 0; order < 2; ++order) {
+        memset(bytes, 0, sizeof(bytes)); bytes[0] = (unsigned char)order; setting_u32(bytes + 8, 2, order);
+        size_t length = setting_int(bytes, 12, "Xft/DPI", 144 * 1024, order);
+        length = setting_int(bytes, length, "Gdk/WindowScalingFactor", 2, order);
+        assert(cwx_settings_scale(bytes, length, &scale) == 1 && scale == 2.0);
+        for (size_t n = 0; n < length; ++n) assert(cwx_settings_scale(bytes, n, &scale) == -1);
+        memset(bytes, 0, sizeof(bytes)); bytes[0] = (unsigned char)order; setting_u32(bytes + 8, 1, order);
+        length = setting_int(bytes, 12, "Xft/DPI", 144 * 1024, order);
+        assert(cwx_settings_scale(bytes, length, &scale) == 1 && scale == 1.5);
+    }
+    memset(bytes, 0, sizeof(bytes)); setting_u32(bytes + 8, 2, 0);
+    size_t length = setting_int(bytes, 12, "Gdk/WindowScalingFactor", 2, 0);
+    length = setting_int(bytes, length, "Gdk/WindowScalingFactor", 3, 0);
+    assert(cwx_settings_scale(bytes, length, &scale) == -1);
+    bytes[0] = 2; assert(cwx_settings_scale(bytes, length, &scale) == -1);
+    memset(bytes, 0, sizeof(bytes)); setting_u32(bytes + 8, 1, 0);
+    length = setting_int(bytes, 12, "/invalid", 2, 0); assert(cwx_settings_scale(bytes, length, &scale) == -1);
+    const unsigned char resource[] = "! comment\nXft.dpi:\t144.0\nOther: 42\n";
+    assert(cwx_resource_scale(resource, sizeof(resource) - 1) == 1.5);
+    const unsigned char nan_dpi[] = "Xft.dpi: nan\n", negative_dpi[] = "Xft.dpi: -96\n", extra_dpi[] = "Xft.dpi: 144 extra\n";
+    assert(cwx_resource_scale(nan_dpi, sizeof(nan_dpi) - 1) == 0.0);
+    assert(cwx_resource_scale(negative_dpi, sizeof(negative_dpi) - 1) == 0.0);
+    assert(cwx_resource_scale(extra_dpi, sizeof(extra_dpi) - 1) == 0.0);
+    const unsigned char duplicate_dpi[] = "Xft.dpi: 96\nXft.dpi: 144\n";
+    assert(cwx_resource_scale(duplicate_dpi, sizeof(duplicate_dpi) - 1) == 1.5);
+    uint32_t random = 17;
+    for (unsigned trial = 0; trial < 5000; ++trial) {
+        for (size_t i = 0; i < sizeof(bytes); ++i) { random = random * 1664525u + 1013904223u; bytes[i] = (unsigned char)(random >> 24); }
+        int result = cwx_settings_scale(bytes, trial % sizeof(bytes), &scale); assert(result >= -1 && result <= 1);
+    }
+    CwxLoop *loop = calloc(1, sizeof(*loop)); assert(loop); loop->preferred_scale = 2.0;
+    CwxHost host = {0}; CwConfig config = {.width = 640, .height = 480, .min_width = 160, .min_height = 100, .flags = 7};
+    assert(cwx_scale_window(loop, &host, &config) && host.width == 1280 && host.height == 960 && host.min_width == 320 && host.scale == 2.0);
+    config.width = 32768; assert(!cwx_scale_window(loop, &host, &config));
+    host = (CwxHost){.window = 42, .token = 7, .width = 640, .height = 480, .scale = 1.0, .resizable = 1, .logical_min_width = 160, .logical_min_height = 100}; loop->hosts = &host;
+    loop->api.SetWMNormalHints = scale_hints; loop->api.ResizeWindow = scale_resize; loop->api.NextRequest = scale_next_request;
+    cwx_scale_request(loop, &host, 2.0);
+    assert(host.scale == 1.0 && host.pending_scale == 2.0 && !loop->count && scale_width == 1280 && scale_height == 960 && scale_resize_count == 1);
+    cwx_scale_configure(loop, &host, 640, 480, 99); assert(host.scale == 1.0 && !loop->count);
+    cwx_scale_configure(loop, &host, 1280, 960, 100);
+    assert(host.scale == 2.0 && !host.pending_scale && loop->count == 1 && loop->queue[0].kind == CW_SCALE);
+    assert(loop->queue[0].x == 2.0 && loop->queue[0].a == 1280 && loop->queue[0].b == 960); loop->count = 0;
+    host.width = 640; host.height = 480; host.scale = 1.0;
+    cwx_scale_request(loop, &host, 2.0); assert(host.scale_serial == 101);
+    cwx_scale_request(loop, &host, 1.0); assert(host.scale_serial == 102 && scale_width == 640 && scale_height == 480);
+    cwx_scale_configure(loop, &host, 1280, 960, 101); assert(host.pending_scale == 1.0 && !loop->count);
+    cwx_scale_configure(loop, &host, 640, 480, 102); assert(host.scale == 1.0 && !host.pending_scale && loop->count == 1); loop->count = 0;
+    host.width = host.height = 1; host.scale = 1.0; host.logical_min_width = host.logical_min_height = 0;
+    cwx_scale_request(loop, &host, 0.5); assert(host.scale == 0.5 && !host.pending_scale && loop->count == 1);
+    loop->api.GetSelectionOwner = scale_owner; loop->api.SelectInput = select_input; loop->api.Sync = synced;
+    cwx_scale_subscribe(loop); assert(subscription_calls == 4 && loop->settings_owner == 100);
+    free(loop);
+}
 static void native_x11(void) {
     uint64_t loop = carrot_window_open(4);
     if (!loop) { fprintf(stderr, "%s\n", carrot_window_error()); exit(1); }
@@ -475,7 +548,7 @@ int main(int argc, char **argv) {
     }
     assert(setenv("DISPLAY", ":invalid-carrot-test", 1) == 0);
     assert(!carrot_window_open(4)); assert(*carrot_window_error());
-    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests(); ime_tests(); long_text_tests(); gamepad_tests(); xi_touch_tests();
+    pixel_tests(); event_tests(); clipboard_tests(); drop_tests(); control_tests(); ime_tests(); long_text_tests(); gamepad_tests(); xi_touch_tests(); scale_tests();
 #else
     (void)argc; (void)argv;
 #endif

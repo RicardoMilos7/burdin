@@ -27,6 +27,9 @@ typedef struct CwxHost {
     unsigned long cursor;
     uint64_t modal_parent;
     int min_width, min_height, max_width, max_height;
+    int logical_min_width, logical_min_height, logical_max_width, logical_max_height, resizable;
+    double scale, pending_scale;
+    unsigned long scale_serial;
     unsigned int repeated_key;
     unsigned long repeated_time;
 } CwxHost;
@@ -47,6 +50,10 @@ typedef struct CwxLoop {
     CwGamepads gamepads;
     uint64_t focused;
     struct CwxXi *xi;
+    double preferred_scale;
+    CwxWindow settings_owner;
+    CwxAtom settings_selection, settings_property, settings_manager, resource_property;
+    long root_mask;
     struct CwxClipboard *clipboard;
     struct CwxDropAtoms *drop_atoms;
     size_t drop_bytes;
@@ -90,6 +97,10 @@ static void cwx_touch_close(CwxLoop *loop);
 static void cwx_touch_setup(CwxLoop *loop, CwxHost *host);
 static void cwx_touch_cancel(CwxLoop *loop, CwxHost *host);
 static int cwx_touch_event(CwxLoop *loop, CwxEvent *event);
+static void cwx_scale_open(CwxLoop *loop);
+static int cwx_scale_window(CwxLoop *loop, CwxHost *host, const CwConfig *config);
+static int cwx_scale_event(CwxLoop *loop, CwxEvent *event);
+static void cwx_scale_configure(CwxLoop *loop, CwxHost *host, int width, int height, unsigned long serial);
 static int cwx_error(CwxDisplay *display, CwxErrorEvent *event) {
     CwxLoop *loop = cwx_trap;
     if (loop && loop->display == display) { loop->trapped_error = event->error_code; return 0; }
@@ -160,6 +171,7 @@ static void *cwx_open(void) {
         if (loop->im) loop->api.CloseIM(loop->im);
         loop->api.CloseDisplay(loop->display); dlclose(loop->library); free(loop); return NULL;
     }
+    cwx_scale_open(loop);
     cwx_touch_open(loop);
     loop->next_connection = cwx_connections; cwx_connections = loop;
     return loop;
@@ -232,6 +244,7 @@ static void *cwx_create(void *state, const CwConfig *config) {
     host->visible = (config->flags & 1) != 0;
     host->min_width = config->min_width; host->min_height = config->min_height;
     host->max_width = config->max_width; host->max_height = config->max_height;
+    if (!cwx_scale_window(loop, host, config)) { free(host); return NULL; }
     cwx_begin(loop);
     host->window = loop->api.CreateSimpleWindow(loop->display, loop->root, host->x, host->y,
                                                (unsigned)host->width, (unsigned)host->height, 0, 0, 0);
@@ -286,7 +299,7 @@ static int cwx_metrics(void *state, void *window, CwMetrics *out) {
     if (!ok || !clean || !width || !height || width > 32768 || height > 32768)
         return cw_fail("Cannot query live X11 window geometry");
     out->width = (int)width; out->height = (int)height;
-    out->x = x; out->y = y; out->scale = 1.0; out->visible = host->visible; out->maximized = 0;
+    out->x = x; out->y = y; out->scale = host->scale > 0.0 ? host->scale : 1.0; out->visible = host->visible; out->maximized = 0;
     cwx_control_metrics(loop, host, out);
     return 1;
 }
@@ -407,11 +420,13 @@ static int cwx_queue(CwxLoop *loop, CwEvent event) {
     ++loop->count;
     return 1;
 }
+#include "host_x11_scale.h"
 #include "host_x11_text.h"
 #include "host_x11_ime.h"
 #include "host_x11_touch.h"
 
 static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
+    if (cwx_scale_event(loop, native)) return;
     if (cwx_touch_event(loop, native)) return;
     if (cwx_clipboard_event(loop, native) || cwx_drop_event(loop, native)) return;
     CwxWindow window = native->any.window;
@@ -482,6 +497,7 @@ static void cwx_decode(CwxLoop *loop, CwxEvent *native) {
     case 19: host->visible = 1; return;
     case 22: {
         CwxConfigureEvent *c = &native->configure;
+        cwx_scale_configure(loop, host, c->width, c->height, c->serial);
         if (c->width > 0 && c->height > 0 && c->width <= 32768 && c->height <= 32768 &&
             (c->width != host->width || c->height != host->height)) {
             host->width = c->width; host->height = c->height; cwx_release_image(loop, host);
@@ -550,7 +566,7 @@ static int cwx_poll(void *state, CwEvent *out) {
 }
 static const CwBackend *cw_x11_backend(void) {
     static const CwBackend api = {
-        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_GAMEPAD | CW_CAP_TOUCH,
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_GAMEPAD | CW_CAP_TOUCH | CW_CAP_HIDPI,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
         cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
         cwx_clipboard_get, cwx_clipboard_set, cwx_edit, cwx_dialog, NULL, cwx_cursor, cwx_manage
