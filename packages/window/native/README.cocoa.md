@@ -108,8 +108,9 @@ bridge owns contact identities through start/move/end/cancel; it drops contacts
 lost before recognition and cancels published contacts on reset, focus loss or
 hide. A destroyed window releases contacts and ignores later callbacks.
 
-No trackpad normals are treated as screen positions, and no touch is manufactured
-from mouse events. Mouse process routing is left alone. Apple documents direct
+The opted-in host gives direct-input sources a nonblocking default-mode
+run-loop pass even without an AppKit mouse event. No trackpad normals are
+treated as screen positions, and no touch is manufactured from mouse events. Mouse process routing is left alone. Apple documents direct
 touch through gesture recognizers for Sidecar on macOS 27 and also requires
 explicit touch-mask configuration on earlier releases. See
 [Sidecar gesture handling](https://developer.apple.com/documentation/technotes/tn3212-adopting-gesture-recognizers-for-sidecar-touch-support)

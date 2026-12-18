@@ -951,6 +951,7 @@ static int cw_cocoa_poll(void *opaque, CwEvent *out) {
     if (!loop || !out || !cw_cocoa_main()) { cw_fail("Invalid AppKit event poll"); return -1; }
     if (!loop->count && !loop->failed) {
         CwCocoaId pool = cw_cocoa_pool();
+        cw_cocoa_touch_pump(loop);
         for (unsigned i = 0; i < 128u && !loop->count && !loop->failed; ++i) {
             CwCocoaId date = cw_cocoa_id(cw_cocoa_runtime.get_class("NSDate"), "distantPast");
             CwCocoaId event = CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, unsigned long, CwCocoaId, CwCocoaId, unsigned char))(

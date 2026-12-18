@@ -12,6 +12,12 @@ static void *fake_ivar(CwCocoaId object, const char *name, void **out) {
 static CwCocoaSel fake_selector(const char *name) {
     return (void *)(uintptr_t)(strcmp(name, "windowDidBecomeKey:") == 0 ? 1u : 2u);
 }
+static unsigned touch_pumps;
+static int32_t fake_touch_pump(const void *mode, double seconds, unsigned char one_source) {
+    assert(mode == &touch_pumps && seconds == 0.0 && one_source == 1);
+    ++touch_pumps;
+    return 4; // kCFRunLoopRunHandledSource
+}
 int main(void) {
     const char text[] = "a\xc3\xa9\xf0\x9f\x8c\xb1z";
     assert(cw_cocoa_utf8_prefix(text, sizeof(text)-1, 2)==1);
@@ -233,5 +239,12 @@ int main(void) {
     assert(!cw_cocoa_touch_publish(&first,&touch_a)&&!primary->published&&loop.failed);
     cw_cocoa_touch_cancel(&first,0);assert(!primary->id);
     free(loop.events);
+    cw_cocoa_touch_run_mode = &touch_pumps;
+    cw_cocoa_touch_run_mode_once = fake_touch_pump;
+    loop=(CwCocoaLoop){0};
+    cw_cocoa_touch_pump(&loop); assert(!touch_pumps);
+    cw_cocoa_api.capabilities |= CW_CAP_TOUCH;
+    cw_cocoa_touch_pump(&loop); assert(touch_pumps==1);
+    loop.closing=1; cw_cocoa_touch_pump(&loop); assert(touch_pumps==1);
     puts("Cocoa pure transport tests passed (no AppKit runtime)");
 }

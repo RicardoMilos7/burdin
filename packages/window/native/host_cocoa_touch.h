@@ -28,6 +28,16 @@ struct CwCocoaTouchState {
 typedef struct CwCocoaSuper { CwCocoaId receiver, superclass; } CwCocoaSuper;
 static CwCocoaId cw_cocoa_touch_class, cw_cocoa_touch_superclass;
 static void (*cw_cocoa_super_reset)(CwCocoaSuper *, CwCocoaSel);
+static void *cw_cocoa_touch_foundation;
+static const void *cw_cocoa_touch_run_mode;
+static int32_t (*cw_cocoa_touch_run_mode_once)(const void *, double, unsigned char);
+static void cw_cocoa_touch_pump(CwCocoaLoop *loop) {
+    // Direct touches need not arrive via nextEvent/sendEvent. Give AppKit's
+    // ready direct-input sources one nonblocking default-mode turn.
+    if ((cw_cocoa_api.capabilities & CW_CAP_TOUCH) && !loop->closing && !loop->failed
+        && cw_cocoa_touch_run_mode_once && cw_cocoa_touch_run_mode)
+        (void)cw_cocoa_touch_run_mode_once(cw_cocoa_touch_run_mode, 0.0, 1);
+}
 static uint32_t cw_cocoa_last_touch;
 
 static int cw_cocoa_touch_stage(CwCocoaWindow *host, CwCocoaTouchState *state, CwCocoaContact *slot,
@@ -215,6 +225,15 @@ static int cw_cocoa_touch_opt_in(void) {
 static int cw_cocoa_touch_open(void) {
     if (!cw_cocoa_touch_opt_in()) return 0;
     if (cw_cocoa_touch_class) return 1;
+    if (!cw_cocoa_touch_foundation)
+        cw_cocoa_touch_foundation = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LOCAL | RTLD_NOW);
+    if (!cw_cocoa_touch_foundation) return 0;
+    const void *const *mode = dlsym(cw_cocoa_touch_foundation, "kCFRunLoopDefaultMode");
+    void *run = dlsym(cw_cocoa_touch_foundation, "CFRunLoopRunInMode");
+    if (!mode || !*mode || !run) return 0;
+    _Static_assert(sizeof(cw_cocoa_touch_run_mode_once) == sizeof(run), "CoreFoundation symbol pointer ABI");
+    memcpy(&cw_cocoa_touch_run_mode_once, &run, sizeof(cw_cocoa_touch_run_mode_once));
+    cw_cocoa_touch_run_mode = *mode;
     CwCocoaRuntime *r = &cw_cocoa_runtime;
     CwCocoaId base = r->get_class("NSGestureRecognizer");
     CwCocoaId touch = r->get_class("NSTouch");
