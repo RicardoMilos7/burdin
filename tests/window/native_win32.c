@@ -1,7 +1,8 @@
 // Win32 private transport smoke test. Run on a Windows desktop session:
 //   cl /nologo /std:c11 /W4 tests\window\native_win32.c user32.lib gdi32.lib shell32.lib
 //   native_win32.exe
-// A MinGW cross-link verifies imports/layout, not native runtime behavior.
+// Add --replace-clipboard only on a test desktop where replacing the system
+// clipboard is OK. A MinGW cross-link is not native runtime verification.
 #include "../../packages/window/native/host_win32.h"
 #include <assert.h>
 #include <shlobj.h>
@@ -81,6 +82,56 @@ static void check_blit(const CwBackend *backend, void *loop, void *window) {
     SelectObject(dc, old);
     DeleteObject(image);
     DeleteDC(dc);
+}
+
+static void check_clipboard_encoding(void) {
+    const char input[] = "Radish \xf0\x9f\x8c\xb1\nReady\r\n";
+    const char expected[] = "Radish \xf0\x9f\x8c\xb1\nReady\n";
+    char text[64];
+    size_t written = 0;
+    HGLOBAL memory = cw_win32_clip_encode(input, sizeof(input) - 1);
+    assert(memory);
+    const wchar_t *wide = GlobalLock(memory);
+    assert(wide && !wcscmp(wide, L"Radish \U0001f331\r\nReady\r\n"));
+    GlobalUnlock(memory);
+    assert(cw_win32_clip_decode(memory, text, 2, &written) == -1 && !written);
+    assert(cw_win32_clip_decode(memory, text, sizeof(text), &written) == 1);
+    assert(written == sizeof(expected) - 1 && !memcmp(text, expected, written));
+    GlobalFree(memory);
+    assert(!cw_win32_clip_encode("\xc0\x80", 2));
+    assert(!cw_win32_clip_encode("a\0b", 3));
+    assert(!cw_win32_clip_encode("small", CW_WIN32_CLIPBOARD_BYTES + 1));
+    memory = cw_win32_clip_encode(NULL, 0);
+    assert(memory && cw_win32_clip_decode(memory, text, 0, &written) == 1 && !written);
+    GlobalFree(memory);
+
+    memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 8);
+    assert(memory);
+    wchar_t *corrupt = GlobalLock(memory);
+    assert(corrupt);
+    corrupt[0] = (wchar_t)0xd800; // no low surrogate
+    GlobalUnlock(memory);
+    assert(cw_win32_clip_decode(memory, text, sizeof(text), &written) == -1 && !written);
+    corrupt = GlobalLock(memory);
+    size_t allocated = GlobalSize(memory) / sizeof(*corrupt);
+    assert(corrupt && allocated);
+    for (size_t i = 0; i < allocated; ++i) corrupt[i] = L'x'; // no NUL anywhere in the allocation
+    GlobalUnlock(memory);
+    assert(cw_win32_clip_decode(memory, text, sizeof(text), &written) == -1 && !written);
+    GlobalFree(memory);
+}
+
+// Opt-in: replaces the actual system clipboard; never run by default.
+static void check_live_clipboard(const CwBackend *backend, void *loop, void *owner, void *other) {
+    const char greeting[] = "Radish \xf0\x9f\x8c\xb1\nUnicode clipboard";
+    char text[128];
+    size_t written = 0;
+    assert(backend->clipboard_set(loop, owner, greeting, sizeof(greeting) - 1));
+    assert(backend->clipboard_get(loop, other, text, sizeof(text), &written) == 1);
+    assert(written == sizeof(greeting) - 1 && !memcmp(text, greeting, written));
+    assert(!backend->clipboard_set(loop, owner, "a\0b", 3));
+    assert(backend->clipboard_get(loop, other, text, sizeof(text), &written) == 1);
+    assert(written == sizeof(greeting) - 1 && !memcmp(text, greeting, written));
 }
 
 static HDROP make_drop(const wchar_t **paths, size_t count) {
@@ -163,12 +214,14 @@ static void check_drops(const CwBackend *backend, void *loop, HWND a, HWND b) {
     assert(result == 0 && !((CwWin32Loop *)loop)->drop_memory);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    check_clipboard_encoding();
     const CwBackend *backend = cw_win32_backend();
     assert((backend->capabilities & (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE)) ==
         (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE));
     assert(backend->capabilities & CW_CAP_DROP);
-    assert(!(backend->capabilities & (CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DIALOGS)));
+    assert(backend->capabilities & CW_CAP_CLIPBOARD);
+    assert(!(backend->capabilities & (CW_CAP_PREEDIT | CW_CAP_DIALOGS)));
     // A second independent loop tests class reuse and message isolation.
     void *loop = backend->open(), *other = backend->open();
     assert(loop && other);
@@ -183,6 +236,7 @@ int main(void) {
     assert(first && second && foreign);
     HWND a = hwnd_for(backend, loop, first), b = hwnd_for(backend, loop, second), c = hwnd_for(backend, other, foreign);
     assert(a != b && b != c && a != c);
+    if (argc > 1 && !strcmp(argv[1], "--replace-clipboard")) check_live_clipboard(backend, loop, first, second);
     uint64_t handles[4];
     assert(!backend->native(loop, foreign, handles));
     CwMetrics metrics;
@@ -274,6 +328,6 @@ int main(void) {
     backend->close(loop);
     backend->close(other);
     assert(!IsWindow(c));
-    puts("Win32 lifecycle, event routing, GDI, and framed Unicode file-drop smoke passed");
+    puts("Win32 lifecycle, event routing, GDI, Unicode codec, and file-drop smoke passed");
     return 0;
 }

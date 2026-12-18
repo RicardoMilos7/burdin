@@ -91,6 +91,8 @@ static CwWin32Window *cw_win32_live(CwWin32Loop *loop, CwWin32Window *window) {
     return window;
 }
 
+#include "win32_clipboard.h"
+
 static DPI_AWARENESS_CONTEXT cw_win32_enter_dpi(CwWin32Loop *loop) {
     return loop->context ? loop->set_context(loop->context) : NULL;
 }
@@ -861,10 +863,21 @@ static int cw_win32_poll(void *state, CwEvent *out) {
 
 static const CwBackend *cw_win32_backend(void) {
     static const CwBackend backend = {
-        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP,
-        cw_win32_open, cw_win32_close, cw_win32_create, cw_win32_destroy, cw_win32_metrics, cw_win32_handles,
-        cw_win32_title, cw_win32_size, cw_win32_visible, cw_win32_present, cw_win32_poll,
-        NULL, NULL, NULL, NULL, NULL,
+        .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
+            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD,
+        .open = cw_win32_open,
+        .close = cw_win32_close,
+        .create = cw_win32_create,
+        .destroy = cw_win32_destroy,
+        .metrics = cw_win32_metrics,
+        .native = cw_win32_handles,
+        .title = cw_win32_title,
+        .size = cw_win32_size,
+        .visible = cw_win32_visible,
+        .present = cw_win32_present,
+        .poll = cw_win32_poll,
+        .clipboard_get = cw_win32_clipboard_get,
+        .clipboard_set = cw_win32_clipboard_set,
     };
     return &backend;
 }
