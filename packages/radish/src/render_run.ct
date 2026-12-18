@@ -659,7 +659,10 @@ where
             DesktopAction.DropText(text) => {
                 let _ = self.program.dispatch(Input.Text(text))
             }
-            DesktopAction.Files(_) | DesktopAction.File(_, _) | DesktopAction.Command(_) => {
+            DesktopAction.Files(_)
+                | DesktopAction.File(_, _)
+                | DesktopAction.FileSelection(_, _)
+                | DesktopAction.Command(_) => {
                 if let Option.Some(handler) = self.services {
                     if let Option.Some(message) = handler(action) {
                         self.program.send(message)

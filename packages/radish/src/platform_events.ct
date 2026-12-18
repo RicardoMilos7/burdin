@@ -23,6 +23,7 @@ extern "C" {
     priv fn carrot_ui_next(wait_ms: i32, fields: CPtr<f64>): u32
     priv fn carrot_ui_event_text(): CPtr<CChar>
     priv fn carrot_ui_event_drop_path(index: usize): CPtr<CChar>
+    priv fn carrot_ui_event_dialog_path(index: usize): CPtr<CChar>
     priv fn carrot_ui_enable_drop_preview(window: u32)
 }
 
@@ -32,6 +33,14 @@ priv const DROP_MAX_PATHS: usize = 256
 /// An asynchronous file or folder chooser answer. Cancellation is not an error.
 enum DialogResult : Clone, Eq, Debug {
     Selected(String),
+    Cancelled,
+    Failed(String),
+}
+
+/// A multi-select open dialog's answer. A selection is ordered, owns its
+/// paths, and is never empty or truncated. No file contents are read.
+enum FileSelectionResult : Clone, Eq, Debug {
+    Selected(List<String>),
     Cancelled,
     Failed(String),
 }
@@ -54,6 +63,8 @@ enum DesktopAction : Clone, Debug {
     DropText(String),
     Close,
     Quit,
+    /// A multi-select file chooser answered the request with this ID.
+    FileSelection(u32, FileSelectionResult),
 }
 
 /// Lifecycle-aware input for guarded hosts. Existing exhaustive DesktopAction
@@ -377,16 +388,41 @@ priv fn native_drop_path(index: usize): Option<String> {
     }
 }
 
-priv fn collect_file_drop<F: Fn(usize): Option<String>>(count: usize, copy_path: F): Option<DesktopAction> {
+priv fn native_dialog_path(index: usize): Option<String> {
+    unsafe {
+        let path = carrot_ui_event_dialog_path(index)
+        if path.is_null() {
+            return Option.None
+        }
+        Option.Some(CStr.to_string(path))
+    }
+}
+
+priv fn collect_paths<F: Fn(usize): Option<String>>(count: usize, copy_path: F): Option<List<String>> {
     if count == 0 || count > DROP_MAX_PATHS {
         return Option.None
     }
     let mut paths = List<String>.with_capacity(count)
     for i in 0..count {
         let path = copy_path(i) orelse return Option.None
+        if path.is_empty() {
+            return Option.None
+        }
         paths.push(path)
     }
+    Option.Some(paths)
+}
+
+priv fn collect_file_drop<F: Fn(usize): Option<String>>(count: usize, copy_path: F): Option<DesktopAction> {
+    let paths = collect_paths(count, copy_path) orelse return Option.None
     Option.Some(DesktopAction.Files(paths))
+}
+
+priv fn selection<F: Fn(usize): Option<String>>(count: usize, copy_path: F): FileSelectionResult {
+    match collect_paths(count, copy_path) {
+        Option.Some(paths) => FileSelectionResult.Selected(paths),
+        Option.None => FileSelectionResult.Failed("Could not copy the full file selection".to_string()),
+    }
 }
 
 priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
@@ -407,6 +443,14 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
         // Copy the full native batch before polling another event, which
         // can invalidate its paths. A failed copy never emits a prefix.
         0x20005 => return collect_file_drop(data[1] as usize, native_drop_path),
+        0x20006 => {
+            let result = match data[2] as i32 {
+                0 => FileSelectionResult.Cancelled,
+                1 => selection(data[4] as usize, native_dialog_path),
+                _ => FileSelectionResult.Failed(event_text()),
+            }
+            DesktopAction.FileSelection(data[1] as u32, result)
+        }
         0x20002 => {
             let code = match data[1] as i32 {
                 1 => AccessAction.Focus,
@@ -766,4 +810,31 @@ test "desktop key WindowInput preserves named physical keys without synthesizing
     assert_eq(key(KeyCode.F24), Key.F24)?
     assert_eq(key(KeyCode.Comma), Key.Letter(','))?
     assert_eq(key(KeyCode.Unknown(999)), Key.Other)?
+}
+
+test "multi-file selection copies ordered paths or fails without returning a prefix" {
+    let answer = selection(
+        2,
+        |i: usize| Option.Some(if i == 0 { "/tmp/first\nline" } else { "/tmp/mañana" }.to_string()),
+    )
+    if let FileSelectionResult.Selected(paths) = answer {
+        assert_eq(paths[0].as_str(), "/tmp/first\nline")?
+        assert_eq(paths[1].as_str(), "/tmp/mañana")?
+    } else {
+        assert(false)?
+    }
+    let broken = selection(2, |i: usize| if i == 0 { Option.Some("/one".to_string()) } else { Option.None })
+    assert(
+        match broken {
+            FileSelectionResult.Failed(_) => true,
+            _ => false,
+        },
+    )?
+    let oversized = selection(DROP_MAX_PATHS + 1, |_i: usize| Option.Some("too many".to_string()))
+    assert(
+        match oversized {
+            FileSelectionResult.Failed(_) => true,
+            _ => false,
+        },
+    )?
 }

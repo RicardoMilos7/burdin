@@ -130,6 +130,7 @@ static Host *lookup(uint32_t id) {
     return NULL;
 }
 
+#include "host_paths.h"
 #include "host_queue.h"
 #include "host_access.h"
 #include "host_native_access.h"

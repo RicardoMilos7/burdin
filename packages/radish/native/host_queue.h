@@ -3,7 +3,7 @@
 // generation token, not an address or a reusable SDL ID, names the recipient.
 enum {
     UI_ACCESS_ACTIVE = 0x20000, UI_ACCESS_INACTIVE, UI_ACCESS_ACTION,
-    UI_DIALOG_RESULT, UI_COMMAND, UI_DROP_FILES
+    UI_DIALOG_RESULT, UI_COMMAND, UI_DROP_FILES, UI_DIALOG_FILES
 };
 
 struct Mail {
@@ -11,6 +11,7 @@ struct Mail {
     uint32_t type, code;
     uint64_t target;
     double number;
+    DropBatch *paths;
     char text[];
 };
 
@@ -19,6 +20,18 @@ struct Mail {
 static Mutex *queue_lock;
 static uint32_t wake_event, last_token;
 static Mail *current_mail;
+
+static void free_mail(Mail *m) {
+    if (!m) return;
+    free(m->paths);
+    free(m);
+}
+
+const char *carrot_ui_event_dialog_path(size_t index) {
+    const DropBatch *batch = current_mail && current_mail->type == UI_DIALOG_FILES ? current_mail->paths : NULL;
+    if (!batch || index >= batch->count) return NULL;
+    return batch->paths + batch->offsets[index];
+}
 
 static bool queue_init(void) {
     if (!queue_lock) queue_lock = sdl.CreateMutex();
@@ -43,25 +56,27 @@ static void queue_remove(Host *h) {
     while (h->first) {
         Mail *m = h->first;
         h->first = m->next;
-        free(m);
+        free_mail(m);
     }
     sdl.UnlockMutex(queue_lock);
     if (!hosts) {
-        free(current_mail);
+        free_mail(current_mail);
         current_mail = NULL;
     }
 }
 
-static void post_value(uint32_t token, uint32_t type, uint32_t code, uint64_t target, const char *text, double number) {
+// Consumes paths even when allocation fails or the window has closed.
+static void post_payload(uint32_t token, uint32_t type, uint32_t code, uint64_t target, const char *text, double number,
+                         DropBatch *paths) {
     size_t len = text ? strlen(text) : 0;
-    if (len >= SIZE_MAX - sizeof(Mail)) return;
-    Mail *m = malloc(sizeof(*m) + len + 1);
-    if (!m) return;
+    Mail *m = len < SIZE_MAX - sizeof(Mail) ? malloc(sizeof(*m) + len + 1) : NULL;
+    if (!m) { free(paths); return; }
     m->next = NULL;
     m->type = type;
     m->code = code;
     m->target = target;
     m->number = number;
+    m->paths = paths;
     if (len) memcpy(m->text, text, len);
     m->text[len] = '\0';
     sdl.LockMutex(queue_lock);
@@ -77,7 +92,11 @@ static void post_value(uint32_t token, uint32_t type, uint32_t code, uint64_t ta
         break;
     }
     sdl.UnlockMutex(queue_lock);
-    free(m); // Closed before this callback ran.
+    free_mail(m); // Closed before this callback ran.
+}
+
+static void post_value(uint32_t token, uint32_t type, uint32_t code, uint64_t target, const char *text, double number) {
+    post_payload(token, type, code, target, text, number, NULL);
 }
 
 static void post(uint32_t token, uint32_t type, uint32_t code, uint64_t target, const char *text) {
@@ -85,7 +104,7 @@ static void post(uint32_t token, uint32_t type, uint32_t code, uint64_t target, 
 }
 
 static uint32_t queue_next(double *out, const char **text) {
-    free(current_mail);
+    free_mail(current_mail);
     current_mail = NULL;
     sdl.LockMutex(queue_lock);
     for (Host *h = hosts; h; h = h->next) {

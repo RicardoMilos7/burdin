@@ -845,7 +845,10 @@ where
             DesktopAction.Access(id, action) => {
                 let _ = self.assist(key, id, action)
             }
-            DesktopAction.File(_, _) | DesktopAction.Files(_) | DesktopAction.Command(_) => {
+            DesktopAction.File(_, _)
+                | DesktopAction.Files(_)
+                | DesktopAction.FileSelection(_, _)
+                | DesktopAction.Command(_) => {
                 if let Option.Some(handler) = self.services {
                     if let Option.Some(message) = handler(key, action) {
                         self.send(key, message)

@@ -394,3 +394,25 @@ before pressing Tab again. Check the screen reader announces the new field
 and that an active IME follows it. Separate headless package checks cover
 dialog focus, independent windows, deletion and scrolling. They do not
 verify native announcements or IME positioning.
+
+## #1750: multiple file selection with the SDL runner
+
+```sh
+target/ci/carrot run packages/radish/examples/multi_file_picker.ct
+```
+
+- [ ] Use **Choose files…**, select two or more paths, and confirm the
+  preview lists exactly the paths selected, in platform order. Repeat
+  with spaces and non-ASCII names. If permitted by the filesystem and
+  chooser, try a path containing a literal newline.
+- [ ] Cancel a second selection. The example should keep the prior
+  selection and allow another request. Try closing a window while the
+  chooser is outstanding; the response must not reach a different window.
+- [ ] On Linux, report whether the SDL chooser used a desktop portal or
+  another SDL backend. Repeat on Windows and macOS with real choosers.
+
+The app never reads or modifies a chosen file. Native callback mocks
+cover ownership, cancellation/error, token routing, and rejecting
+oversized or invalid batches without returning a prefix. They do not
+validate a real operating-system chooser. This first multi-select
+implementation uses the SDL Runner/WindowSet, not NativeRunner.

@@ -22,6 +22,14 @@ extern "C" {
     priv fn carrot_ui_image(id: u32, size: CPtr<usize>): CPtr<u8>
     priv fn carrot_ui_message(id: u32, style: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
     priv fn carrot_ui_file_dialog(id: u32, request: u32, save: i32, location: CPtr<CChar>): i32
+    priv fn carrot_ui_open_multiple(
+        id: u32,
+        request: u32,
+        location: CPtr<CChar>,
+        data: CPtr<u8>,
+        size: usize,
+        count: usize,
+    ): i32
     priv fn carrot_ui_folder_dialog(id: u32, request: u32, location: CPtr<CChar>): i32
     priv fn carrot_ui_filtered_dialog(
         id: u32,
@@ -371,6 +379,36 @@ fn choose_file_filtered(
                 bytes.len(),
                 filters.len(),
             )
+        },
+    )
+}
+
+/// Open a multi-select file chooser. The reply is
+/// `DesktopAction.FileSelection(request, result)` on the same SDL window.
+/// No file is opened by Radish; the returned paths are owned by the app.
+fn choose_files(host: &Desktop, request: u32, location: str = ""): Result<(), WindowError> {
+    let empty: [FileFilter; 0] = []
+    choose_files_filtered(host, request, empty[0..0], location)
+}
+
+/// Open a multi-select chooser with up to 32 labeled filters. An empty
+/// list has no filter. Replies are selected paths in platform order,
+/// cancellation, or failure. An oversized selection fails as a whole
+/// (at most 256 paths and 1 MiB, including path terminators).
+fn choose_files_filtered(
+    host: &Desktop,
+    request: u32,
+    filters: [FileFilter],
+    location: str = "",
+): Result<(), WindowError> {
+    valid_text(location)?
+    let packed = encode_filters(filters)?
+    let bytes = packed.as_bytes()
+    let start = CString.from(location)
+    checked(
+        unsafe {
+            let data: CPtr<u8> = if bytes.is_empty() { CPtr.null() } else { &bytes[0] as CPtr<u8> }
+            carrot_ui_open_multiple(host.id().raw as u32, request, start.as_ptr(), data, bytes.len(), filters.len())
         },
     )
 }

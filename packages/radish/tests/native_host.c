@@ -461,6 +461,84 @@ static void answer(const char *const *paths, int filter) {
     pending = (DeferredDialog){0};
 }
 
+static void fake_open_multiple(FileSelection callback, void *owner, Window *window, const DialogFilter *filters,
+                               int count, const char *location, bool many) {
+    assert(many);
+    fake_save(callback, owner, window, filters, count, location);
+}
+
+static void reject_open_multiple(FileSelection callback, void *owner, Window *window, const DialogFilter *filters,
+                                 int count, const char *location, bool many) {
+    assert(window && many && !filters && count == 0 && !location);
+    callback(owner, NULL, -1);
+}
+
+static void test_dialog_multiple(uint32_t first, uint32_t second, bool mock_only) {
+    Sdl saved = sdl;
+    sdl.ShowOpenFileDialog = fake_open_multiple;
+    sdl.GetError = dialog_error;
+    uint8_t filter[] = "Carrot\0ct";
+    char location[] = "/tmp/start";
+    assert(carrot_ui_open_multiple(first, 735, location, filter, sizeof(filter), 1));
+    DeferredDialog original = pending;
+    pending = (DeferredDialog){0};
+    memset(location, 'x', sizeof(location));
+    memset(filter, 'x', sizeof(filter));
+    assert(!strcmp(original.location, "/tmp/start") && !strcmp(original.filters[0].pattern, "ct"));
+
+    assert(carrot_ui_open_multiple(second, 811, "", NULL, 0, 0));
+    const char *cancel[] = {NULL};
+    answer(cancel, -1);
+    double data[8] = {0};
+    const char *text = NULL;
+    assert(queue_next(data, &text) == UI_DIALOG_FILES && data[0] == second && data[1] == 811 && data[2] == 0);
+    assert(!carrot_ui_event_dialog_path(0));
+
+    char one[] = "/tmp/mañana.ct", two[] = "/tmp/white space\nand newline.ct";
+    const char *paths[] = {one, two, NULL};
+    original.callback(original.owner, paths, 0);
+    memset(one, 'x', sizeof(one)); memset(two, 'x', sizeof(two));
+    assert(queue_next(data, &text) == UI_DIALOG_FILES && data[0] == first && data[1] == 735 && data[2] == 1 && data[4] == 2);
+    assert(!strcmp(carrot_ui_event_dialog_path(0), "/tmp/mañana.ct"));
+    assert(!strcmp(carrot_ui_event_dialog_path(1), "/tmp/white space\nand newline.ct"));
+    assert(!carrot_ui_event_dialog_path(2) && !queue_next(data, &text) && !carrot_ui_event_dialog_path(0));
+
+    // Neither too many entries nor one invalid path can emit a partial list.
+    const char *large[DROP_MAX_PATHS + 2];
+    for (size_t i = 0; i <= DROP_MAX_PATHS; ++i) large[i] = "/tmp/file";
+    large[DROP_MAX_PATHS + 1] = NULL;
+    assert(carrot_ui_open_multiple(first, 921, "", NULL, 0, 0));
+    answer(large, -1);
+    assert(queue_next(data, &text) == UI_DIALOG_FILES && data[1] == 921 && data[2] == 2 && !carrot_ui_event_dialog_path(0));
+    const char invalid_utf8[] = {(char)0xf0, (char)0x80, (char)0x80, (char)0x80, 0};
+    const char *invalid[] = {"/first", invalid_utf8, NULL};
+    assert(carrot_ui_open_multiple(first, 922, "", NULL, 0, 0)); answer(invalid, -1);
+    assert(queue_next(data, &text) == UI_DIALOG_FILES && data[2] == 2 && !carrot_ui_event_dialog_path(0));
+    char *oversized = malloc(DROP_MAX_BYTES + 1u); assert(oversized);
+    memset(oversized, 'x', DROP_MAX_BYTES); oversized[DROP_MAX_BYTES] = 0;
+    const char *over[] = {"/first", oversized, NULL};
+    assert(carrot_ui_open_multiple(second, 923, "", NULL, 0, 0)); answer(over, -1);
+    free(oversized);
+    assert(queue_next(data, &text) == UI_DIALOG_FILES && data[0] == second && data[2] == 2 && !carrot_ui_event_dialog_path(0));
+
+    Host closed = {.id = 103, .window = (Window *)&closed};
+    uint32_t gone;
+    if (mock_only) {
+        queue_add(&closed);
+        gone = closed.id;
+    } else gone = carrot_ui_open("Closed chooser", 30, 30, 0);
+    assert(gone && carrot_ui_open_multiple(gone, 932, "", NULL, 0, 0));
+    if (mock_only) queue_remove(&closed);
+    else carrot_ui_close(gone);
+    const char *late[] = {"/late", "/other", NULL}; answer(late, -1);
+    assert(!queue_next(data, &text));
+    sdl.ShowOpenFileDialog = reject_open_multiple;
+    assert(carrot_ui_open_multiple(first, 941, "", NULL, 0, 0));
+    assert(queue_next(data, &text) == UI_DIALOG_FILES && data[1] == 941 && data[2] == 2);
+    assert(!strcmp(text, "Picker unavailable") && !queue_next(data, &text));
+    sdl = saved;
+}
+
 static void test_dialog_filters(uint32_t id) {
     Sdl saved = sdl;
     sdl.ShowOpenFileDialog = fake_open;
@@ -758,7 +836,32 @@ static void test_placement(uint32_t id) {
     assert(carrot_ui_metrics(id, m) && m[5] == 64 && m[6] == 40);
 }
 
-int main(void) {
+static void test_mail_lock(Mutex *mutex) { assert(mutex == queue_lock); }
+static bool test_mail_wake(HostEvent *event) { assert(event->window.type == wake_event); return true; }
+
+static void test_dialog_without_sdl(void) {
+    unsigned char mutex = 0;
+    queue_lock = (Mutex *)&mutex;
+    wake_event = 0x8101;
+    sdl.LockMutex = test_mail_lock;
+    sdl.UnlockMutex = test_mail_lock;
+    sdl.PushEvent = test_mail_wake;
+    Host first = {.id = 101, .window = (Window *)&first};
+    Host second = {.id = 102, .window = (Window *)&second};
+    queue_add(&first);
+    queue_add(&second);
+    test_dialog_multiple(first.id, second.id, true);
+    queue_remove(&first);
+    queue_remove(&second);
+    assert(!hosts && !current_mail);
+    puts("multi-file chooser callback and mail routing: ok (no SDL or desktop)");
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--dialog-mail-only")) {
+        test_dialog_without_sdl();
+        return 0;
+    }
     assert(!carrot_ui_open("invalid", 0, 40, 0));
     assert(!carrot_ui_open("orphaned modal", 20, 40, 123));
     uint32_t first = carrot_ui_open("Carrot", 64, 40, 0);
@@ -790,6 +893,7 @@ int main(void) {
 #endif
     test_services(first);
     test_dialog_filters(first);
+    test_dialog_multiple(first, second, false);
     test_folder_dialog(first);
     test_callbacks(first);
     uint32_t stale = lookup(first)->token;

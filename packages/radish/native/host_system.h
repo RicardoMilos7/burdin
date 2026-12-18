@@ -63,16 +63,38 @@ int carrot_ui_message(uint32_t id, uint32_t style, const char *title, const char
 
 typedef struct {
     uint32_t token, request;
+    bool multiple;
     DialogFilter filters[];
 } Dialog;
 
-typedef enum { DIALOG_OPEN, DIALOG_SAVE, DIALOG_FOLDER } DialogKind;
+typedef enum { DIALOG_OPEN, DIALOG_SAVE, DIALOG_FOLDER, DIALOG_OPEN_MULTIPLE } DialogKind;
+
+static void files_selected(Dialog *d, const char *const *paths) {
+    if (!paths) {
+        const char *error = sdl.GetError();
+        post(d->token, UI_DIALOG_FILES, d->request, 2, error && *error ? error : "File chooser failed");
+    } else if (!paths[0]) {
+        post(d->token, UI_DIALOG_FILES, d->request, 0, NULL);
+    } else {
+        DropBatch *batch = NULL;
+        for (size_t i = 0; paths[i]; ++i) {
+            if (i == DROP_MAX_PATHS || !append_path(&batch, paths[i], true)) {
+                free(batch);
+                post(d->token, UI_DIALOG_FILES, d->request, 2,
+                     "Could not copy the full selection: paths must be UTF-8, at most 256 paths and 1 MiB");
+                return;
+            }
+        }
+        post_payload(d->token, UI_DIALOG_FILES, d->request, 1, NULL, (double)batch->count, batch);
+    }
+}
 
 static void file_selected(void *userdata, const char *const *paths, int filter) {
     (void)filter;
     Dialog *d = userdata;
     // SDL owns the path strings only until this callback returns.
-    if (!paths) post(d->token, UI_DIALOG_RESULT, d->request, 2, sdl.GetError());
+    if (d->multiple) files_selected(d, paths);
+    else if (!paths) post(d->token, UI_DIALOG_RESULT, d->request, 2, sdl.GetError());
     else if (!paths[0]) post(d->token, UI_DIALOG_RESULT, d->request, 0, NULL);
     else post(d->token, UI_DIALOG_RESULT, d->request, 1, paths[0]);
     free(d);
@@ -108,6 +130,7 @@ static int show_dialog(uint32_t id, uint32_t request, DialogKind kind, const cha
     if (!d) return fail("Cannot allocate file dialog");
     d->token = h->token;
     d->request = request;
+    d->multiple = kind == DIALOG_OPEN_MULTIPLE;
     char *payload = (char *)(d + 1) + count * sizeof(DialogFilter);
     if (size) memcpy(payload, data, size);
     memcpy(payload + size, location, length + 1);
@@ -131,13 +154,19 @@ static int show_dialog(uint32_t id, uint32_t request, DialogKind kind, const cha
         sdl.ShowSaveFileDialog(file_selected, d, h->window, filters, (int)count, start);
         break;
     case DIALOG_OPEN:
-        sdl.ShowOpenFileDialog(file_selected, d, h->window, filters, (int)count, start, false);
+    case DIALOG_OPEN_MULTIPLE:
+        sdl.ShowOpenFileDialog(file_selected, d, h->window, filters, (int)count, start, d->multiple);
         break;
     }
     return 1;
 invalid:
     free(d);
     return fail("Malformed file dialog filters");
+}
+
+int carrot_ui_open_multiple(uint32_t id, uint32_t request, const char *location,
+                            const uint8_t *filters, size_t size, size_t count) {
+    return show_dialog(id, request, DIALOG_OPEN_MULTIPLE, location, filters, size, count);
 }
 
 int carrot_ui_folder_dialog(uint32_t id, uint32_t request, const char *location) {

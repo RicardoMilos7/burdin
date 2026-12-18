@@ -1176,3 +1176,22 @@ carrot run packages/radish/examples/frameless_window.ct
 The example restores standard decorations if the backend rejects custom
 hit tests. This API does not provide window transparency, backdrop
 materials, compositor snap layouts or guaranteed double-click behavior.
+
+### Choose multiple files
+
+For an SDL-backed desktop window, call `choose_files(host, request)` or
+`choose_files_filtered(host, request, filters)`. The matching
+`DesktopAction.FileSelection(request, result)` delivers an owned list,
+cancellation, or failure. Keep the request ID in your model so you can
+ignore an older result. Existing single-file and folder dialogs still
+return `DesktopAction.File`; exhaustive desktop-action matches need a
+case for the new variant.
+
+The selection is ordered as reported by the platform and never silently
+truncated. The limit is 256 UTF-8 paths, up to 1 MiB including
+terminators. A selected path is not a guarantee of access, and Radish
+does not open it. NativeRunner multi-select is not part of this API yet.
+
+```shell
+carrot run packages/radish/examples/multi_file_picker.ct
+```
