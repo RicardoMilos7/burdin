@@ -1,0 +1,89 @@
+priv use graphics.{Image, Rgba}
+priv use images.encode_png
+
+priv use app.App
+priv use assets.{AssetError, AssetFile, Assets}
+priv use driver.{Driver, DriverOptions}
+priv use tree.{Element, image}
+
+priv struct LogoModel {}
+
+LogoModel : App<i32> {
+    fn view(&self): Element<i32> {
+        image<i32>("logo", 16.0, 16.0).named("Company logo")
+    }
+}
+
+priv fn pixels(color: Rgba): List<u8> {
+    let source = Image.filled(2, 2, color).unwrap()
+    encode_png(&source).unwrap()
+}
+
+test "radish assets register PNG before the headless first frame and reuse handles" {
+    let red = Rgba.rgb(210, 30, 40)
+    let blue = Rgba.rgb(32, 60, 240)
+    let mut assets = Assets.new()
+    assets.put_png("logo", pixels(red).as_slice()).unwrap()
+    let mut driver = Driver<LogoModel, i32>.with_assets(LogoModel {}, 16.0, 16.0, &assets, DriverOptions.new())
+    assert_eq(driver.screenshot().unwrap().get_pixel(7, 7), Option.Some(red))?
+    assert(!driver.install_assets(&assets))?
+    assert_eq(driver.semantics().nodes[0].name.as_str(), "Company logo")?
+    assert(assets.put_png("logo", "not PNG".as_bytes()).is_err())?
+    assert(!driver.install_assets(&assets))?
+    assert_eq(driver.screenshot().unwrap().get_pixel(7, 7), Option.Some(red))?
+    assets.put_image("logo", Image.filled(2, 2, blue).unwrap()).unwrap()
+    assert(driver.install_assets(&assets))?
+    assert(!driver.install_assets(&assets))?
+    assert_eq(driver.screenshot().unwrap().get_pixel(7, 7), Option.Some(blue))?
+    assert(assets.remove("logo"))?
+    assert_eq(assets.get("logo").err(), Option.Some(AssetError.Missing("logo".to_string())))?
+}
+
+test "radish assets use declared file names and return clear missing corrupt or duplicate errors" {
+    let folder = "asset-test-bundle"
+    fs.create_dir_all("asset-test-bundle/assets/art").unwrap()
+    let tile = pixels(Rgba.rgb(10, 190, 100))
+    fs.write("asset-test-bundle/assets/art/mark file.png", tile.as_slice()).unwrap()
+    fs.write("asset-test-bundle/assets/art/corrupt.png", "invalid".as_bytes()).unwrap()
+    let good = AssetFile.png("brand/logo", "assets/art/mark file.png")
+    let manifest = [good.clone()]
+    let declared = Assets.from_directory(folder, manifest[0..1]).unwrap()
+    assert_eq(declared.get("brand/logo").unwrap().get().width(), 2)?
+    let corrupt = [good.clone(), AssetFile.png("bad", "assets/art/corrupt.png")]
+    if let Option.Some(AssetError.Decode(name, _)) = Assets.from_directory(folder, corrupt[0..2]).err() {
+        assert_eq(name.as_str(), "bad")?
+    } else {
+        assert(false)?
+    }
+    let missing = [AssetFile.png("missing", "assets/art/missing.png")]
+    if let Option.Some(AssetError.Read(name, why)) = Assets.from_directory(folder, missing[0..1]).err() {
+        assert_eq(name.as_str(), "missing")?
+        assert(!why.is_empty())?
+    } else {
+        assert(false)?
+    }
+    let duplicate = [good.clone(), good]
+    assert_eq(
+        Assets.from_directory(folder, duplicate[0..2]).err(),
+        Option.Some(AssetError.Duplicate("brand/logo".to_string())),
+    )?
+    let invalid = [AssetFile.png("outside", "../mark.png")]
+    assert_eq(
+        Assets.from_directory(folder, invalid[0..1]).err(),
+        Option.Some(AssetError.InvalidPath("../mark.png".to_string())),
+    )?
+    let bad_name = [AssetFile.png("bad name", "missing.png")]
+    assert_eq(
+        Assets.from_directory(folder, bad_name[0..1]).err(),
+        Option.Some(AssetError.InvalidName("bad name".to_string())),
+    )?
+}
+
+test "radish assets reject an oversized file before decoding" {
+    let path = "large-asset.png"
+    let mut file = fs.File.create(path).unwrap()
+    file.set_len(16 * 1024 * 1024 + 1).unwrap()
+    drop(file)
+    let manifest = [AssetFile.png("large", path)]
+    assert_eq(Assets.from_directory(".", manifest[0..1]).err(), Option.Some(AssetError.TooLarge("large".to_string())))?
+}

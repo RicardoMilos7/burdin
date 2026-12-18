@@ -1,0 +1,291 @@
+//! Explicit, app-owned image resources. View names are never filesystem paths.
+priv use std.env
+priv use std.path.Path
+priv use std.sync.Shared
+priv use std.target.{Os, os}
+
+priv use images.{ColorType, Image, Limits, decode_png}
+
+priv use render.Renderer
+
+priv const MAX_FILE_BYTES: usize = 16 * 1024 * 1024
+priv const MAX_IMAGE_SIDE: u32 = 4096
+priv const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024
+
+/// A failed asset request. The name is the same one used by the view.
+error enum AssetError : Clone, Eq, Debug {
+    MissingRoot "RADISH_RESOURCES is not set; launch the staged bundle or load an explicit directory",
+    InvalidName(String) "invalid asset name '{0}'; use a short portable name such as brand/logo",
+    InvalidPath(String) "invalid bundle-relative asset path '{0}'",
+    Duplicate(String) "duplicate asset name '{0}'",
+    Missing(String) "asset '{0}' is not registered",
+    Read(String, String) "cannot read asset '{0}': {1}",
+    TooLarge(String) "asset '{0}' exceeds the 16 MiB encoded file limit",
+    Decode(String, String) "cannot decode asset '{0}': {1}",
+}
+
+/// The format to decode for a named local asset.
+enum AssetFormat : Copy, Clone, Eq, Debug {
+    Png,
+}
+
+/// A declarative mapping from a view resource name to a local asset file.
+struct AssetFile : Clone, Eq, Debug {
+    name: String,
+    relative_path: String,
+    format: AssetFormat,
+}
+
+AssetFile {
+    /// Register a PNG from a portable slash-separated bundle path.
+    fn png(name: str, relative_path: str): AssetFile {
+        AssetFile { name: name.to_string(), relative_path: relative_path.to_string(), format: AssetFormat.Png }
+    }
+}
+
+/// Named, immutable RGBA8 images. Cloning the catalog shares image pixels;
+/// replacing an entry does not mutate an older frame or another catalog.
+struct Assets : Clone {
+    priv images: Map<String, Shared<Image>>,
+}
+
+priv fn limits(): Limits {
+    Limits { max_width: MAX_IMAGE_SIDE, max_height: MAX_IMAGE_SIDE, max_decoded_bytes: MAX_RGBA_BYTES }
+}
+
+priv fn valid_name(name: str): bool {
+    if name.is_empty() || name.len() > 128 {
+        return false
+    }
+    for value in name.as_bytes() {
+        if !(value >= 48 && value <= 57)
+            && !(value >= 65 && value <= 90)
+            && !(value >= 97 && value <= 122)
+            && value != 45
+            && value != 46
+            && value != 47
+            && value != 95 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn reserved_component(value: str): bool {
+    let lower = value.to_ascii_lowercase()
+    let base = match lower.as_str().find('.') {
+        Option.Some(end) => lower.as_str()[0..end],
+        Option.None => lower.as_str(),
+    }
+    if base == "con" || base == "prn" || base == "aux" || base == "nul" {
+        return true
+    }
+    if base.len() == 4 && (base.starts_with("com") || base.starts_with("lpt")) {
+        let digit = base.as_bytes()[3]
+        return digit >= 48 && digit <= 57
+    }
+    false
+}
+
+priv fn valid_relative(path: str): bool {
+    if path.is_empty() || path.len() > 1024 {
+        return false
+    }
+    for byte in path.as_bytes() {
+        if byte < 32
+            || byte == 127
+            || byte == 92
+            || byte == 58
+            || byte == 60
+            || byte == 62
+            || byte == 34
+            || byte == 124
+            || byte == 63
+            || byte == 42 {
+            return false
+        }
+    }
+    for part in path.split("/") {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.ends_with(".")
+            || part.ends_with(" ")
+            || reserved_component(part) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn within_directory(directory: str, path: str): bool {
+    // Canonical paths supply platform spelling. Use a separator boundary, so
+    // a sibling with the same prefix cannot be mistaken for a child asset.
+    let root = if os == Os.Windows { directory.replace("\\", "/") } else { directory.to_string() }
+    let candidate = if os == Os.Windows { path.replace("\\", "/") } else { path.to_string() }
+    let prefix = if root.ends_with("/") { root.clone() } else { format("{}/", root) }
+    candidate.len() > prefix.len() && candidate.starts_with(prefix.as_str())
+}
+
+priv fn read_asset(root: &Path, spec: &AssetFile): Result<List<u8>, AssetError> {
+    let joined = root.join(spec.relative_path.as_str())
+    let resolved = match fs.canonicalize(joined.as_str()) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => return Result.Err(AssetError.Read(spec.name.clone(), format("{}", reason))),
+    }
+    if !within_directory(root.as_str(), resolved.as_str()) {
+        return Result.Err(AssetError.InvalidPath(spec.relative_path.clone()))
+    }
+    let expected = match fs.metadata(resolved.as_str()) {
+        Result.Ok(info) => {
+            if !info.is_file() {
+                return Result.Err(AssetError.Read(spec.name.clone(), "the asset is not a regular file".to_string()))
+            }
+            if info.size > MAX_FILE_BYTES as u64 {
+                return Result.Err(AssetError.TooLarge(spec.name.clone()))
+            }
+            info.size as usize + 1
+        }
+        Result.Err(reason) => return Result.Err(AssetError.Read(spec.name.clone(), format("{}", reason))),
+    }
+    let mut file = match fs.File.open(resolved.as_str()) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => return Result.Err(AssetError.Read(spec.name.clone(), format("{}", reason))),
+    }
+    let mut bytes = List<u8>.with_capacity(expected)
+    while bytes.len() <= MAX_FILE_BYTES {
+        let limit = if bytes.len() < expected { expected } else { MAX_FILE_BYTES + 1 }
+        let cap = (limit - bytes.len()).min(65536)
+        match file.read(&mut bytes, cap) {
+            Result.Ok(0) => return Result.Ok(bytes),
+            Result.Ok(_) => (),
+            Result.Err(reason) => return Result.Err(AssetError.Read(spec.name.clone(), format("{}", reason))),
+        }
+    }
+    Result.Err(AssetError.TooLarge(spec.name.clone()))
+}
+
+Assets {
+    /// Start an empty catalog without reading files or opening a window.
+    fn new(): Assets {
+        Assets { images: Map<String, Shared<Image>>.new() }
+    }
+
+    /// Check whether an exact logical name is present.
+    fn contains(&self, name: str): bool {
+        self.images.contains_key(&name.to_string())
+    }
+
+    /// Borrow the immutable pixels through a cheap shared handle, or report a missing name.
+    fn get(&self, name: str): Result<Shared<Image>, AssetError> {
+        if let Option.Some(image) = self.images.get(&name.to_string()) {
+            return Result.Ok((*image).clone())
+        }
+        Result.Err(AssetError.Missing(name.to_string()))
+    }
+
+    /// Insert or replace decoded pixels, converting to renderer RGBA8 once.
+    /// A failed validation leaves any previous image unchanged.
+    fn put_image(&mut self, name: str, image: Image): Result<(), AssetError> {
+        if !valid_name(name) {
+            return Result.Err(AssetError.InvalidName(name.to_string()))
+        }
+        if let Result.Err(reason) = limits().check(image.width(), image.height(), 4) {
+            return Result.Err(AssetError.Decode(name.to_string(), format("{}", reason)))
+        }
+        let rgba = if image.color_type() == ColorType.Rgba8 { image } else { image.to_rgba8() }
+        self.images.insert(name.to_string(), Shared.new(rgba))
+        Result.Ok(())
+    }
+
+    /// Decode a bounded PNG and insert it by name. No file is read by this method.
+    fn put_png(&mut self, name: str, bytes: [u8]): Result<(), AssetError> {
+        if !valid_name(name) {
+            return Result.Err(AssetError.InvalidName(name.to_string()))
+        }
+        if bytes.len() > MAX_FILE_BYTES {
+            return Result.Err(AssetError.TooLarge(name.to_string()))
+        }
+        match decode_png(bytes, limits()) {
+            Result.Ok(image) => self.put_image(name, image),
+            Result.Err(reason) => Result.Err(AssetError.Decode(name.to_string(), format("{}", reason))),
+        }
+    }
+
+    /// Forget a catalog entry. To remove an image already installed in a
+    /// renderer, call Renderer.remove_image and request a frame separately.
+    fn remove(&mut self, name: str): bool {
+        self.images.remove(&name.to_string()).is_some()
+    }
+
+    /// Upsert catalog entries without clearing unrelated renderer resources.
+    /// Reinstalling the same handles neither copies pixels nor changes texture identity.
+    fn install(&self, renderer: &mut Renderer): bool {
+        let mut changed = false
+        for (name, image) in self.images.iter() {
+            if renderer.register_asset_image(name, image) {
+                changed = true
+            }
+        }
+        changed
+    }
+
+    /// Load a manifest from an explicit app asset directory. All names and
+    /// paths are validated first, and a failure never returns a partial catalog.
+    /// The directory is expected to be controlled by the app, not an active sandbox.
+    fn from_directory(directory: str, manifest: [AssetFile]): Result<Assets, AssetError> {
+        let mut names = Set<String>.new()
+        for entry in manifest {
+            if !valid_name(entry.name.as_str()) {
+                return Result.Err(AssetError.InvalidName(entry.name.clone()))
+            }
+            if !valid_relative(entry.relative_path.as_str()) {
+                return Result.Err(AssetError.InvalidPath(entry.relative_path.clone()))
+            }
+            if names.contains(&entry.name) {
+                return Result.Err(AssetError.Duplicate(entry.name.clone()))
+            }
+            names.insert(entry.name.clone())
+        }
+        if directory.is_empty() || directory.contains("\0") {
+            return Result.Err(AssetError.InvalidPath(directory.to_string()))
+        }
+        let root = match fs.canonicalize(directory) {
+            Result.Ok(value) => Path.new(value.as_str()),
+            Result.Err(reason) => return Result.Err(
+                AssetError.Read("resource directory".to_string(), format("{}", reason)),
+            ),
+        }
+        match fs.metadata(root.as_str()) {
+            Result.Ok(info) => {
+                if !info.is_dir() {
+                    return Result.Err(
+                        AssetError.Read("resource directory".to_string(), "the path is not a directory".to_string()),
+                    )
+                }
+            }
+            Result.Err(reason) => return Result.Err(
+                AssetError.Read("resource directory".to_string(), format("{}", reason)),
+            ),
+        }
+        let mut assets = Assets.new()
+        for spec in manifest {
+            let bytes = read_asset(&root, &spec)?
+            match spec.format {
+                AssetFormat.Png => assets.put_png(spec.name.as_str(), bytes.as_slice())?,
+            }
+        }
+        Result.Ok(assets)
+    }
+
+    /// Load the manifest from the RADISH_RESOURCES directory set by stage.py.
+    /// No current-directory fallback or network lookup is performed.
+    fn from_bundle(manifest: [AssetFile]): Result<Assets, AssetError> {
+        if let Option.Some(root) = env.get("RADISH_RESOURCES") {
+            if !root.is_empty() {
+                return Assets.from_directory(root.as_str(), manifest)
+            }
+        }
+        Result.Err(AssetError.MissingRoot)
+    }
+}

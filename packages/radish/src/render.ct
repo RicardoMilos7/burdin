@@ -186,6 +186,22 @@ Renderer {
         self.images.insert(name.to_string(), Shared.new(rgba))
     }
 
+    /// Reuse an app catalog's immutable image without copying its pixels.
+    /// Returns false when this exact resource handle is already installed.
+    fn register_asset_image(&mut self, name: &String, image: &Shared<Image>): bool {
+        if let Option.Some(existing) = self.images.get(name) {
+            if Shared<Image>.ptr_eq(existing, image) {
+                return false
+            }
+        }
+        if image.get().color_type() != ColorType.Rgba8 {
+            self.register_image(name.as_str(), image.get().to_rgba8())
+        } else {
+            self.images.insert((*name).clone(), (*image).clone())
+        }
+        true
+    }
+
     /// Remove a named image. In-flight frames keep their own handles until repaint.
     ///
     /// ```

@@ -8,6 +8,7 @@ priv use gpu.{AdapterInfo, Backend, Device, FrameStatus, Surface, Texture}
 priv use window.WindowError
 
 priv use app.{App, Program}
+priv use assets.Assets
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
 priv use events.Input
 priv use inspect_stats.{FrameSample, FrameStats}
@@ -371,6 +372,27 @@ where
         })
     }
 
+    /// Register a catalog before the first frame; ordinary open remains available.
+    fn open_with_assets(
+        program: Program<A, M>,
+        title: str,
+        assets: &Assets,
+        mode: RenderMode = RenderMode.Auto,
+    ): Result<Runner<A, M>> {
+        let mut runner = Runner<A, M>.open(program, title, mode)?
+        let _ = runner.install_assets(assets)
+        Result.Ok(runner)
+    }
+
+    /// Upsert named resources and schedule a repaint only when a handle changed.
+    fn install_assets(&mut self, assets: &Assets): bool {
+        let changed = assets.install(&mut self.renderer)
+        if changed {
+            self.program.tree.dirty = true
+        }
+        changed
+    }
+
     /// Borrow the native host for options such as updating the window title.
     fn desktop(&self): &Desktop {
         &self.output.host
@@ -680,9 +702,13 @@ fn run<A: App<M>, M: Clone>(
     width: i32 = 800,
     height: i32 = 600,
     mode: RenderMode = RenderMode.Auto,
+    assets: Option<Assets> = Option.None,
 ): Result<()> {
     let program = Program<A, M>.new(model, width as f64, height as f64)
     let mut runner = Runner<A, M>.open(program, title, mode)?
+    if let Option.Some(catalog) = assets {
+        let _ = runner.install_assets(&catalog)
+    }
     runner.run()
 }
 
