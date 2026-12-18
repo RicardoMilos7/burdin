@@ -28,7 +28,7 @@ priv use native_access.NativeAccess
 priv use native_gamepad.{NativeGamepadEvent, NativeGamepadHook, native_gamepad_scope}
 priv use platform_access.access_action
 priv use platform_bridge.{AccessStatus, accesskit_provider_status}
-priv use platform_events.{DesktopAction, DialogResult, FileSelectionResult, WindowInput}
+priv use platform_events.{DesktopAction, DialogResult, FileSelectionResult, WindowInput, native_batch_destroyed}
 priv use render.{CaptureError, Renderer, SceneCapture}
 priv use render_fonts.system_font_warning
 priv use render_list.Scissor
@@ -796,6 +796,10 @@ where
             return Result.Ok(false)
         }
         let events = self.host.poll_events()?
+        if native_batch_destroyed(events.as_slice(), self.window) {
+            self.finish(true)?
+            return Result.Ok(false)
+        }
         for e in events.iter() {
             if e.window_id == self.window {
                 self.handle(&e.event)?
@@ -806,6 +810,9 @@ where
                 }
             }
         }
+        // Preserve the order of explicit scale events within a batch.
+        // Refresh from authoritative metrics before the next batch.
+        let _ = self.adapter.set_scale(self.metrics.scale)
         for answer in self.host.take_dialogs().into_iter() {
             if answer.window_id == self.window {
                 let result = match answer.result {

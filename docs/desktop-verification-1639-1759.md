@@ -60,6 +60,40 @@ then press Escape or use the window close button. The example also exits after
 30 seconds. On Wayland, wait for the compositor's initial configure before
 expecting a frame; on both Linux backends, report the actual session type.
 
+### Two independent native Radish windows
+
+The opt-in `native_multiple_windows.ct` example uses one native event
+pump for two independent Radish programs. Software rendering only;
+this does not move SDL's shared-model `WindowSet` to a native transport.
+`--help` does not open any desktop windows. Run only the selector for
+your desktop:
+
+```sh
+target/ci/carrot run packages/radish/examples/native_multiple_windows.ct -- --help
+target/ci/carrot run packages/radish/examples/native_multiple_windows.ct -- x11
+target/ci/carrot run packages/radish/examples/native_multiple_windows.ct -- wayland
+target/ci/carrot run packages/radish/examples/native_multiple_windows.ct -- cocoa
+```
+
+```powershell
+.\target\ci\carrot.exe run packages/radish/examples/native_multiple_windows.ct -- win32
+```
+
+- [ ] A light and a dark counter should open. If they overlap, move one using
+  the window manager. Click Increment in each, or Tab to its button and
+  press Enter. Only the receiving counter should change.
+- [ ] Resize one window and check that the other stays the same size. If
+  you have two DPI settings, move one window between them and confirm the
+  button's pointer hit still follows its visible position in that window.
+- [ ] Close either window during resize, then click the surviving counter.
+  Its input and presentation should continue until you close it or the
+  60-second demo limit expires. OS-forced destruction is distinct from an
+  ordinary close request; synthetic tests cover retirement when a native
+  batch includes both earlier geometry and later destruction for the ID.
+- [ ] On Wayland allow initial configure before expecting either frame;
+  record the native session and compositor. These checks do not verify
+  multiple GPU swapchains, AccessKit, clipboard, chooser or native modal parity.
+
 ### Initial native maximized/topmost state
 
 Initial `WindowConfig.with_maximized(true)` is now forwarded to each native

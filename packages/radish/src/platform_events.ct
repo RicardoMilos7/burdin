@@ -10,6 +10,7 @@ priv use window.{
     MouseButton,
     PhysicalPosition,
     ScrollDelta,
+    TargetedEvent,
     TouchPhase,
     WindowEvent,
     WindowId,
@@ -264,12 +265,24 @@ WindowInput {
     /// Set display scale and logical pixels per scroll line.
     fn new(scale: f64 = 1.0, line_height: f64 = 32.0): WindowInput {
         WindowInput {
-            scale: if scale > 0.0 { scale } else { 1.0 },
+            scale: if scale > 0.0 && scale.is_finite() { scale } else { 1.0 },
             x: 0.0,
             y: 0.0,
             line_height,
             touch: Option.None,
         }
+    }
+
+    /// Apply the live display scale without losing the last physical
+    /// pointer position. An unchanged or invalid scale does not move it.
+    fn set_scale(&mut self, scale: f64): bool {
+        if !scale.is_finite() || scale <= 0.0 || self.scale == scale {
+            return false
+        }
+        self.x = self.x * self.scale / scale
+        self.y = self.y * self.scale / scale
+        self.scale = scale
+        true
     }
 
     /// Preserve the distinction between a close request and destruction.
@@ -357,11 +370,7 @@ WindowInput {
                 Option.Some(DesktopAction.Focused(focused))
             }
             WindowEvent.ScaleFactorChanged { scale_factor, .. } => {
-                if scale_factor > 0.0 {
-                    self.x = self.x * self.scale / scale_factor
-                    self.y = self.y * self.scale / scale_factor
-                    self.scale = scale_factor
-                }
+                let _ = self.set_scale(scale_factor)
                 Option.Some(DesktopAction.Resize)
             }
             WindowEvent.Resized(_) => Option.Some(DesktopAction.Resize),
@@ -371,6 +380,103 @@ WindowInput {
             WindowEvent.DragDrop(DragDropEvent.Dropped(paths)) => Option.Some(DesktopAction.Files(paths.clone())),
             _ => Option.None,
         }
+    }
+}
+
+// Polling may destroy the native surface before returning the events
+// already queued for that ID. Detect terminal events before doing any
+// handle-sensitive work for that window, including earlier in the batch.
+priv fn native_batch_destroyed(events: [TargetedEvent], id: WindowId): bool {
+    for item in events {
+        if item.window_id == id && item.event == WindowEvent.Destroyed {
+            return true
+        }
+    }
+    false
+}
+
+/// One input adapter per live WindowId from a single event pump.
+/// This registry does not own windows, invoke a platform API or replace
+/// their individual models, renderers, accessibility or close policies.
+struct WindowInputRoutes {
+    priv inputs: Map<WindowId, WindowInput>,
+}
+
+WindowInputRoutes {
+    /// Create an empty registry for one event loop. Register only IDs
+    /// returned by that loop; do not keep a registry across loop lifetimes.
+    ///
+    /// ```
+    /// use radish.WindowInputRoutes
+    /// use window.WindowId
+    /// let mut routes = WindowInputRoutes.new()
+    /// assert(routes.register(WindowId.new(1), 2.0))
+    /// assert(!routes.register(WindowId.new(1), 1.0))
+    /// assert(routes.retire(WindowId.new(1)))
+    /// ```
+    fn new(): WindowInputRoutes {
+        WindowInputRoutes { inputs: Map<WindowId, WindowInput>.new() }
+    }
+
+    /// Add a new live ID without resetting a duplicate's pointer or touch.
+    /// WindowId zero is never a native destination.
+    fn register(&mut self, id: WindowId, scale: f64): bool {
+        if id.as_u64() == 0 || self.inputs.contains_key(&id) {
+            return false
+        }
+        self.inputs.insert(id, WindowInput.new(scale))
+        true
+    }
+
+    /// Verify the destination of a separately drained native chooser reply.
+    /// The owner should also check its own request ID.
+    fn contains(&self, id: WindowId): bool {
+        self.inputs.contains_key(&id)
+    }
+
+    /// Apply authoritative metrics to one window's adapter only.
+    fn set_scale(&mut self, id: WindowId, scale: f64): bool {
+        if let Option.Some(input) = self.inputs.get_mut(&id) {
+            return input.set_scale(scale)
+        }
+        false
+    }
+
+    /// Forget an explicitly closed window. Queued events for it won't be
+    /// routed to a sibling or to a future window with the same app key.
+    fn retire(&mut self, id: WindowId): bool {
+        self.inputs.remove(&id).is_some()
+    }
+
+    /// Before translating a drained batch, retire its destroyed IDs in
+    /// batch order and return them for one-time model/resource teardown.
+    /// The native handle is already gone even for earlier records in the
+    /// same batch. Don't query metrics or otherwise use any retired handle.
+    /// An ordinary close request does not retire its target.
+    fn retire_destroyed(&mut self, events: [TargetedEvent]): List<WindowId> {
+        let mut retired = List<WindowId>.new()
+        for item in events {
+            if item.event == WindowEvent.Destroyed && self.retire(item.window_id) {
+                retired.push(item.window_id)
+            }
+        }
+        retired
+    }
+
+    /// Return the original live ID with its logical input or lifecycle
+    /// signal. For callers receiving one event at a time, destruction also
+    /// retires its route here. Batch callers use retire_destroyed first.
+    fn translate(&mut self, event: &TargetedEvent): Option<(WindowId, DesktopSignal)> {
+        let id = event.window_id
+        if event.event == WindowEvent.Destroyed {
+            if self.retire(id) {
+                return Option.Some((id, DesktopSignal.Destroyed))
+            }
+            return Option.None
+        }
+        let input = self.inputs.get_mut(&id) orelse return Option.None
+        let signal = input.translate_signal(&event.event) orelse return Option.None
+        Option.Some((id, signal))
     }
 }
 
@@ -686,6 +792,114 @@ test "window input tracks pointer position and composition per window" {
     } else {
         assert(false)?
     }
+}
+
+priv fn routed_event(
+    routes: &mut WindowInputRoutes,
+    id: WindowId,
+    event: WindowEvent,
+): Option<(WindowId, DesktopSignal)> {
+    routes.translate(&TargetedEvent { window_id: id, event })
+}
+
+test "native window input routes preserve separate pointer scale and IME identity" {
+    let first = WindowId.new(7)
+    let second = WindowId.new(23)
+    let mut routes = WindowInputRoutes.new()
+    assert(!routes.register(WindowId.new(0), 1.0))?
+    assert(routes.register(first, 2.0) && routes.register(second, 1.0))?
+    let _ = routed_event(&mut routes, first, WindowEvent.CursorMoved { position: PhysicalPosition.new(21, 30) })
+    let _ = routed_event(&mut routes, second, WindowEvent.CursorMoved { position: PhysicalPosition.new(9, 13) })
+    assert(!routes.register(first, 1.0))?
+    assert(routes.set_scale(first, 4.0))?
+    assert(!routes.set_scale(second, 0.0))?
+    let press = WindowEvent.MouseInput {
+        button: MouseButton.Left,
+        state: KeyState.Pressed,
+        modifiers: window.Modifiers.none(),
+    }
+    if let Option.Some((id, DesktopSignal.Action(DesktopAction.Input(Input.Down(x, y))))) = routed_event(
+        &mut routes,
+        first,
+        press.clone(),
+    ) {
+        assert_eq((id, x, y), (first, 5.25, 7.5))?
+    } else {
+        assert(false)?
+    }
+    if let Option.Some((id, DesktopSignal.Action(DesktopAction.Input(Input.Down(x, y))))) = routed_event(
+        &mut routes,
+        second,
+        press,
+    ) {
+        assert_eq((id, x, y), (second, 9.0, 13.0))?
+    } else {
+        assert(false)?
+    }
+    let preedit = WindowEvent.Ime(ImeEvent.Preedit {
+        text: "café".to_string(),
+        cursor_start: Option.None,
+        cursor_end: Option.None,
+    })
+    if let Option.Some((id, DesktopSignal.Action(DesktopAction.Input(Input.Preedit(value))))) = routed_event(
+        &mut routes,
+        first,
+        preedit,
+    ) {
+        assert_eq(id, first)?
+        assert_eq(value.as_str(), "café")?
+    } else {
+        assert(false)?
+    }
+    let commit = WindowEvent.Ime(ImeEvent.Commit("🥕".to_string()))
+    if let Option.Some((id, DesktopSignal.Action(DesktopAction.Input(Input.Text(value))))) = routed_event(
+        &mut routes,
+        second,
+        commit,
+    ) {
+        assert_eq(id, second)?
+        assert_eq(value.as_str(), "🥕")?
+    } else {
+        assert(false)?
+    }
+}
+
+test "native terminal batches retire even earlier handle-sensitive events without closing siblings" {
+    let first = WindowId.new(7)
+    let second = WindowId.new(23)
+    let absent = WindowId.new(91)
+    let mut routes = WindowInputRoutes.new()
+    assert(routes.register(first, 2.0) && routes.register(second, 1.0))?
+    let events = List<TargetedEvent>.from([
+        TargetedEvent { window_id: first, event: WindowEvent.Resized(window.PhysicalSize.new(800, 600)) },
+        TargetedEvent { window_id: second, event: WindowEvent.CloseRequested },
+        TargetedEvent { window_id: absent, event: WindowEvent.Destroyed },
+        TargetedEvent { window_id: first, event: WindowEvent.Destroyed },
+        TargetedEvent { window_id: first, event: WindowEvent.RedrawRequested },
+        TargetedEvent { window_id: first, event: WindowEvent.Destroyed },
+    ])
+    assert(native_batch_destroyed(events.as_slice(), first))?
+    assert(!native_batch_destroyed(events.as_slice(), second))?
+    assert_eq(routes.retire_destroyed(events.as_slice()), List<WindowId>.from([first]))?
+    assert(routes.retire_destroyed(events.as_slice()).is_empty())?
+    let mut handled: usize = 0
+    for event in events.iter() {
+        if let Option.Some((id, DesktopSignal.Action(DesktopAction.Close))) = routes.translate(&event) {
+            assert_eq(id, second)?
+            handled += 1
+        } else {
+            assert(!routes.contains(event.window_id))?
+        }
+    }
+    assert_eq(handled, 1)?
+    assert(routes.contains(second))?
+    assert(!routes.set_scale(first, 2.0))?
+    if let Option.Some((id, DesktopSignal.Destroyed)) = routed_event(&mut routes, second, WindowEvent.Destroyed) {
+        assert_eq(id, second)?
+    } else {
+        assert(false)?
+    }
+    assert(routed_event(&mut routes, second, WindowEvent.RedrawRequested).is_none())?
 }
 
 test "native accessibility events round trip stable identifiers beyond float precision" {

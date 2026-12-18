@@ -1,0 +1,284 @@
+//! Two independent Radish programs, one explicit native event pump.
+//! Software presentation only. This is not a replacement for SDL WindowSet.
+use std.env
+use std.time.{Duration, Instant, sleep}
+
+use window.{
+    BackendKind,
+    KeyCode,
+    KeyEvent,
+    NativeEventLoop,
+    NativeMetrics,
+    NativePresent,
+    PhysicalPosition,
+    PhysicalSize,
+    TargetedEvent,
+    WindowConfig,
+    WindowError,
+    WindowEvent,
+    WindowId,
+}
+
+use radish.{
+    App,
+    DesktopAction,
+    DesktopSignal,
+    Element,
+    Input,
+    Program,
+    Renderer,
+    Theme,
+    WindowInputRoutes,
+    button,
+    column,
+    text,
+}
+
+priv struct Counter {
+    label: String,
+    count: i32,
+}
+
+Counter : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            text<i32>(self.label.as_str()),
+            text<i32>("Count: {self.count}"),
+            button("Increment here").on_press(1).key("increment"),
+        ]).padding(20.0).spacing(10.0)
+    }
+
+    fn update(&mut self, count: i32) {
+        self.count += count
+    }
+}
+
+priv enum PaneAction : Copy, Clone, Eq, Debug {
+    NoChange,
+    Metrics,
+    Close,
+    Destroyed,
+}
+
+priv struct Pane {
+    id: WindowId,
+    program: Program<Counter, i32>,
+    renderer: Renderer,
+    metrics: NativeMetrics,
+    configured: bool,
+    dirty: bool,
+}
+
+priv fn layout_scale(metrics: NativeMetrics): f64 {
+    if metrics.scale.is_finite() && metrics.scale > 0.0 {
+        metrics.scale
+    } else {
+        1.0
+    }
+}
+
+Pane {
+    priv fn new(id: WindowId, title: str, metrics: NativeMetrics, configured: bool, theme: Theme): Pane {
+        let scale = layout_scale(metrics)
+        let logical = metrics.size.to_logical(scale)
+        let mut program = Program<Counter, i32>.new(
+            Counter { label: title.to_string(), count: 0 },
+            logical.width,
+            logical.height,
+        )
+        program.tree.set_scale(scale)
+        let mut renderer = Renderer.new()
+        renderer.theme = theme
+        Pane { id, program, renderer, metrics, configured, dirty: true }
+    }
+
+    priv fn refresh(&mut self, host: &NativeEventLoop): Result<()> {
+        self.metrics = host.metrics(self.id)?
+        let scale = layout_scale(self.metrics)
+        let logical = self.metrics.size.to_logical(scale)
+        self.program.tree.set_scale(scale)
+        self.program.tree.resize(logical.width, logical.height)
+        self.dirty = true
+        Result.Ok(())
+    }
+
+    // Pure routing seam. A demo Close accepts immediately because this
+    // model does not hold a draft or perform asynchronous work.
+    priv fn input(&mut self, signal: DesktopSignal): PaneAction {
+        match signal {
+            DesktopSignal.Destroyed => return PaneAction.Destroyed,
+            DesktopSignal.Action(action) => match action {
+                DesktopAction.Close => return PaneAction.Close,
+                DesktopAction.Resize | DesktopAction.Moved => return PaneAction.Metrics,
+                DesktopAction.Redraw => {
+                    self.configured = true
+                    return PaneAction.Metrics
+                }
+                DesktopAction.Focused(false) => {
+                    let _ = self.program.dispatch(Input.Blur)
+                }
+                DesktopAction.Input(event) if self.metrics.visible => {
+                    let _ = self.program.dispatch(event)
+                }
+                _ => (),
+            }
+        }
+        PaneAction.NoChange
+    }
+
+    priv fn present(&mut self, host: &NativeEventLoop): Result<bool> {
+        let size = self.metrics.size
+        if !self.dirty
+            || !self.configured
+            || !self.metrics.visible
+            || size.width == 0
+            || size.height == 0
+            || size.width > 4096
+            || size.height > 4096 {
+            return Result.Ok(false)
+        }
+        self.renderer.paint(&self.program.tree, size.width as i32, size.height as i32, layout_scale(self.metrics))
+        match host.try_present_rgba(self.id, size, self.renderer.bytes())? {
+            NativePresent.Submitted => {
+                self.dirty = false
+                Result.Ok(false)
+            }
+            NativePresent.Deferred => Result.Ok(true),
+        }
+    }
+}
+
+priv fn index_of(panes: &List<Pane>, id: WindowId): Option<usize> {
+    for i in 0..panes.len() {
+        if panes[i].id == id {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 2 || args[1].as_str() == "--help" {
+        println("Usage: native_multiple_windows x11|wayland|win32|cocoa")
+        println("Opens two independent software-rendered counters; closes after 60 seconds.")
+        return Result.Ok(())
+    }
+    let backend = match args[1].as_str() {
+        "x11" => BackendKind.X11,
+        "wayland" => BackendKind.Wayland,
+        "win32" => BackendKind.Win32,
+        "cocoa" => BackendKind.Cocoa,
+        _ => {
+            eprintln("Choose x11, wayland, win32 or cocoa explicitly.")
+            return Result.Ok(())
+        }
+    }
+    let mut host = NativeEventLoop.open(backend)?
+    let mut routes = WindowInputRoutes.new()
+    let mut panes = List<Pane>.new()
+    for (title, theme) in [("Radish native left", Theme.light()), ("Radish native right", Theme.dark())] {
+        let config = WindowConfig.new(title, 320.0, 180.0).with_min_size(180.0, 128.0)
+        let id = host.create_window(config)?
+        let metrics = host.metrics(id)?
+        if !routes.register(id, layout_scale(metrics)) {
+            return Result.Err(WindowError.InvalidHandle)
+        }
+        panes.push(Pane.new(id, title, metrics, backend != BackendKind.Wayland, theme))
+    }
+    let started = Instant.now()
+    let mut elapsed: u64 = 0
+    while !panes.is_empty() && elapsed < 60000 {
+        let events = host.poll_events()?
+        // The pump already ran the OS. A Destroyed later in the batch
+        // invalidates even earlier Resize/Redraw records for this ID.
+        for id in routes.retire_destroyed(events.as_slice()).into_iter() {
+            if let Option.Some(i) = index_of(&panes, id) {
+                let _ = panes.remove(i)
+            }
+        }
+        for event in events.iter() {
+            if let Option.Some((id, signal)) = routes.translate(&event) {
+                if let Option.Some(i) = index_of(&panes, id) {
+                    match panes[i].input(signal) {
+                        PaneAction.Metrics => { panes[i].refresh(&host)? }
+                        PaneAction.Close => {
+                            host.close_window(id)?
+                            let _ = routes.retire(id)
+                            let _ = panes.remove(i)
+                        }
+                        PaneAction.Destroyed => {
+                            let _ = panes.remove(i)
+                        }
+                        PaneAction.NoChange => (),
+                    }
+                }
+            }
+        }
+        let now = started.elapsed().as_millis()
+        for i in 0..panes.len() {
+            panes[i].program.advance(now.saturating_sub(elapsed))
+            let changed = panes[i].program.frame()
+            panes[i].dirty = panes[i].dirty || changed
+            if panes[i].present(&host)? {
+                panes[i].refresh(&host)?
+            }
+            // Explicit scale events kept their order within this batch.
+            let _ = routes.set_scale(panes[i].id, layout_scale(panes[i].metrics))
+        }
+        elapsed = now
+        if !panes.is_empty() {
+            sleep(Duration.from_millis(16))
+        }
+    }
+    while let Option.Some(pane) = panes.pop() {
+        let _ = routes.retire(pane.id)
+        host.close_window(pane.id)?
+    }
+    Result.Ok(())
+}
+
+test "a shared native input batch updates only the receiving Radish counter" {
+    let a = WindowId.new(7)
+    let b = WindowId.new(23)
+    let metrics = NativeMetrics {
+        size: PhysicalSize.new(320, 180),
+        position: PhysicalPosition.new(0, 0),
+        scale: 1.0,
+        visible: true,
+        maximized: false,
+    }
+    let mut panes = List<Pane>.from([
+        Pane.new(a, "Left", metrics, true, Theme.light()),
+        Pane.new(b, "Right", metrics, true, Theme.dark()),
+    ])
+    let mut routes = WindowInputRoutes.new()
+    assert(routes.register(a, 1.0) && routes.register(b, 1.0))?
+    let events = List<TargetedEvent>.from([
+        TargetedEvent { window_id: a, event: WindowEvent.RedrawRequested },
+        TargetedEvent {
+            window_id: b,
+            event: WindowEvent.Keyboard(KeyEvent.pressed(KeyCode.Tab, window.Modifiers.none())),
+        },
+        TargetedEvent { window_id: a, event: WindowEvent.Destroyed },
+        TargetedEvent {
+            window_id: b,
+            event: WindowEvent.Keyboard(KeyEvent.pressed(KeyCode.Enter, window.Modifiers.none())),
+        },
+    ])
+    assert_eq(routes.retire_destroyed(events.as_slice()), List<WindowId>.from([a]))?
+    for event in events.iter() {
+        if let Option.Some((id, signal)) = routes.translate(&event) {
+            assert_eq(id, b)?
+            let i = index_of(&panes, id).unwrap()
+            assert_eq(panes[i].input(signal), PaneAction.NoChange)?
+        }
+    }
+    for i in 0..panes.len() {
+        let _ = panes[i].program.frame()
+    }
+    assert_eq(panes[0].program.model.count, 0)?
+    assert_eq(panes[0].program.tree.focus_id, 0)?
+    assert_eq(panes[1].program.model.count, 1)?
+    assert(panes[1].program.tree.focus_id != 0)?
+}

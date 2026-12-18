@@ -137,6 +137,7 @@ use platform_events.{
     DropPreview,
     FileSelectionResult,
     WindowInput,
+    WindowInputRoutes,
     next_event,
     next_signal,
 }

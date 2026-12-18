@@ -146,3 +146,42 @@ widget toolkit and not a completed SDL replacement. Use the committed native
 window example for platform smoke checks. Keep GPU surfaces inside the lifetime
 of their native window/display. Until every required service is implemented and
 tested, Radish keeps its existing SDL3 fallback and deterministic headless driver.
+
+#### Two-window routing foundation
+
+An application-owned native pump can register its live WindowIds in
+`WindowInputRoutes` to preserve each window's pointer position, scale,
+touch and typed text/IME event origin. Process terminal destruction for
+the bounded drained batch before routing ordinary events. If a
+`Destroyed` record exists, that native handle is already invalid even
+for a preceding resize/redraw. Drop the route and retire the app pane
+once, without querying that handle. A close request is not terminal; the
+app decides whether the live window should close.
+
+The `native_multiple_windows.ct` example owns two independent programs
+and software renderers under one event loop. Native integration with
+the shared-model `WindowSet` still needs:
+
+- An opt-in host selected once, retaining both app key and actual WindowId
+  per pane. Reject stale events after key reuse. Leave the SDL `Desktop`
+  presenter, host signaling and headless mounting behavior unchanged.
+- Per-pane metrics/renderer/presentation state, independent GPU retry and
+  pacing, and explicit release of all resources before native close.
+  For Cocoa, release a real Metal lease only while the owner is live.
+  Create hidden, attach AccessKit for the pane, and only then show it.
+- Native single/multi-file replies addressed by live WindowId and the
+  pane-local request; never retarget a late completion to a reused key.
+  Route local AccessKit IDs only via their own adapter. Refresh IME
+  geometry on that visible active pane, with focus/hidden/modal gating
+  and no synthetic clipboard fallback.
+- Keep existing owner/child guard, quit and effect cancellation semantics.
+  Call `NativeEventLoop.set_modal_parent` for real relationships, retire
+  children before owners, restore only live owner focus, and don't start
+  new work from a teardown message.
+
+Use synthetic batches to exercise equal local widget/request IDs on
+different windows, late packets and app-key reuse, accepted/rejected
+close, child-before-parent cleanup and teardown-before-timers. Check
+different DPI, focus/IME, two live GPU surfaces, resize/close churn,
+and AccessKit on Win32, AppKit, X11 and Wayland separately before any
+default transport or SDL3 removal change.
