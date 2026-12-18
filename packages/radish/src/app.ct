@@ -2,6 +2,7 @@
 
 priv use std.mem
 
+priv use assets.Assets
 priv use events.Input
 priv use retained.Tree
 priv use tree.Element
@@ -9,6 +10,12 @@ priv use tree.Element
 /// The model owns all durable application data. A view is an owned, passive
 /// description; only update interprets application messages.
 interface App<M> {
+    /// Optional app-owned image catalog. Desktop and headless runners install
+    /// it before their first frame; ordinary apps need no catalog or hook.
+    fn initial_assets(&self): Option<&Assets> {
+        Option.None
+    }
+
     fn view(&self): Element<M>
     /// Implement this for a synchronous app, or update_effect for an effectful one.
     fn update(&mut self, message: M) {}

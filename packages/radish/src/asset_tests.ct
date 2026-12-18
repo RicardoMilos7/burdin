@@ -149,3 +149,25 @@ test "radish assets load styled SVG and report invalid references and UTF-8" {
         assert(false)?
     }
 }
+
+priv struct DeclaredModel {
+    assets: Assets,
+}
+
+DeclaredModel : App<i32> {
+    fn initial_assets(&self): Option<&Assets> {
+        Option.Some(&self.assets)
+    }
+
+    fn view(&self): Element<i32> {
+        image<i32>("logo", 16.0, 16.0).named("Declared logo")
+    }
+}
+
+test "radish assets plain driver uses the app catalog without setup calls" {
+    let color = Rgba.rgb(111, 32, 54)
+    let mut assets = Assets.new()
+    assets.put_png("logo", pixels(color).as_slice()).unwrap()
+    let mut driver = Driver<DeclaredModel, i32>.new(DeclaredModel { assets }, 16.0, 16.0)
+    assert_eq(driver.screenshot().unwrap().get_pixel(7, 7), Option.Some(color))?
+}
