@@ -119,6 +119,7 @@ static Host *lookup(uint32_t id) {
 
 #include "host_queue.h"
 #include "host_access.h"
+#include "host_native_access.h"
 #include "host_system.h"
 #include "host_preferences.h"
 #include "host_menu.h"

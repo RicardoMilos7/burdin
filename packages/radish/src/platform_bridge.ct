@@ -27,6 +27,27 @@ extern "C" {
     priv fn carrot_ui_access_range(id: u32, minimum: f64, maximum: f64, step: f64)
     priv fn carrot_ui_access_scroll(id: u32, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32)
     priv fn carrot_ui_access_commit(id: u32): i32
+    priv fn carrot_ui_native_access_begin(id: u64, count: usize, focus: u64): i32
+    priv fn carrot_ui_native_access_node(
+        id: u64,
+        node: u64,
+        parent: usize,
+        role: i32,
+        flags: u32,
+        name: CPtr<CChar>,
+        description: CPtr<CChar>,
+        value: CPtr<CChar>,
+        number: f64,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        level: usize,
+    ): i32
+    priv fn carrot_ui_native_access_range(id: u64, minimum: f64, maximum: f64, step: f64)
+    priv fn carrot_ui_native_access_scroll(id: u64, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32)
+    priv fn carrot_ui_native_access_abort(id: u64)
+    priv fn carrot_ui_native_access_commit(id: u64): i32
 }
 
 /// Whether an adapter is installed and an assistive client is listening.
@@ -133,6 +154,133 @@ priv fn properties(node: &AccessNode): u32 {
     flags
 }
 
+// Use one retained-tree serializer for desktop adapters on either transport.
+// This type is package-private: callers never construct an adapter from a token.
+priv enum AccessProjection : Copy, Clone {
+    Sdl(u32),
+    Native(u64),
+}
+
+AccessProjection {
+    priv fn begin(self, count: usize, focus: u64): bool {
+        unsafe {
+            match self {
+                AccessProjection.Sdl(id) => carrot_ui_access_begin(id, count, focus) != 0,
+                AccessProjection.Native(id) => carrot_ui_native_access_begin(id, count, focus) != 0,
+            }
+        }
+    }
+
+    priv fn node(self, n: &AccessNode, parent: usize, scale: f64): bool {
+        let label = CString.from(n.name.as_str())
+        let description = CString.from(n.description.as_str())
+        let value = CString.from(n.value.as_str())
+        let bounds = n.bounds
+        let role = role_number(n.role)
+        let flags = properties(n)
+        let number = n.number.unwrap_or(0.0)
+        let level = n.level.unwrap_or(0)
+        unsafe {
+            match self {
+                AccessProjection.Sdl(id) =>
+                    carrot_ui_access_node(
+                        id,
+                        n.id as u64,
+                        parent,
+                        role,
+                        flags,
+                        label.as_ptr(),
+                        description.as_ptr(),
+                        value.as_ptr(),
+                        number,
+                        bounds.x * scale,
+                        bounds.y * scale,
+                        bounds.width * scale,
+                        bounds.height * scale,
+                        level,
+                    ) !=
+                    0,
+                AccessProjection.Native(id) =>
+                    carrot_ui_native_access_node(
+                        id,
+                        n.id as u64,
+                        parent,
+                        role,
+                        flags,
+                        label.as_ptr(),
+                        description.as_ptr(),
+                        value.as_ptr(),
+                        number,
+                        bounds.x * scale,
+                        bounds.y * scale,
+                        bounds.width * scale,
+                        bounds.height * scale,
+                        level,
+                    ) !=
+                    0,
+            }
+        }
+    }
+
+    priv fn range(self, minimum: f64, maximum: f64, step: f64) {
+        unsafe {
+            match self {
+                AccessProjection.Sdl(id) => carrot_ui_access_range(id, minimum, maximum, step),
+                AccessProjection.Native(id) => carrot_ui_native_access_range(id, minimum, maximum, step),
+            }
+        }
+    }
+
+    priv fn scroll(self, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32) {
+        unsafe {
+            match self {
+                AccessProjection.Sdl(id) => carrot_ui_access_scroll(id, x, y, xmax, ymax, enabled),
+                AccessProjection.Native(id) => carrot_ui_native_access_scroll(id, x, y, xmax, ymax, enabled),
+            }
+        }
+    }
+
+    priv fn abort(self) {
+        if let AccessProjection.Native(id) = self {
+            unsafe { carrot_ui_native_access_abort(id) }
+        }
+    }
+
+    priv fn commit(self): bool {
+        unsafe {
+            match self {
+                AccessProjection.Sdl(id) => carrot_ui_access_commit(id) != 0,
+                AccessProjection.Native(id) => carrot_ui_native_access_commit(id) != 0,
+            }
+        }
+    }
+}
+
+priv fn project_accessibility<M>(target: AccessProjection, tree: &Tree<M>, scale: f64): bool {
+    let snapshot = accessibility(tree)
+    if !target.begin(snapshot.nodes.len(), snapshot.focus as u64) {
+        return false
+    }
+    let mut i: usize = 0
+    while i < snapshot.nodes.len() {
+        let n = &snapshot.nodes[i]
+        let parent: usize = if i == 0 { 0 } else { n.parent + 1 }
+        if !target.node(n, parent, scale) {
+            target.abort()
+            return false
+        }
+        if n.role == Role.SpinButton {
+            target.range(n.minimum.unwrap_or(0.0), n.maximum.unwrap_or(0.0), n.step.unwrap_or(1.0))
+        }
+        if let Option.Some((x, y, xmax, ymax)) = n.scroll {
+            let enabled: i32 = if n.enabled { 1 } else { 0 }
+            target.scroll(x * scale, y * scale, xmax * scale, ymax * scale, enabled)
+        }
+        i += 1
+    }
+    target.commit()
+}
+
 /// Submit a full frame to a listening accessibility client. Embedders should
 /// call this after layout, including on Redraw (a reader may have just
 /// connected). Returns false without projecting the tree when inactive.
@@ -140,50 +288,5 @@ fn update_accessibility<M>(host: &Desktop, tree: &Tree<M>, scale: f64): bool {
     if accessibility_status(host) != AccessStatus.Active {
         return false
     }
-    let id = host.id().raw as u32
-    let snapshot = accessibility(tree)
-    if unsafe { carrot_ui_access_begin(id, snapshot.nodes.len(), snapshot.focus as u64) } == 0 {
-        return false
-    }
-    let mut i: usize = 0
-    while i < snapshot.nodes.len() {
-        let n = &snapshot.nodes[i]
-        let label = CString.from(n.name.as_str())
-        let description = CString.from(n.description.as_str())
-        let value = CString.from(n.value.as_str())
-        let parent: usize = if i == 0 { 0 } else { n.parent + 1 }
-        let bounds = n.bounds
-        let ok = unsafe {
-            carrot_ui_access_node(
-                id,
-                n.id as u64,
-                parent,
-                role_number(n.role),
-                properties(n),
-                label.as_ptr(),
-                description.as_ptr(),
-                value.as_ptr(),
-                n.number.unwrap_or(0.0),
-                bounds.x * scale,
-                bounds.y * scale,
-                bounds.width * scale,
-                bounds.height * scale,
-                n.level.unwrap_or(0),
-            )
-        }
-        if ok == 0 {
-            return false
-        }
-        if n.role == Role.SpinButton {
-            unsafe {
-                carrot_ui_access_range(id, n.minimum.unwrap_or(0.0), n.maximum.unwrap_or(0.0), n.step.unwrap_or(1.0))
-            }
-        }
-        if let Option.Some((x, y, xmax, ymax)) = n.scroll {
-            let enabled: i32 = if n.enabled { 1 } else { 0 }
-            unsafe { carrot_ui_access_scroll(id, x * scale, y * scale, xmax * scale, ymax * scale, enabled) }
-        }
-        i += 1
-    }
-    unsafe { carrot_ui_access_commit(id) != 0 }
+    project_accessibility(AccessProjection.Sdl(host.id().raw as u32), tree, scale)
 }

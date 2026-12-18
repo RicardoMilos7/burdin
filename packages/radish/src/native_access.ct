@@ -1,0 +1,154 @@
+//! Optional AccessKit owner for the SDL-free NativeRunner.
+priv use std.cstring.CString
+
+priv use window.{NativeEventLoop, NativeMetrics, RawWindowHandle, WindowError, WindowId}
+
+priv use platform_access.AccessAction
+priv use platform_bridge.{AccessProjection, AccessStatus, project_accessibility}
+priv use retained.Tree
+
+extern "C" {
+    priv fn carrot_ui_native_access_open(backend: i32, first: u64, second: u64, title: CPtr<CChar>): u64
+    priv fn carrot_ui_native_access_close(id: u64)
+    priv fn carrot_ui_native_access_status(id: u64): i32
+    priv fn carrot_ui_native_access_pending(id: u64): i32
+    priv fn carrot_ui_native_access_window(id: u64, focused: i32, x: f64, y: f64, width: f64, height: f64)
+    priv fn carrot_ui_native_access_next(id: u64, target: CPtr<u64>, number: CPtr<f64>, text: CPtr<CPtr<CChar>>): i32
+}
+
+// Must close before the live native handles it borrows. Never pass this owner
+// to worker threads; AccessKit's handlers return to the main loop via C mail.
+priv struct NativeAccess {
+    priv token: u64,
+    priv appkit: bool,
+    priv thread_affine: CPtr<u8>,
+}
+
+NativeAccess : Drop {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+
+NativeAccess {
+    // Win32 must attach before showing the window. An unusable provider is
+    // reported as Unavailable and does not prevent native presentation.
+    fn open(host: &NativeEventLoop, id: WindowId, title: str): NativeAccess {
+        let (backend, first, second) = match host.raw_window_handle(id) {
+            Result.Ok(RawWindowHandle.Win32 { hwnd, hinstance }) => (1, hwnd, hinstance),
+            Result.Ok(RawWindowHandle.AppKit { ns_window, ns_view }) => (2, ns_window, ns_view),
+            Result.Ok(RawWindowHandle.Wayland { display, surface }) => (3, display, surface),
+            Result.Ok(RawWindowHandle.Xlib { display, window, visual_id: _ }) => (4, display, window),
+            _ => (0, 0, 0),
+        }
+        let token: u64 = if backend == 0 || title.contains("\0") {
+            0
+        } else {
+            let name = CString.from(title)
+            unsafe { carrot_ui_native_access_open(backend, first, second, name.as_ptr()) }
+        }
+        NativeAccess { token, appkit: backend == 2, thread_affine: unsafe { 0 as CPtr<u8> } }
+    }
+
+    fn close(&mut self) {
+        if self.token != 0 {
+            unsafe { carrot_ui_native_access_close(self.token) }
+            self.token = 0
+        }
+    }
+
+    fn status(&self): AccessStatus {
+        match unsafe { carrot_ui_native_access_status(self.token) } {
+            1 => AccessStatus.Idle,
+            2 => AccessStatus.Active,
+            _ => AccessStatus.Unavailable,
+        }
+    }
+
+    // Poll on every step, not just paint. Deferred activation can arrive
+    // while no model, animation, GPU frame or visible window needs work.
+    fn pending(&self): bool {
+        unsafe { carrot_ui_native_access_pending(self.token) != 0 }
+    }
+
+    fn window(&self, focused: bool, m: NativeMetrics) {
+        unsafe {
+            carrot_ui_native_access_window(
+                self.token,
+                if focused { 1 } else { 0 },
+                m.position.x as f64,
+                m.position.y as f64,
+                m.size.width as f64,
+                m.size.height as f64,
+            )
+        }
+    }
+
+    fn update<M>(&self, tree: &Tree<M>, scale: f64): bool {
+        if self.status() != AccessStatus.Active {
+            return false
+        }
+        // NSAccessibility converts from the content view's logical points;
+        // Win32 UI Automation and X11 AT-SPI consume client pixel bounds.
+        let units = if self.appkit { 1.0 } else { scale }
+        project_accessibility(AccessProjection.Native(self.token), tree, units)
+    }
+
+    fn next_action(&self): Result<Option<(usize, AccessAction)>, WindowError> {
+        let mut target: u64 = 0
+        let mut number: f64 = 0.0
+        let (code, value) = unsafe {
+            let mut text = 0 as CPtr<CChar>
+            let code = carrot_ui_native_access_next(
+                self.token,
+                &mut target as CPtr<u64>,
+                &mut number as CPtr<f64>,
+                &mut text as CPtr<CPtr<CChar>>,
+            )
+            let value = if code == 5 && !text.is_null() { CStr.to_string(text) } else { String.new() }
+            (code, value)
+        }
+        if code < 0 {
+            return Result.Err(
+                WindowError.BackendError("Native accessibility requests exceeded the bounded queue".to_string()),
+            )
+        }
+        Result.Ok(decode_native_access(target, code, value, number))
+    }
+}
+
+priv fn decode_native_access(target: u64, code: i32, value: String, number: f64): Option<(usize, AccessAction)> {
+    if target == 0 {
+        return Option.None
+    }
+    let action = match code {
+        1 => AccessAction.Focus,
+        2 => AccessAction.Activate,
+        3 => AccessAction.Increment,
+        4 => AccessAction.Decrement,
+        5 => AccessAction.SetText(value),
+        6 => AccessAction.SetNumber(number),
+        7 => AccessAction.ScrollUp,
+        8 => AccessAction.ScrollDown,
+        9 => AccessAction.ScrollLeft,
+        10 => AccessAction.ScrollRight,
+        11 => AccessAction.Expand,
+        12 => AccessAction.Collapse,
+        _ => return Option.None,
+    }
+    Option.Some((target as usize, action))
+}
+
+test "native AccessKit decode preserves stable IDs and owned Unicode text" {
+    let large: u64 = 9007199254740997
+    assert_eq(
+        decode_native_access(large, 5, "Sélection 🥕".to_string(), 0.0),
+        Option.Some((large as usize, AccessAction.SetText("Sélection 🥕".to_string()))),
+    )?
+    assert_eq(
+        decode_native_access(large, 6, String.new(), 18.5),
+        Option.Some((large as usize, AccessAction.SetNumber(18.5))),
+    )?
+    assert_eq(decode_native_access(0, 2, String.new(), 0.0), Option.None)?
+    assert_eq(decode_native_access(large, 99, String.new(), 0.0), Option.None)?
+}

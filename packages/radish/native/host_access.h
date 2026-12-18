@@ -130,7 +130,7 @@ static void deactivate_access(void *token) {
     post((uint32_t)(uintptr_t)token, UI_ACCESS_INACTIVE, 0, 0, NULL);
 }
 #endif
-static void request_access(accesskit_action_request *request, void *token) {
+static uint32_t access_request_fields(const accesskit_action_request *request, const char **text, double *numeric) {
     uint32_t action = 0;
     const char *value = NULL;
     double number = 0;
@@ -156,6 +156,15 @@ static void request_access(accesskit_action_request *request, void *token) {
     case ACCESSKIT_ACTION_EXPAND: action = 11; break;
     case ACCESSKIT_ACTION_COLLAPSE: action = 12; break;
     }
+    *text = value;
+    *numeric = number;
+    return action;
+}
+
+static void request_access(accesskit_action_request *request, void *token) {
+    const char *value;
+    double number;
+    uint32_t action = access_request_fields(request, &value, &number);
     if (action) post_value((uint32_t)(uintptr_t)token, UI_ACCESS_ACTION, action, request->target_node, value, number);
     ak.action_request_free(request);
 }
@@ -241,20 +250,24 @@ int carrot_ui_access_status(uint32_t id) {
     return !h || !h->access ? 0 : (h->reading ? 2 : 1);
 }
 
-int carrot_ui_access_begin(uint32_t id, size_t count, uint64_t focus) {
-    Host *h = lookup(id);
-    if (!h || !h->access || !h->reading || count >= SIZE_MAX / sizeof(Entry)) return 0;
-    Access *a = h->access;
+static int access_begin_projection(Access *a, const char *title, size_t count, uint64_t focus) {
+    if (count >= SIZE_MAX / sizeof(Entry)) return 0;
     clear_entries(a);
     a->entries = calloc(count + 1, sizeof(*a->entries));
     if (!a->entries) return 0;
     a->count = count + 1;
-    a->used = 1;
     a->focus = focus;
     accesskit_node *root = ak.node_new(ACCESSKIT_ROLE_WINDOW);
-    ak.node_set_label(root, sdl.GetWindowTitle(h->window));
+    if (!root) { clear_entries(a); return 0; }
+    a->used = 1;
+    ak.node_set_label(root, title);
     a->entries[0].node = root; // ID zero reserved for the native window.
     return 1;
+}
+
+int carrot_ui_access_begin(uint32_t id, size_t count, uint64_t focus) {
+    Host *h = lookup(id);
+    return h && h->access && h->reading && access_begin_projection(h->access, sdl.GetWindowTitle(h->window), count, focus);
 }
 
 // Exact order of role_number in platform_bridge.ct. Avoid exposing the
@@ -271,14 +284,13 @@ static const accesskit_role roles[] = {
     ACCESSKIT_ROLE_TREE_ITEM, ACCESSKIT_ROLE_LIST_BOX_OPTION, ACCESSKIT_ROLE_SPIN_BUTTON
 };
 
-int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, uint32_t flags,
+static int access_append_projection(Access *a, uint64_t node, size_t parent, int role, uint32_t flags,
                           const char *name, const char *description, const char *value,
                           double number, double x, double y, double w, double height, size_t level) {
-    Host *h = lookup(id);
-    if (!h || !h->access || !node || (unsigned)role >= sizeof(roles) / sizeof(*roles)) return 0;
-    Access *a = h->access;
+    if (!node || (unsigned)role >= sizeof(roles) / sizeof(*roles)) return 0;
     if (a->used >= a->count || parent >= a->used) return 0;
     accesskit_node *n = ak.node_new(roles[role]);
+    if (!n) return 0;
     ak.node_push_child(a->entries[parent].node, node);
     a->entries[a->used].id = node;
     a->entries[a->used++].node = n;
@@ -315,23 +327,34 @@ int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, u
     return 1;
 }
 
+int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, uint32_t flags,
+                          const char *name, const char *description, const char *value,
+                          double number, double x, double y, double w, double height, size_t level) {
+    Host *h = lookup(id);
+    return h && h->access && access_append_projection(h->access, node, parent, role, flags, name, description,
+                                                       value, number, x, y, w, height, level);
+}
+
 // Integral steppers are not normalized sliders. Preserve the advertised
 // range even when the control is disabled.
-void carrot_ui_access_range(uint32_t id, double minimum, double maximum, double step) {
-    Host *h = lookup(id);
-    if (!h || !h->access || h->access->used < 2) return;
-    accesskit_node *n = h->access->entries[h->access->used - 1].node;
+static void access_projection_range(Access *a, double minimum, double maximum, double step) {
+    if (a->used < 2) return;
+    accesskit_node *n = a->entries[a->used - 1].node;
     ak.node_set_min_numeric_value(n, minimum);
     ak.node_set_max_numeric_value(n, maximum);
     ak.node_set_numeric_value_step(n, step);
 }
 
+void carrot_ui_access_range(uint32_t id, double minimum, double maximum, double step) {
+    Host *h = lookup(id);
+    if (h && h->access) access_projection_range(h->access, minimum, maximum, step);
+}
+
 // Only the just-appended scroll view can receive these metrics. Do not
 // expose an action for a direction which is already at its limit.
-void carrot_ui_access_scroll(uint32_t id, double x, double y, double xmax, double ymax, int enabled) {
-    Host *h = lookup(id);
-    if (!h || !h->access || h->access->used < 2) return;
-    accesskit_node *n = h->access->entries[h->access->used - 1].node;
+static void access_projection_scroll(Access *a, double x, double y, double xmax, double ymax, int enabled) {
+    if (a->used < 2) return;
+    accesskit_node *n = a->entries[a->used - 1].node;
     ak.node_set_scroll_x(n, x);
     ak.node_set_scroll_y(n, y);
     ak.node_set_scroll_x_min(n, 0);
@@ -345,6 +368,11 @@ void carrot_ui_access_scroll(uint32_t id, double x, double y, double xmax, doubl
     if (y < ymax) ak.node_add_action(n, ACCESSKIT_ACTION_SCROLL_DOWN);
 }
 
+void carrot_ui_access_scroll(uint32_t id, double x, double y, double xmax, double ymax, int enabled) {
+    Host *h = lookup(id);
+    if (h && h->access) access_projection_scroll(h->access, x, y, xmax, ymax, enabled);
+}
+
 // The factory is called synchronously, at most once. Ownership transfers to
 // the provider only if it is still active; otherwise we must free the update.
 static accesskit_tree_update *take_update(void *userdata) {
@@ -354,13 +382,14 @@ static accesskit_tree_update *take_update(void *userdata) {
     return update;
 }
 
-int carrot_ui_access_commit(uint32_t id) {
-    Host *h = lookup(id);
-    if (!h || !h->access) return 0;
-    Access *a = h->access;
+// 0 = incomplete/failed, 1 = provider did not consume, 2 = ownership transferred.
+static int access_commit_projection(Access *a) {
     if (!a->entries || a->used != a->count) return 0;
     a->update = ak.tree_update_with_capacity_and_focus(a->count, a->focus);
-    ak.tree_update_set_tree_info(a->update, ak.tree_info_new(0));
+    if (!a->update) return 0;
+    accesskit_tree_info *info = ak.tree_info_new(0);
+    if (!info) { ak.tree_update_free(a->update); a->update = NULL; return 0; }
+    ak.tree_update_set_tree_info(a->update, info);
     for (size_t i = 0; i < a->count; ++i) {
         ak.tree_update_push_node(a->update, a->entries[i].id, a->entries[i].node);
     }
@@ -378,6 +407,12 @@ int carrot_ui_access_commit(uint32_t id) {
     if (a->update) {
         ak.tree_update_free(a->update);
         a->update = NULL;
+        return 1;
     }
-    return 1;
+    return 2;
+}
+
+int carrot_ui_access_commit(uint32_t id) {
+    Host *h = lookup(id);
+    return h && h->access && access_commit_projection(h->access) != 0;
 }
