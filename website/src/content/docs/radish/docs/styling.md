@@ -765,6 +765,26 @@ The last command clicks the button and a radio option with the
 [headless driver](../testing/) and saves the resulting frame. It uses
 system fonts, so text metrics can vary by platform.
 
+## Derive reusable design tokens
+
+`DesignTokens.from_theme(theme)` gives custom components shared semantic
+colors, surface levels, type sizes, spacing, radii, control dimensions,
+and elevation. Choose a built-in preset with
+`DesignTokens.preset(DesignPreset.CompactLight)` or derive compact
+metrics from your own theme. Use `tokens.intent(Intent.Warning)` to get
+a solid and soft color pair with the corresponding text colors.
+
+These are explicit values for your model and components, not overrides
+for every Radish widget. Retain the normal `Theme` and rederive your
+tokens when it changes. Typography tokens are sizes; custom font
+selection still uses the renderer's existing font API. Motion reuses
+`MotionTokens` and follows the reduced-motion preference in the theme.
+
+```shell
+carrot run packages/radish/examples/design_tokens.ct -- --capture tokens.png
+carrot run packages/radish/examples/design_tokens.ct -- --capture tokens-contrast.png --contrast
+```
+
 ## Use shared motion recipes
 
 Store `MotionTokens.standard()` in the app model to share timing across
