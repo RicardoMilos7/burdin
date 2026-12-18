@@ -30,7 +30,34 @@ static void same_shape(cf_font *a, cf_font *b, const unsigned char *text, size_t
     }
 }
 
+static void check_design(cf_font *font, unsigned index) {
+    /* Values from the existing OS/2 tables, in design units at 1000 UPEM. */
+    static const int32_t declared[2][4] = {{714, 536, 322, 50}, {416, 374, 224, 50}};
+    struct { int32_t before, metrics[4], after; } bounded = {7, {0}, 11};
+    const uint32_t present = carrot_fonts_design_metrics(font, bounded.metrics, 4);
+    assert(bounded.before == 7 && bounded.after == 11);
+    cf_ot_metric_getter get = NULL;
+    if (!cf_symbol(font->hb, "hb_ot_metrics_get_position", &get)) {
+        assert(!present);
+        for (unsigned i = 0; i < 4; ++i) assert(!bounded.metrics[i]);
+        return;
+    }
+    assert(present == (CF_DESIGN_CAP | CF_DESIGN_X | CF_DESIGN_STRIKEOUT));
+    for (unsigned i = 0; i < 4; ++i) {
+        const int64_t from_provider = (int64_t)bounded.metrics[i] * 1000;
+        const int64_t expected = (int64_t)declared[index][i] * font->scale;
+        assert(from_provider >= expected - 1000 && from_provider <= expected + 1000);
+    }
+}
+
 int main(void) {
+    int32_t absent[4] = {7, 7, 7, 7};
+    assert(!carrot_fonts_design_metrics(NULL, NULL, 4));
+    assert(!carrot_fonts_design_metrics(NULL, absent, 3));
+    for (unsigned i = 0; i < 4; ++i) assert(absent[i] == 7);
+    assert(!carrot_fonts_design_metrics(NULL, absent, 4));
+    for (unsigned i = 0; i < 4; ++i) assert(!absent[i]);
+
     size_t length;
     unsigned char *bytes = read_bytes("tests/s3_fonts/vectors/src/data/collection.ttc", &length);
     const char *names[] = {"Carrot Test Latin", "Carrot Test Arabic"};
@@ -50,6 +77,7 @@ int main(void) {
         assert(details[4] == -125 && details[5] == 50);
         cf_extents ext = {0};
         assert(font->api.hb_font_get_h_extents(font->font, &ext) && details[2] == ext.line_gap);
+        check_design(font, index);
         unsigned char family[512], style[512];
         assert(carrot_fonts_name(font, 0, family, sizeof family) == strlen(names[index]));
         assert(!strcmp((char *)family, names[index]));

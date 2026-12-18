@@ -104,6 +104,14 @@ unhinted underline center/thickness in physical pixels. The center is positive b
 the actual 26.6-rounded native size. The embedded face reports Carrot Mono/Regular and no underline metrics.
 `line_height()` deliberately remains ascent+descent; a mixed run may be taller than these primary values.
 
+`font.design_metrics()` adds optional OpenType cap-height, x-height, and strikeout top/thickness for the selected
+primary face. Height and thickness are positive; the strikeout top is signed relative to the y-down baseline.
+Values use the native face's unhinted 1/64-pixel scale. This uses the
+[HarfBuzz OpenType metric query](https://harfbuzz.github.io/harfbuzz-hb-ot-metrics.html#hb-ot-metrics-get-position)
+when exported, without synthesizing values from glyphs or borrowing a fallback face. Embedded faces, providers
+without that optional export, and undeclared measurements return `None`. This query does not change shape,
+rasterization, or the existing metrics API.
+
 Reproduce the deterministic two-face TTC from only the existing licensed subsets with
 `python3 tests/s3_fonts/vectors/generate_collection.py` (FontTools 4.61.1). Test with a compiler rebuilt from
 this checkout using the vectors command above, or run the safe native C probe from the repository root:
@@ -114,8 +122,8 @@ cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror packages/fonts/tests/collection
 target/fonts-collection
 ```
 
-This slice of #1730 does not supply synthetic bold/italic, cap-height/x-height/strikeout metrics, renderer font
-injection, outline/shadow text effects or public atlas packing hooks.
+These metric APIs do not supply synthetic bold/italic, family/weight matching, outline/shadow text effects or
+public atlas packing hooks.
 
 ### Native grayscale hinting
 

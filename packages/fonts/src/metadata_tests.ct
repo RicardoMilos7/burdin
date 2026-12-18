@@ -34,6 +34,16 @@ test "primary metrics match embedded shaping and preserve old line height across
     }
 }
 
+test "primary design metrics do not invent values for the embedded bitmap face" {
+    for size in [13.0, 24.0, 48.0] {
+        let font = Font.fallback(size)
+        let design = font.design_metrics()
+        assert(design.cap_height.is_none() && design.x_height.is_none())?
+        assert(design.strikeout_top.is_none() && design.strikeout_thickness.is_none())?
+        assert_eq(font.metrics().ascent + font.metrics().descent, font.line_height())?
+    }
+}
+
 test "collection constructors reject named-instance bits before provider or file lookup" {
     match Font.open_index("does-not-exist.ttf", 16.0, 65536) {
         Result.Err(reason) => assert_eq(reason, FontError.InvalidFaceIndex)?,

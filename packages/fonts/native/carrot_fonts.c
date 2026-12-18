@@ -381,6 +381,57 @@ void carrot_fonts_details(cf_font *f, int32_t *out) {
     }
 }
 
+/* Public hb-ot-metrics.h tag ABI. Resolve the optional query on demand
+ * so old providers still open and the owned font and binding table stay
+ * unchanged. The enum's maximum keeps the provider argument 32-bit. */
+typedef enum {
+    CF_OT_CAP_HEIGHT = 0x63706874,       /* cpht */
+    CF_OT_X_HEIGHT = 0x78686774,         /* xhgt */
+    CF_OT_STRIKEOUT_TOP = 0x7374726f,    /* stro */
+    CF_OT_STRIKEOUT_THICKNESS = 0x73747273, /* strs */
+    CF_OT_MAX_TAG = INT32_MAX
+} cf_ot_metric_tag;
+
+_Static_assert(sizeof(cf_ot_metric_tag) == sizeof(int32_t), "HarfBuzz metric tags are 32-bit");
+
+typedef int (*cf_ot_metric_getter)(void *, cf_ot_metric_tag, int32_t *);
+
+enum {
+    CF_DESIGN_CAP = 1u,
+    CF_DESIGN_X = 2u,
+    CF_DESIGN_STRIKEOUT = 4u
+};
+
+/* Optional four-i32 result at the selected face's existing 26.6 scale:
+ * cap height, x-height, y-up strikeout top and strikeout thickness.
+ * The availability mask is separate from the numbers. In particular, a
+ * top offset of zero is valid when a positive thickness is also present. */
+uint32_t carrot_fonts_design_metrics(cf_font *f, int32_t *out, size_t capacity) {
+    if (!out || capacity < 4) return 0;
+    memset(out, 0, 4 * sizeof *out);
+    cf_ot_metric_getter get = NULL;
+    if (!f || !f->font || !f->hb || !cf_symbol(f->hb, "hb_ot_metrics_get_position", &get)) return 0;
+
+    /* Never use HarfBuzz's separate synthesizing fallback query. */
+    uint32_t present = 0;
+    int32_t cap = 0, x = 0, top = 0, thickness = 0;
+    if (get(f->font, CF_OT_CAP_HEIGHT, &cap) && cap > 0) {
+        out[0] = cap;
+        present |= CF_DESIGN_CAP;
+    }
+    if (get(f->font, CF_OT_X_HEIGHT, &x) && x > 0) {
+        out[1] = x;
+        present |= CF_DESIGN_X;
+    }
+    if (get(f->font, CF_OT_STRIKEOUT_THICKNESS, &thickness) && thickness > 0 &&
+        get(f->font, CF_OT_STRIKEOUT_TOP, &top)) {
+        out[2] = top;
+        out[3] = thickness;
+        present |= CF_DESIGN_STRIKEOUT;
+    }
+    return present;
+}
+
 /* No borrowed library pointer escapes: capacity includes the trailing NUL.
  * Names can be absent, non-UTF8 or truncated; the owned Carrot API decodes lossily. */
 size_t carrot_fonts_name(cf_font *f, int32_t style, unsigned char *out, size_t capacity) {

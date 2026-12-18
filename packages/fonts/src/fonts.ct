@@ -87,6 +87,27 @@ struct FontMetrics : Copy, Clone, Debug {
     underline_thickness: Option<f64>,
 }
 
+/// Optional declared design metrics for the primary face, in physical
+/// pixels at the native face's 26.6 size. These are not rasterized glyph
+/// bounds, fallback metrics or an estimate for an undeclared value.
+///
+/// ```
+/// use fonts.Font
+/// let design = Font.fallback(16.0).design_metrics()
+/// assert(design.cap_height.is_none() && design.strikeout_top.is_none())
+/// ```
+struct FontDesignMetrics : Copy, Clone, Debug {
+    /// Positive height above the baseline for capitals.
+    cap_height: Option<f64>,
+    /// Positive height above the baseline for lowercase x.
+    x_height: Option<f64>,
+    /// Top edge of the stroke relative to the baseline, negative above
+    /// the baseline in y-down coordinates. Present with strikeout_thickness.
+    strikeout_top: Option<f64>,
+    /// Positive unhinted strikeout thickness.
+    strikeout_thickness: Option<f64>,
+}
+
 /// A positioned glyph. The id belongs to the originating font, not to Unicode.
 ///
 /// ```
@@ -592,6 +613,20 @@ Font {
     /// ```
     fn metrics(&self): FontMetrics {
         self.face.metrics(self.size)
+    }
+
+    /// Query declared cap-height, x-height and strikeout without shaping or
+    /// rasterizing. The embedded face, providers without the OpenType metric
+    /// query, and unspecified fields return None. Line height and existing
+    /// metrics are unchanged.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let design = Font.fallback(24.0).design_metrics()
+    /// assert(design.x_height.is_none() && design.strikeout_thickness.is_none())
+    /// ```
+    fn design_metrics(&self): FontDesignMetrics {
+        self.face.design_metrics()
     }
 
     /// The primary line height. A mixed run may have larger ascent or descent for fallback faces.

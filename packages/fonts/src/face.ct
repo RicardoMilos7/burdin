@@ -3,7 +3,7 @@
 priv use unicode
 
 priv use bitmap.empty_bitmap
-priv use fonts.{Bitmap, ColorBitmap, FontError, FontInfo, FontMetrics, Glyph, GlyphRun, Hinting}
+priv use fonts.{Bitmap, ColorBitmap, FontDesignMetrics, FontError, FontInfo, FontMetrics, Glyph, GlyphRun, Hinting}
 
 priv struct Info : Copy repr(C) {
     id: u32,
@@ -37,6 +37,7 @@ extern "C" {
         status: CPtr<i32>,
     ): CPtr<CVoid>
     priv fn carrot_fonts_details(handle: CPtr<CVoid>, out: CPtr<i32>)
+    priv fn carrot_fonts_design_metrics(handle: CPtr<CVoid>, out: CPtr<i32>, capacity: usize): u32
     priv fn carrot_fonts_name(handle: CPtr<CVoid>, style: i32, out: CPtr<u8>, capacity: usize): usize
     priv fn carrot_fonts_close(handle: CPtr<CVoid>)
     priv fn carrot_fonts_hinting(handle: CPtr<CVoid>, mode: i32)
@@ -167,6 +168,22 @@ Face {
             line_gap: details[2] as f64 / 64.0,
             underline_position: if decorations { Option.Some(-(details[4] as f64) * unit) } else { Option.None },
             underline_thickness: if decorations { Option.Some(details[5] as f64 * unit) } else { Option.None },
+        }
+    }
+
+    fn design_metrics(&self): FontDesignMetrics {
+        let mut out: [i32; 4] = [0; 4]
+        let present = if self.available() {
+            unsafe { carrot_fonts_design_metrics(self.handle, (&mut out[0]) as CPtr<i32>, 4) }
+        } else {
+            0
+        }
+        let strikeout = (present & 4) != 0
+        FontDesignMetrics {
+            cap_height: if (present & 1) != 0 { Option.Some(out[0] as f64 / 64.0) } else { Option.None },
+            x_height: if (present & 2) != 0 { Option.Some(out[1] as f64 / 64.0) } else { Option.None },
+            strikeout_top: if strikeout { Option.Some(-(out[2] as f64) / 64.0) } else { Option.None },
+            strikeout_thickness: if strikeout { Option.Some(out[3] as f64 / 64.0) } else { Option.None },
         }
     }
 

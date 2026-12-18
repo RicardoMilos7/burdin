@@ -37,6 +37,22 @@ priv fn saved(): FontInfo {
     font.info()
 }
 
+priv fn check_design(font: &Font, cap: f64, x: f64, top: f64) {
+    let design = font.design_metrics()
+    // Old or minimal HarfBuzz builds may not export the optional getter.
+    if design.cap_height.is_none() {
+        assert(design.x_height.is_none())
+        assert(design.strikeout_top.is_none() && design.strikeout_thickness.is_none())
+        return
+    }
+    let scale = 24.0 / 1000.0
+    let quantum = 1.0 / 64.0
+    assert((design.cap_height.unwrap() - cap * scale).abs() <= quantum)
+    assert((design.x_height.unwrap() - x * scale).abs() <= quantum)
+    assert((design.strikeout_top.unwrap() + top * scale).abs() <= quantum)
+    assert((design.strikeout_thickness.unwrap() - 50.0 * scale).abs() <= quantum)
+}
+
 priv fn native() {
     let latin = Font.from_bytes(embed("data/latin.ttf"), 24.0).unwrap()
     let arabic = Font.from_bytes(embed("data/arabic.ttf"), 24.0).unwrap()
@@ -58,6 +74,8 @@ priv fn native() {
     assert_eq(b.face_index, 1)
     assert(a.native && b.native)
     assert_eq(b, second.info())
+    check_design(&first, 714.0, 536.0, 322.0)
+    check_design(&second, 416.0, 374.0, 224.0)
     for source in [&first, &second] {
         let metrics = source.metrics()
         let run = source.shape(" ")
@@ -97,6 +115,7 @@ priv fn native() {
     same_mask(&family.rasterize(id), &direct.rasterize(direct.shape("س").glyphs[0].id))
     assert_eq(family.info().family_name.as_str(), "Carrot Test Latin")
     assert_eq(family.ascent(), latin.ascent())
+    check_design(&family, 714.0, 536.0, 322.0)
 
     let dir = TempDir.new().unwrap()
     let path = dir.join("Two Faces.ttc")

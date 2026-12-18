@@ -117,6 +117,11 @@ priv fn check_native(latin: &Font) {
 
     // A cubic outline in an OpenType CFF table, not a TrueType glyf table.
     let cff = Font.from_bytes(embed("data/arch.otf"), 24.0).unwrap()
+    // This fixture has a visible A but declares no positive cap/x heights
+    // or strikeout thickness. Do not derive metrics from its outline.
+    let design = cff.design_metrics()
+    assert(design.cap_height.is_none() && design.x_height.is_none())
+    assert(design.strikeout_top.is_none() && design.strikeout_thickness.is_none())
     let arch = cff.shape("A")
     assert(arch.glyphs.len() == 1 && arch.glyphs[0].id == 1)
     assert(arch.width > 14.39 && arch.width < 14.42)
