@@ -780,6 +780,10 @@ tokens when it changes. Typography tokens are sizes; custom font
 selection still uses the renderer's existing font API. Motion reuses
 `MotionTokens` and follows the reduced-motion preference in the theme.
 
+![Radish screenshot of intent swatches, surface levels, and size tokens in the light preset](/radish/design-tokens.png)
+
+![The same Radish token showcase in the high-contrast dark preset](/radish/design-tokens-high-contrast.png)
+
 ```shell
 carrot run packages/radish/examples/design_tokens.ct -- --capture tokens.png
 carrot run packages/radish/examples/design_tokens.ct -- --capture tokens-contrast.png --contrast
