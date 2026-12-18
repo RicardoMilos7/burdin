@@ -1,0 +1,120 @@
+//! Two independently configured views consume typed context, not globals.
+use radish.{App, Driver, Element, Style, ViewContext, button, column, row, run, text}
+
+enum Message : Clone {
+    Locale,
+    Swap,
+    RunLeft,
+    RunRight,
+}
+
+struct Services {
+    title: String,
+    accent: u32,
+    rtl: bool,
+    command: Message,
+}
+
+struct Toolbar {
+    label: String,
+    command: Message,
+}
+
+fn toolbar_branch(context: &ViewContext<Toolbar>): Element<Message> {
+    context.view(|input: &Toolbar| button(input.label.as_str()).on_press(input.command.clone()).key("command"))
+}
+
+fn pane(context: &ViewContext<Services>, key: str): Element<Message> {
+    let toolbar = context.select(|service: &Services| Toolbar {
+        label: format("{} action", service.title),
+        command: service.command.clone(),
+    })
+    let service = context.get()
+    row([
+        text<Message>(service.title.as_str()),
+        toolbar_branch(&toolbar),
+    ]).spacing(10.0).padding(10.0).width(260.0).mirrored(service.rtl).styled(Style.new().background(service.accent)).key(key).memo(context.revision())
+}
+
+struct Panes {
+    revised: bool,
+    swapped: bool,
+    epoch: u64,
+    left_runs: usize,
+    right_runs: usize,
+}
+
+fn panels(): Panes {
+    Panes { revised: false, swapped: false, epoch: 1, left_runs: 0, right_runs: 0 }
+}
+
+Panes : App<Message> {
+    fn view(&self): Element<Message> {
+        let context = ViewContext<Services>.new(
+            Services {
+                title: (if self.revised { "Izquierda" } else { "Left" }).to_string(),
+                accent: if self.revised { 0xffe6d3ff } else { 0xe7eeffff },
+                rtl: false,
+                command: Message.RunLeft,
+            },
+            self.epoch,
+        )
+        let other = context.providing(Services {
+            title: "Right".to_string(),
+            accent: 0xf6e2efff,
+            rtl: true,
+            command: Message.RunRight,
+        })
+        let left = pane(&context, "left")
+        let right = pane(&other, "right")
+        let scoped = if self.swapped { row([right, left]) } else { row([left, right]) }
+        column([
+            row([
+                button("Change left locale").on_press(Message.Locale).key("locale"),
+                button("Swap contexts").on_press(Message.Swap).key("swap"),
+            ]).spacing(10.0),
+            scoped.spacing(10.0),
+            text<Message>("Left: {self.left_runs}; right: {self.right_runs}"),
+        ]).padding(16.0).spacing(12.0)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Locale => {
+                self.revised = !self.revised
+                self.epoch += 1
+            }
+            Message.Swap => { self.swapped = !self.swapped }
+            Message.RunLeft => { self.left_runs += 1 }
+            Message.RunRight => { self.right_runs += 1 }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    run<Panes, Message>(panels(), "Radish view context", 600, 220)
+}
+
+test "view context example preserves keyed memoized panes and updates only the changed command label" {
+    let mut driver = Driver<Panes, Message>.new(panels(), 600.0, 220.0)
+    let left = driver.find_key("left").unwrap()
+    let right = driver.find_key("right").unwrap()
+    let command = driver.find_key_in(left, "command").unwrap()
+    let other = driver.find_key_in(right, "command").unwrap()
+    assert(driver.click_id(command))?
+    assert(driver.click_id(other))?
+    assert_eq(driver.program.model.left_runs, 1)?
+    assert_eq(driver.program.model.right_runs, 1)?
+    assert(driver.focus_id(command))?
+    driver.program.send(Message.Swap)
+    let _ = driver.program.frame()
+    assert_eq(driver.find_key("left"), Option.Some(left))?
+    assert_eq(driver.find_key_in(left, "command"), Option.Some(command))?
+    assert_eq(driver.program.tree.focus_id, command)?
+    driver.program.send(Message.Locale)
+    let _ = driver.program.frame()
+    let access = driver.semantics()
+    assert_eq(access.get(command).unwrap().name.as_str(), "Izquierda action")?
+    assert_eq(access.get(other).unwrap().name.as_str(), "Right action")?
+    assert_eq(driver.program.tree.focus_id, command)?
+}

@@ -405,3 +405,29 @@ inspector and theme workflow.
 
 To load, save, and refresh durable data without blocking the window, try
 [Harvest Sync](./full-stack/), a desktop client and Carrot HTTP service.
+
+## Share typed inputs across reusable views
+
+Group read-only view dependencies in a `ViewContext<T>`, where `T` is an
+app-defined type such as locale, direction, theme tokens, and typed command
+messages. Pass that bundle to the component instead of threading each field
+through every view. Use `providing` for a lexical subtree override and
+`select` to project only the inputs a smaller component needs. A component
+that requires context takes a `&ViewContext<T>` argument; if the provider is
+optional at runtime, resolve it with `ViewContext.required` before building.
+
+Builders execute immediately and still return owned elements. Capture owned
+strings or message values in event handlers, not a reference into the
+context. Keep effects and mutations in the Elm update path. A context
+projection or override carries its parent's revision; no observer or global
+state tracks changes. If you use `.memo` or `.lazy_children`, pass a model
+revision that changes whenever **any** input to that cached view changes,
+including local overrides. Use the same rule for memoized descendants.
+
+```shell
+carrot run packages/radish/examples/context_panes.ct
+```
+
+The example shows independent command bundles and per-pane appearance,
+stable keyed panes after reorder, and a model revision that refreshes one
+pane's localized label without moving keyboard focus.

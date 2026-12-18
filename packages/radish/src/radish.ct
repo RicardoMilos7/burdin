@@ -184,6 +184,7 @@ use tree.{
     wrap_of,
 }
 use tree_find.{TreeFind, TreeFindEvent}
+use view_context.{ContextError, ViewContext}
 use widgets.{
     Choice,
     Fit,

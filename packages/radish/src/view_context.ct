@@ -1,0 +1,73 @@
+//! Explicit, typed view dependencies. No global or retained context registry.
+priv use tree.Element
+
+/// Report an absent runtime provider before constructing its dependent view.
+error enum ContextError : Clone, Eq, Debug {
+    Missing(String) "required view context '{0}' is missing",
+}
+
+/// Read-only inputs shared by a family of view builders. The application owns
+/// the values and the revision. Views borrow the bundle only while building
+/// owned elements, not during update or effect execution.
+struct ViewContext<T> {
+    priv values: T,
+    priv revision: u64,
+}
+
+ViewContext<T> {
+    fn new(values: T, revision: u64): ViewContext<T> {
+        ViewContext<T> { values, revision }
+    }
+
+    /// Convert an optional provider into a required one with a named error.
+    /// Statically required contexts are simply required function arguments.
+    fn required(values: Option<T>, name: str, revision: u64): Result<ViewContext<T>, ContextError> {
+        match values {
+            Option.Some(value) => Result.Ok(ViewContext<T>.new(value, revision)),
+            Option.None => Result.Err(ContextError.Missing(name.to_string())),
+        }
+    }
+
+    fn get(&self): &T {
+        &self.values
+    }
+
+    /// The app's revision for all inputs used by a memoized view. Radish
+    /// does not infer context dependencies or bump this token automatically.
+    fn revision(&self): u64 {
+        self.revision
+    }
+
+    /// Set up a lexical subtree override without modifying the parent.
+    /// The inherited revision must also cover changes to this override.
+    fn providing(&self, values: T): ViewContext<T> {
+        ViewContext<T>.new(values, self.revision)
+    }
+
+    /// Project owned inputs for a reusable child without exposing the
+    /// parent's entire provider bundle.
+    fn select<U, F: FnOnce(&T): U>(&self, project: F): ViewContext<U> {
+        ViewContext<U>.new(project(&self.values), self.revision)
+    }
+
+    /// Run the builder immediately. Snapshot owned values before passing
+    /// them to deferred builders or event handlers.
+    fn view<M, F: FnOnce(&T): Element<M>>(&self, build: F): Element<M> {
+        build(&self.values)
+    }
+}
+
+test "view context scopes and typed projections leave the parent unchanged" {
+    let outer = ViewContext<String>.new("English".to_string(), 7)
+    let inner = outer.providing("French".to_string())
+    let count = inner.select(|value: &String| value.len())
+    assert_eq(outer.get().as_str(), "English")?
+    assert_eq(inner.get().as_str(), "French")?
+    assert_eq(*count.get(), 6)?
+    assert_eq(count.revision(), 7)?
+    let missing = ViewContext<String>.required(Option.None, "locale", 7)
+    match missing {
+        Result.Err(ContextError.Missing(name)) => { assert_eq(name.as_str(), "locale")? }
+        Result.Ok(_) => { assert(false)? }
+    }
+}
