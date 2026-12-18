@@ -1,0 +1,279 @@
+//! In-memory classic little-endian RIFF/WAVE PCM16 only. No I/O or native provider.
+priv use audio.PcmSpec
+
+priv const WAVE_BYTE_LIMIT: usize = 16 * 1024 * 1024
+priv const WAVE_CHUNK_LIMIT: usize = 4096
+priv const WAVE_HEADER_BYTES: usize = 44
+priv const RIFF: u32 = 0x46464952
+priv const WAVE: u32 = 0x45564157
+priv const FMT: u32 = 0x20746d66
+priv const DATA: u32 = 0x61746164
+
+/// Local validation or a bounded allocation failure in the PCM16 WAVE codec.
+///
+/// ```
+/// use audio.{WaveError, decode_wave_pcm16}
+/// assert_eq(decode_wave_pcm16("RIFF".as_bytes()).err(), Option.Some(WaveError.Truncated))
+/// ```
+error enum WaveError : Clone, Eq, Debug {
+    /// Total encoded input or output exceeds this codec's 16 MiB limit.
+    SizeLimit "WAVE exceeds the 16 MiB byte limit",
+    /// The file has more than 4096 top-level RIFF chunks.
+    ChunkLimit "WAVE exceeds the 4096-chunk limit",
+    /// A header, declared chunk body or RIFF alignment byte is missing.
+    Truncated "truncated RIFF/WAVE data",
+    /// Not a little-endian RIFF/WAVE file, or bytes trail its declared container.
+    InvalidContainer "expected exactly one little-endian RIFF/WAVE container",
+    /// The format tag, bit width or format extension is outside classic PCM16.
+    UnsupportedFormat "only classic RIFF/WAVE signed PCM16 is supported",
+    /// The rate, channel count, block alignment or byte rate is inconsistent.
+    InvalidFormat "invalid PCM16 WAVE format fields",
+    /// One format chunk and one data chunk are required.
+    MissingChunk "WAVE requires one fmt chunk and one data chunk",
+    /// The data precedes the format, or a required chunk occurs twice.
+    ChunkOrder "expected one fmt chunk before one data chunk",
+    /// Data ends partway through a PCM frame.
+    PartialFrame "WAVE samples must fill whole PCM frames",
+    /// The sample or byte buffer could not be reserved.
+    Allocation "cannot allocate bounded WAVE buffer",
+}
+
+/// An owned sample block decoded from a supported WAVE file.
+/// The PCM is directly usable with `Playback.push_pcm16` in bounded chunks.
+///
+/// ```
+/// use audio.{PcmSpec, decode_wave_pcm16, encode_wave_pcm16}
+/// let mono = PcmSpec.new(48000, 1).unwrap()
+/// let original = List<i16>.from([-1, 32767])
+/// let bytes = encode_wave_pcm16(mono, original.as_slice()).unwrap()
+/// let wave = decode_wave_pcm16(bytes.as_slice()).unwrap()
+/// assert_eq(wave.frame_count(), 2)
+/// ```
+struct WavePcm16 {
+    priv pcm: PcmSpec,
+    priv values: List<i16>,
+}
+
+WavePcm16 {
+    /// Source format, the same type used to open a playback stream.
+    ///
+    /// ```
+    /// use audio.{PcmSpec, decode_wave_pcm16, encode_wave_pcm16}
+    /// let pcm = PcmSpec.new(44100, 2).unwrap()
+    /// let samples = List<i16>.new()
+    /// let bytes = encode_wave_pcm16(pcm, samples.as_slice()).unwrap()
+    /// let wave = decode_wave_pcm16(bytes.as_slice()).unwrap()
+    /// assert_eq(wave.spec(), pcm)
+    /// ```
+    fn spec(&self): PcmSpec {
+        self.pcm
+    }
+
+    /// Interleaved signed samples in source order. Borrowed from this block.
+    ///
+    /// ```
+    /// use audio.{PcmSpec, decode_wave_pcm16, encode_wave_pcm16}
+    /// let values = List<i16>.from([-1234, 1234])
+    /// let pcm = PcmSpec.new(48000, 2).unwrap()
+    /// let bytes = encode_wave_pcm16(pcm, values.as_slice()).unwrap()
+    /// let wave = decode_wave_pcm16(bytes.as_slice()).unwrap()
+    /// assert_eq(wave.samples()[0], -1234)
+    /// ```
+    fn samples(&self): [i16] {
+        self.values.as_slice()
+    }
+
+    /// Number of complete mono or stereo frames, including zero for empty PCM.
+    ///
+    /// ```
+    /// use audio.{PcmSpec, decode_wave_pcm16, encode_wave_pcm16}
+    /// let pcm = PcmSpec.new(48000, 2).unwrap()
+    /// let samples = List<i16>.from([123, -123])
+    /// let bytes = encode_wave_pcm16(pcm, samples.as_slice()).unwrap()
+    /// assert_eq(decode_wave_pcm16(bytes.as_slice()).unwrap().frame_count(), 1)
+    /// ```
+    fn frame_count(&self): usize {
+        self.values.len() / self.pcm.channels() as usize
+    }
+}
+
+/// Decode classic integer PCM16 mono or stereo (8,000–192,000 Hz). Accept
+/// one 16-byte fmt, or 18 bytes with a zero extension size, before one data
+/// chunk. Validate the whole container while skipping any other chunks.
+/// Limits: 16 MiB, 4096 top-level chunks. Does not open a file or device.
+///
+/// ```
+/// use audio.{PcmSpec, decode_wave_pcm16, encode_wave_pcm16}
+/// let pcm = PcmSpec.new(48000, 1).unwrap()
+/// let signal = List<i16>.from([-1, 0, 1])
+/// let bytes = encode_wave_pcm16(pcm, signal.as_slice()).unwrap()
+/// let wave = decode_wave_pcm16(bytes.as_slice()).unwrap()
+/// assert_eq(wave.samples().to_list(), signal)
+/// ```
+fn decode_wave_pcm16(bytes: [u8]): Result<WavePcm16, WaveError> {
+    if bytes.len() > WAVE_BYTE_LIMIT {
+        return Result.Err(WaveError.SizeLimit)
+    }
+    if bytes.len() < 12 {
+        return Result.Err(WaveError.Truncated)
+    }
+    if wave_u32(bytes, 0) != RIFF || wave_u32(bytes, 8) != WAVE {
+        return Result.Err(WaveError.InvalidContainer)
+    }
+    let riff_len = wave_u32(bytes, 4) as usize
+    if riff_len > bytes.len() - 8 {
+        return Result.Err(WaveError.Truncated)
+    }
+    if riff_len != bytes.len() - 8 {
+        return Result.Err(WaveError.InvalidContainer)
+    }
+
+    let mut pcm: Option<PcmSpec> = Option.None
+    let mut data: Option<(usize, usize)> = Option.None
+    let mut chunk_count: usize = 0
+    let mut cursor: usize = 12
+    while cursor < bytes.len() {
+        if chunk_count == WAVE_CHUNK_LIMIT {
+            return Result.Err(WaveError.ChunkLimit)
+        }
+        if bytes.len() - cursor < 8 {
+            return Result.Err(WaveError.Truncated)
+        }
+        let id = wave_u32(bytes, cursor)
+        let length = wave_u32(bytes, cursor + 4) as usize
+        let start = cursor + 8
+        // Each subtraction follows an established bound; never add a declared
+        // size or skip an odd pad before checking what is actually present.
+        if length > bytes.len() - start {
+            return Result.Err(WaveError.Truncated)
+        }
+        let end = start + length
+        let pad = length % 2
+        if pad > bytes.len() - end {
+            return Result.Err(WaveError.Truncated)
+        }
+        if id == FMT {
+            if pcm.is_some() {
+                return Result.Err(WaveError.ChunkOrder)
+            }
+            pcm = Option.Some(wave_format(bytes[start..end])?)
+        } else if id == DATA {
+            if pcm.is_none() || data.is_some() {
+                return Result.Err(WaveError.ChunkOrder)
+            }
+            data = Option.Some((start, end))
+        }
+        cursor = end + pad
+        chunk_count = chunk_count + 1
+    }
+
+    let format = match pcm {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(WaveError.MissingChunk),
+    }
+    let (start, end) = match data {
+        Option.Some(range) => range,
+        Option.None => return Result.Err(WaveError.MissingChunk),
+    }
+    let length = end - start
+    if length % (2 * format.channels() as usize) != 0 {
+        return Result.Err(WaveError.PartialFrame)
+    }
+
+    let mut values = List<i16>.try_with_capacity(length / 2).map_err(|_| WaveError.Allocation)?
+    let mut index = start
+    while index < end {
+        values.push(i16.from_le_bytes([bytes[index], bytes[index + 1]]))
+        index = index + 2
+    }
+    Result.Ok(WavePcm16 { pcm: format, values: values })
+}
+
+priv fn wave_format(bytes: [u8]): Result<PcmSpec, WaveError> {
+    if bytes.len() != 16 && bytes.len() != 18 {
+        return Result.Err(WaveError.UnsupportedFormat)
+    }
+    if wave_u16(bytes, 0) != 1 || wave_u16(bytes, 14) != 16 || (bytes.len() == 18 && wave_u16(bytes, 16) != 0) {
+        return Result.Err(WaveError.UnsupportedFormat)
+    }
+    let channels = wave_u16(bytes, 2) as u32
+    let rate = wave_u32(bytes, 4)
+    let pcm = PcmSpec.new(rate, channels).map_err(|_| WaveError.InvalidFormat)?
+    let align = 2 * channels
+    if wave_u16(bytes, 12) as u32 != align || wave_u32(bytes, 8) != rate * align {
+        return Result.Err(WaveError.InvalidFormat)
+    }
+    Result.Ok(pcm)
+}
+
+/// Encode whole signed PCM16 frames as a canonical little-endian WAVE file.
+/// Writes a 44-byte RIFF/WAVE header and the samples, with no metadata, up to
+/// 16 MiB total. The caller chooses whether to save or transmit the bytes.
+///
+/// ```
+/// use audio.{PcmSpec, encode_wave_pcm16}
+/// let pcm = PcmSpec.new(44100, 1).unwrap()
+/// let samples = List<i16>.from([1, -2])
+/// let bytes = encode_wave_pcm16(pcm, samples.as_slice()).unwrap()
+/// assert_eq(bytes.len(), 48)
+/// assert_eq(bytes[44], 1)
+/// assert_eq(bytes[46], 254)
+/// ```
+fn encode_wave_pcm16(pcm: PcmSpec, samples: [i16]): Result<List<u8>, WaveError> {
+    let channels = pcm.channels() as usize
+    if samples.len() % channels != 0 {
+        return Result.Err(WaveError.PartialFrame)
+    }
+    let length = wave_output_size(samples.len())?
+    let length32 = length as u32
+    let align = channels as u16 * 2
+    let mut bytes = List<u8>.try_with_capacity(length).map_err(|_| WaveError.Allocation)?
+    wave_write32(&mut bytes, RIFF)
+    wave_write32(&mut bytes, length32 - 8)
+    wave_write32(&mut bytes, WAVE)
+    wave_write32(&mut bytes, FMT)
+    wave_write32(&mut bytes, 16)
+    wave_write16(&mut bytes, 1)
+    wave_write16(&mut bytes, channels as u16)
+    wave_write32(&mut bytes, pcm.sample_rate())
+    wave_write32(&mut bytes, pcm.sample_rate() * align as u32)
+    wave_write16(&mut bytes, align)
+    wave_write16(&mut bytes, 16)
+    wave_write32(&mut bytes, DATA)
+    wave_write32(&mut bytes, length32 - WAVE_HEADER_BYTES as u32)
+    for index in 0..samples.len() {
+        let raw = samples[index].to_le_bytes()
+        bytes.push(raw[0])
+        bytes.push(raw[1])
+    }
+    Result.Ok(bytes)
+}
+
+priv fn wave_output_size(sample_count: usize): Result<usize, WaveError> {
+    if sample_count > (WAVE_BYTE_LIMIT - WAVE_HEADER_BYTES) / 2 {
+        return Result.Err(WaveError.SizeLimit)
+    }
+    Result.Ok(WAVE_HEADER_BYTES + sample_count * 2)
+}
+
+priv fn wave_u16(bytes: [u8], at: usize): u16 {
+    u16.from_le_bytes([bytes[at], bytes[at + 1]])
+}
+
+priv fn wave_u32(bytes: [u8], at: usize): u32 {
+    u32.from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+priv fn wave_write16(out: &mut List<u8>, value: u16) {
+    let raw = value.to_le_bytes()
+    out.push(raw[0])
+    out.push(raw[1])
+}
+
+priv fn wave_write32(out: &mut List<u8>, value: u32) {
+    let raw = value.to_le_bytes()
+    out.push(raw[0])
+    out.push(raw[1])
+    out.push(raw[2])
+    out.push(raw[3])
+}

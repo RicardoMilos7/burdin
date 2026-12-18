@@ -27,6 +27,39 @@ The blocks must be equally long and contain whole frames. Each sum is clipped
 to the signed PCM16 range. `pcm16` clamps normalized float input and turns a
 NaN into silence. There is no SDL requirement for either operation.
 
+## Read or write PCM16 WAVE bytes
+
+Use the codec on bytes your app already has. It does not open a file or
+audio device, and the returned samples are independent of the input bytes:
+
+```carrot
+use audio.{PcmSpec, decode_wave_pcm16, encode_wave_pcm16}
+
+fn main(): Result<()> {
+    let mono = PcmSpec.new(48000, 1)?
+    let samples = List<i16>.from([0, 4000, 0, -4000])
+    let bytes = encode_wave_pcm16(mono, samples.as_slice())?
+    let clip = decode_wave_pcm16(bytes.as_slice())?
+    assert_eq(clip.spec(), mono)
+    assert_eq(clip.frame_count(), 4)
+    assert_eq(clip.samples().to_list(), samples)
+    Result.Ok(())
+}
+```
+
+The codec reads classic little-endian, mono or stereo, signed 16-bit PCM
+WAV at 8,000–192,000 Hz. It requires one format chunk before one data chunk,
+validates the whole container, and skips other chunks and word padding.
+It rejects files over 16 MiB or with more than 4096 chunks. Encoding emits
+a canonical header and samples, without preserving metadata. RF64, RIFX,
+WAVE_FORMAT_EXTENSIBLE, compressed, floating-point and other sample widths
+are not supported.
+
+To play a clip, pass `clip.spec()` to `Playback.open_default` and submit
+slices of `clip.samples()` in whole frames. The clip itself can exceed the
+playback queue. Keep the pending slice until `push_pcm16` accepts it.
+Decoding never starts playback.
+
 ## Queue existing samples
 
 Use `Playback.open_default(spec, queue_frames: 4096)` on the process main

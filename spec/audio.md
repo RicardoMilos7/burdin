@@ -38,13 +38,35 @@ game audio, or recording stack. Import `audio` without a manifest dependency.
   other targets report unavailable. Treat DLL/plugin hosts separately.
 - **AU5, scope and verification.** Playback uses no microphone or permission
   prompt. Device lists, explicit selection, recording/permission policy,
-  codecs, seek/loop, music and SFX buses, output clock and device-change
+  compressed codecs, seek/loop, music and SFX buses, output clock and device-change
   notifications are not implemented in this slice. Carrot unit/doc examples
   cover format validation, signal conversion, mixing, clipping and preflight
   limits. The C mock covers copied input, paused startup, bounded queue,
   rollback, scoped cleanup and backend errors without hardware. Real
   output, coexisting window/audio, latency and driver behavior are manual
   checks, never implied by a mock.
+
+- **AU6, bounded WAVE codec.** The in-memory decoder accepts one complete
+  little-endian RIFF/WAVE file at most 16 MiB, with at most 4096 top-level
+  chunks. Check all chunk extents, including the alignment byte after any
+  odd-length body, before allocating PCM. One `fmt ` (16 bytes or an
+  18-byte form with a zero extension size) must precede one `data`.
+  Only tag 1, 16 bits, the rate and channels from AU1, the matching byte
+  rate and block alignment, and whole interleaved frames are accepted.
+  Skip other chunks and their padding without interpretation. No duplicate
+  required chunks, trailing bytes, nested `wavl` audio, extensible or
+  floating-point WAVE, other bit widths, compressed audio, RIFX or RF64.
+  Encode a canonical 44-byte header and little-endian PCM16 samples with
+  the same byte cap; metadata is not preserved. Empty audio is valid.
+  Bytes are borrowed during encode/decode and all returned values are
+  owned. No file I/O, network, media provider, playback, or recording is
+  invoked. `wave_tests.ct` checks exact byte vectors, mono/stereo and
+  limits, odd padding, metadata, truncation and shape validation.
+
+The container and classic format layouts follow Microsoft's
+[RIFF description](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-)
+and [WAVEFORMATEX documentation](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatex).
+The stated limits and exclusions are this package's narrower contract.
 
 Provider contracts are documented by SDL for
 [stream creation](https://wiki.libsdl.org/SDL3/SDL_OpenAudioDeviceStream),
