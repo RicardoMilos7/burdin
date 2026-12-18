@@ -20,6 +20,7 @@ use app_preferences.{
     storage_dir,
 }
 use assets.{AssetError, AssetFile, AssetFormat, Assets}
+use builtin_icons.{BuiltinIcon, builtin_icon}
 use calendar.{CalendarDay, DateChange, DateEvent, DatePicker, DatePickerError}
 use calendar_labels.CalendarLabels
 use close_guard.{CloseEvent, CloseGuard, ClosePhase, CloseTicket}

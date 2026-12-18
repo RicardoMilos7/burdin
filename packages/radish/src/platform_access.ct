@@ -52,7 +52,7 @@ priv fn role_for(kind: Kind): Role {
         Kind.Toggle => Role.Switch,
         Kind.Slider => Role.Slider,
         Kind.Progress => Role.Progress,
-        Kind.Image => Role.Image,
+        Kind.Image | Kind.VectorIcon => Role.Image,
         Kind.Scroll => Role.ScrollView,
         Kind.Split => Role.Splitter,
         Kind.Tabs => Role.TabList,
@@ -120,7 +120,7 @@ priv fn name_of<M>(element: &Element<M>): str {
     }
     // A user-entered value, glyph or resource path is not a name.
     match element.kind {
-        Kind.Input | Kind.TextArea | Kind.Image | Kind.IconButton | Kind.Canvas | Kind.Custom => "",
+        Kind.Input | Kind.TextArea | Kind.Image | Kind.VectorIcon | Kind.IconButton | Kind.Canvas | Kind.Custom => "",
         _ => element.label.as_str(),
     }
 }
@@ -367,6 +367,14 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
         }
         let el = &node.element
         let root = i == start
+        if !root
+            && el.kind == Kind.VectorIcon
+            && !el.focusable
+            && el.accessible_name.as_str().trim().is_empty()
+            && node.end == i + 1 {
+            i += 1
+            continue
+        }
         let parent: usize = if root {
             0
         } else if result.nodes.len() == i - start {

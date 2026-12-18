@@ -80,6 +80,7 @@ enum Kind : Copy, Clone, Eq, Debug {
     Canvas,
     Custom,
     Spacer,
+    VectorIcon,
 }
 
 /// Cross-axis positioning. Stretch fills the available cross-axis space.

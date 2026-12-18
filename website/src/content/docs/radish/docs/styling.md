@@ -789,3 +789,24 @@ widgets or override raw animation values elsewhere in the app.
 ```shell
 carrot run packages/radish/examples/motion_tokens.ct
 ```
+
+## Use built-in vector icons
+
+`builtin_icon(BuiltinIcon.Search, 16.0)` draws an original Radish glyph
+at 16 logical pixels. Icons are decorative by default, so pair them with
+a text label for actions. Use `.named("Warning")` for a standalone icon
+whose meaning is not already conveyed by nearby text. Use
+`.styled(Style.new().foreground(...))` to tint an icon; otherwise it uses
+theme ink. Disabled icons use the theme's muted color.
+
+Call `.mirrored(rtl)` for a directional arrow or chevron to mirror it in a
+right-to-left layout. Other glyphs are unchanged. Existing custom asset
+icons and text-based icon buttons work as before.
+
+![Radish screenshot showing twelve labeled vector icons in a pink gallery](/radish/builtin-icons.png)
+
+Capture this gallery from the repository root:
+
+```shell
+carrot run packages/radish/examples/icon_gallery.ct -- --capture icons.png
+```

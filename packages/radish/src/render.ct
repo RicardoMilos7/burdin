@@ -7,6 +7,7 @@ priv use std.time.Instant
 priv use gpu.{Device, GpuError, Texture}
 priv use graphics.{ColorType, Image}
 
+priv use builtin_icons.IconMasks
 priv use inspect_dev.Inspector
 priv use render_controls.{check_mark, paint_control}
 priv use render_cpu.{RendererStats, Software, damage}
@@ -101,6 +102,7 @@ struct Renderer {
     layer_cache_bytes: usize,
     priv atlas: TextAtlas,
     priv shadows: ShadowCache,
+    priv icons: IconMasks,
     priv images: Map<String, Shared<Image>>,
     priv layers: Map<usize, Layer>,
     priv check: Shared<Image>,
@@ -129,6 +131,7 @@ Renderer {
             layer_cache_bytes: 0,
             atlas: TextAtlas.new(),
             shadows: ShadowCache.new(),
+            icons: IconMasks.new(),
             images: Map<String, Shared<Image>>.new(),
             layers: Map<usize, Layer>.new(),
             check: check_mark(),
@@ -255,7 +258,8 @@ Renderer {
         frame.restore()
     }
 
-    priv fn paint_node<M>(&mut self, frame: &mut DisplayList, node: &Node<M>) {
+    priv fn paint_node<M>(&mut self, frame: &mut DisplayList, tree: &Tree<M>, index: usize) {
+        let node = &tree.nodes[index]
         let clip = node.clip
         if clip.width <= 0.0 || clip.height <= 0.0 || !frame.visible(clip.x, clip.y, clip.width, clip.height) {
             return
@@ -265,7 +269,10 @@ Renderer {
         paint_control(frame, &mut self.atlas, &self.theme, node, &self.check)
         let el = &node.element
         let r = node.bounds
-        if el.kind == Kind.Image || el.kind == Kind.Canvas || el.kind == Kind.Custom {
+        if el.kind == Kind.VectorIcon {
+            let ink = if tree.enabled_at(index) { el.style.ink orelse self.theme.text } else { self.theme.muted }
+            self.icons.paint(frame, r, el.label.as_str(), el.rtl, ink)
+        } else if el.kind == Kind.Image || el.kind == Kind.Canvas || el.kind == Kind.Custom {
             if let Option.Some(draw) = el.paint_handler {
                 // A separate local list prevents user save/restore or reset calls from escaping
                 // the element's clip. Record paths at device scale; replay quads without readback.
@@ -398,7 +405,7 @@ Renderer {
             if i != index {
                 self.elevation(&mut local, tree, i)
             }
-            self.paint_node(&mut local, &tree.nodes[i])
+            self.paint_node(&mut local, tree, i)
             let node = &tree.nodes[i]
             if node.scrollbar(Axis.Horizontal).is_some() || node.scrollbar(Axis.Vertical).is_some() {
                 scrollbars.push(i)
@@ -467,7 +474,7 @@ Renderer {
                     continue
                 }
             }
-            self.paint_node(frame, node)
+            self.paint_node(frame, tree, i)
             if node.scrollbar(Axis.Horizontal).is_some() || node.scrollbar(Axis.Vertical).is_some() {
                 scrollbars.push(i)
             }

@@ -1,0 +1,243 @@
+//! Original Radish line icons; no external assets or icon font.
+priv use std.sync.Shared
+
+priv use graphics.{Canvas, Image, LineCap, LineJoin, Paint, Path, Stroke, Transform}
+
+priv use render_list.DisplayList
+priv use tree.{Element, Kind, Rect}
+
+/// A small, license-local set of familiar 24-unit line icons.
+enum BuiltinIcon : Copy, Clone, Eq, Debug {
+    Search,
+    Close,
+    Check,
+    Plus,
+    Minus,
+    Menu,
+    Calendar,
+    Alert,
+    ChevronLeft,
+    ChevronRight,
+    ArrowLeft,
+    ArrowRight,
+}
+
+BuiltinIcon {
+    /// All available glyphs in gallery order.
+    fn all(): [BuiltinIcon; 12] {
+        [
+            BuiltinIcon.Search,
+            BuiltinIcon.Close,
+            BuiltinIcon.Check,
+            BuiltinIcon.Plus,
+            BuiltinIcon.Minus,
+            BuiltinIcon.Menu,
+            BuiltinIcon.Calendar,
+            BuiltinIcon.Alert,
+            BuiltinIcon.ChevronLeft,
+            BuiltinIcon.ChevronRight,
+            BuiltinIcon.ArrowLeft,
+            BuiltinIcon.ArrowRight,
+        ]
+    }
+
+    /// The stable descriptor, not a localizable accessibility name.
+    fn name(self): str {
+        match self {
+            BuiltinIcon.Search => "search",
+            BuiltinIcon.Close => "close",
+            BuiltinIcon.Check => "check",
+            BuiltinIcon.Plus => "plus",
+            BuiltinIcon.Minus => "minus",
+            BuiltinIcon.Menu => "menu",
+            BuiltinIcon.Calendar => "calendar",
+            BuiltinIcon.Alert => "alert",
+            BuiltinIcon.ChevronLeft => "chevron-left",
+            BuiltinIcon.ChevronRight => "chevron-right",
+            BuiltinIcon.ArrowLeft => "arrow-left",
+            BuiltinIcon.ArrowRight => "arrow-right",
+        }
+    }
+
+    priv fn resolve(name: str, rtl: bool): Option<(BuiltinIcon, u32)> {
+        let all = BuiltinIcon.all()
+        for i in 0..all.len() {
+            if all[i].name() == name {
+                // Both directional pairs are adjacent in the gallery table.
+                let at = if rtl && i >= 8 { i ^ 1 } else { i }
+                return Option.Some((all[at], at as u32))
+            }
+        }
+        Option.None
+    }
+}
+
+/// A decorative vector icon in theme ink. Supply named("…") when the
+/// image communicates information that no adjacent text conveys. Use
+/// .mirrored(rtl) for directional icons in right-to-left layouts.
+fn builtin_icon<M>(glyph: BuiltinIcon, size: f64): Element<M> {
+    let edge = if size.is_finite() { size.clamp(1.0, 256.0) } else { 16.0 }
+    Element<M>.new(Kind.VectorIcon, glyph.name()).width(edge).height(edge).pointer_children_only()
+}
+
+priv fn line(path: &mut Path, x: f64, y: f64, x2: f64, y2: f64) {
+    path.move_to(x, y)
+    path.line_to(x2, y2)
+}
+
+priv fn outline(icon: BuiltinIcon): Path {
+    let mut path = Path.new()
+    match icon {
+        BuiltinIcon.Search => {
+            path = Path.circle(10.25, 10.25, 5.75)
+            line(&mut path, 14.5, 14.5, 20.25, 20.25)
+        }
+        BuiltinIcon.Close => {
+            line(&mut path, 6.0, 6.0, 18.0, 18.0)
+            line(&mut path, 6.0, 18.0, 18.0, 6.0)
+        }
+        BuiltinIcon.Check => {
+            path.move_to(4.5, 12.5)
+            path.line_to(9.4, 17.4)
+            path.line_to(19.8, 6.8)
+        }
+        BuiltinIcon.Plus | BuiltinIcon.Minus => {
+            line(&mut path, 5.0, 12.0, 19.0, 12.0)
+            if icon == BuiltinIcon.Plus {
+                line(&mut path, 12.0, 5.0, 12.0, 19.0)
+            }
+        }
+        BuiltinIcon.Menu => {
+            line(&mut path, 4.0, 6.5, 20.0, 6.5)
+            line(&mut path, 4.0, 12.0, 20.0, 12.0)
+            line(&mut path, 4.0, 17.5, 20.0, 17.5)
+        }
+        BuiltinIcon.Calendar => {
+            path = Path.round_rect(3.5, 5.0, 17.0, 15.0, 2.0)
+            line(&mut path, 3.5, 9.5, 20.5, 9.5)
+            line(&mut path, 8.0, 3.0, 8.0, 6.5)
+            line(&mut path, 16.0, 3.0, 16.0, 6.5)
+        }
+        BuiltinIcon.Alert => {
+            path.move_to(12.0, 3.2)
+            path.line_to(21.1, 19.0)
+            path.line_to(2.9, 19.0)
+            path.close()
+            line(&mut path, 12.0, 9.0, 12.0, 13.0)
+            line(&mut path, 12.0, 16.0, 12.0, 16.3)
+        }
+        BuiltinIcon.ChevronLeft | BuiltinIcon.ChevronRight => {
+            let left = icon == BuiltinIcon.ChevronLeft
+            let outer = if left { 15.5 } else { 8.5 }
+            let inner = if left { 8.5 } else { 15.5 }
+            path.move_to(outer, 5.5)
+            path.line_to(inner, 12.0)
+            path.line_to(outer, 18.5)
+        }
+        BuiltinIcon.ArrowLeft | BuiltinIcon.ArrowRight => {
+            let left = icon == BuiltinIcon.ArrowLeft
+            let point = if left { 4.5 } else { 19.5 }
+            let inset = if left { 11.5 } else { 12.5 }
+            line(&mut path, 4.5, 12.0, 19.5, 12.0)
+            path.move_to(inset, 5.0)
+            path.line_to(point, 12.0)
+            path.line_to(inset, 19.0)
+        }
+    }
+    path
+}
+
+priv struct IconMasks {
+    images: Map<u32, Shared<Image>>,
+}
+
+IconMasks {
+    priv fn new(): IconMasks {
+        IconMasks { images: Map<u32, Shared<Image>>.new() }
+    }
+
+    priv fn paint(&mut self, frame: &mut DisplayList, rect: Rect, name: str, rtl: bool, ink: u32) {
+        let (glyph, index) = BuiltinIcon.resolve(name, rtl) orelse return
+        let side = rect.width.min(rect.height)
+        let x = rect.x + (rect.width - side) * 0.5
+        let y = rect.y + (rect.height - side) * 0.5
+        if !frame.visible(x, y, side, side) {
+            return
+        }
+        let pixels = (side * frame.device_scale()).ceil().clamp(1.0, 256.0) as u32
+        let key = pixels * 16 + index
+        if !self.images.contains_key(&key) {
+            // At most 48 masks, each at most 256² RGBA pixels.
+            if self.images.len() >= 48 {
+                self.images.clear()
+            }
+            let mut canvas = Canvas.new(pixels, pixels).unwrap()
+            canvas.transform(&Transform.scale_uniform(pixels as f64 / 24.0))
+            let stroke = Stroke.new(1.8).cap(LineCap.Round).join(LineJoin.Round)
+            canvas.stroke(&outline(glyph), &Paint.rgb(255, 255, 255), &stroke)
+            let _ = self.images.insert(key, Shared.new(canvas.into_image()))
+        }
+        let image = self.images.get(&key).unwrap()
+        let id = frame.texture((*image).clone())
+        frame.sprite(id, 0.0, 0.0, pixels as f64, pixels as f64, x, y, side, side, ink)
+    }
+}
+
+priv use graphics.{Rgba, compare_images}
+
+priv use platform_access.{Role, accessibility}
+priv use render.Renderer
+priv use retained.Tree
+priv use tree.row
+
+test "built-in vector icons ignore decoration in accessibility and retain a supplied name" {
+    let mut scene = Tree<i32>.new(100.0, 28.0)
+    scene.rebuild(row([
+            builtin_icon<i32>(BuiltinIcon.Search, 16.0).key("ornament"),
+            builtin_icon<i32>(BuiltinIcon.Alert, 24.0).key("important").named("Warning status"),
+        ]))
+    let ornamental = scene.nodes[scene.find_key("ornament").unwrap()].id
+    let important = scene.nodes[scene.find_key("important").unwrap()].id
+    let semantics = accessibility(&scene)
+    assert(semantics.get(ornamental).is_none())?
+    let named = semantics.get(important).unwrap()
+    assert_eq(named.role, Role.Image)?
+    assert_eq(named.name.as_str(), "Warning status")?
+    assert(!named.can_focus && !named.can_activate)?
+}
+
+test "built-in vector icons reuse coverage, follow theme ink across DPI and mute when disabled" {
+    let mut scene = Tree<i32>.new(24.0, 24.0)
+    scene.rebuild(builtin_icon<i32>(BuiltinIcon.Plus, 24.0))
+    let mut renderer = Renderer.new()
+    renderer.theme.text = 0xa4203dff
+    renderer.theme.muted = 0x365e83ff
+    renderer.paint(&scene, 24, 24, 1.0)
+    let low = renderer.image().unwrap()
+    assert_eq(low.get_pixel(12, 12), Option.Some(Rgba.rgb(164, 32, 61)))?
+    renderer.paint(&scene, 24, 24, 1.0)
+    assert_eq(renderer.stats.drawn, 0)?
+    scene.set_scale(2.0)
+    renderer.paint(&scene, 48, 48, 2.0)
+    let doubled = renderer.image().unwrap()
+    assert_eq(doubled.get_pixel(24, 24), Option.Some(Rgba.rgb(164, 32, 61)))?
+    scene.rebuild(builtin_icon<i32>(BuiltinIcon.Plus, 24.0).disabled())
+    renderer.paint(&scene, 48, 48, 2.0)
+    assert_eq(renderer.image().unwrap().get_pixel(24, 24), Option.Some(Rgba.rgb(54, 94, 131)))?
+}
+
+test "built-in vector icons mirror directional glyphs without reordering other artwork" {
+    let mut scene = Tree<i32>.new(24.0, 24.0)
+    let mut renderer = Renderer.new()
+    scene.rebuild(builtin_icon<i32>(BuiltinIcon.ArrowLeft, 24.0))
+    renderer.paint(&scene, 24, 24, 1.0)
+    let left = renderer.image().unwrap()
+    scene.rebuild(builtin_icon<i32>(BuiltinIcon.ArrowRight, 24.0))
+    renderer.paint(&scene, 24, 24, 1.0)
+    let right = renderer.image().unwrap()
+    assert(!compare_images(&left, &right, 0).matches())?
+    scene.rebuild(builtin_icon<i32>(BuiltinIcon.ArrowLeft, 24.0).mirrored())
+    renderer.paint(&scene, 24, 24, 1.0)
+    assert(compare_images(&right, &renderer.image().unwrap(), 0).matches())?
+    assert_eq(BuiltinIcon.all().len(), 12)?
+}
