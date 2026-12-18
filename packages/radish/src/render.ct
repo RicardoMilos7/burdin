@@ -16,6 +16,7 @@ priv use render_list.DisplayList
 priv use render_style.Theme
 priv use render_text.{TextAtlas, TextPositioning}
 priv use retained.{Node, Tree}
+priv use scrollbar.Axis
 priv use tree.{Kind, Rect}
 priv use widget_paint.{paint_details, paint_overlay}
 
@@ -295,6 +296,43 @@ Renderer {
         frame.restore()
     }
 
+    // Close scroll overlays at the end of their preorder span, after their
+    // children but before unrelated siblings and frontmost modal portals.
+    priv fn paint_scrollbars<M>(&self, frame: &mut DisplayList, tree: &Tree<M>, pending: &mut List<usize>, end: usize) {
+        while !pending.is_empty() {
+            let i = pending[pending.len() - 1]
+            let node = &tree.nodes[i]
+            if node.end > end {
+                break
+            }
+            let _ = pending.pop()
+            let clip = node.clip
+            frame.save()
+            frame.clip(clip.x, clip.y, clip.width, clip.height)
+            for axis in [Axis.Horizontal, Axis.Vertical] {
+                if let Option.Some(bar) = node.scrollbar(axis) {
+                    let r = bar.track
+                    frame.rect(r.x, r.y, r.width, r.height, 0.0, self.theme.surface)
+                    let thumb = bar.thumb
+                    let focused = match tree.pointer.bar_grab {
+                        Option.Some((id, active, _)) => id == node.id && active == axis,
+                        Option.None => false,
+                    }
+                    let hovered = tree.pointer.bar_hover == Option.Some((node.id, axis))
+                    let fill = if focused {
+                        self.theme.focus
+                    } else if hovered {
+                        self.theme.accent
+                    } else {
+                        self.theme.text
+                    }
+                    frame.rect(thumb.x, thumb.y, thumb.width, thumb.height, 2.0, fill)
+                }
+            }
+            frame.restore()
+        }
+    }
+
     // Replay a memoized span into local coordinates. Comparing commands rather than just the model
     // revision also invalidates a layer when hover, focus, clipping, DPI, theme or resources change.
     priv fn layer<M>(
@@ -330,7 +368,9 @@ Renderer {
         local.translate(-left, -top)
         local.scale(scale)
         let mut i = index
+        let mut scrollbars: List<usize> = List.new()
         while i < root.end {
+            self.paint_scrollbars(&mut local, tree, &mut scrollbars, i)
             if i != index && tree.nodes[i].element.popover.is_some() {
                 i = tree.nodes[i].end
                 continue
@@ -339,8 +379,13 @@ Renderer {
                 self.elevation(&mut local, tree, i)
             }
             self.paint_node(&mut local, &tree.nodes[i])
+            let node = &tree.nodes[i]
+            if node.scrollbar(Axis.Horizontal).is_some() || node.scrollbar(Axis.Vertical).is_some() {
+                scrollbars.push(i)
+            }
             i += 1
         }
+        self.paint_scrollbars(&mut local, tree, &mut scrollbars, root.end)
         self.atlas.finish(&mut local)
         if let Option.Some(old) = previous.remove(&root.id) {
             if damage(&old.source, &local).empty() {
@@ -374,7 +419,9 @@ Renderer {
         // All spans share a single retained-pixel budget, including memoized panel content.
         let mut remaining = (self.layer_budget_bytes.saturating_sub(self.layer_cache_bytes) / 4) as f64
         let mut i = start
+        let mut scrollbars: List<usize> = List.new()
         while i < end {
+            self.paint_scrollbars(frame, tree, &mut scrollbars, i)
             let node = &tree.nodes[i]
             let c = node.clip
             if (i != start && node.element.popover.is_some())
@@ -401,8 +448,12 @@ Renderer {
                 }
             }
             self.paint_node(frame, node)
+            if node.scrollbar(Axis.Horizontal).is_some() || node.scrollbar(Axis.Vertical).is_some() {
+                scrollbars.push(i)
+            }
             i += 1
         }
+        self.paint_scrollbars(frame, tree, &mut scrollbars, end)
     }
 
     /// Record a complete frame from the last committed layout in logical coordinates.

@@ -808,7 +808,16 @@ fn grid_of<M>(tracks: List<Track>, items: List<Element<M>>): Element<M> {
     group
 }
 
-/// Clip large content to a scrollable viewport.
+/// Clip large content to a scrollable viewport. Overflow shows a themed track
+/// and draggable thumb on each scrollable axis. Clicking its track moves the
+/// thumb without activating controls underneath it. `pointer_children_only()`
+/// leaves the scroll surface itself transparent to pointer input.
+///
+/// With focus inside, Page Up/Down and Home/End move the nearest viewport;
+/// Shift selects horizontal scrolling, and a horizontal-only view uses that
+/// axis without Shift. Focused controls that own these keys, such as text
+/// editors, keep them. A viewport at the edge passes paging to its parent
+/// inside the active modal. Assistive actions can scroll each axis directly.
 ///
 /// ```
 /// # use radish

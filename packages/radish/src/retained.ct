@@ -402,6 +402,18 @@ Tree<M> {
         self.retire_hidden_transients()
         self.modal_index = self.find_modal()
         let modal = self.modal()
+        // Bars use stable IDs outside ordinary widget capture and must never
+        // keep a drag alive after replacement or under a newly opened modal.
+        if let Option.Some((id, _, _)) = self.pointer.bar_grab {
+            let valid = match self.index_of(id) {
+                Option.Some(i) => i >= modal && i < self.nodes[modal].end && self.enabled_at(i),
+                Option.None => false,
+            }
+            if !valid {
+                self.pointer.bar_grab = Option.None
+                self.pointer.bar_hover = Option.None
+            }
+        }
         let active = self.nodes[modal].modal_surface()
         if active && self.nodes[modal].id >= first_new_id && self.nodes[modal].element.popover.is_none() {
             self.nodes[modal].return_focus = previous_focus

@@ -1,5 +1,6 @@
 //! Input values are independent of any desktop, device or native event loop.
 priv use desktop_keys.{desktop_key_label, normalize_key, typing_key}
+priv use scrollbar.{Axis, Bar}
 
 /// Logical keys shared by the headless driver and the platform adapter.
 enum Key : Copy, Clone, Eq, Debug {
@@ -244,6 +245,8 @@ struct Pointer : Copy, Clone, Debug {
     last_y: f64,
     last_ms: u64,
     double_ms: u64,
+    bar_hover: Option<(usize, Axis)>,
+    bar_grab: Option<(usize, Axis, f64)>,
 }
 
 Pointer {
@@ -259,6 +262,8 @@ Pointer {
             last_y: 0.0,
             last_ms: 0,
             double_ms: 400,
+            bar_hover: Option.None,
+            bar_grab: Option.None,
         }
     }
 
@@ -604,12 +609,68 @@ Tree<M> {
     }
 
     priv fn release(&mut self) {
+        if self.pointer.bar_grab.is_some() {
+            self.pointer.bar_grab = Option.None
+            self.dirty = true
+        }
         if let Option.Some(i) = self.index_of(self.capture_id) {
             self.nodes[i].pressed = false
             self.dirty = true
         }
         self.capture_id = 0
         self.pointer.dragging = false
+    }
+
+    priv fn set_bar_hover(&mut self, hit: Option<(usize, Axis)>) {
+        if self.pointer.bar_hover != hit {
+            self.pointer.bar_hover = hit
+            self.dirty = true
+        }
+    }
+
+    priv fn hover_bar(&mut self, x: f64, y: f64): Option<(usize, Bar)> {
+        let mut hit: Option<(usize, Bar)> = Option.None
+        if let Option.Some(i) = self.pointer_index(x, y) {
+            let modal = self.modal()
+            let mut at = i
+            // Ancestor bars are painted after descendants. Never cross an
+            // active modal or cross from a separately painted portal to its anchor.
+            loop {
+                if self.nodes[at].clip.contains(x, y) && self.enabled_at(at) {
+                    for axis in [Axis.Horizontal, Axis.Vertical] {
+                        if let Option.Some(bar) = self.nodes[at].scrollbar(axis) {
+                            if bar.track.contains(x, y) {
+                                hit = Option.Some((at, bar))
+                            }
+                        }
+                    }
+                }
+                if at == modal || at == 0 || self.nodes[at].element.popover.is_some() {
+                    break
+                }
+                at = self.nodes[at].parent
+            }
+        }
+        if let Option.Some((i, bar)) = hit {
+            let id = self.nodes[i].id
+            self.set_bar_hover(Option.Some((id, bar.axis)))
+            self.hover(Option.None)
+            self.tooltip_hint(Option.None)
+        } else {
+            self.set_bar_hover(Option.None)
+        }
+        hit
+    }
+
+    priv fn move_bar(&mut self, i: usize, bar: Bar, x: f64, y: f64, fraction: f64) {
+        let target = bar.target(x, y, fraction)
+        if bar.axis == Axis.Horizontal {
+            let dx = target - self.nodes[i].scroll_x
+            let _ = self.scroll_by(i, dx, 0.0)
+        } else {
+            let dy = target - self.nodes[i].scroll_y
+            let _ = self.scroll_by(i, 0.0, dy)
+        }
     }
 
     priv fn hover(&mut self, target: Option<usize>) {
@@ -707,6 +768,22 @@ Tree<M> {
     }
 
     priv fn handle_move(&mut self, x: f64, y: f64, event: &Input): Option<M> {
+        if let Option.Some((id, axis, fraction)) = self.pointer.bar_grab {
+            if let Option.Some(i) = self.index_of(id) {
+                let modal = self.modal()
+                if i >= modal && i < self.nodes[modal].end && self.enabled_at(i) {
+                    if let Option.Some(bar) = self.nodes[i].scrollbar(axis) {
+                        self.move_bar(i, bar, x, y, fraction)
+                        return Option.None
+                    }
+                }
+            }
+            self.release()
+            return Option.None
+        }
+        if self.capture_id == 0 && self.hover_bar(x, y).is_some() {
+            return Option.None
+        }
         let hit = self.hover_at(x, y)
         if let Option.Some(i) = self.index_of(self.capture_id) {
             if self.pointer.beyond(x, y, self.pointer.down_x, self.pointer.down_y) {
@@ -731,8 +808,16 @@ Tree<M> {
     }
 
     priv fn handle_down(&mut self, x: f64, y: f64, event: &Input): Option<M> {
-        let hit = self.hover_at(x, y)
         self.release()
+        if let Option.Some((i, bar)) = self.hover_bar(x, y) {
+            let fraction = if bar.thumb.contains(x, y) { bar.fraction(x, y) } else { 0.5 }
+            self.pointer.bar_grab = Option.Some((self.nodes[i].id, bar.axis, fraction))
+            self.pointer.last_id = 0
+            self.dirty = true
+            self.move_bar(i, bar, x, y, fraction)
+            return Option.None
+        }
+        let hit = self.hover_at(x, y)
         self.pointer.down_x = x
         self.pointer.down_y = y
         if let Option.Some(i) = hit {
@@ -894,6 +979,12 @@ Tree<M> where M: Clone {
     }
 
     priv fn handle_up(&mut self, x: f64, y: f64, event: &Input): Option<M> {
+        if self.pointer.bar_grab.is_some() {
+            let _ = self.handle_move(x, y, event)
+            self.release()
+            let _ = self.hover_bar(x, y)
+            return Option.None
+        }
         let hit = self.hover_at(x, y)
         let captured = self.index_of(self.capture_id)
         let dragged = self.pointer.dragging || self.pointer.beyond(x, y, self.pointer.down_x, self.pointer.down_y)
@@ -925,6 +1016,55 @@ Tree<M> where M: Clone {
             }
         }
         Option.None
+    }
+
+    // Paging follows the focused branch rather than the pointer. One viewport
+    // consumes the key, or passes it to its parent once it reaches an edge.
+    priv fn page_scroll(&mut self, focused: usize, modal: usize, key: Key, mods: Modifiers): bool {
+        if mods.ctrl || mods.alt || mods.meta || focused < modal || focused >= self.nodes[modal].end {
+            return false
+        }
+        let direction: f64 = match key {
+            Key.PageUp | Key.Home => -1.0,
+            Key.PageDown | Key.End => 1.0,
+            _ => return false,
+        }
+        let edge = key == Key.Home || key == Key.End
+        let mut at = focused
+        loop {
+            let kind = self.nodes[at].element.kind
+            if kind == Kind.ListView || kind == Kind.TreeView || kind == Kind.Table {
+                return false
+            }
+            if kind == Kind.Scroll && self.enabled_at(at) {
+                let viewport = self.nodes[at].scroll_viewport()
+                let max_x = (self.nodes[at].content_width - viewport.width).max(0.0)
+                let max_y = (self.nodes[at].content_height - viewport.height).max(0.0)
+                let horizontal = mods.shift || max_y == 0.0
+                let distance = if horizontal {
+                    if edge {
+                        max_x
+                    } else {
+                        viewport.width * 0.8
+                    }
+                } else {
+                    if edge {
+                        max_y
+                    } else {
+                        viewport.height * 0.8
+                    }
+                }
+                let delta = direction * distance
+                let moved = if horizontal { self.scroll_by(at, delta, 0.0) } else { self.scroll_by(at, 0.0, delta) }
+                if moved {
+                    return true
+                }
+            }
+            if at == modal || at == 0 {
+                return false
+            }
+            at = self.nodes[at].parent
+        }
     }
 
     priv fn handle_key(&mut self, key: Key, mods: Modifiers, event: &Input): Option<M> {
@@ -1040,6 +1180,9 @@ Tree<M> where M: Clone {
                     let _ = self.focus_in(parent, previous)
                 }
             }
+            if self.page_scroll(i, modal, key, mods) {
+                return Option.None
+            }
         } else if self.enabled_at(modal) {
             // A root or modal command handler also works before the first focusable control is selected.
             let result = self.route(modal, event)
@@ -1081,6 +1224,7 @@ Tree<M> where M: Clone {
             Input.KeyDown(key, mods) => self.handle_key(key, mods, &input),
             Input.SetNumber(_) => Option.None,
             Input.Leave => {
+                self.set_bar_hover(Option.None)
                 self.hover(Option.None)
                 self.tooltip_hint(Option.None)
                 Option.None
@@ -1089,6 +1233,7 @@ Tree<M> where M: Clone {
                 let modal = self.modal()
                 let message: Option<M> = if self.nodes.is_empty() { Option.None } else { self.retire_transient(modal) }
                 self.release()
+                self.set_bar_hover(Option.None)
                 self.hover(Option.None)
                 self.blur_focus()
                 message
