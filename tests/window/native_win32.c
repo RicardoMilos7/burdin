@@ -1,5 +1,5 @@
 // Win32 private transport smoke test. Run on a Windows desktop session:
-//   cl /nologo /std:c11 /W4 tests\window\native_win32.c user32.lib gdi32.lib shell32.lib imm32.lib
+//   cl /nologo /std:c11 /W4 tests\window\native_win32.c user32.lib gdi32.lib shell32.lib imm32.lib ole32.lib uuid.lib
 //   native_win32.exe
 // Add --replace-clipboard only on a test desktop where replacing the system
 // clipboard is OK. A MinGW cross-link is not native runtime verification.
@@ -233,6 +233,73 @@ static void check_ime_encoding(void) {
     assert(!cw_win32_ime_text(&event, long_text, CW_WIN32_IME_UNITS)); // never truncate
 }
 
+static CwWin32Dialog *test_dialog(CwWin32Loop *loop, uint64_t window, uint32_t request, int status) {
+    CwWin32Dialog *job = calloc(1, sizeof(*job));
+    assert(job);
+    job->refs = 1;
+    job->window = window;
+    job->request = request;
+    job->status = status;
+    job->next = loop->dialogs;
+    loop->dialogs = job;
+    return job;
+}
+
+static void check_dialog_transport(const CwBackend *backend, void *state, void *first) {
+    CwWin32Loop *loop = state;
+    const char filters[] = "Text\0*.txt\0Trees \xf0\x9f\x8c\xb1\0*.json;*.csv\0";
+    CwWin32Dialog *job = test_dialog(loop, 10, 4, 1);
+    assert(cw_win32_dialog_filters(job, filters, sizeof(filters) - 1));
+    assert(job->filter_count == 2);
+    assert(!wcscmp(job->filters[0].pszName, L"Text") && !wcscmp(job->filters[0].pszSpec, L"*.txt"));
+    assert(!wcscmp(job->filters[1].pszName, L"Trees \U0001f331") && !wcscmp(job->filters[1].pszSpec, L"*.json;*.csv"));
+    // One long UTF-8 path; the nominal 1023-byte boundary crosses a scalar.
+    const size_t path_bytes = 4 + 3 * 430;
+    char path[4 + 3 * 430];
+    memcpy(path, "C:\\x", 4);
+    for (size_t i = 4; i < path_bytes; i += 3) memcpy(path + i, "\xe9\x9b\xaa", 3);
+    job->result = malloc(path_bytes);
+    assert(job->result);
+    memcpy(job->result, path, path_bytes);
+    job->result_bytes = path_bytes;
+    InterlockedExchange(&job->finished, 1);
+    size_t read = 0;
+    CwEvent event;
+    do {
+        assert(backend->poll(loop, &event) == 1);
+        assert(event.window == 10 && event.kind == CW_DIALOG && event.a == 1 && event.code == 4);
+        assert(event.length > 0 && read + event.length <= path_bytes);
+        assert(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, event.text, (int)event.length, NULL, 0) > 0);
+        assert(!memcmp(event.text, path + read, event.length));
+        read += event.length;
+    } while (event.b);
+    assert(read == path_bytes && !loop->dialogs);
+
+    job = test_dialog(loop, 10, 5, 0);
+    InterlockedExchange(&job->finished, 1);
+    assert(backend->poll(loop, &event) == 1 && event.a == 0 && event.code == 5 && !event.length && !event.b);
+    job = test_dialog(loop, 10, 6, 0);
+    cw_win32_dialog_error(job, "Example file chooser failure", E_FAIL);
+    InterlockedExchange(&job->finished, 1);
+    assert(backend->poll(loop, &event) == 1 && event.a == -1 && event.code == 6 && event.length && !event.b);
+
+    job = test_dialog(loop, 10, 7, 0);
+    InterlockedIncrement(&job->refs); // simulate still-live STA's own reference
+    CwWin32Dialog *unrelated = test_dialog(loop, 20, 7, 0);
+    cw_win32_cancel_dialogs(loop, 10);
+    assert(loop->dialogs == unrelated && !unrelated->next);
+    assert(cw_win32_get_flag(&job->cancelled) && !cw_win32_get_flag(&unrelated->cancelled));
+    assert(!cw_win32_get_flag(&job->finished));
+    cw_win32_dialog_release(job);
+    cw_win32_cancel_dialogs(loop, 20);
+    assert(!loop->dialogs);
+
+    const char incomplete[] = "Text\0";
+    // Rejection precedes thread creation: ordinary smoke never raises a
+    // real chooser or waits for any desktop input.
+    assert(!backend->dialog(loop, first, 92, 1, incomplete, sizeof(incomplete) - 1, ""));
+}
+
 int main(int argc, char **argv) {
     check_clipboard_encoding();
     check_ime_encoding();
@@ -242,7 +309,7 @@ int main(int argc, char **argv) {
     assert(backend->capabilities & CW_CAP_DROP);
     assert(backend->capabilities & CW_CAP_CLIPBOARD);
     assert(backend->capabilities & CW_CAP_PREEDIT);
-    assert(!(backend->capabilities & CW_CAP_DIALOGS));
+    assert(backend->capabilities & CW_CAP_DIALOGS);
     // A second independent loop tests class reuse and message isolation.
     void *loop = backend->open(), *other = backend->open();
     assert(loop && other);
@@ -338,6 +405,7 @@ int main(int argc, char **argv) {
     assert(backend->poll(loop, &queued) == -1 && strstr(error, "overflowed"));
     drain(backend, loop);
     check_drops(backend, loop, a, b);
+    check_dialog_transport(backend, loop, first);
     // Destroying a window while its batch is being streamed retires the
     // active and still-queued batches and sends the lifecycle event.
     const wchar_t *pending[] = {L"C:\\Radish\\first.txt", L"C:\\Radish\\second.txt"};
@@ -354,6 +422,6 @@ int main(int argc, char **argv) {
     backend->close(loop);
     backend->close(other);
     assert(!IsWindow(c));
-    puts("Win32 lifecycle, event routing, GDI, Unicode codec, and file-drop smoke passed");
+    puts("Win32 lifecycle, input, GDI, Unicode codec, file-drop and dialog transport smoke passed");
     return 0;
 }

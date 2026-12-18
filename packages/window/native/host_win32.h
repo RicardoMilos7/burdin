@@ -25,6 +25,7 @@
 static const wchar_t cw_win32_class[] = L"Carrot.NativeWindow.1";
 
 typedef struct CwWin32Loop CwWin32Loop;
+typedef struct CwWin32Dialog CwWin32Dialog;
 typedef struct CwWin32Drop {
     uint64_t window;
     size_t count, used, capacity, file, offset;
@@ -75,6 +76,7 @@ struct CwWin32Loop {
     size_t event_head, event_count;
     CwWin32Drop *active_drop;
     size_t drop_memory;
+    CwWin32Dialog *dialogs;
     int overflowed;
 };
 
@@ -444,6 +446,7 @@ static void cw_win32_track_limits(CwWin32Window *window, MINMAXINFO *limits) {
 }
 
 #include "win32_ime.h"
+#include "win32_dialog.h"
 
 static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_NCCREATE) {
@@ -472,6 +475,7 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             return 0;
         case WM_NCDESTROY:
             cw_win32_stop_drops(window);
+            cw_win32_cancel_dialogs(window->loop, window->token);
             cw_win32_forget_events(window->loop, window->token, 1);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             window->hwnd = NULL;
@@ -721,6 +725,7 @@ static void *cw_win32_create(void *state, const CwConfig *config) {
 static int cw_win32_dispose(CwWin32Loop *loop, CwWin32Window *window) {
     if (!cw_win32_owner(loop) || !window || window->loop != loop) return 0;
     window->destroying = 1;
+    cw_win32_cancel_dialogs(loop, window->token);
     cw_win32_stop_drops(window);
     if (window->hwnd && !DestroyWindow(window->hwnd) && window->hwnd) {
         // Do not free memory still attached to a live HWND's WndProc.
@@ -746,6 +751,7 @@ static void cw_win32_close(void *state) {
     CwWin32Loop *loop = state;
     if (!cw_win32_owner(loop)) return;
     while (loop->windows) if (!cw_win32_dispose(loop, loop->windows)) return;
+    cw_win32_cancel_dialogs(loop, 0);
     free(loop);
 }
 
@@ -874,6 +880,7 @@ static int cw_win32_poll(void *state, CwEvent *out) {
     if (!cw_win32_owner(loop)) return -1;
     if (!out) { cw_fail("Missing Win32 event output"); return -1; }
     if (loop->active_drop) { cw_win32_drop_next(loop, out); return 1; }
+    if (cw_win32_dialog_poll(loop, out)) return 1;
     for (size_t i = 0; !loop->event_count && !loop->overflowed && i < CW_WIN32_PUMP_BUDGET; ++i)
         if (!cw_win32_pump(loop)) break;
     if (loop->event_count) {
@@ -896,7 +903,7 @@ static int cw_win32_poll(void *state, CwEvent *out) {
 static const CwBackend *cw_win32_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT,
+            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS,
         .open = cw_win32_open,
         .close = cw_win32_close,
         .create = cw_win32_create,
@@ -911,6 +918,7 @@ static const CwBackend *cw_win32_backend(void) {
         .clipboard_get = cw_win32_clipboard_get,
         .clipboard_set = cw_win32_clipboard_set,
         .edit = cw_win32_edit,
+        .dialog = cw_win32_dialog,
     };
     return &backend;
 }
