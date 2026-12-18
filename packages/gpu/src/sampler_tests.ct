@@ -2,7 +2,7 @@ priv use std.env
 
 priv use drawing.{Sampler, SamplerAddress, SamplerConfig, SamplerFilter, Texture, TextureFormat, TextureUsage}
 priv use gpu.{Backend, Device, GpuError}
-priv use pipelines.{Binding, BindingType, ShaderStage}
+priv use pipelines.{BindGroup, Binding, BindingType, ShaderStage}
 priv use render.{Compare, RenderConfig, RenderPipeline}
 
 test "sampler configuration rejects invalid LOD and anisotropy before contacting the GPU" {
@@ -30,14 +30,18 @@ priv fn sample(device: &Device, pipeline: &RenderPipeline, src: &Texture, sample
     List<u8>,
     GpuError,
 > {
-    let out = device.render_target(3, 1)?
     let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
     bindings.texture(0, &src.view()?)?
     bindings.sampler(1, sampler)?
     let group = bindings.finish()?
+    sample_bound(device, pipeline, &group)
+}
+
+priv fn sample_bound(device: &Device, pipeline: &RenderPipeline, group: &BindGroup): Result<List<u8>, GpuError> {
+    let out = device.render_target(3, 1)?
     let mut pass = device.command_encoder()?.begin_render(&out)?
     pass.set_pipeline(pipeline)?
-    pass.set_bind_group(0, &group)?
+    pass.set_bind_group(0, group)?
     pass.draw(3)?
     device.queue()?.submit(pass.end()?.finish()?)?
     device.read_rgba(&out)
@@ -245,8 +249,17 @@ test "sampler mip interpolation and LOD clamps read public uploaded mip levels" 
     assert_eq(filtered[9], 255)?
     config.lod_min = 1.0
     config.lod_max = 1.0
+    let sampler = device.sampler_with(&config)?
+    let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
+    bindings.texture(0, &src.view()?)?
+    bindings.sampler(1, &sampler)?
+    let group = bindings.finish()?
     assert_eq(
-        sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?,
+        sample_bound(&device, &pipeline, &group)?,
         List<u8>.from([0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255]),
     )?
+    let updated = solid_mip(2, [0, 255, 0, 255])
+    device.update_rgba_mip(&src, 1, updated.as_slice())?
+    assert_eq(sample_bound(&device, &pipeline, &group)?, solid_mip(3, [0, 255, 0, 255]))?
+    assert(device.command_encoder()?.begin_render(&src).is_err())?
 }

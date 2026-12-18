@@ -430,7 +430,7 @@ CommandEncoder {
         )
     }
 
-    /// Copy a whole color texture into a buffer. Rows use Texture.row_pitch().
+    /// Copy the base level of a color texture into a buffer. Rows use Texture.row_pitch().
     ///
     /// ```
     /// use gpu.{Buffer, CommandEncoder, Texture}

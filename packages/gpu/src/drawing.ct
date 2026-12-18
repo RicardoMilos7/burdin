@@ -580,7 +580,7 @@ Device {
         checked(status, "Device.update_rgba_region")
     }
 
-    /// Read a color copy source to straight-alpha RGBA8. Premultiplied
+    /// Read a color copy source’s base level to straight-alpha RGBA8. Premultiplied
     /// textures are unpremultiplied, with black RGB at alpha zero. Straight
     /// textures retain their original channel values. Use read_rgba_raw
     /// to ignore the declared alpha convention and get exact channels.
