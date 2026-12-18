@@ -24,6 +24,12 @@ int main(void) {
     assert(strcmp(loop.toplevel_type.events[0].signature, "iia") == 0);
     dlclose(loop.api.lib);
 
+    uint8_t out[4];
+    cww_opaque_pixel(out, (uint8_t[4]){200, 150, 100, 128});
+    assert(out[0] == 50 && out[1] == 75 && out[2] == 100 && out[3] == 255);
+    cww_opaque_pixel(out, (uint8_t[4]){200, 150, 100, 0});
+    assert(out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 255);
+
     const CwBackend *backend = cw_wayland_backend();
     assert((backend->capabilities & (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE)) ==
            (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE));

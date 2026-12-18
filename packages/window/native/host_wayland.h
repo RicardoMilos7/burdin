@@ -590,6 +590,14 @@ static int cww_allocate_buffer(CwwLoop *loop, CwwBuffer *buffer,
     buffer->height = height;
     return 1;
 }
+static void cww_opaque_pixel(uint8_t *out, const uint8_t *rgba) {
+    unsigned alpha = rgba[3];
+    out[0] = (uint8_t)((rgba[2] * alpha + 127u) / 255u);
+    out[1] = (uint8_t)((rgba[1] * alpha + 127u) / 255u);
+    out[2] = (uint8_t)((rgba[0] * alpha + 127u) / 255u);
+    out[3] = 255u;
+}
+
 static int cww_present(void *ctx, void *window, int width, int height,
                        const uint8_t *rgba, size_t length) {
     CwwLoop *loop = ctx;
@@ -616,12 +624,7 @@ static int cww_present(void *ctx, void *window, int width, int height,
     if ((buffer->width != width || buffer->height != height) &&
         !cww_allocate_buffer(loop, buffer, width, height, length)) return 0;
     uint8_t *out = buffer->pixels;
-    for (size_t i = 0; i < length; i += 4) {
-        out[i] = rgba[i + 2];
-        out[i + 1] = rgba[i + 1];
-        out[i + 2] = rgba[i];
-        out[i + 3] = 255;
-    }
+    for (size_t i = 0; i < length; i += 4) cww_opaque_pixel(out + i, rgba + i);
     CWW_REQUEST(loop, w->surface, 1, buffer->proxy, 0, 0);
     if (loop->api.version(w->surface) >= 4)
         CWW_REQUEST(loop, w->surface, 9, 0, 0, width, height);
