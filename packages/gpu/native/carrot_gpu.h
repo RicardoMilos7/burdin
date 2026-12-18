@@ -60,6 +60,10 @@ int32_t cgp_paint_regions(void *device, void *target, void *const *atlases, size
 
 void *cgp_surface(void *device, int32_t platform, uint64_t display, uint64_t window,
                   uint32_t width, uint32_t height);
+void *cgp_surface_with(void *device, int32_t platform, uint64_t display, uint64_t window,
+                       uint32_t width, uint32_t height, const uint32_t *requested, size_t count);
+int32_t cgp_surface_caps(void *surface, uint32_t *values, size_t count);
+int32_t cgp_surface_settings(void *surface, uint32_t *values, size_t count);
 int32_t cgp_resize(void *surface, void *device, uint32_t width, uint32_t height);
 int32_t cgp_present(void *surface, void *device, void *target);
 

@@ -29,7 +29,15 @@ use pipelines.{
     ShaderStage,
     timestamp_period,
 }
-use presentation.{FrameStatus, Surface}
+use presentation.{
+    FrameStatus,
+    Surface,
+    SurfaceAlphaMode,
+    SurfaceCapabilities,
+    SurfaceConfig,
+    SurfaceFormat,
+    SurfacePresentMode,
+}
 use render.{
     AttachmentStore,
     BlendComponent,

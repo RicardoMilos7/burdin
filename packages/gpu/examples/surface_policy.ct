@@ -1,0 +1,136 @@
+//! Inspect and exercise the selected policy on one real native window.
+use std.env
+use std.time.{Duration, Instant, sleep}
+
+use window.{BackendKind, KeyCode, KeyState, NativeEventLoop, WindowConfig, WindowEvent, WindowId}
+
+use gpu.{Backend, Device, Surface, SurfaceAlphaMode, SurfaceConfig, SurfaceFormat, SurfacePresentMode}
+
+fn drive(host: &mut NativeEventLoop, window: WindowId, device: &mut Device, surface: &mut Surface, wait: bool): Result<
+    (),
+> {
+    let capabilities = surface.capabilities()?
+    println("Adapter: {:?}", device.info())
+    println(
+        "Formats: {:?}; present: {:?}; alpha: {:?}; renderable: {}",
+        capabilities.formats,
+        capabilities.present_modes,
+        capabilities.alpha_modes,
+        capabilities.render_attachment,
+    )
+    let started = Instant.now()
+    let mut ready = !wait
+    let mut target = device.render_target(1, 1)?
+    let mut width: u32 = 0
+    let mut height: u32 = 0
+    while started.elapsed().as_millis() < 30_000 {
+        for event in host.poll_events()?.iter() {
+            if event.window_id != window {
+                continue
+            }
+            match event.event {
+                WindowEvent.CloseRequested | WindowEvent.Destroyed => return Result.Ok(()),
+                WindowEvent.Keyboard(key) => {
+                    if key.code == KeyCode.Escape && key.state == KeyState.Pressed {
+                        return Result.Ok(())
+                    }
+                }
+                WindowEvent.Resized(_) | WindowEvent.RedrawRequested => ready = true,
+                _ => (),
+            }
+        }
+        let metrics = host.metrics(window)?
+        if ready && metrics.visible && metrics.size.width > 0 && metrics.size.height > 0 {
+            if metrics.size.width != width || metrics.size.height != height {
+                width = metrics.size.width
+                height = metrics.size.height
+                surface.resize(device, width, height)?
+                println("Selected: {:?}", surface.configuration()?)
+                target = device.render_target(width, height)?
+                let pass = device.command_encoder()?.begin_render(&target, 0x98489ccc)?
+                device.queue()?.submit(pass.end()?.finish()?)?
+            }
+            let _ = surface.try_present(device, &target)?
+        } else if width != 0 || height != 0 {
+            surface.resize(device, 0, 0)?
+            width = 0
+            height = 0
+        }
+        sleep(Duration.from_millis(12))
+    }
+    Result.Ok(())
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() < 2 || args.len() > 5 || args[1].as_str() == "--help" {
+        println("surface_policy x11|wayland|win32|cocoa [default|fifo|relaxed|immediate|mailbox]")
+        println("        [default|opaque|premultiplied|unpremultiplied|inherit] [auto|bgra|rgba|bgra-srgb|rgba-srgb]")
+        println("Escape or Close exits. Uses a real native window and a matching GPU provider.")
+        return Result.Ok(())
+    }
+    let backend = match args[1].as_str() {
+        "x11" => BackendKind.X11,
+        "wayland" => BackendKind.Wayland,
+        "win32" => BackendKind.Win32,
+        "cocoa" => BackendKind.Cocoa,
+        _ => {
+            println("Unknown native window backend. Use --help.")
+            return Result.Ok(())
+        }
+    }
+    let mut config = SurfaceConfig.new(0, 0)
+    if args.len() > 2 {
+        config.present_mode = match args[2].as_str() {
+            "default" => SurfacePresentMode.Default,
+            "fifo" => SurfacePresentMode.Fifo,
+            "relaxed" => SurfacePresentMode.FifoRelaxed,
+            "immediate" => SurfacePresentMode.Immediate,
+            "mailbox" => SurfacePresentMode.Mailbox,
+            _ => {
+                println("Unknown present mode. Use --help.")
+                return Result.Ok(())
+            }
+        }
+    }
+    if args.len() > 3 {
+        config.alpha_mode = match args[3].as_str() {
+            "default" => SurfaceAlphaMode.Default,
+            "opaque" => SurfaceAlphaMode.Opaque,
+            "premultiplied" => SurfaceAlphaMode.Premultiplied,
+            "unpremultiplied" => SurfaceAlphaMode.Unpremultiplied,
+            "inherit" => SurfaceAlphaMode.Inherit,
+            _ => {
+                println("Unknown alpha mode. Use --help.")
+                return Result.Ok(())
+            }
+        }
+    }
+    if args.len() > 4 {
+        config.format = match args[4].as_str() {
+            "auto" => SurfaceFormat.Auto,
+            "bgra" => SurfaceFormat.Bgra8Unorm,
+            "rgba" => SurfaceFormat.Rgba8Unorm,
+            "bgra-srgb" => SurfaceFormat.Bgra8UnormSrgb,
+            "rgba-srgb" => SurfaceFormat.Rgba8UnormSrgb,
+            _ => {
+                println("Unknown surface format. Use --help.")
+                return Result.Ok(())
+            }
+        }
+    }
+    println("Requested: {:?}", config)
+    let mut host = NativeEventLoop.open(backend)?
+    let window = host.create_window(WindowConfig.new("Carrot GPU surface policy", 480.0, 260.0))?
+    let mut device = Device.open(Backend.Auto)?
+    let mut surface = if backend == BackendKind.Cocoa {
+        let layer = unsafe { host.acquire_metal_layer(window)? }
+        unsafe { device.metal_surface_with(layer, &config)? }
+    } else {
+        let raw = host.raw_window_handle(window)?
+        unsafe { device.surface_with(&raw, &config)? }
+    }
+    // The surface is declared after the host and drops before the window and
+    // (on macOS) its retained Metal layer are released by the host.
+    drive(&mut host, window, &mut device, &mut surface, backend == BackendKind.Wayland)
+}

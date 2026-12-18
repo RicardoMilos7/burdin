@@ -102,6 +102,18 @@ extern "C" {
     priv fn cgp_surface(device: CPtr<CVoid>, platform: i32, display: u64, window: u64, width: u32, height: u32): CPtr<
         CVoid,
     >
+    priv fn cgp_surface_with(
+        device: CPtr<CVoid>,
+        platform: i32,
+        display: u64,
+        window: u64,
+        width: u32,
+        height: u32,
+        requested: CPtr<u32>,
+        count: usize,
+    ): CPtr<CVoid>
+    priv fn cgp_surface_caps(surface: CPtr<CVoid>, values: CPtr<u32>, count: usize): i32
+    priv fn cgp_surface_settings(surface: CPtr<CVoid>, values: CPtr<u32>, count: usize): i32
     priv fn cgp_resize(surface: CPtr<CVoid>, device: CPtr<CVoid>, width: u32, height: u32): i32
     priv fn cgp_present(surface: CPtr<CVoid>, device: CPtr<CVoid>, target: CPtr<CVoid>): i32
     priv fn cgp_buffer(device: CPtr<CVoid>, size: u64, usage: u32): CPtr<CVoid>

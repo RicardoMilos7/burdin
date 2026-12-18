@@ -319,3 +319,27 @@ The pass defaults to clearing to 1 and storing the result. Use
 discarded attachment before writing it again. To sample a stored depth
 texture later, give it both render-attachment and texture-binding usage
 and bind it with a comparison sampler.
+
+## Select a native presentation policy
+
+`Device.surface_with` and `Device.metal_surface_with` accept a
+`SurfaceConfig` with physical extent, format, present mode and
+compositor alpha. The old constructors still pick the preferred 8-bit
+RGBA/BGRA format, FIFO and opaque when supported. A specific choice
+must appear in the surface's advertised capabilities: unsupported
+requests fail when configuring rather than silently falling back.
+
+Create a surface with zero extent to query `surface.capabilities()`
+before rendering. The capability snapshot owns its lists and exposes
+the supported SDR formats and modes in API order. After configuration,
+`surface.configuration()` reports the chosen values, or returns
+`None` while suspended. Resize and surface recovery retain the
+requested choices. `desired_frame_latency` is a wgpu-native hint:
+0 leaves the default, 1 favors latency, and 2 or more may allow greater
+overlap. It is not a measurement of compositor latency.
+
+RGBA/BGRA linear and sRGB 8-bit formats are supported, not HDR.
+The source is still a premultiplied render target. An unpremultiplied
+surface receives converted straight-alpha pixels before any sRGB
+transfer. The compositor and window host still determine whether the
+window can be translucent.

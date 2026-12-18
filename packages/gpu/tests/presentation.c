@@ -52,13 +52,13 @@ static void check_skipped_frames(Object *device, Object *image, Object *out) {
     p.SurfaceGetCurrentTexture = acquire;
 }
 
-static void check_blit(Object *device, WGPUTextureFormat format, int srgb) {
+static void check_blit(Object *device, WGPUTextureFormat format, WGPUCompositeAlphaMode alpha, uint32_t rgba) {
     Context *ctx = device->ctx;
     uint32_t target_usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
     Object *image = cgp_texture_config(device, 3, 2, 0, target_usage, ALPHA_PREMULTIPLIED);
     Object *atlas = cgp_texture_config(device, 1, 1, 0, WGPUTextureUsage_TextureBinding, ALPHA_STRAIGHT);
     assert(image && atlas);
-    assert(cgp_draw(device, image, atlas, NULL, 0, 0x2781e0ff, 1));
+    assert(cgp_draw(device, image, atlas, NULL, 0, rgba, 1));
     WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
     desc.dimension = WGPUTextureDimension_2D;
     desc.format = format;
@@ -68,11 +68,11 @@ static void check_blit(Object *device, WGPUTextureFormat format, int srgb) {
     assert(out);
     out->format = desc.format;
     out->usage = desc.usage;
-    out->flags = ALPHA_PREMULTIPLIED;
+    out->flags = alpha == WGPUCompositeAlphaMode_Unpremultiplied ? ALPHA_STRAIGHT : ALPHA_PREMULTIPLIED;
     out->view = p.TextureCreateView(out->raw, NULL);
     out->width = image->width;
     out->height = image->height;
-    out->blit = ui_pipeline(ctx, format, blit_shader, srgb ? "fs_srgb" : "fs", NULL);
+    out->blit = ui_pipeline(ctx, format, blit_shader, surface_blit_entry(format, alpha), NULL);
     if (!out->blit) fprintf(stderr, "%s\n", cgp_error());
     assert(out->blit);
     assert(bind_source(out, image));
@@ -85,7 +85,9 @@ static void check_blit(Object *device, WGPUTextureFormat format, int srgb) {
     cgp_close_job(mapping);
     uint8_t pixels[24];
     assert(cgp_unpack(staging, pixels, sizeof pixels));
-    const uint8_t expected[] = {0x27, 0x81, 0xe0, 0xff};
+    const uint8_t opacity = (uint8_t)rgba;
+    const uint8_t expected[] = {opacity ? (uint8_t)(rgba >> 24) : 0, opacity ? (uint8_t)(rgba >> 16) : 0,
+                                opacity ? (uint8_t)(rgba >> 8) : 0, opacity};
     for (size_t i = 0; i < sizeof pixels; ++i) assert(abs((int)pixels[i] - expected[i % 4]) <= 1);
     cgp_release(staging);
     cgp_release(out);
@@ -98,9 +100,12 @@ int main(int argc, char **argv) {
     assert(instance);
     Object *adapter = take(cgp_request_adapter(instance, 0, 0));
     Object *device = take(cgp_request_device(adapter, 0, 0));
-    check_blit(device, WGPUTextureFormat_BGRA8Unorm, 0);
-    check_blit(device, WGPUTextureFormat_BGRA8UnormSrgb, 1);
-    printf("GPU presentation (BGRA + sRGB): %s\n", cgp_name(device));
+    check_blit(device, WGPUTextureFormat_BGRA8Unorm, WGPUCompositeAlphaMode_Opaque, 0x2781e0ff);
+    check_blit(device, WGPUTextureFormat_BGRA8UnormSrgb, WGPUCompositeAlphaMode_Opaque, 0x2781e0ff);
+    check_blit(device, WGPUTextureFormat_RGBA8Unorm, WGPUCompositeAlphaMode_Unpremultiplied, 0x4080c080);
+    check_blit(device, WGPUTextureFormat_RGBA8UnormSrgb, WGPUCompositeAlphaMode_Unpremultiplied, 0x4080c080);
+    check_blit(device, WGPUTextureFormat_BGRA8UnormSrgb, WGPUCompositeAlphaMode_Unpremultiplied, 0x4080c000);
+    printf("GPU offscreen presentation (BGRA/sRGB and straight alpha): %s\n", cgp_name(device));
     // Inject the provider callback, not a physical GPU reset. The original
     // reason survives repeated polls, and no new resources can be created.
     Context *ctx = device->ctx;

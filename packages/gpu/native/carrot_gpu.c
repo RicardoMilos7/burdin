@@ -168,6 +168,15 @@ typedef struct {
     uint64_t max_offset;
 } DynamicUniform;
 
+typedef struct {
+    uint32_t format, present, alpha, latency;
+} SurfaceOptions;
+typedef struct {
+    SurfaceOptions requested;
+    WGPUPresentMode applied_present;
+    WGPUCompositeAlphaMode applied_alpha;
+} SurfaceState;
+
 typedef struct Object {
     Counter refs;
     Kind kind;
@@ -186,6 +195,7 @@ typedef struct Object {
     struct Object *vertex_pipeline;
     WGPUIndexFormat index_format;
     WGPURenderPipeline blit;
+    SurfaceState *surface_state;
     WGPUBindGroup source;
     WGPUBindGroup paint[QUAD_FILTER_COUNT]; // one lazy bind group per atlas and filter
     uint64_t source_id;
@@ -272,6 +282,7 @@ void cgp_release(void *handle) {
     if (obj->view) p.TextureViewRelease(obj->view);
     if (obj->source) p.BindGroupRelease(obj->source);
     if (obj->blit) p.RenderPipelineRelease(obj->blit);
+    free(obj->surface_state);
     release_raw(obj->kind, obj->raw);
     for (size_t i = 0; i < obj->layout_count; ++i) cgp_release(obj->layouts[i]);
     free(obj->layouts);
@@ -1391,10 +1402,105 @@ static WGPUSurface native_surface(Context *ctx, int platform, uint64_t display, 
     return p.InstanceCreateSurface(ctx->instance, &desc);
 }
 
+// IDs are private wire values. Zero means the historical default policy,
+// not WebGPU's provider-dependent Auto choice.
+static const WGPUTextureFormat surface_formats[] = {
+    WGPUTextureFormat_Undefined, WGPUTextureFormat_BGRA8Unorm, WGPUTextureFormat_RGBA8Unorm,
+    WGPUTextureFormat_BGRA8UnormSrgb, WGPUTextureFormat_RGBA8UnormSrgb
+};
+static uint32_t surface_format_id(WGPUTextureFormat format) {
+    for (uint32_t i = 1; i < COUNT(surface_formats); ++i) if (surface_formats[i] == format) return i;
+    return 0;
+}
+static int surface_options_valid(SurfaceOptions options) {
+    return options.format < COUNT(surface_formats) && options.present <= WGPUPresentMode_Mailbox &&
+           options.alpha <= WGPUCompositeAlphaMode_Inherit && options.latency <= 16;
+}
+static int get_surface_caps(Object *surface, WGPUSurfaceCapabilities *caps) {
+    Context *ctx = surface->ctx;
+    if (!alive(ctx)) return 0;
+    if (p.SurfaceGetCapabilities(surface->raw, ctx->adapter, caps) != WGPUStatus_Success) {
+        fail("adapter cannot present to this window"); return 0;
+    }
+    return 1;
+}
+
+// Copies supported choices. No adapter/provider memory escapes this call.
+int32_t cgp_surface_caps(void *handle, uint32_t *out, size_t count) {
+    Object *surface = handle;
+    if (!out || count != 4) { fail("expected four capability fields"); return 0; }
+    WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
+    if (!get_surface_caps(surface, &caps)) return 0;
+    uint32_t values[4] = {0, 0, 0, (caps.usages & WGPUTextureUsage_RenderAttachment) != 0};
+    for (size_t i = 0; i < caps.formatCount; ++i) {
+        uint32_t id = surface_format_id(caps.formats[i]);
+        if (id) values[0] |= 1u << id;
+    }
+    for (size_t i = 0; i < caps.presentModeCount; ++i) {
+        uint32_t mode = (uint32_t)caps.presentModes[i];
+        if (mode && mode <= WGPUPresentMode_Mailbox) values[1] |= 1u << mode;
+    }
+    for (size_t i = 0; i < caps.alphaModeCount; ++i) {
+        uint32_t mode = (uint32_t)caps.alphaModes[i];
+        if (mode && mode <= WGPUCompositeAlphaMode_Inherit) values[2] |= 1u << mode;
+    }
+    p.SurfaceCapabilitiesFreeMembers(caps);
+    memcpy(out, values, sizeof values);
+    return 1;
+}
+
+static int choose_surface(const WGPUSurfaceCapabilities *caps, SurfaceOptions options, WGPUSurfaceConfiguration *cfg) {
+    if (!surface_options_valid(options)) { fail("unknown surface option or frame latency outside 0..16"); return 0; }
+    if (!(caps->usages & WGPUTextureUsage_RenderAttachment) || !caps->presentModeCount || !caps->alphaModeCount) {
+        fail("surface lacks render-attachment support or presentation modes"); return 0;
+    }
+    uint32_t first = options.format ? options.format : 1;
+    uint32_t end = options.format ? options.format + 1 : (uint32_t)COUNT(surface_formats);
+    for (uint32_t i = first; i < end && cfg->format == WGPUTextureFormat_Undefined; ++i)
+        for (size_t j = 0; j < caps->formatCount; ++j)
+            if (caps->formats[j] == surface_formats[i]) cfg->format = surface_formats[i];
+    if (cfg->format == WGPUTextureFormat_Undefined) {
+        fail("requested RGBA8/BGRA8 surface format is unsupported"); return 0;
+    }
+    cfg->presentMode = caps->presentModes[0];
+    int present_ok = !options.present;
+    uint32_t desired_present = options.present ? options.present : WGPUPresentMode_Fifo;
+    for (size_t i = 0; i < caps->presentModeCount; ++i) {
+        if ((uint32_t)caps->presentModes[i] == desired_present) {
+            cfg->presentMode = caps->presentModes[i];
+            present_ok = 1;
+            break;
+        }
+    }
+    if (!present_ok) { fail("requested surface present mode is unsupported"); return 0; }
+    cfg->alphaMode = caps->alphaModes[0];
+    int alpha_ok = !options.alpha;
+    uint32_t desired_alpha = options.alpha ? options.alpha : WGPUCompositeAlphaMode_Opaque;
+    for (size_t i = 0; i < caps->alphaModeCount; ++i) {
+        if ((uint32_t)caps->alphaModes[i] == desired_alpha) {
+            cfg->alphaMode = caps->alphaModes[i];
+            alpha_ok = 1;
+            break;
+        }
+    }
+    if (!alpha_ok) { fail("requested surface alpha mode is unsupported"); return 0; }
+    return 1;
+}
+
+static const char *surface_blit_entry(WGPUTextureFormat format, WGPUCompositeAlphaMode alpha) {
+    int srgb = format == WGPUTextureFormat_BGRA8UnormSrgb || format == WGPUTextureFormat_RGBA8UnormSrgb;
+    if (alpha == WGPUCompositeAlphaMode_Unpremultiplied) return srgb ? "fs_straight_srgb" : "fs_straight";
+    return srgb ? "fs_srgb" : "fs";
+}
+
 static int configure(Object *surface, uint32_t width, uint32_t height) {
     Context *ctx = surface->ctx;
+    if (!alive(ctx)) return 0;
     if (!width || !height) {
-        if (surface->width && surface->height) p.SurfaceUnconfigure(surface->raw);
+        if (surface->width && surface->height) {
+            p.SurfaceUnconfigure(surface->raw);
+            if (!healthy(ctx)) return 0;
+        }
         surface->width = width;
         surface->height = height;
         return 1;
@@ -1404,54 +1510,83 @@ static int configure(Object *surface, uint32_t width, uint32_t height) {
         return 0;
     }
     WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
-    if (p.SurfaceGetCapabilities(surface->raw, ctx->adapter, &caps) != WGPUStatus_Success) {
-        fail("adapter cannot present to this window");
-        return 0;
-    }
+    if (!get_surface_caps(surface, &caps)) return 0;
+    SurfaceState *state = surface->surface_state;
     WGPUSurfaceConfiguration cfg = WGPU_SURFACE_CONFIGURATION_INIT;
     cfg.width = width;
     cfg.height = height;
     cfg.device = ctx->device;
-    const WGPUTextureFormat preferred[] = {
-        WGPUTextureFormat_BGRA8Unorm, WGPUTextureFormat_RGBA8Unorm,
-        WGPUTextureFormat_BGRA8UnormSrgb, WGPUTextureFormat_RGBA8UnormSrgb
-    };
-    for (size_t i = 0; i < COUNT(preferred) && cfg.format == WGPUTextureFormat_Undefined; ++i)
-        for (size_t j = 0; j < caps.formatCount; ++j)
-            if (caps.formats[j] == preferred[i]) cfg.format = preferred[i];
-    if (caps.presentModeCount) cfg.presentMode = caps.presentModes[0];
-    for (size_t i = 0; i < caps.presentModeCount; ++i)
-        if (caps.presentModes[i] == WGPUPresentMode_Fifo) cfg.presentMode = WGPUPresentMode_Fifo;
-    if (caps.alphaModeCount) cfg.alphaMode = caps.alphaModes[0];
-    for (size_t i = 0; i < caps.alphaModeCount; ++i)
-        if (caps.alphaModes[i] == WGPUCompositeAlphaMode_Opaque) cfg.alphaMode = WGPUCompositeAlphaMode_Opaque;
-    int supported = cfg.format != WGPUTextureFormat_Undefined && caps.presentModeCount && caps.alphaModeCount &&
-                    (caps.usages & WGPUTextureUsage_RenderAttachment) != 0;
+    int supported = choose_surface(&caps, state->requested, &cfg);
     p.SurfaceCapabilitiesFreeMembers(caps);
-    if (!supported) { fail("surface lacks an RGBA8/BGRA8 presentation mode on this adapter"); return 0; }
-    if (!surface->blit || surface->format != cfg.format) {
-        int srgb = cfg.format == WGPUTextureFormat_BGRA8UnormSrgb || cfg.format == WGPUTextureFormat_RGBA8UnormSrgb;
-        WGPURenderPipeline pipe = ui_pipeline(ctx, cfg.format, blit_shader, srgb ? "fs_srgb" : "fs", NULL);
-        if (!pipe) return 0;
-        if (surface->source) { p.BindGroupRelease(surface->source); surface->source = NULL; }
-        if (surface->blit) p.RenderPipelineRelease(surface->blit);
-        surface->blit = pipe;
-        surface->format = cfg.format;
+    if (!supported) return 0;
+    WGPUSurfaceConfigurationExtras extras = {0};
+    if (state->requested.latency) {
+        extras.chain.sType = (WGPUSType)WGPUSType_SurfaceConfigurationExtras;
+        extras.desiredMaximumFrameLatency = state->requested.latency;
+        cfg.nextInChain = &extras.chain;
+    }
+    WGPURenderPipeline fresh = NULL;
+    int straight = cfg.alphaMode == WGPUCompositeAlphaMode_Unpremultiplied;
+    int was_straight = state->applied_alpha == WGPUCompositeAlphaMode_Unpremultiplied;
+    if (!surface->blit || surface->format != cfg.format || straight != was_straight) {
+        fresh = ui_pipeline(ctx, cfg.format, blit_shader, surface_blit_entry(cfg.format, cfg.alphaMode), NULL);
+        if (!fresh) return 0;
     }
     p.SurfaceConfigure(surface->raw, &cfg);
+    if (!healthy(ctx)) {
+        if (fresh) p.RenderPipelineRelease(fresh);
+        return 0;
+    }
+    if (fresh) {
+        if (surface->source) { p.BindGroupRelease(surface->source); surface->source = NULL; }
+        if (surface->blit) p.RenderPipelineRelease(surface->blit);
+        surface->blit = fresh;
+    }
+    surface->format = cfg.format;
     surface->width = width;
     surface->height = height;
-    return healthy(ctx);
+    state->applied_present = cfg.presentMode;
+    state->applied_alpha = cfg.alphaMode;
+    return 1;
 }
 
-void *cgp_surface(void *device, int32_t platform, uint64_t display, uint64_t window, uint32_t width, uint32_t height) {
+static void *create_surface(void *device, int32_t platform, uint64_t display, uint64_t window,
+                            uint32_t width, uint32_t height, SurfaceOptions options) {
     Context *ctx = ((Object *)device)->ctx;
     if (!alive(ctx)) return NULL;
+    if (!surface_options_valid(options)) return fail("unknown surface option or frame latency outside 0..16");
     WGPUSurface raw = native_surface(ctx, platform, display, window);
     if (!raw) return NULL;
     Object *surface = wrap(ctx, SURFACE, raw);
-    if (surface && !configure(surface, width, height)) { cgp_release(surface); return NULL; }
+    if (!surface) return NULL;
+    surface->surface_state = calloc(1, sizeof(*surface->surface_state));
+    if (!surface->surface_state) {
+        cgp_release(surface);
+        return fail("out of memory allocating surface configuration");
+    }
+    surface->surface_state->requested = options;
+    if (!configure(surface, width, height)) { cgp_release(surface); return NULL; }
     return surface;
+}
+void *cgp_surface(void *device, int32_t platform, uint64_t display, uint64_t window, uint32_t width, uint32_t height) {
+    SurfaceOptions options = {0};
+    return create_surface(device, platform, display, window, width, height, options);
+}
+void *cgp_surface_with(void *device, int32_t platform, uint64_t display, uint64_t window,
+                       uint32_t width, uint32_t height, const uint32_t *requested, size_t count) {
+    if (!requested || count != 4) return fail("expected four surface policy fields");
+    SurfaceOptions options = {requested[0], requested[1], requested[2], requested[3]};
+    return create_surface(device, platform, display, window, width, height, options);
+}
+int32_t cgp_surface_settings(void *handle, uint32_t *out, size_t count) {
+    Object *surface = handle;
+    if (!out || count != 6) { fail("expected six configuration fields"); return 0; }
+    if (!surface->width || !surface->height) return 2;
+    SurfaceState *state = surface->surface_state;
+    const uint32_t values[6] = {surface->width, surface->height, surface_format_id(surface->format),
+                                state->applied_present, state->applied_alpha, state->requested.latency};
+    memcpy(out, values, sizeof values);
+    return 1;
 }
 int32_t cgp_resize(void *surface, void *device, uint32_t width, uint32_t height) {
     return same_device(((Object *)device)->ctx, surface) && configure(surface, width, height);

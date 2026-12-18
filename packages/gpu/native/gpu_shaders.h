@@ -69,10 +69,21 @@ static const char blit_shader[] =
     "@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
     "  return textureLoad(source, vec2i(p.xy), 0);\n"
     "}\n"
-    "@fragment fn fs_srgb(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
-    "  let c = textureLoad(source, vec2i(p.xy), 0);\n"
+    "fn inverse_srgb(c: vec4f) -> vec4f {\n"
     "  let hi = pow((c.rgb + 0.055) / 1.055, vec3f(2.4));\n"
     "  return vec4f(select(hi, c.rgb / 12.92, c.rgb <= vec3f(0.04045)), c.a);\n"
+    "}\n"
+    "fn to_straight(c: vec4f) -> vec4f {\n"
+    "  return vec4f(clamp(c.rgb / max(c.a, 0.000001), vec3f(0), vec3f(1)) * select(0.0, 1.0, c.a > 0.0), c.a);\n"
+    "}\n"
+    "@fragment fn fs_srgb(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
+    "  return inverse_srgb(textureLoad(source, vec2i(p.xy), 0));\n"
+    "}\n"
+    "@fragment fn fs_straight(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
+    "  return to_straight(textureLoad(source, vec2i(p.xy), 0));\n"
+    "}\n"
+    "@fragment fn fs_straight_srgb(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
+    "  return inverse_srgb(to_straight(textureLoad(source, vec2i(p.xy), 0)));\n"
     "}\n";
 
 // A scissored, unblended draw replaces old pixels even for alpha zero.

@@ -114,6 +114,42 @@ target/ci/carrot run packages/window/examples/native_initial_state.ct -- cocoa -
   close during or just after a fullscreen transition. No crashes or stale
   native handles should remain.
 
+## #1719: native GPU surface policy
+
+Build the compiler from the branch and point `CARROT_WGPU_LIBRARY` at
+the matching pinned wgpu-native library. Run only the example for the
+actual desktop:
+
+```sh
+target/ci/carrot run packages/gpu/examples/surface_policy.ct -- x11
+target/ci/carrot run packages/gpu/examples/surface_policy.ct -- wayland
+target/ci/carrot run packages/gpu/examples/surface_policy.ct -- cocoa
+```
+
+```powershell
+.\\target\\ci\\carrot.exe run packages/gpu/examples/surface_policy.ct -- win32
+```
+
+- [ ] Record the adapter, supported formats/modes, and selected policy.
+  The example draws a violet frame after the first native configure.
+- [ ] Repeat with an advertised explicit mode, alpha, and format. The
+  arguments after the platform are present mode, alpha mode, and format,
+  for example `fifo opaque bgra-srgb`. Try `mailbox` and `immediate`
+  only if advertised, then verify an unadvertised explicit choice
+  reports a failure rather than falling back.
+- [ ] Resize, minimize/restore, and cover/uncover. Check that the selected
+  choices survive a successful resize or recovery and report any provider
+  errors. A provider may expose choices which the installed compositor
+  still handles differently.
+- [ ] If the platform and window support transparency, compare composition
+  with both advertised alpha modes. This example does not request a
+  transparent native window. HDR is not implemented.
+
+The cloud checks use a fake surface for capability and recovery logic,
+and software OpenGL for offscreen BGRA/sRGB and straight-alpha pixels.
+Neither check verifies real presentation timing, tear behavior, or
+desktop composition.
+
 ## What still needs work
 
 The current native runner is opt-in and single-window; the default `Runner`
