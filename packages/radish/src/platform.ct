@@ -6,6 +6,7 @@ priv use std.io.IoError
 priv use window.{RawWindowHandle, WindowError, WindowId}
 priv use window.CursorIcon
 
+priv use app_preferences.save_atomic
 priv use platform_control.{
     WindowControl,
     WindowGeometry,
@@ -107,9 +108,9 @@ WindowState {
         })
     }
 
-    /// Save to an app-chosen path. Nothing is written automatically.
+    /// Atomically save to an app-chosen file in an existing directory. Nothing is written automatically.
     fn save(&self, path: str): Result<(), IoError> {
-        fs.write(path, self.encode().as_bytes())
+        save_atomic(path, self.encode().as_bytes())
     }
 
     /// Missing, unreadable and invalid preferences all use the caller's defaults.

@@ -4,6 +4,7 @@ priv use std.io.IoError
 priv use window.{CursorIcon, WindowError}
 
 priv use app.App
+priv use app_preferences.save_atomic
 priv use platform.WindowState
 priv use platform_windows.{WindowApp, WindowSet}
 priv use render_run.Runner
@@ -123,9 +124,9 @@ WindowPlacement {
         Option.None
     }
 
-    /// Save to an application-selected file.
+    /// Atomically save to an application-selected file in an existing directory.
     fn save(&self, path: str): Result<(), IoError> {
-        fs.write(path, self.encode().as_bytes())
+        save_atomic(path, self.encode().as_bytes())
     }
 
     /// Read no more than 81 bytes, even if the preference file is unrelated.

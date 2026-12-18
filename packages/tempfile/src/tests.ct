@@ -249,6 +249,8 @@ test "persist_closed replaces an existing Unicode path and consumes the temporar
     assert_eq(read_to_string(target.as_str()).unwrap().as_str(), "new whole file")?
     assert_eq(name_of(fs.canonicalize(target.as_str()).unwrap().as_str()).as_str(), "植木🥕.toml")?
     assert(!fs.exists(from.as_str()))?
+    fs.remove_file(target.as_str()).unwrap()
+    fs.remove_dir(folder.as_str()).unwrap()
 }
 
 test "persist_closed leaves existing destinations untouched on validation and rename failure" {
@@ -298,4 +300,5 @@ test "persist_closed commit failure leaves the exact prior file bytes" {
     assert(result.is_err())?
     assert_eq(fs.read(target.as_str()).unwrap(), previous[0..5].to_list())?
     assert(!fs.exists(from.as_str()))?
+    fs.remove_file(target.as_str()).unwrap()
 }

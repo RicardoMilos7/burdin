@@ -3,7 +3,16 @@ use window.CursorIcon
 
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
 use app.{App, Derived, Effect, FrameTime, Poll, Program, Source, Subscription, Timer}
-use app_preferences.{PreferencesError, preferences_dir}
+use app_preferences.{
+    PreferencesError,
+    StorageError,
+    StorageKind,
+    create_storage_dir,
+    load_settings_text,
+    preferences_dir,
+    save_atomic,
+    storage_dir,
+}
 use calendar.{CalendarDay, DateChange, DateEvent, DatePicker, DatePickerError}
 use calendar_labels.CalendarLabels
 use close_guard.{CloseEvent, CloseGuard, ClosePhase, CloseTicket}

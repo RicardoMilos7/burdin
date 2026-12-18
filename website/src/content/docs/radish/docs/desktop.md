@@ -705,28 +705,33 @@ carrot test packages/radish/examples/unsaved_note.ct
 ## Remember window placement between launches
 
 A desktop launcher, installed app, or test may start from any working
-directory. Use `radish.preferences_dir` rather than keeping settings next to
-the executable. Choose a stable, lower-case application ID, such as
-`org.example.notes`. Change the file's format version when needed, not the
-application ID.
+directory. Use a stable, lower-case application ID, such as
+`org.example.notes`, and ask Radish for the relevant storage directory.
+Change the file's format version when needed, not the application ID.
 
-| Target | Where preferences go |
-| --- | --- |
-| Linux | `$XDG_CONFIG_HOME/org.example.notes` when the root is absolute, otherwise `$HOME/.config/org.example.notes` |
-| macOS | `$HOME/Library/Application Support/org.example.notes` |
-| Windows | `%APPDATA%\org.example.notes` (roaming AppData) |
+| Target | Config | Data | Cache |
+| --- | --- | --- | --- |
+| Linux | `$XDG_CONFIG_HOME/<id>` or `$HOME/.config/<id>` | `$XDG_DATA_HOME/<id>` or `$HOME/.local/share/<id>` | `$XDG_CACHE_HOME/<id>` or `$HOME/.cache/<id>` |
+| macOS | `~/Library/Application Support/<id>` | `~/Library/Application Support/<id>/Data` | `~/Library/Caches/<id>` |
+| Windows | `%APPDATA%\<id>` (roaming) | `%LOCALAPPDATA%\<id>\Data` | `%LOCALAPPDATA%\<id>\Cache` |
 
-Resolving the path neither creates a directory nor checks permissions.
-Missing or unusable roots return an error. Don't fall back to the working
-directory or mix preferences with installed resources.
+`preferences_dir(id)` still resolves the config directory.
+`storage_dir(id, StorageKind.Data)` and `storage_dir(id, StorageKind.Cache)`
+resolve the other two. Linux uses an XDG root only when it is absolute.
+Resolution never creates a directory, checks permissions or falls back to
+the working directory. Call `create_storage_dir(id, kind)` explicitly when
+you're ready to write. Do not mix preferences with installed resources or
+keep the only copy of user data in the cache.
 
 ```carrot
-use radish.preferences_dir
+use radish.{StorageKind, preferences_dir, storage_dir}
 
 fn main() {
     if let Result.Ok(dir) = preferences_dir("org.example.notes") {
-        let settings = dir.join("window-state.txt")
-        assert(settings.is_absolute())
+        assert(dir.join("window-state.txt").is_absolute())
+    }
+    if let Result.Ok(cache) = storage_dir("org.example.notes", StorageKind.Cache) {
+        assert(cache.is_absolute())
     }
 }
 ```
@@ -738,29 +743,82 @@ carrot run packages/radish/examples/preferences.ct
 carrot test packages/radish/examples/preferences.ct
 ```
 
-Move or resize the window, click **Remember window**, and wait for
-**Saved**. Reopen to restore the placement. If its file is missing or
-invalid, the example opens the default window. When a saved monitor is
-unavailable, `Desktop.restore` leaves positioning to the window manager.
-Nothing is written just because the app opened or closed. The tests work
-without a display and write only inside temporary directories.
+Move or resize the window, click **Remember window**, and wait for **Saved**.
+Reopen to restore the placement. If the file is missing or invalid, the
+example opens the default window. When a saved monitor is unavailable,
+`Desktop.restore` leaves positioning to the window manager. Nothing is
+written just because the app opened or closed. The headless tests use owned
+temporary directories and do not require SDL window access.
 
-For your own settings, snapshot the model or read window metrics in the
-shell. Give an `Effect.perform` worker owned data, not a window handle or
-a model borrow. In that worker, create the directory, write the whole
-value into a `TempFile.new_in` next to its destination, call `sync_all`,
-and then call `persist`. Handle any error before reporting that saving
-finished. Use one save at a time: canceling delivery of a reply does not
+For your own settings, pass owned data to `Effect.perform`, not a window
+handle or a borrowed model. Create the directory explicitly, then call
+`save_atomic(path, bytes)` in the worker. `WindowState.save` and
+`WindowPlacement.save` use this helper without changing their versioned
+formats. Use one save at a time: canceling delivery of a reply does not
 interrupt a worker already writing.
 
-> **Replacement differs by platform.** A supported same-directory
-> replacement leaves readers with the old or the complete new file. Syncing
-> the file does not promise that the new directory entry survives sudden
-> power loss. The example enables replacement on Linux and macOS. On Windows
-> it reports the operation as unsupported and leaves the previous file alone;
-> the path helper itself supports Windows. Verify the actual replacement
-> behavior on your target filesystem before relying on it. Don't store
-> credentials in this preferences file.
+`save_atomic` writes a temporary file beside the destination, syncs and
+closes it, then replaces the destination in one rename. A failed operation
+doesn't delete or truncate the old file. The Windows path uses UTF-16
+Win32 replacement and never reopens the just-replaced file as part of saving.
+A window or another process may hold a file open in a way that blocks
+replacement; handle the error without deleting the old file. A file sync
+doesn't promise that its new directory entry survives power loss. A crash
+before the rename can leave a temporary sibling without replacing the old
+preferences. Use trusted app-owned directories, and don't store credentials
+as settings.
+
+### Version and validate typed settings
+
+`load_settings_text` distinguishes missing files from unreadable, invalid
+UTF-8 or oversized files. Apply application defaults in your decoder and
+make migrations explicit. The JSON example below accepts only version 1
+and a valid zoom range. TOML applications can use the same storage helpers
+with their own decoder. Don't write defaults back automatically on a
+read failure, especially when an older app encounters a newer format.
+
+```carrot
+use json
+use radish.{load_settings_text, save_atomic}
+use tempfile.TempDir
+
+struct NotesSettings : Serialize, Deserialize {
+    version: u8,
+    zoom: u16,
+}
+
+fn read_settings(path: str): NotesSettings {
+    if let Result.Ok(Option.Some(source)) = load_settings_text(path, 16384) {
+        if let Result.Ok(saved) = json.from_str<NotesSettings>(source.as_str()) {
+            if saved.version == 1 && saved.zoom >= 75 && saved.zoom <= 200 {
+                return saved
+            }
+        }
+    }
+    NotesSettings { version: 1, zoom: 100 }
+}
+
+fn main() {
+    let dir = TempDir.new().unwrap()
+    let filename = dir.join("settings.json")
+    let path = filename.as_str()
+    assert_eq(read_settings(path).zoom, 100)
+    let chosen = NotesSettings { version: 1, zoom: 125 }
+    let contents = json.to_string(&chosen).unwrap()
+    save_atomic(path, contents.as_bytes()).unwrap()
+    assert_eq(read_settings(path).zoom, 125)
+
+    let newer = r#"{"version":2,"zoom":125}"#
+    save_atomic(path, newer.as_bytes()).unwrap()
+    assert_eq(read_settings(path).zoom, 100)
+    assert_eq(load_settings_text(path).unwrap().unwrap().as_str(), newer)
+
+    let broken = "not JSON"
+    save_atomic(path, broken.as_bytes()).unwrap()
+    assert_eq(read_settings(path).zoom, 100)
+    assert_eq(load_settings_text(path).unwrap().unwrap().as_str(), broken)
+}
+```
 
 ## Experimental native window runner
 
