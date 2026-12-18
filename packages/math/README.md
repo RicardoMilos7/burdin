@@ -73,3 +73,20 @@ which loses accuracy near `0` and `pi` (about `1e-8` at a parallel pair), so com
 `tests/math` holds about 2,400 known-answer cases in seven fixture files (`carrot_test_driver regen_math` writes them with
 exact rational arithmetic). `carrot_test_driver check_math` runs them. `tests/s3_math` holds the conformance programs, including
 the end-to-end `usage` case and the panic cases. The rules are in `spec/math.md`.
+
+
+## Graphics matrices for WGSL
+
+Use `Vec3f` for explicitly single-precision positions and `Mat4f` for
+a right-handed view or projection. A camera looks along its local -Z;
+depth after division is 0 at near and 1 at far ([WebGPU coordinate systems](https://www.w3.org/TR/webgpu/#coordinate-systems)). Upload
+`projection.times(&view).column_major()` in the required uniform slot,
+without transposing ([WGSL matrix types](https://www.w3.org/TR/WGSL/#matrix-types)). The slice carries 16 floats, not a byte encoder or a
+complete uniform buffer. The original f64 `Matrix` uses its own ordering.
+
+```shell
+carrot run packages/math/examples/gpu_camera.ct
+```
+
+This first graphics slice does not include quaternions, normal matrices,
+inverse, or left-handed constructors.

@@ -1,4 +1,5 @@
 use dyn_matrix.DynMatrix
+use graphics.{GraphicsMathError, Mat4f, Vec3f}
 use matrix.Matrix
 use num.{approx_eq, binomial, bisect, factorial, gcd, is_prime, lcm, lerp, mod_pow, poly_eval, simpson}
 use special.{gamma, ln_gamma}

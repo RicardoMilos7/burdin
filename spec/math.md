@@ -14,10 +14,10 @@ Every rule is witnessed by the known-answer fixtures under `tests/math/` (run by
 
 ## MA1. Scope (decision)
 
-The package works on `f64`. It does not provide `f32` versions, a generic `Float` interface, or complex numbers.
-`f32` has the std functions; a generic float interface would need a bound that std does not declare, and writing every
-function for both precisions doubles the surface without changing an algorithm. Witnessed by `packages/math/src`
-having no `f32` and no interface declaration.
+The existing numerical, statistics, vector and matrix APIs work on `f64`.
+The separate graphics helpers use `f32` storage for WebGPU interoperability
+(see the graphics conventions below). There is no generic `Float` interface,
+parallel `f32` version of every numerical function, or complex number type.
 
 Integers are `u64` and `usize` for counts, and `u64` for the number theory of MA3. There is no bignum: a result that
 does not fit `u64` is `Option.None`, never a wrapped value.
@@ -33,6 +33,7 @@ does not fit `u64` is `Option.None`, never a wrapped value.
 | `special.ct` | `gamma`, `ln_gamma` (MA4) |
 | `stats.ct` | statistics over a slice (MA5) |
 | `vector.ct` | `Vector<N>` (MA6) |
+| `graphics.ct` | `Vec3f`, `Mat4f`, and camera/projection constructors |
 | `matrix.ct` | `Matrix<R, C>`, fixed size (MA7) |
 | `dyn_matrix.ct` | `DynMatrix`, heap-backed, and the linear algebra (MA8) |
 
@@ -249,11 +250,29 @@ Every rule is witnessed by one of these:
 - `tests/s3_math/compile_shape`, run by `tests/driver`: E0003 for a product of mismatched shapes.
 - `carrot_test_driver check_math` also checks the manifest, the README, and the official pin of the package in `carrot.lock`.
 
+### Graphics conventions
+
+`Vec3f` stores three `f32` components and explicitly converts to and from
+`Vector<3>`; a vec3 still requires the caller's vertex or uniform padding.
+`Mat4f` stores sixteen `f32` values by columns and exposes the flat order
+expected by WGSL `mat4x4<f32>`. Matrices multiply column vectors on the right:
+`projection.times(&view)` applies view then projection. `transform` returns
+homogeneous coordinates without dividing by W.
+
+Camera constructors are right-handed, with local -Z forward and WebGPU's
+0 to 1 clip depth after division. Perspective uses a vertical angle in
+radians, positive aspect, and positive distinct near/far distances.
+Orthographic also accepts a zero near distance. Constructors use wider
+intermediates, then reject non-finite inputs, unrepresentable coefficients,
+invalid frusta and degenerate camera bases. Ordinary composition and
+transformation use standard `f32` arithmetic. The named graphics-math tests
+check output column order, camera orientation, composition, and clip depth.
+
 ## MA12. Deferred
 
 Not in this version, and each is a later package or a later decision:
 
-- `f32` and a generic float interface (MA1);
+- a generic float interface and broad `f32` variants of the numerical APIs (MA1);
 - complex numbers and quaternions;
 - sparse matrices, eigenvalues, and singular value decomposition: the LU of MA8 is the only factorization;
 - an integer matrix or a rational type;

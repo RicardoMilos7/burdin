@@ -1,0 +1,314 @@
+//! Single-precision storage and explicit column-major GPU conventions.
+priv use vector.Vector
+
+/// A graphics-space direction or point. This is not a padded WGSL uniform
+/// structure; use an explicit vertex/uniform layout when uploading a vec3.
+struct Vec3f : Copy, Clone, Debug {
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+Vec3f {
+    fn new(x: f32, y: f32, z: f32): Vec3f {
+        Vec3f { x, y, z }
+    }
+
+    fn from_f64(value: Vector<3>): Vec3f {
+        Vec3f.new(value[0] as f32, value[1] as f32, value[2] as f32)
+    }
+
+    fn to_f64(&self): Vector<3> {
+        Vector<3>.from_array([self.x as f64, self.y as f64, self.z as f64])
+    }
+
+    fn dot(&self, rhs: &Vec3f): f32 {
+        self.x * rhs.x + self.y * rhs.y + self.z * rhs.z
+    }
+
+    fn cross(&self, rhs: &Vec3f): Vec3f {
+        Vec3f.new(self.y * rhs.z - self.z * rhs.y, self.z * rhs.x - self.x * rhs.z, self.x * rhs.y - self.y * rhs.x)
+    }
+
+    fn normalized(&self): Option<Vec3f> {
+        let v = self.to_f64()
+        if !(self.x.is_finite() && self.y.is_finite() && self.z.is_finite()) {
+            return Option.None
+        }
+        let unit = v.normalized() orelse return Option.None
+        Option.Some(Vec3f.from_f64(unit))
+    }
+}
+
+/// Invalid camera inputs are reported rather than producing a NaN matrix.
+error enum GraphicsMathError : Copy, Clone, Eq, Debug {
+    NonFinite "the graphics matrix input is not finite",
+    OutOfRange "a graphics matrix coefficient does not fit finite f32",
+    InvalidFrustum "the projection field of view, aspect, bounds, or depth range is invalid",
+    DegenerateView "the eye, target and up vector must define an independent view basis",
+}
+
+/// Sixteen f32 values, stored by columns for WGSL mat4x4<f32>.
+/// Multiply column vectors on the right, and compose as projection.times(&view).
+struct Mat4f : Copy, Clone {
+    priv values: [f32; 16],
+}
+
+Mat4f {
+    fn from_column_major(values: [f32; 16]): Mat4f {
+        Mat4f { values }
+    }
+
+    /// The four columns in order, suitable for GPU write_f32 at a valid
+    /// matrix offset in the caller's uniform layout.
+    fn column_major(&self): [f32] {
+        self.values[0..16]
+    }
+
+    fn identity(): Mat4f {
+        Mat4f.from_column_major([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+    }
+
+    /// Translation stored in the fourth column.
+    fn translation(offset: Vec3f): Mat4f {
+        let mut matrix = Mat4f.identity()
+        matrix.values[12] = offset.x
+        matrix.values[13] = offset.y
+        matrix.values[14] = offset.z
+        matrix
+    }
+
+    fn transpose(&self): Mat4f {
+        let mut values: [f32; 16] = [0.0; 16]
+        for col in 0..4 as usize {
+            for row in 0..4 as usize {
+                values[4 * col + row] = self.values[4 * row + col]
+            }
+        }
+        Mat4f.from_column_major(values)
+    }
+
+    /// Transform a column vector. The returned W is not divided out.
+    fn transform(&self, column: [f32; 4]): [f32; 4] {
+        let mut out: [f32; 4] = [0.0; 4]
+        for row in 0..4 as usize {
+            out[row] =
+                self.values[row] * column[0] +
+                self.values[4 + row] * column[1] +
+                self.values[8 + row] * column[2] +
+                self.values[12 + row] * column[3]
+        }
+        out
+    }
+
+    /// Compose transforms: rhs applies first, then self.
+    fn times(&self, rhs: &Mat4f): Mat4f {
+        let mut values: [f32; 16] = [0.0; 16]
+        for i in 0..4 as usize {
+            let at = i * 4
+            let col = self.transform([rhs.values[at], rhs.values[at + 1], rhs.values[at + 2], rhs.values[at + 3]])
+            for r in 0..4 as usize {
+                values[at + r] = col[r]
+            }
+        }
+        Mat4f.from_column_major(values)
+    }
+
+    priv fn finite_matrix(values: [f64; 16]): Result<Mat4f, GraphicsMathError> {
+        let mut rounded: [f32; 16] = [0.0; 16]
+        for i in 0..16 as usize {
+            if !values[i].is_finite() || values[i].abs() > 3.4028234663852886e38 {
+                return Result.Err(GraphicsMathError.OutOfRange)
+            }
+            rounded[i] = values[i] as f32
+            if values[i] != 0.0 && rounded[i] == 0.0 {
+                return Result.Err(GraphicsMathError.OutOfRange)
+            }
+        }
+        Result.Ok(Mat4f.from_column_major(rounded))
+    }
+
+    /// Right-handed view, with the camera looking along its local -Z.
+    /// Eye coincident with target, zero up and parallel or nearly parallel
+    /// up are rejected (squared cross-product length at most 1e-14).
+    fn look_at_rh(eye: Vec3f, target: Vec3f, up: Vec3f): Result<Mat4f, GraphicsMathError> {
+        let e = eye.to_f64()
+        let t = target.to_f64()
+        let u = up.to_f64()
+        for i in 0..3 as usize {
+            if !(e[i].is_finite() && t[i].is_finite() && u[i].is_finite()) {
+                return Result.Err(GraphicsMathError.NonFinite)
+            }
+        }
+        let z = (e - t).normalized().ok_or(GraphicsMathError.DegenerateView)?
+        let initial_up = u.normalized().ok_or(GraphicsMathError.DegenerateView)?
+        let right = initial_up.cross(z)
+        if right.norm_squared() <= 1e-14 {
+            return Result.Err(GraphicsMathError.DegenerateView)
+        }
+        let x = right.normalized().ok_or(GraphicsMathError.DegenerateView)?
+        let y = z.cross(x)
+        Mat4f.finite_matrix([
+            x[0],
+            y[0],
+            z[0],
+            0.0,
+            x[1],
+            y[1],
+            z[1],
+            0.0,
+            x[2],
+            y[2],
+            z[2],
+            0.0,
+            -x.dot(&e),
+            -y.dot(&e),
+            -z.dot(&e),
+            1.0,
+        ])
+    }
+
+    /// WebGPU perspective projection: angle in radians, positive aspect
+    /// and near/far distances, near maps to depth 0 and far to depth 1.
+    fn perspective_rh(fov_y: f32, aspect: f32, near: f32, far: f32): Result<Mat4f, GraphicsMathError> {
+        let angle = fov_y as f64
+        let ratio = aspect as f64
+        let n = near as f64
+        let f = far as f64
+        if !(angle.is_finite() && ratio.is_finite() && n.is_finite() && f.is_finite()) {
+            return Result.Err(GraphicsMathError.NonFinite)
+        }
+        if !(0.0 < angle && angle < f64.PI && ratio > 0.0 && n > 0.0 && f > n) {
+            return Result.Err(GraphicsMathError.InvalidFrustum)
+        }
+        let scale = 1.0 / (angle * 0.5).tan()
+        Mat4f.finite_matrix([
+            scale / ratio,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            scale,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            f / (n - f),
+            -1.0,
+            0.0,
+            0.0,
+            f * n / (n - f),
+            0.0,
+        ])
+    }
+
+    /// Right-handed orthographic projection with the same WebGPU depth
+    /// convention. Near may be zero; far must be greater than near.
+    fn orthographic_rh(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32): Result<
+        Mat4f,
+        GraphicsMathError,
+    > {
+        let l = left as f64
+        let r = right as f64
+        let b = bottom as f64
+        let t = top as f64
+        let n = near as f64
+        let f = far as f64
+        if !(l.is_finite() && r.is_finite() && b.is_finite() && t.is_finite() && n.is_finite() && f.is_finite()) {
+            return Result.Err(GraphicsMathError.NonFinite)
+        }
+        if !(l < r && b < t && n >= 0.0 && n < f) {
+            return Result.Err(GraphicsMathError.InvalidFrustum)
+        }
+        Mat4f.finite_matrix([
+            2.0 / (r - l),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            2.0 / (t - b),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0 / (n - f),
+            0.0,
+            -(r + l) / (r - l),
+            -(t + b) / (t - b),
+            n / (n - f),
+            1.0,
+        ])
+    }
+}
+
+priv fn near4(actual: [f32; 4], expected: [f32; 4]): bool {
+    for i in 0..4 as usize {
+        if !((actual[i] - expected[i]).abs() <= 0.000001) {
+            return false
+        }
+    }
+    true
+}
+
+test "graphics math exports WGSL columns and maps right-handed view depth to zero through one" {
+    let eye = Vec3f.new(3.0, 2.0, 4.0)
+    let target = Vec3f.new(3.0, 2.0, 5.0)
+    let view = Mat4f.look_at_rh(eye, target, Vec3f.new(0.0, 1.0, 0.0))?
+    assert(near4(view.transform([3.0, 2.0, 4.0, 1.0]), [0.0, 0.0, 0.0, 1.0]))?
+    assert(near4(view.transform([3.0, 2.0, 5.0, 1.0]), [0.0, 0.0, -1.0, 1.0]))?
+    assert_eq(view.column_major()[12], 3.0)?
+    assert_eq(view.column_major()[14], 4.0)?
+    let projection = Mat4f.perspective_rh((f64.PI * 0.5) as f32, 2.0, 1.0, 11.0)?
+    assert(near4(projection.transform([2.0, 1.0, -1.0, 1.0]), [1.0, 1.0, 0.0, 1.0]))?
+    let view_projection = projection.times(&view)
+    let near = view_projection.transform([3.0, 2.0, 5.0, 1.0])
+    let far = view_projection.transform([3.0, 2.0, 15.0, 1.0])
+    assert((near[2] / near[3]).abs() < 0.000001)?
+    assert((far[2] / far[3] - 1.0).abs() < 0.000001)?
+    assert(near4(Mat4f.identity().times(&view).transform([0.0, 0.0, 0.0, 1.0]), view.transform([0.0, 0.0, 0.0, 1.0])))?
+}
+
+test "graphics math translation uploads its fourth column without transposing" {
+    let matrix = Mat4f.translation(Vec3f.new(2.0, 3.0, 4.0))
+    let floats = matrix.column_major()
+    let expected: [f32; 16] = [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        2.0,
+        3.0,
+        4.0,
+        1.0,
+    ]
+    assert_eq(floats.len(), 16)?
+    for i in 0..16 as usize {
+        assert_eq(floats[i], expected[i])?
+    }
+    assert(near4(matrix.transform([1.0, 2.0, 3.0, 1.0]), [3.0, 5.0, 7.0, 1.0]))?
+    assert(near4(matrix.transpose().transform([1.0, 2.0, 3.0, 1.0]), [1.0, 2.0, 3.0, 21.0]))?
+}
+
+test "graphics math rejects degenerate camera and projection parameters" {
+    let origin = Vec3f.new(0.0, 0.0, 0.0)
+    let forward = Vec3f.new(0.0, 0.0, -1.0)
+    assert_eq(
+        Mat4f.look_at_rh(origin, origin, Vec3f.new(0.0, 1.0, 0.0)).unwrap_err(),
+        GraphicsMathError.DegenerateView,
+    )?
+    assert_eq(Mat4f.look_at_rh(origin, forward, forward).err(), Option.Some(GraphicsMathError.DegenerateView))?
+    assert_eq(Mat4f.perspective_rh(1.0, 1.0, 2.0, 1.0).err(), Option.Some(GraphicsMathError.InvalidFrustum))?
+    assert_eq(Mat4f.perspective_rh(1.0, f32.NAN, 1.0, 2.0).err(), Option.Some(GraphicsMathError.NonFinite))?
+    let ortho = Mat4f.orthographic_rh(-2.0, 2.0, -1.0, 1.0, 1.0, 9.0)?
+    assert(near4(ortho.transform([-2.0, 1.0, -1.0, 1.0]), [-1.0, 1.0, 0.0, 1.0]))?
+    assert(near4(ortho.transform([2.0, -1.0, -9.0, 1.0]), [1.0, -1.0, 1.0, 1.0]))?
+    assert(origin.normalized().is_none())?
+}
