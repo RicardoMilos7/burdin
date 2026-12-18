@@ -43,7 +43,10 @@ enum { CA_S16LE = 0x8010, CA_S16BE = 0x9010, CA_INIT_AUDIO = 0x10 };
     F(bool, PauseAudioStreamDevice, (CaStream *)) \
     F(bool, ResumeAudioStreamDevice, (CaStream *)) \
     F(bool, ClearAudioStream, (CaStream *)) \
-    F(bool, FlushAudioStream, (CaStream *)) \
+    F(bool, FlushAudioStream, (CaStream *))
+
+// A provider without stream gain can still play at unity and record.
+#define CA_PLAYBACK_GAIN_API(F) \
     F(bool, SetAudioStreamGain, (CaStream *, float))
 
 // Optional for an audio-only provider: a missing catalog symbol must not
@@ -70,6 +73,7 @@ enum { CA_S16LE = 0x8010, CA_S16BE = 0x9010, CA_INIT_AUDIO = 0x10 };
 #define CA_DECL(ret, name, args) ret (*name) args;
 typedef struct {
     CA_AUDIO_API(CA_DECL)
+    CA_PLAYBACK_GAIN_API(CA_DECL)
     CA_CATALOG_API(CA_DECL)
     CA_RECORDING_API(CA_DECL)
     CA_INPUT_CATALOG_API(CA_DECL)
@@ -89,6 +93,7 @@ _Static_assert(CA_OUTPUT_DEFAULT == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK &&
 #define CA_CHECK(ret, name, args) \
     _Static_assert(_Generic(&SDL_##name, ret (*) args: 1, default: 0), "SDL " #name " ABI");
 CA_AUDIO_API(CA_CHECK)
+CA_PLAYBACK_GAIN_API(CA_CHECK)
 CA_CATALOG_API(CA_CHECK)
 CA_RECORDING_API(CA_CHECK)
 CA_INPUT_CATALOG_API(CA_CHECK)

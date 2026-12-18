@@ -174,7 +174,10 @@ Playback {
         self.control(3, 0.0)
     }
 
-    /// Set linear output gain between 0 (mute) and 1 (unchanged).
+    /// Set this playback stream's linear gain between 0 (mute) and 1
+    /// (unity, the default). This doesn't open a device, change pause state
+    /// or alter queued source samples. Missing per-stream gain returns
+    /// AudioError.Unavailable without changing or closing the stream.
     ///
     /// ```
     /// use audio.{AudioError, Playback}
@@ -183,7 +186,7 @@ Playback {
     /// }
     /// ```
     fn set_volume(&mut self, gain: f32): Result<(), AudioError> {
-        if !(gain >= 0.0 && gain <= 1.0) {
+        if !volume_valid(gain) {
             return Result.Err(AudioError.InvalidVolume)
         }
         self.control(4, gain)
@@ -196,6 +199,16 @@ Playback {
         }
         Result.Ok(())
     }
+}
+
+priv fn volume_valid(gain: f32): bool {
+    gain >= 0.0 && gain <= 1.0
+}
+
+test "playback volume preflight is finite and bounded without a provider" {
+    assert(volume_valid(0.0) && volume_valid(0.25) && volume_valid(1.0))?
+    assert(!volume_valid(-0.1) && !volume_valid(1.01))?
+    assert(!volume_valid(f32.NAN) && !volume_valid(f32.INFINITY) && !volume_valid(f32.NEG_INFINITY))?
 }
 
 Playback : Drop {

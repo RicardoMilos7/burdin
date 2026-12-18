@@ -71,7 +71,14 @@ A single block can supply at most 16,384 frames and must fit the configured
 queue (no more than two seconds of PCM). Start with a few hundred frames per
 update in a low-latency app and tune on the target device.
 
-Once data is queued, call `set_volume` (0 to 1) and `resume()` explicitly.
+The default gain is 1 (unchanged). Optionally call `set_volume` with a
+finite number between 0 (mute) and 1 before `resume()` or while playing.
+Gain affects only that stream, not the system volume, other streams, or
+the stored source samples. If the provider lacks stream gain, the setter
+returns `AudioError.Unavailable` without opening another device or
+changing the current stream. An app that requires attenuation can leave
+playback paused on that error. Resume explicitly when playback should begin.
+
 Pause preserves queued samples; `clear()` drops them but cannot undo sound
 already sent to the OS or device. After the last block, `finish_input()`
 makes the resampler's tail available. It does not wait for sound to finish.

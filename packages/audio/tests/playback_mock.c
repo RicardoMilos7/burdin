@@ -2,6 +2,7 @@
 // exercises the real production bridge around a deterministic in-memory queue.
 #include "../native/carrot_audio.c"
 #include <assert.h>
+#include <math.h>
 #include <stdint.h>
 #ifdef _WIN32
 #include <process.h>
@@ -225,6 +226,40 @@ static void check_output_catalog(void) {
     assert(!refs && !ca_catalog_count && other_subsystem_refs == 1);
 }
 
+static void check_optional_gain(void) {
+    int status = 0;
+    ca_api.SetAudioStreamGain = NULL;
+    CaOutput *quiet = carrot_audio_open(48000, 2, 4, &status);
+    assert(quiet && status == CA_OK && quiet->stream->paused && quiet->stream->gain == 1.0f);
+    CaOutput *other = carrot_audio_open(48000, 2, 4, &status);
+    assert(other && status == CA_OK && refs == 2 && other->stream->gain == 1.0f);
+    const int16_t source[2] = {300, -300};
+    assert(carrot_audio_push(quiet, source, 2) == CA_OK);
+    const unsigned old_inits = init_calls, old_opens = open_calls, old_quits = quits;
+    assert(carrot_audio_control(quiet, CA_GAIN, 0.25f) == CA_UNAVAILABLE);
+    assert(strstr(carrot_audio_error(), "per-stream gain"));
+    assert(carrot_audio_control(quiet, CA_GAIN, NAN) == CA_INVALID);
+    assert(quiet->stream->paused && quiet->stream->gain == 1.0f && carrot_audio_queued(quiet) == 1);
+
+    ca_api.SetAudioStreamGain = mock_gain;
+    assert(carrot_audio_control(other, CA_RESUME, 0.0f) == CA_OK);
+    assert(carrot_audio_control(quiet, CA_GAIN, 0.25f) == CA_OK);
+    assert(quiet->stream->paused && quiet->stream->gain == 0.25f && carrot_audio_queued(quiet) == 1);
+    assert(quiet->stream->copied[0] == 300 && quiet->stream->copied[1] == -300);
+    assert(!other->stream->paused && other->stream->gain == 1.0f && carrot_audio_queued(other) == 0);
+    assert(carrot_audio_control(quiet, CA_GAIN, -0.1f) == CA_INVALID);
+    assert(carrot_audio_control(quiet, CA_GAIN, 1.1f) == CA_INVALID);
+    assert(carrot_audio_control(quiet, CA_GAIN, INFINITY) == CA_INVALID);
+    assert(carrot_audio_control(quiet, CA_GAIN, -INFINITY) == CA_INVALID);
+    assert(quiet->stream->gain == 0.25f);
+    assert(carrot_audio_control(quiet, CA_GAIN, 0.0f) == CA_OK && quiet->stream->gain == 0.0f);
+    assert(carrot_audio_control(quiet, CA_GAIN, 1.0f) == CA_OK && quiet->stream->gain == 1.0f);
+    assert(init_calls == old_inits && open_calls == old_opens && quits == old_quits && refs == 2);
+    carrot_audio_close(quiet);
+    carrot_audio_close(other);
+    assert(!refs && other_subsystem_refs == 1);
+}
+
 static void reject_foreign_thread(void) {
     int status = 0;
     assert(!carrot_audio_open(48000, 2, 4, &status) && status == CA_WRONG_THREAD);
@@ -335,6 +370,7 @@ int main(void) {
     assert(!refs && !ca_open_count && quits == 3 && closes == 2);
     assert(other_subsystem_refs == 1);
     check_output_catalog();
+    check_optional_gain();
     puts("audio bridge mock: copied PCM, catalog selection, backpressure, paused start, and scoped teardown");
     return 0;
 }

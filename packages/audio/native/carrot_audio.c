@@ -122,6 +122,7 @@ static bool ca_load(void) {
     _Static_assert(sizeof(api.name) == sizeof(fn), "SDL function pointer size"); \
     if (fn) memcpy(&api.name, &fn, sizeof(fn)); \
 } while (0);
+    CA_PLAYBACK_GAIN_API(CA_TRY_GET)
     CA_CATALOG_API(CA_TRY_GET)
     CA_RECORDING_API(CA_TRY_GET)
     CA_INPUT_CATALOG_API(CA_TRY_GET)
@@ -271,7 +272,11 @@ int carrot_audio_control(CaOutput *out, int action, float gain) {
         case CA_FINISH: operation = "finish audio input"; ok = ca_api.FlushAudioStream(out->stream); break;
         case CA_GAIN:
             if (!(gain >= 0.0f && gain <= 1.0f)) return ca_fail(CA_INVALID, "audio volume", "expected 0 to 1");
-            operation = "set audio volume"; ok = ca_api.SetAudioStreamGain(out->stream, gain); break;
+            operation = "set audio volume";
+            if (!ca_api.SetAudioStreamGain)
+                return ca_fail(CA_UNAVAILABLE, operation, "SDL provider does not expose per-stream gain");
+            ok = ca_api.SetAudioStreamGain(out->stream, gain);
+            break;
         default: return ca_fail(CA_INVALID, "audio control", "unknown operation");
     }
     return ok ? CA_OK : ca_fail(CA_BACKEND, operation, ca_api.GetError());
