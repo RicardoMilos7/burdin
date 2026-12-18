@@ -153,7 +153,8 @@ SpinBox {
     }
 
     /// Return a value only on an actual committed change. Enter accepts a
-    /// valid draft, Escape restores the previous value, blur preserves text.
+    /// valid draft, Escape restores the previous value, blur preserves the exact
+    /// uncommitted draft (valid or invalid) without changing the committed value.
     /// Invalid typing or paste is visible but never changes the committed value.
     fn update(&mut self, event: SpinEvent): Option<i64> {
         if !self.enabled {
@@ -214,13 +215,13 @@ SpinBox {
 
     /// One keyboard tab stop and one spinbutton semantic node. Buttons also
     /// expose individual pointer/assistive actions. Preserve Home/End caret
-    /// movement while editing and leave modified shortcuts to the editor.
+    /// movement in the focused field, even when its draft equals the committed
+    /// value. Leave modified shortcuts to the editor too.
     fn view<M>(&self, width: f64, wrap: Fn(SpinEvent): M): Element<M> {
         let w = if width.is_finite() { width.max(132.0) } else { 180.0 }
         let title = self.label.as_str()
         let up = self.can_increment()
         let down = self.can_decrement()
-        let editing = self.edited
         let valid = self.parsed.is_ok()
         let alert = if valid { 0.0 } else { 20.0 }
         let route = Shared.new(wrap)
@@ -279,12 +280,6 @@ SpinBox {
                     }
                     if key == Key.PageDown {
                         return Option.Some(send(SpinEvent.PageDown))
-                    }
-                    if key == Key.Home && !editing && down {
-                        return Option.Some(send(SpinEvent.Minimum))
-                    }
-                    if key == Key.End && !editing && up {
-                        return Option.Some(send(SpinEvent.Maximum))
                     }
                 }
                 Option.None

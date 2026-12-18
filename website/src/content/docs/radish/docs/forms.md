@@ -11,7 +11,7 @@ local and report a typed change only when it is accepted.
 | Task | Start with | Remember |
 | --- | --- | --- |
 | Explain a validation error | `.validation_error(detail)` and a live status | Keep the draft; never change focus or caret. |
-| Accept a whole number | `SpinBox` | Numeric edits commit on Enter or blur; Escape reverts. |
+| Accept a whole number | `SpinBox` | Enter or an explicit adjustment commits; blur keeps the uncommitted draft; Escape cancels. |
 | Choose a civil date | `DatePicker` or `calendar` | Values are `datetime.Date`, not an instant. |
 | Reveal optional settings | `disclosure` | A closed section is not built or focusable. |
 | Switch between documents | `keyed_tabs` | IDs stay stable when titles or order change. |
@@ -103,9 +103,15 @@ Check what actual assistive technology presents on each platform.
 ## Accept only a valid quantity
 
 Give a spin box an accessible label, inclusive bounds and an optional
-step. Numeric edits commit on Enter or blur. Escape reverts an uncommitted
-draft when the containing surface doesn't consume it first. A blank,
-out-of-range or invalid value can't replace the model's committed quantity.
+step. Enter accepts a valid draft. An explicit step or accessibility adjustment
+also commits its accepted value. Escape restores the previous committed value
+when the containing surface doesn't consume it first.
+
+Blur never commits or cancels an edit: it preserves the exact uncommitted
+text, whether valid, blank, out of range or not an integer. The committed
+quantity stays unchanged, and an invalid draft keeps its validation message
+when focus returns. Correct the draft or press Escape before stepping; an
+invalid draft cannot replace the committed quantity.
 
 ```carrot
 use radish.{SpinBox, SpinEvent}

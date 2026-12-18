@@ -66,11 +66,71 @@ test "spin box pointer and keyboard share the same bounded fast and single-step 
     let _ = d.press(Key.PageDown, mods)
     assert_eq(d.program.model.quantity.value(), -10)?
     assert(!d.click("decrease"))?
-    let _ = d.press(Key.End, mods)
+    assert_eq(d.program.model.changes, 6)?
+    // Applications may still offer explicit bound actions without stealing
+    // the editor's Home/End navigation keys.
+    d.program.send(SpinEvent.Maximum)
     assert_eq(d.program.model.quantity.value(), 10)?
-    let _ = d.press(Key.Home, mods)
+    d.program.send(SpinEvent.Minimum)
     assert_eq(d.program.model.quantity.value(), -10)?
     assert_eq(d.program.model.changes, 8)?
+}
+
+test "spin box keeps Home and End in the editor for canonical and edited drafts" {
+    let mut d = basket()
+    assert(d.focus("value"))?
+    let id = d.find_key("value").unwrap()
+    let mods = Modifiers.none()
+    let mut extend = Modifiers.none()
+    extend.shift = true
+    let i = d.program.tree.index_of(id).unwrap()
+    let _ = d.press(Key.Home, mods)
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 0)?
+    let _ = d.press(Key.End, mods)
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 1)?
+    let _ = d.press(Key.Left, mods)
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 0)?
+    let _ = d.press(Key.Right, mods)
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 1)?
+    assert_eq(d.program.model.messages, 0)?
+
+    let _ = d.press(Key.Home, extend)
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().selection(), (0 as usize, 1 as usize))?
+    let _ = d.type_text("-7")
+    assert_eq(d.program.model.quantity.draft(), "-7")?
+    let j = d.program.tree.index_of(id).unwrap()
+    let _ = d.press(Key.Home, mods)
+    assert_eq(d.program.tree.nodes[j].editor().unwrap().cursor, 0)?
+    let _ = d.press(Key.End, extend)
+    assert_eq(d.program.tree.nodes[j].editor().unwrap().selection(), (0 as usize, 2 as usize))?
+    let _ = d.press(Key.End, mods)
+    assert_eq(d.program.tree.nodes[j].editor().unwrap().cursor, 2)?
+    assert_eq(d.program.model.messages, 1)?
+    assert_eq(d.program.model.quantity.value(), 2)?
+    assert_eq(d.program.model.changes, 0)?
+}
+
+test "spin box blur preserves valid and invalid drafts without committing" {
+    let mut d = basket()
+    let id = d.find_key("value").unwrap()
+    for draft in ["7", "99", "-"] {
+        assert(d.focus("value"))?
+        let _ = d.press(Key.Letter('a'), command())
+        let _ = d.type_text(draft)
+        let before = d.program.model.messages
+        let _ = d.input(Input.Blur)
+        assert_eq(d.program.model.messages, before)?
+        assert_eq(d.program.model.quantity.value(), 2)?
+        assert_eq(d.program.model.quantity.draft(), draft)?
+        assert_eq(d.program.model.changes, 0)?
+        assert(d.focus("value"))?
+        assert_eq(d.find_key("value"), Option.Some(id))?
+        let i = d.program.tree.index_of(id).unwrap()
+        assert_eq(d.program.tree.nodes[i].editor().unwrap().text.as_str(), draft)?
+        assert_eq(d.find_text("!").is_some(), draft != "7")?
+        let _ = d.press(Key.Escape, Modifiers.none())
+        assert_eq(d.program.model.quantity.draft(), "2")?
+    }
 }
 
 test "spin box paste preserves invalid input and cancellation emits no commit" {
