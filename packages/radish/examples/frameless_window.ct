@@ -1,0 +1,149 @@
+//! An opaque custom frame with a dedicated drag strip and accessible window controls.
+use std.env
+
+use radish.{
+    App,
+    Effect,
+    Element,
+    RenderMode,
+    RunOptions,
+    WindowGeometry,
+    WindowHitRegion,
+    WindowHitRole,
+    button,
+    column,
+    row,
+    text,
+}
+
+enum Message : Clone {
+    ToggleMaximize,
+    Close,
+}
+
+struct Demo {
+    requested: bool,
+}
+
+Demo : App<Message> {
+    fn view(&self): Element<Message> {
+        column([
+            text<Message>("Drag strip").height(20.0),
+            column([
+                row([
+                    text<Message>("Radish / Custom frame").grow(),
+                    button("Maximize or restore").on_press(Message.ToggleMaximize),
+                    button("Close window").on_press(Message.Close),
+                ]).spacing(10.0),
+                text<Message>("Drag across the strip, or resize using a frame edge."),
+            ]).padding(14.0).spacing(12.0),
+        ])
+    }
+
+    fn update_effect(&mut self, message: Message): Effect<Message> {
+        match message {
+            Message.Close => Effect<Message>.close_window(),
+            Message.ToggleMaximize => {
+                self.requested = true
+                Effect<Message>.none()
+            }
+        }
+    }
+}
+
+fn region(x: i32, y: i32, width: i32, height: i32, role: WindowHitRole): WindowHitRegion {
+    WindowHitRegion { x, y, width, height, role }
+}
+
+// Hit tests consume SDL client units. Convert the reserved logical-height
+// strip using the observed window size, not the physical framebuffer size.
+fn frame_regions(g: WindowGeometry, logical_height: f64): List<WindowHitRegion> {
+    let mut hits = List<WindowHitRegion>.new()
+    if g.width < 24 || g.height < 24 || logical_height <= 0.0 || g.fullscreen {
+        return hits
+    }
+    let edge = 5
+    let x = g.width - edge
+    let y = g.height - edge
+    if !g.maximized {
+        hits.push(region(0, 0, edge, edge, WindowHitRole.ResizeNW))
+        hits.push(region(x, 0, edge, edge, WindowHitRole.ResizeNE))
+        hits.push(region(0, y, edge, edge, WindowHitRole.ResizeSW))
+        hits.push(region(x, y, edge, edge, WindowHitRole.ResizeSE))
+        hits.push(region(edge, 0, x - edge, edge, WindowHitRole.ResizeN))
+        hits.push(region(edge, y, x - edge, edge, WindowHitRole.ResizeS))
+        hits.push(region(0, edge, edge, y - edge, WindowHitRole.ResizeW))
+        hits.push(region(x, edge, edge, y - edge, WindowHitRole.ResizeE))
+    }
+    let strip = (18.0 * g.height as f64 / logical_height).floor().clamp(0.0, y as f64) as i32
+    if strip > edge {
+        hits.push(region(edge, edge, x - edge, strip - edge, WindowHitRole.Drag))
+    }
+    hits
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() > 1 && args[1].as_str() == "--help" {
+        println("Usage: frameless_window (SDL desktop, opaque custom frame)")
+        return Result.Ok(())
+    }
+    let mut runner = RunOptions<Demo, Message>
+        .new("Radish custom frame")
+        .logical_size(600, 220)
+        .decorations(false)
+        .render_mode(RenderMode.Software)
+        .open(Demo { requested: false })?
+    runner.desktop().set_minimum_size(380, 140)?
+    let mut reported: Option<(i32, i32, i32, bool, bool)> = Option.None
+    let mut custom = true
+    loop {
+        let geometry = runner.desktop().geometry()?
+        let logical = runner.program.tree.height
+        let hit_height = (18.0 * geometry.height as f64 / logical.max(1.0)).floor() as i32
+        let stamp = (geometry.width, geometry.height, hit_height, geometry.maximized, geometry.fullscreen)
+        if custom && reported != Option.Some(stamp) {
+            let hits = frame_regions(geometry, logical)
+            if let Result.Err(reason) = runner.desktop().set_hit_regions(hits.as_slice()) {
+                eprintln("Custom frame hit tests unavailable: {reason}. Restoring the OS frame.")
+                runner.desktop().set_decorations(true)?
+                custom = false
+            }
+            reported = Option.Some(stamp)
+        }
+        if !runner.step()? {
+            break
+        }
+        if runner.program.model.requested {
+            runner.program.model.requested = false
+            if geometry.maximized {
+                runner.desktop().restore_normal()?
+            } else {
+                runner.desktop().maximize()?
+            }
+        }
+    }
+    Result.Ok(())
+}
+
+test "frameless regions keep title controls outside the drag strip and remove maximized resize edges" {
+    let mut g = WindowGeometry {
+        width: 600,
+        height: 220,
+        position: Option.None,
+        minimized: false,
+        maximized: false,
+        fullscreen: false,
+        always_on_top: false,
+        decorated: false,
+    }
+    let hits = frame_regions(g, 440.0)
+    assert_eq(hits.len(), 9)?
+    assert_eq(hits[0].role, WindowHitRole.ResizeNW)?
+    assert_eq(hits[8].role, WindowHitRole.Drag)?
+    assert_eq(hits[8].y + hits[8].height, 9)?
+    g.maximized = true
+    assert_eq(frame_regions(g, 220.0).len(), 1)?
+    g.fullscreen = true
+    assert(frame_regions(g, 220.0).is_empty())?
+}

@@ -325,3 +325,17 @@ the window manager may decline. Verify that the minimum size applies after
 restoring, accessibility can find the increment button, and the counter
 responds normally. Repeat with `auto` or `gpu` only if separately testing
 native GPU presentation. These remain manual checks, not cloud results.
+
+### #1754: Opaque borderless startup and custom frame
+
+`carrot run packages/radish/examples/frameless_window.ct` requests an
+opaque borderless SDL window at creation. Verify that there is no OS title
+bar flash; move it using the dedicated top strip and resize from each edge
+and corner. Tab to **Maximize or restore** and **Close window** and activate
+them by keyboard. Click those controls to confirm they do not become drag
+targets. Repeat at fractional/high DPI and after moving between monitors.
+
+SDL/compositor support for custom hit regions varies; the example reports
+a rejected map and restores standard decorations when possible. This
+checkpoint does not implement transparent, blurred, rounded OS windows,
+or guarantee compositor snap or double-click behavior.

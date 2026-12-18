@@ -20,13 +20,14 @@ priv use platform_control.WindowHitRole
 priv use tree.Rect
 
 extern "C" {
-    priv fn carrot_ui_open_sized(
+    priv fn carrot_ui_open_styled(
         title: CPtr<CChar>,
         width: i32,
         height: i32,
         parent: u32,
         resizable: i32,
         space: u32,
+        decorated: i32,
     ): u32
     priv fn carrot_ui_close(id: u32)
     priv fn carrot_ui_error(): CPtr<CChar>
@@ -235,9 +236,10 @@ Desktop {
         resizable: bool,
         placement: Option<WindowPlacement>,
         physical: bool = false,
+        decorated: bool = true,
     ): Result<Desktop, WindowError> {
         let space: u32 = if placement.is_some() { 0 } else if physical { 2 } else { 1 }
-        let host = Desktop.create(title, width, height, 0, resizable, space)?
+        let host = Desktop.create(title, width, height, 0, resizable, space, decorated)?
         if let Option.Some(saved) = placement {
             let flag: i32 = if saved.state.maximized { 1 } else { 0 }
             checked(unsafe { carrot_ui_restore(host.number(), saved.state.x, saved.state.y, flag) })?
@@ -248,7 +250,15 @@ Desktop {
         Result.Ok(host)
     }
 
-    priv fn create(title: str, width: i32, height: i32, parent: u32, resizable: bool, space: u32): Result<
+    priv fn create(
+        title: str,
+        width: i32,
+        height: i32,
+        parent: u32,
+        resizable: bool,
+        space: u32,
+        decorated: bool = true,
+    ): Result<
         Desktop,
         WindowError,
     > {
@@ -257,7 +267,15 @@ Desktop {
         }
         let name = CString.from(title)
         let raw = unsafe {
-            carrot_ui_open_sized(name.as_ptr(), width, height, parent, if resizable { 1 } else { 0 }, space)
+            carrot_ui_open_styled(
+                name.as_ptr(),
+                width,
+                height,
+                parent,
+                if resizable { 1 } else { 0 },
+                space,
+                if decorated { 1 } else { 0 },
+            )
         }
         if raw == 0 {
             return Result.Err(WindowError.CreationFailed(last_error()))

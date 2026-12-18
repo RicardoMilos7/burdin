@@ -119,8 +119,11 @@ static void dispatch(uint32_t id, uint32_t type, uint32_t expected) {
 }
 
 int main(void) {
-    assert(startup_window_flags(true) == (UI_HIDPI | UI_HIDDEN | UI_RESIZABLE));
-    assert(startup_window_flags(false) == (UI_HIDPI | UI_HIDDEN));
+    assert(startup_window_flags(true, true) == (UI_HIDPI | UI_HIDDEN | UI_RESIZABLE));
+    assert(startup_window_flags(false, true) == (UI_HIDPI | UI_HIDDEN));
+    assert(startup_window_flags(true, false) == (UI_HIDPI | UI_HIDDEN | UI_RESIZABLE | UI_BORDERLESS));
+    assert(startup_window_flags(false, false) == (UI_HIDPI | UI_HIDDEN | UI_BORDERLESS));
+    assert(!carrot_ui_open_styled("Invalid flag", 20, 20, 0, 1, START_RAW, 2));
     sdl = (Sdl){
         .GetError = error, .GetCurrentVideoDriver = video_driver, .IsMainThread = is_main,
         .GetWindowSize = get_size, .GetWindowSizeInPixels = get_pixels, .GetWindowPosition = get_position,

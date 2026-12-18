@@ -139,8 +139,8 @@ static Host *lookup(uint32_t id) {
 #include "host_drop.h"
 #include "host_window_control.h"
 
-static uint64_t startup_window_flags(bool resizable) {
-    return UI_HIDPI | UI_HIDDEN | (resizable ? UI_RESIZABLE : 0);
+static uint64_t startup_window_flags(bool resizable, bool decorated) {
+    return UI_HIDPI | UI_HIDDEN | (resizable ? UI_RESIZABLE : 0) | (decorated ? 0 : UI_BORDERLESS);
 }
 
 enum { START_RAW = 0, START_LOGICAL = 1, START_PHYSICAL = 2 };
@@ -173,7 +173,7 @@ static bool startup_size(Host *host, int *width, int *height, unsigned space) {
     return true;
 }
 
-static uint32_t open_window(const char *title, int width, int height, uint32_t modal_parent, bool resizable, unsigned space) {
+static uint32_t open_window(const char *title, int width, int height, uint32_t modal_parent, bool resizable, unsigned space, bool decorated) {
     if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
         return fail("Window size must be between 1 and 32768 per axis");
     Host *parent = modal_parent ? lookup(modal_parent) : NULL;
@@ -187,7 +187,7 @@ static uint32_t open_window(const char *title, int width, int height, uint32_t m
         return sdl_error();
     }
     if (!hosts && !queue_init()) goto failed;
-    h->window = sdl.CreateWindow(title, width, height, startup_window_flags(resizable));
+    h->window = sdl.CreateWindow(title, width, height, startup_window_flags(resizable, decorated));
     if (!h->window || !(h->id = sdl.GetWindowID(h->window))) goto failed;
     if (parent) {
         if (!sdl.SetWindowParent(h->window, parent->window) ||
@@ -218,16 +218,22 @@ cleanup:
 }
 
 uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal_parent) {
-    return open_window(title, width, height, modal_parent, true, START_RAW);
+    return open_window(title, width, height, modal_parent, true, START_RAW, true);
 }
 
 uint32_t carrot_ui_open_fixed(const char *title, int width, int height) {
-    return open_window(title, width, height, 0, false, START_RAW);
+    return open_window(title, width, height, 0, false, START_RAW, true);
 }
 
 uint32_t carrot_ui_open_sized(const char *title, int width, int height, uint32_t parent, int resizable, unsigned space) {
     if (space > START_PHYSICAL) return fail("Invalid startup size mode");
-    return open_window(title, width, height, parent, resizable != 0, space);
+    return open_window(title, width, height, parent, resizable != 0, space, true);
+}
+
+uint32_t carrot_ui_open_styled(const char *title, int width, int height, uint32_t parent,
+                               int resizable, unsigned space, int decorated) {
+    if (space > START_PHYSICAL || (decorated != 0 && decorated != 1)) return fail("Invalid startup window style");
+    return open_window(title, width, height, parent, resizable != 0, space, decorated != 0);
 }
 
 void carrot_ui_release_metal(uint32_t id) {

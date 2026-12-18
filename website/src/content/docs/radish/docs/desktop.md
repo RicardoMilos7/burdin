@@ -1159,3 +1159,20 @@ Both the SDL runner and `NativeRunner` install `App.initial_assets()`
 before their first frame. Use `install_assets` to upsert a catalog later.
 The native runner is still opt-in; its desktop services and GPU presentation
 need platform verification.
+
+## Request an opaque custom SDL frame
+
+`RunOptions.decorations(false)` requests a borderless SDL window at
+creation. Standard decorations are still the default. Provide accessible
+close and maximize/restore buttons, and keep drag regions away from those
+controls. Use `Desktop.set_hit_regions` with rectangles in SDL client units
+(not framebuffer pixels). The example converts its logical drag strip using
+observed geometry and rebuilds the hit map on size or scale changes.
+
+```shell
+carrot run packages/radish/examples/frameless_window.ct
+```
+
+The example restores standard decorations if the backend rejects custom
+hit tests. This API does not provide window transparency, backdrop
+materials, compositor snap layouts or guaranteed double-click behavior.

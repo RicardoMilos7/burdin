@@ -48,6 +48,7 @@ struct RunOptions<A, M> {
     priv size: Option<StartupSize>,
     priv placement: Option<WindowPlacement>,
     priv resizable_window: bool,
+    priv decorated_window: bool,
     priv window_icon: Option<Shared<Image>>,
     priv mode: RenderMode,
     priv palette: Option<Theme>,
@@ -78,6 +79,7 @@ where
             size: Option.None,
             placement: Option.None,
             resizable_window: true,
+            decorated_window: true,
             window_icon: Option.None,
             mode: RenderMode.Auto,
             palette: Option.None,
@@ -118,6 +120,14 @@ where
     fn resizable(self, enabled: bool): RunOptions<A, M> {
         let mut out = self
         out.resizable_window = enabled
+        out
+    }
+
+    /// Request standard decorations or a borderless window at creation.
+    /// A borderless app should provide its own accessible close control.
+    fn decorations(self, enabled: bool): RunOptions<A, M> {
+        let mut out = self
+        out.decorated_window = enabled
         out
     }
 
@@ -261,6 +271,7 @@ where
             self.resizable_window,
             self.placement,
             physical,
+            self.decorated_window,
         )?
         if let Option.Some(source) = self.window_icon {
             let icon = source.get()
