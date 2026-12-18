@@ -17,6 +17,8 @@ int main(void) {
     cww_protocol(&loop);
     cww_ime_protocol(&loop);
     cww_cursor_protocol(&loop);
+    cww_export_protocol(&loop);
+    assert(strcmp(loop.export_type.methods[1].types[1]->name, "wl_surface") == 0);
     assert(cww_shape(0) == 1 && cww_shape(21) == 34 && !cww_shape(22));
     assert(strcmp(loop.cursor_manager_type.methods[1].signature, "no") == 0);
     assert(strcmp(loop.constraints_type.methods[2].signature, "noo?ou") == 0);
@@ -184,6 +186,10 @@ int main(void) {
     assert(cw_pad_next(&pads, 1, 41, &gamepad) && gamepad.a == 1);
     cw_pad_close(&pads);
 
+    cww_export_handle(&window, NULL, "demo-handle");
+    assert(!strcmp(window.portal_parent, "wayland:demo-handle"));
+    cww_export_handle(&window, NULL, "bad\nhandle");
+    assert(!window.portal_parent[0]);
     assert(!backend->open());
     assert(strstr(last_error, "could not connect"));
     puts("Wayland client ABI, size limits, input routing and missing-display checks passed");

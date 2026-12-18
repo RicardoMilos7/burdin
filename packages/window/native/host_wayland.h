@@ -6,6 +6,7 @@
 #include "window_host.h"
 #include "native_file_uri.h"
 #include "host_linux_gamepad.h"
+#include "host_portal.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -161,6 +162,11 @@ struct CwwLoop {
     size_t drop_size, drop_path, drop_offset;
     CwUriBatch drop_batch;
     CwGamepads gamepads;
+    CwPortal portal;
+    struct CwwProxy *exporter;
+    CwwInterface export_type;
+    CwwMessage export_methods[2];
+    const CwwInterface *export_constructor[2];
     struct CwwProxy *clipboard_source;
     uint64_t clipboard_serial_token;
     uint32_t clipboard_serial;
@@ -197,7 +203,8 @@ struct CwwWindow {
     int visible, configured, maximized, focused, pending_maximized, pending_focus;
     int close_requested, resize, focus, redraw, scale_changed;
     int edit_active, cursor_icon, cursor_visible, cursor_grab;
-    struct CwwProxy *dialog, *confinement;
+    struct CwwProxy *dialog, *confinement, *exported;
+    char portal_parent[256];
     double edit_x, edit_y, edit_width, edit_height;
 };
 
@@ -307,6 +314,7 @@ static void cww_release_confinement(CwwWindow *);
 #include "host_wayland_drop.h"
 #include "host_wayland_clipboard.h"
 #include "host_wayland_control.h"
+#include "host_wayland_portal.h"
 
 static void cww_ping(void *data, struct CwwProxy *shell, uint32_t serial) {
     CwwLoop *loop = data;
@@ -359,6 +367,10 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
     } else if (!slot && strcmp(interface, "zwp_pointer_constraints_v1") == 0) {
         type = &loop->constraints_type;
         slot = &loop->constraints;
+    }
+    if (!slot && strcmp(interface, "zxdg_exporter_v2") == 0) {
+        type = &loop->export_type;
+        slot = &loop->exporter;
     }
     if (!slot && strcmp(interface, "wl_data_device_manager") == 0) {
         type = loop->api.data_manager;
@@ -413,6 +425,7 @@ static void cww_clear_buffer(CwwLoop *loop, CwwBuffer *buffer) {
     memset(buffer, 0, sizeof(*buffer));
 }
 static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
+    cw_portal_retire(&loop->portal, w->token);
     cww_cancel_touches(loop, w->token, 0);
     if (loop->clipboard_serial_token == w->token) loop->clipboard_serial_token = 0;
     if (loop->drop_token == w->token) cww_reset_drop(loop);
@@ -424,6 +437,7 @@ static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
     }
     for (size_t i = 0; i < 3; i++) cww_clear_buffer(loop, &w->buffers[i]);
     cww_release_confinement(w);
+    cww_dispose(loop, w->exported, 0);
     cww_dispose(loop, w->dialog, 0);
     cww_dispose(loop, w->fraction, 0);
     cww_dispose(loop, w->viewport, 0);
@@ -435,6 +449,7 @@ static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
 static void cww_close(void *ctx) {
     CwwLoop *loop = ctx;
     cw_pad_close(&loop->gamepads);
+    cw_portal_close(&loop->portal);
     while (loop->windows) {
         CwwWindow *w = loop->windows;
         loop->windows = w->next;
@@ -443,6 +458,7 @@ static void cww_close(void *ctx) {
     if (loop->display) {
         cww_clear_seat(loop);
         cww_clear_cursor(loop);
+        cww_dispose(loop, loop->exporter, 0);
         cww_dispose(loop, loop->dialog_manager, 0);
         cww_dispose(loop, loop->constraints, 0);
         if (loop->data_manager) loop->api.destroy(loop->data_manager);
@@ -473,6 +489,7 @@ static void *cww_open(void) {
     cww_scale_protocol(loop);
     cww_ime_protocol(loop);
     cww_cursor_protocol(loop);
+    cww_export_protocol(loop);
     loop->display = loop->api.connect(NULL);
     if (!loop->display) {
         cw_fail("could not connect to Wayland compositor");
@@ -574,6 +591,7 @@ static void *cww_create(void *ctx, const CwConfig *config) {
         return NULL;
     }
     cww_attach_fractional_scale(w);
+    cww_export_window(w);
     CWW_REQUEST(loop, w->toplevel, 2, config->title);
     cww_limits(w);
     if (w->visible) CWW_REQUEST0(loop, w->surface, 6);
@@ -831,6 +849,7 @@ static int cww_poll(void *ctx, CwEvent *out) {
             }
         }
     }
+    if (cw_portal_poll(&loop->portal, out)) return 1;
     uint64_t focus = 0;
     for (const CwwWindow *w = loop->windows; w; w = w->next) {
         if (w->visible && w->focused) { focus = w->token; break; }
@@ -841,7 +860,7 @@ static int cww_poll(void *ctx, CwEvent *out) {
 static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT | CW_CAP_DROP | CW_CAP_CLIPBOARD |
+                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_DIALOGS |
                         CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH | CW_CAP_GAMEPAD,
         .open = cww_open, .close = cww_close,
         .create = cww_create, .destroy = cww_destroy,
@@ -849,7 +868,7 @@ static const CwBackend *cw_wayland_backend(void) {
         .size = cww_size, .visible = cww_visible, .present = cww_present,
         .poll = cww_poll, .edit = cww_edit,
         .clipboard_get = cww_clipboard_get, .clipboard_set = cww_clipboard_set,
-        .cursor = cww_cursor, .manage = cww_manage
+        .cursor = cww_cursor, .manage = cww_manage, .dialog = cww_dialog
     };
     return &backend;
 }
