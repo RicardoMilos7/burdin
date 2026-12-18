@@ -265,6 +265,21 @@ use `BindingType.NonFilteringSampler`. Depth24PlusStencil8 sampling, border
 color and LOD bias are not included.
 
 
+### Sample one-byte masks
+
+Use `device.r8_mask(width, height, bytes)` for shader-owned glyph, coverage
+or other scalar masks. Supply exactly `width * height` bytes in tightly
+packed top-first rows. This allocates one R8Unorm level and requires no
+optional device feature. The package limits each axis to 16,384 texels
+and each mask to 16 MiB, also subject to the device's dimension limit.
+
+Bind `mask.view()?` as an ordinary `BindingType.Texture` /
+`texture_2d<f32>`. Read `.r` for coverage in [0, 1]; the sample's alpha
+channel is 1, not the mask. No sRGB or alpha conversion is performed.
+`device.update_r8_mask(&mask, bytes)` replaces the same storage without
+rebuilding existing views or bind groups. The separate `R8Mask` type is
+not an RGBA image, quad atlas, attachment, or readback/copy source.
+
 ### Upload mip chains
 
 Allocate an RGBA8 chain with `device.rgba_mip_chain(width, height, levels)`

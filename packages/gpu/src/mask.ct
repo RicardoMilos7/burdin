@@ -1,0 +1,96 @@
+//! R8Unorm mask uploads and ordinary shader sampling, separate from RGBA textures.
+
+priv use drawing.TextureView
+priv use ffi
+priv use gpu.{Device, GpuError, Handle, checked, handle, invalid}
+
+priv const MASK_MAX_AXIS: u32 = 16384
+priv const MASK_MAX_BYTES: u64 = 16 * 1024 * 1024
+
+/// One R8Unorm 2D mask, with one sample and one mip level. Bind its view
+/// to an ordinary `texture_2d<f32>` and read the normalized red channel.
+/// This type cannot be passed to RGBA upload/readback, quad, copy, or
+/// render-attachment APIs.
+struct R8Mask {
+    priv handle: Handle,
+    priv w: u32,
+    priv h: u32,
+}
+
+R8Mask {
+    /// Width in texels.
+    fn width(&self): u32 {
+        self.w
+    }
+
+    /// Height in texels.
+    fn height(&self): u32 {
+        self.h
+    }
+
+    /// An owned view for a floating-point 2D texture binding. The red
+    /// channel contains the mask; other channels expand to (0, 0, 1).
+    #[track_caller]
+    fn view(&self): Result<TextureView, GpuError> {
+        Result.Ok(TextureView { handle: handle(unsafe { ffi.cgp_view(self.handle.ptr) }, "R8Mask.view")? })
+    }
+}
+
+#[track_caller]
+priv fn validate_mask_data(width: u32, height: u32, count: usize, operation: str): Result<(), GpuError> {
+    let required = width as u64 * height as u64
+    if width == 0 || height == 0 || width > MASK_MAX_AXIS || height > MASK_MAX_AXIS || required > MASK_MAX_BYTES {
+        return Result.Err(invalid(operation, "R8 masks need nonzero dimensions within 16384 per axis and 16 MiB"))
+    }
+    if count as u64 != required {
+        return Result.Err(invalid(operation, "R8 masks require exactly one byte per texel in top-first packed rows"))
+    }
+    Result.Ok(())
+}
+
+Device {
+    /// Upload one packed byte per texel, top row first, into a sampleable
+    /// R8Unorm mask. Dimensions are nonzero and bounded by the device limit,
+    /// 16,384 texels per axis, and 16 MiB of mask data. No optional feature
+    /// or color encoding is needed.
+    ///
+    /// ```
+    /// use gpu.{Device, GpuError, R8Mask}
+    /// fn coverage(device: &Device): Result<R8Mask, GpuError> {
+    ///     let coverage: [u8; 3] = [0, 128, 255]
+    ///     device.r8_mask(3, 1, coverage[0..3])
+    /// }
+    /// ```
+    #[track_caller]
+    fn r8_mask(&self, width: u32, height: u32, bytes: [u8]): Result<R8Mask, GpuError> {
+        let operation = "Device.r8_mask"
+        validate_mask_data(width, height, bytes.len(), operation)?
+        let native = unsafe {
+            handle(ffi.cgp_r8_mask(self.handle.ptr, width, height, &bytes[0] as CPtr<u8>, bytes.len()), operation)
+        }?
+        Result.Ok(R8Mask { handle: native, w: width, h: height })
+    }
+
+    /// Replace the mask's complete packed contents without changing its
+    /// dimensions, view or existing bind group.
+    #[track_caller]
+    fn update_r8_mask(&self, mask: &R8Mask, bytes: [u8]): Result<(), GpuError> {
+        let operation = "Device.update_r8_mask"
+        validate_mask_data(mask.w, mask.h, bytes.len(), operation)?
+        let status = unsafe {
+            ffi.cgp_upload_r8_mask(self.handle.ptr, mask.handle.ptr, &bytes[0] as CPtr<u8>, bytes.len())
+        }
+        checked(status, operation)
+    }
+}
+
+test "R8 mask uploads require exact sizes within the package allocation cap" {
+    let operation = "Device.r8_mask"
+    validate_mask_data(3, 2, 6, operation)?
+    validate_mask_data(16384, 1024, 16 * 1024 * 1024, operation)?
+    assert(validate_mask_data(0, 2, 0, operation).is_err())?
+    assert(validate_mask_data(3, 2, 5, operation).is_err())?
+    assert(validate_mask_data(3, 2, 7, operation).is_err())?
+    assert(validate_mask_data(16385, 1, 16385, operation).is_err())?
+    assert(validate_mask_data(16384, 1025, 16384 * 1025, operation).is_err())?
+}

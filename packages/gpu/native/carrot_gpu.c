@@ -928,6 +928,69 @@ void *cgp_texture_mips(void *device, uint32_t width, uint32_t height, uint32_t l
     return texture_levels(device, width, height, 0,
         WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst, alpha, levels, 1);
 }
+// R8 masks have their own bounded, upload-and-sample-only path. In
+// particular they are not recognized by the four-byte color_format helper.
+enum { R8_MASK_MAX_AXIS = 16384, R8_MASK_MAX_BYTES = 16 * 1024 * 1024 };
+static const WGPUTextureUsage r8_mask_usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+
+static int r8_mask_data_ok(uint32_t width, uint32_t height, const uint8_t *bytes, size_t count) {
+    const uint64_t required = (uint64_t)width * height;
+    return bytes && width && height && width <= R8_MASK_MAX_AXIS && height <= R8_MASK_MAX_AXIS &&
+           required <= R8_MASK_MAX_BYTES && required == (uint64_t)count;
+}
+
+static int32_t write_r8_mask(Context *ctx, Object *tex, const uint8_t *bytes, size_t count) {
+    WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    dst.texture = tex->raw;
+    WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    // QueueWriteTexture needs only block alignment (one byte for R8), not
+    // the 256-byte alignment of command-encoder buffer/texture copies.
+    layout.bytesPerRow = tex->width;
+    layout.rowsPerImage = tex->height;
+    WGPUExtent3D size = extent(tex);
+    p.QueueWriteTexture(ctx->queue, &dst, bytes, count, &layout, &size);
+    return healthy(ctx);
+}
+
+void *cgp_r8_mask(void *device, uint32_t width, uint32_t height, const uint8_t *bytes, size_t count) {
+    Object *owner = device;
+    if (!owner || owner->kind != DEVICE || !owner->ctx) return fail("expected a GPU device");
+    Context *ctx = owner->ctx;
+    if (!alive(ctx)) return NULL;
+    const uint32_t max = ctx->limits.maxTextureDimension2D;
+    if (!max || max == WGPU_LIMIT_U32_UNDEFINED || width > max || height > max ||
+        !r8_mask_data_ok(width, height, bytes, count))
+        return fail("expected an R8 mask within device and package limits with exactly one byte per texel");
+
+    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.format = WGPUTextureFormat_R8Unorm;
+    desc.dimension = WGPUTextureDimension_2D;
+    desc.size = (WGPUExtent3D){width, height, 1};
+    desc.mipLevelCount = 1;
+    desc.sampleCount = 1;
+    desc.usage = r8_mask_usage;
+    Object *mask = make_texture(ctx, &desc, ALPHA_STRAIGHT);
+    if (!mask) return NULL;
+    if (!write_r8_mask(ctx, mask, bytes, count)) { cgp_release(mask); return NULL; }
+    return mask;
+}
+
+int32_t cgp_upload_r8_mask(void *device, void *texture, const uint8_t *bytes, size_t count) {
+    Object *owner = device, *tex = texture;
+    if (!owner || owner->kind != DEVICE || !owner->ctx || !tex || tex->kind != TEXTURE) {
+        fail("expected a GPU device and an R8 mask");
+        return 0;
+    }
+    Context *ctx = owner->ctx;
+    if (!same_device(ctx, tex)) return 0;
+    if (tex->format != WGPUTextureFormat_R8Unorm || tex->usage != r8_mask_usage ||
+        tex->mip_count != 1 || tex->sample_count != 1 || !r8_mask_data_ok(tex->width, tex->height, bytes, count)) {
+        fail("R8 update requires exactly one byte per texel of an existing mask");
+        return 0;
+    }
+    return write_r8_mask(ctx, tex, bytes, count);
+}
+
 void *cgp_bc1_mips(void *device, uint32_t width, uint32_t height, uint32_t levels) {
     Object *owner = device;
     if (!owner || owner->kind != DEVICE || !owner->ctx) return fail("expected a GPU device");

@@ -46,8 +46,14 @@ priv fn sample(device: &Device, pipeline: &RenderPipeline, src: &Texture, sample
     sample_bound(device, pipeline, &group)
 }
 
-priv fn sample_bound(device: &Device, pipeline: &RenderPipeline, group: &BindGroup): Result<List<u8>, GpuError> {
-    let out = device.render_target(3, 1)?
+priv fn sample_bound(
+    device: &Device,
+    pipeline: &RenderPipeline,
+    group: &BindGroup,
+    width: u32 = 3,
+    height: u32 = 1,
+): Result<List<u8>, GpuError> {
+    let out = device.render_target(width, height)?
     let mut pass = device.command_encoder()?.begin_render(&out)?
     pass.set_pipeline(pipeline)?
     pass.set_bind_group(0, group)?
@@ -203,6 +209,101 @@ priv fn solid_mip(count: usize, color: [u8; 4]): List<u8> {
         }
     }
     bytes
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "odd-width R8 mask samples exact red values before and after a whole upload" {
+    let device = sampler_device()
+    let bytes: [u8; 6] = [0, 1, 127, 128, 254, 255]
+    let mask = device.r8_mask(3, 2, bytes[0..6])?
+    assert_eq(mask.width(), 3)?
+    assert_eq(mask.height(), 2)?
+    let shader = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_2d<f32>;
+        @group(0) @binding(1) var sampling: sampler;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            return textureSampleLevel(source, sampling, at.xy / vec2f(3.0, 2.0), 0);
+        }}",
+    )?
+    let pipeline = device.render_pipeline(&shader, &RenderConfig.new())?
+    let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
+    bindings.texture(0, &mask.view()?)?
+    bindings.sampler(1, &device.sampler(false)?)?
+    let group = bindings.finish()?
+    let before = List<u8>.from([
+        0,
+        0,
+        0,
+        255,
+        1,
+        0,
+        0,
+        255,
+        127,
+        0,
+        0,
+        255,
+        128,
+        0,
+        0,
+        255,
+        254,
+        0,
+        0,
+        255,
+        255,
+        0,
+        0,
+        255,
+    ])
+    assert_eq(sample_bound(&device, &pipeline, &group, 3, 2)?, before)?
+
+    let next: [u8; 6] = [255, 254, 128, 127, 1, 0]
+    assert(device.update_r8_mask(&mask, next[0..5]).is_err())?
+    device.update_r8_mask(&mask, next[0..6])?
+    let after = List<u8>.from([
+        255,
+        0,
+        0,
+        255,
+        254,
+        0,
+        0,
+        255,
+        128,
+        0,
+        0,
+        255,
+        127,
+        0,
+        0,
+        255,
+        1,
+        0,
+        0,
+        255,
+        0,
+        0,
+        0,
+        255,
+    ])
+    // The existing group still samples the same allocation. Only the
+    // RGBA render target is read back, never the one-byte source itself.
+    assert_eq(sample_bound(&device, &pipeline, &group, 3, 2)?, after)?
 }
 
 #[
