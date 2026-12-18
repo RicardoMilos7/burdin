@@ -50,6 +50,54 @@ fn main(): Result<()> {
 }
 ```
 
+## Manage the window
+
+Use `Desktop` to change window size, placement and mode without recreating the
+window or GPU surface. This example opens a desktop window, so the website
+checker compiles it but does not run it.
+
+```carrot no-run
+use radish.{CursorIcon, Desktop}
+
+fn main(): Result<()> {
+    let host = Desktop.open("Radish workspace", 960, 640)?
+    host.set_minimum_size(480, 320)?
+    host.set_size(900, 600)?
+    host.set_cursor(CursorIcon.Default)?
+    let geometry = host.geometry()?
+    print("Window units: {geometry.width} × {geometry.height}")
+}
+```
+
+In a `Runner`, use `runner.desktop().set_size(...)` or import
+`radish.control_runner_window` to pass a typed `WindowControl`. In a
+`WindowSet`, choose the application key with `windows.desktop(key)`, or
+import `radish.control_window` for `windows.control_window(key, request)`.
+A headless pane has no SDL window and returns `UnsupportedPlatform`; a missing
+key returns `InvalidHandle`. You don't need these APIs for ordinary `radish.run`.
+
+- **Live geometry:** `geometry()` reports the SDL client size, optional
+  desktop position, and observed maximized, minimized, fullscreen, always-on-top and
+  decoration flags. `metrics()` still reports physical drawable pixels and a last
+  normal `WindowState`, including zero drawable size while minimized.
+- **Size and mode:** request min/max limits (`0` clears the corresponding
+  axis), desktop fullscreen, maximize, minimize, restore or raise. Fullscreen
+  uses the desktop mode, not exclusive resolution switching. Leave fullscreen
+  with `set_fullscreen(false)` before calling `restore_normal()` if needed.
+- **Desktop policy:** a successful request is not a promise the window manager
+  granted it. Keep pumping events and read geometry after the change. Raising
+  does not bypass focus-stealing prevention. Wayland has no global window
+  position or always-on-top role here. A modal child or its blocked parent cannot
+  be minimized or enter fullscreen; raise the child instead of the blocked parent.
+- **Pointer and frame:** `set_cursor` keeps the chosen shape local to its window;
+  the SDL 3.2 host reports unsupported for grab and zoom shapes. `set_decorations`
+  requests the OS border and title bar; apps can still use their own content.
+- **Preferences:** `WindowState` is unchanged. For opt-in fullscreen persistence,
+  use `saved_placement()`, `WindowPlacement.save/load`, and
+  `Desktop.restore_placement`. This reads both existing v1 records and new v2
+  records. It uses safe on-screen placement when a saved monitor has gone away,
+  never restores minimized state, and never saves anything automatically.
+
 ## Install or bundle the window runtime
 
 Desktop apps use SDL 3.2 or newer in the 3.x series. Use a package from your

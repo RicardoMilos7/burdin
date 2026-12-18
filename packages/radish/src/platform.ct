@@ -4,7 +4,9 @@ priv use std.cstring.CString
 priv use std.io.IoError
 
 priv use window.{RawWindowHandle, WindowError, WindowId}
+priv use window.CursorIcon
 
+priv use platform_control.{WindowControl, WindowGeometry, WindowPlacement, WindowPosition, control_args}
 priv use tree.Rect
 
 extern "C" {
@@ -19,6 +21,8 @@ extern "C" {
     priv fn carrot_ui_edit(id: u32, active: i32, x: f64, y: f64, width: f64, height: f64): i32
     priv fn carrot_ui_restore(id: u32, x: i32, y: i32, maximized: i32): i32
     priv fn carrot_ui_dark(): i32
+    priv fn carrot_ui_window_control(id: u32, action: i32, a: i32, b: i32): i32
+    priv fn carrot_ui_window_geometry(id: u32, fields: CPtr<i32>): i32
 }
 
 fn last_error(): String {
@@ -30,6 +34,15 @@ fn checked(ok: i32): Result<(), WindowError> {
         return Result.Err(WindowError.BackendError(last_error()))
     }
     Result.Ok(())
+}
+
+priv fn control_result(result: i32): Result<(), WindowError> {
+    match result {
+        1 => Result.Ok(()),
+        -1 => Result.Err(WindowError.UnsupportedPlatform(last_error())),
+        -2 => Result.Err(WindowError.InvalidHandle),
+        _ => Result.Err(WindowError.BackendError(last_error())),
+    }
 }
 
 /// Persistent placement in *window* units, not physical framebuffer pixels.
@@ -163,6 +176,16 @@ Desktop {
         Result.Ok(host)
     }
 
+    /// Restore a versioned placement. Fullscreen is an explicit app choice;
+    /// if unsupported, the new host is dropped and the error is returned.
+    fn restore_placement(title: str, placement: WindowPlacement): Result<Desktop, WindowError> {
+        let host = Desktop.restore(title, placement.state)?
+        if placement.fullscreen {
+            host.set_fullscreen(true)?
+        }
+        Result.Ok(host)
+    }
+
     /// Open a child which prevents input to this window while it is alive.
     fn modal(&self, title: str, width: i32, height: i32): Result<Desktop, WindowError> {
         if self.number() == 0 {
@@ -214,6 +237,107 @@ Desktop {
             scale: fields[2],
             state,
         })
+    }
+
+    /// Request a platform window change. Success is acceptance by SDL, not
+    /// synchronous completion by the window manager. Keep pumping events.
+    fn control(&self, command: WindowControl): Result<(), WindowError> {
+        let (action, a, b) = control_args(command)
+        let result = unsafe { carrot_ui_window_control(self.number(), action, a, b) }
+        control_result(result)
+    }
+
+    /// Current client size and desktop flags, separate from saved placement
+    /// and physical framebuffer metrics. Wayland has no global position.
+    fn geometry(&self): Result<WindowGeometry, WindowError> {
+        let mut fields: [i32; 5] = [0; 5]
+        let result = unsafe { carrot_ui_window_geometry(self.number(), (&mut fields[0]) as CPtr<i32>) }
+        control_result(result)?
+        let flags = fields[4]
+        let position = if (flags & 1) != 0 {
+            Option.Some(WindowPosition { x: fields[2], y: fields[3] })
+        } else {
+            Option.None
+        }
+        Result.Ok(WindowGeometry {
+            width: fields[0],
+            height: fields[1],
+            position,
+            minimized: (flags & 2) != 0,
+            maximized: (flags & 4) != 0,
+            fullscreen: (flags & 8) != 0,
+            always_on_top: (flags & 16) != 0,
+            decorated: (flags & 32) != 0,
+        })
+    }
+
+    /// Snapshot the restorable rectangle and opt-in fullscreen state. This
+    /// does not write to disk and never restores a minimized window.
+    fn saved_placement(&self): Result<WindowPlacement, WindowError> {
+        let geometry = self.geometry()?
+        let metrics = self.metrics()?
+        Result.Ok(WindowPlacement { state: metrics.state, fullscreen: geometry.fullscreen })
+    }
+
+    /// Request a new client size in SDL window units, not framebuffer pixels.
+    fn set_size(&self, width: i32, height: i32): Result<(), WindowError> {
+        self.control(WindowControl.Resize(width, height))
+    }
+
+    /// Request an absolute virtual desktop position. Negative values are
+    /// allowed; Wayland and non-positioning hosts return UnsupportedPlatform.
+    fn set_position(&self, x: i32, y: i32): Result<(), WindowError> {
+        self.control(WindowControl.Move(x, y))
+    }
+
+    /// Request minimum client dimensions; zero clears that axis's limit.
+    fn set_minimum_size(&self, width: i32, height: i32): Result<(), WindowError> {
+        self.control(WindowControl.MinimumSize(width, height))
+    }
+
+    /// Request maximum client dimensions; zero clears that axis's limit.
+    fn set_maximum_size(&self, width: i32, height: i32): Result<(), WindowError> {
+        self.control(WindowControl.MaximumSize(width, height))
+    }
+
+    /// Request borderless desktop fullscreen, not an exclusive display mode.
+    fn set_fullscreen(&self, enabled: bool): Result<(), WindowError> {
+        self.control(WindowControl.Fullscreen(enabled))
+    }
+
+    /// Request native maximization.
+    fn maximize(&self): Result<(), WindowError> {
+        self.control(WindowControl.Maximize)
+    }
+
+    /// Request native minimization without disturbing saved placement.
+    fn minimize(&self): Result<(), WindowError> {
+        self.control(WindowControl.Minimize)
+    }
+
+    /// Restore from maximized or minimized. Leave fullscreen separately.
+    fn restore_normal(&self): Result<(), WindowError> {
+        self.control(WindowControl.Restore)
+    }
+
+    /// Request stacking/activation; desktop focus-stealing policy remains in effect.
+    fn raise_window(&self): Result<(), WindowError> {
+        self.control(WindowControl.Raise)
+    }
+
+    /// Request the always-on-top role on hosts that expose it.
+    fn set_always_on_top(&self, enabled: bool): Result<(), WindowError> {
+        self.control(WindowControl.AlwaysOnTop(enabled))
+    }
+
+    /// Set this window's pointer shape. Other windows keep their own shape.
+    fn set_cursor(&self, icon: CursorIcon): Result<(), WindowError> {
+        self.control(WindowControl.Cursor(icon))
+    }
+
+    /// Show or hide OS title bar and frame decorations.
+    fn set_decorations(&self, enabled: bool): Result<(), WindowError> {
+        self.control(WindowControl.Decorations(enabled))
     }
 
     /// Whether the system has requested a dark theme.

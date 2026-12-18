@@ -19,6 +19,7 @@ struct SDL_DialogFileFilter { const char *name, *pattern; };
 typedef struct SDL_DialogFileFilter DialogFilter;
 typedef struct SDL_Mutex Mutex;
 typedef struct SDL_Surface Surface;
+typedef struct SDL_Cursor Cursor;
 typedef struct SDL_Tray Tray;
 typedef struct SDL_TrayMenu TrayMenu;
 typedef struct SDL_TrayEntry TrayEntry;
@@ -42,15 +43,16 @@ enum {
     UI_QUIT = 0x100, UI_THEME = 0x108, UI_SHOWN_EVENT = 0x202, UI_HIDDEN_EVENT = 0x203,
     UI_EXPOSED = 0x204, UI_MOVED = 0x205,
     UI_RESIZED = 0x206, UI_PIXELS = 0x207, UI_METAL_PIXELS = 0x208,
-    UI_MINIMIZE = 0x209, UI_MAXIMIZE = 0x20a, UI_RESTORED = 0x20b, UI_LEAVE = 0x20d,
-    UI_FOCUS = 0x20e, UI_BLUR = 0x20f, UI_CLOSE = 0x210, UI_SCALE = 0x214, UI_DESTROYED = 0x219,
+    UI_MINIMIZE = 0x209, UI_MAXIMIZE = 0x20a, UI_RESTORED = 0x20b, UI_ENTER = 0x20c, UI_LEAVE = 0x20d,
+    UI_FOCUS = 0x20e, UI_BLUR = 0x20f, UI_CLOSE = 0x210, UI_SCALE = 0x214,
+    UI_ENTER_FULLSCREEN = 0x217, UI_LEAVE_FULLSCREEN = 0x218, UI_DESTROYED = 0x219,
     UI_KEYDOWN = 0x300, UI_KEYUP = 0x301, UI_PREEDIT = 0x302, UI_TEXT = 0x303,
     UI_MOVE = 0x400, UI_DOWN = 0x401, UI_UP = 0x402, UI_SCROLL = 0x403,
     UI_DROP_FILE = 0x1000, UI_DROP_TEXT = 0x1001, UI_DROP_BEGIN = 0x1002, UI_DROP_COMPLETE = 0x1003,
     UI_DROP_POSITION = 0x1004,
-    UI_VIDEO = 0x20, UI_FULLSCREEN = 1, UI_HIDDEN = 8, UI_RESIZABLE = 0x20,
+    UI_VIDEO = 0x20, UI_FULLSCREEN = 1, UI_HIDDEN = 8, UI_BORDERLESS = 0x10, UI_RESIZABLE = 0x20,
     UI_MINIMIZED = 0x40, UI_MAXIMIZED = 0x80,
-    UI_FOCUSED = 0x200, UI_HIDPI = 0x2000, UI_DARK = 2,
+    UI_FOCUSED = 0x200, UI_HIDPI = 0x2000, UI_ALWAYS_ON_TOP = 0x10000, UI_DARK = 2,
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     UI_RGBA32 = 0x16462004
 #else
@@ -124,6 +126,26 @@ typedef void (*TrayCallback)(void *, TrayEntry *);
     F(void, DestroyTray, (Tray *)) \
     F(void, free, (void *))
 
+// Window controls are independent of SDL host initialization. SDL can be
+// built with reduced capabilities and still provide the historical API.
+#define UI_SDL_WINDOW_FUNCTIONS(F) \
+    F(const char *, GetCurrentVideoDriver, (void)) \
+    F(bool, SetWindowSize, (Window *, int, int)) \
+    F(bool, SetWindowMinimumSize, (Window *, int, int)) \
+    F(bool, SetWindowMaximumSize, (Window *, int, int)) \
+    F(bool, SetWindowFullscreen, (Window *, bool)) \
+    F(bool, MinimizeWindow, (Window *)) \
+    F(bool, RestoreWindow, (Window *)) \
+    F(bool, RaiseWindow, (Window *)) \
+    F(bool, SetWindowAlwaysOnTop, (Window *, bool)) \
+    F(bool, SetWindowBordered, (Window *, bool)) \
+    F(Cursor *, CreateSystemCursor, (int)) \
+    F(Cursor *, GetDefaultCursor, (void)) \
+    F(Cursor *, GetCursor, (void)) \
+    F(Window *, GetMouseFocus, (void)) \
+    F(bool, SetCursor, (Cursor *)) \
+    F(void, DestroyCursor, (Cursor *))
+
 #ifdef __APPLE__
 #define UI_SDL_METAL(F) \
     F(void *, Metal_CreateView, (Window *)) \
@@ -137,6 +159,7 @@ typedef void (*TrayCallback)(void *, TrayEntry *);
 typedef struct {
     UI_SDL_FUNCTIONS(UI_DECLARE)
     UI_SDL_METAL(UI_DECLARE)
+    UI_SDL_WINDOW_FUNCTIONS(UI_DECLARE)
     // Some SDL builds expose only the file dialogs. Do not require this
     // symbol to initialize the rest of the desktop API.
     UI_DECLARE(void, ShowOpenFolderDialog, (FileSelection, void *, Window *, const char *, bool))

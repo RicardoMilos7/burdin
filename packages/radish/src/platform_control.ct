@@ -1,0 +1,237 @@
+//! Observed window geometry and explicit window-management requests for SDL.
+priv use std.io.IoError
+
+priv use window.{CursorIcon, WindowError}
+
+priv use app.App
+priv use platform.WindowState
+priv use platform_windows.{WindowApp, WindowSet}
+priv use render_run.Runner
+priv use tree.{Element, text}
+
+/// Position in SDL desktop window units. Multi-monitor coordinates can be negative.
+struct WindowPosition : Clone, Copy, Eq, Debug {
+    x: i32,
+    y: i32,
+}
+
+/// Live client geometry. This is not a physical framebuffer size or a
+/// remembered pre-maximization placement. Changes can arrive asynchronously.
+struct WindowGeometry : Clone, Copy, Eq, Debug {
+    width: i32,
+    height: i32,
+    position: Option<WindowPosition>,
+    minimized: bool,
+    maximized: bool,
+    fullscreen: bool,
+    always_on_top: bool,
+    decorated: bool,
+}
+
+/// A window-manager request. SDL and the compositor decide what they can honor.
+enum WindowControl : Clone, Copy, Eq, Debug {
+    Resize(i32, i32),
+    Move(i32, i32),
+    MinimumSize(i32, i32),
+    MaximumSize(i32, i32),
+    Fullscreen(bool),
+    Maximize,
+    Minimize,
+    Restore,
+    Raise,
+    AlwaysOnTop(bool),
+    Cursor(CursorIcon),
+    Decorations(bool),
+}
+
+/// App-owned preferences. The persistent rectangle still uses WindowState's
+/// v1 semantics. This v2 record adds a fullscreen request, never minimization.
+struct WindowPlacement : Clone, Copy, Eq, Debug {
+    state: WindowState,
+    fullscreen: bool,
+}
+
+WindowPlacement {
+    /// Encode locale-independent v2 geometry. No file is written automatically.
+    fn encode(&self): String {
+        let maxed: i32 = if self.state.maximized { 1 } else { 0 }
+        let full: i32 = if self.fullscreen { 1 } else { 0 }
+        format("v2,{},{},{},{},{},{}", self.state.x, self.state.y, self.state.width, self.state.height, maxed, full)
+    }
+
+    /// Read v2 placement or upgrade a legacy v1 record with fullscreen off.
+    fn parse(value: str): Option<WindowPlacement> {
+        if let Option.Some(state) = WindowState.parse(value) {
+            return Option.Some(WindowPlacement { state, fullscreen: false })
+        }
+        if value.len() > 80 {
+            return Option.None
+        }
+        let fields = value.split(",").collect<List<String>>()
+        if fields.len() != 7 || fields[0].as_str() != "v2" {
+            return Option.None
+        }
+        let fullscreen = match fields[6].as_str() {
+            "0" => false,
+            "1" => true,
+            _ => return Option.None,
+        }
+        let legacy = format("v1,{},{},{},{},{}", fields[1], fields[2], fields[3], fields[4], fields[5])
+        if let Option.Some(state) = WindowState.parse(legacy.as_str()) {
+            return Option.Some(WindowPlacement { state, fullscreen })
+        }
+        Option.None
+    }
+
+    /// Save to an application-selected file.
+    fn save(&self, path: str): Result<(), IoError> {
+        fs.write(path, self.encode().as_bytes())
+    }
+
+    /// Read no more than 81 bytes, even if the preference file is unrelated.
+    fn load(path: str): Option<WindowPlacement> {
+        if let Result.Ok(mut file) = fs.File.open(path) {
+            let mut bytes = List<u8>.with_capacity(81)
+            while bytes.len() <= 80 {
+                let remaining = 81 - bytes.len()
+                match file.read(&mut bytes, remaining) {
+                    Result.Ok(0) => break,
+                    Result.Ok(_) => (),
+                    Result.Err(_) => return Option.None,
+                }
+            }
+            if let Result.Ok(value) = str.from_utf8(bytes.as_slice()) {
+                return WindowPlacement.parse(value)
+            }
+        }
+        Option.None
+    }
+}
+
+/// Send a window control to a Runner without changing its render mode or model.
+fn Runner<A, M>.control_runner_window(&self, command: WindowControl): Result<(), WindowError>
+where
+    A: App<M>,
+    M: Clone,
+{
+    self.desktop().control(command)
+}
+
+/// Send a control to one live, application-keyed window. A headless pane
+/// is unsupported, while a closed or unknown key is an invalid handle.
+fn WindowSet<A, M>.control_window(&self, key: usize, command: WindowControl): Result<(), WindowError>
+where
+    A: WindowApp<M>,
+    M: Clone,
+{
+    if let Option.Some(host) = self.desktop(key) {
+        return host.control(command)
+    }
+    if self.tree(key).is_some() {
+        return Result.Err(WindowError.UnsupportedPlatform("A headless pane has no SDL window".to_string()))
+    }
+    Result.Err(WindowError.InvalidHandle)
+}
+
+// Values deliberately match host_window_control.h, not Carrot enum tags.
+fn control_args(command: WindowControl): (i32, i32, i32) {
+    match command {
+        WindowControl.Resize(w, h) => (1, w, h),
+        WindowControl.Move(x, y) => (2, x, y),
+        WindowControl.MinimumSize(w, h) => (3, w, h),
+        WindowControl.MaximumSize(w, h) => (4, w, h),
+        WindowControl.Fullscreen(enabled) => (5, if enabled { 1 } else { 0 }, 0),
+        WindowControl.Maximize => (6, 0, 0),
+        WindowControl.Minimize => (7, 0, 0),
+        WindowControl.Restore => (8, 0, 0),
+        WindowControl.Raise => (9, 0, 0),
+        WindowControl.AlwaysOnTop(enabled) => (10, if enabled { 1 } else { 0 }, 0),
+        WindowControl.Cursor(icon) => (11, cursor_code(icon), 0),
+        WindowControl.Decorations(enabled) => (12, if enabled { 1 } else { 0 }, 0),
+    }
+}
+
+priv fn cursor_code(icon: CursorIcon): i32 {
+    match icon {
+        CursorIcon.Default => 0,
+        CursorIcon.Pointer => 1,
+        CursorIcon.Text => 2,
+        CursorIcon.Crosshair => 3,
+        CursorIcon.Move => 4,
+        CursorIcon.NotAllowed => 5,
+        CursorIcon.Wait => 6,
+        CursorIcon.Progress => 7,
+        CursorIcon.Grab => 8,
+        CursorIcon.Grabbing => 9,
+        CursorIcon.ResizeN => 10,
+        CursorIcon.ResizeS => 11,
+        CursorIcon.ResizeE => 12,
+        CursorIcon.ResizeW => 13,
+        CursorIcon.ResizeNE => 14,
+        CursorIcon.ResizeNW => 15,
+        CursorIcon.ResizeSE => 16,
+        CursorIcon.ResizeSW => 17,
+        CursorIcon.ResizeNS => 18,
+        CursorIcon.ResizeEW => 19,
+        CursorIcon.ZoomIn => 20,
+        CursorIcon.ZoomOut => 21,
+    }
+}
+
+test "window control placement upgrades v1 and round trips v2" {
+    let state = WindowState { x: -1100, y: 30, width: 800, height: 600, maximized: true }
+    let placed = WindowPlacement { state, fullscreen: true }
+    assert_eq(WindowPlacement.parse(placed.encode().as_str()), Option.Some(placed))?
+    assert_eq(
+        WindowPlacement.parse(state.encode().as_str()),
+        Option.Some(WindowPlacement { state, fullscreen: false }),
+    )?
+    assert(WindowState.parse(placed.encode().as_str()).is_none())?
+    assert(WindowPlacement.parse("v2,0,0,0,480,0,1").is_none())?
+    assert(WindowPlacement.parse("v2,0,0,640,32769,1,1").is_none())?
+    assert(WindowPlacement.parse("v2,0,0,640,480,2,1").is_none())?
+    assert(WindowPlacement.parse("v2,0,0,640,480,0,-1").is_none())?
+    assert(WindowPlacement.parse("v2,0,0,640,480,0,1,2").is_none())?
+    assert(WindowPlacement.parse("v3,0,0,640,480,0,1").is_none())?
+}
+
+test "window control placement loading rejects oversized files" {
+    let path = "window-placement-v2.txt"
+    let state = WindowState { x: 8, y: -4, width: 640, height: 480, maximized: false }
+    let placed = WindowPlacement { state, fullscreen: true }
+    assert(WindowPlacement.load(path).is_none())?
+    placed.save(path).unwrap()
+    assert_eq(WindowPlacement.load(path), Option.Some(placed))?
+    state.save(path).unwrap()
+    assert_eq(WindowPlacement.load(path), Option.Some(WindowPlacement { state, fullscreen: false }))?
+    let mut bytes = List<u8>.new()
+    for _ in 0..4096 {
+        bytes.push(48)
+    }
+    fs.write(path, bytes.as_slice()).unwrap()
+    assert(WindowPlacement.load(path).is_none())?
+}
+
+priv struct ControlApp {}
+
+ControlApp : WindowApp<i32> {
+    fn view(&self, key: usize): Element<i32> {
+        text("Window {key}")
+    }
+}
+
+test "window control distinguishes headless panes, modal children, and stale keys" {
+    let mut windows = WindowSet<ControlApp, i32>.new(ControlApp {})
+    assert(windows.mount(1, 200, 150))?
+    assert(windows.mount(2, 100, 100, parent: 1))?
+    assert(windows.mount(3, 300, 240))?
+    for key in 1..4 {
+        assert_eq(
+            windows.control_window(key as usize, WindowControl.Resize(99, 99)),
+            Result.Err(WindowError.UnsupportedPlatform("A headless pane has no SDL window".to_string())),
+        )?
+    }
+    assert(windows.close(3))?
+    assert_eq(windows.control_window(3, WindowControl.Raise), Result.Err(WindowError.InvalidHandle))?
+    assert_eq(windows.control_window(99, WindowControl.Raise), Result.Err(WindowError.InvalidHandle))?
+}

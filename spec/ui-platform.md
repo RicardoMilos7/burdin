@@ -56,6 +56,25 @@ fn main() {
   independent availability. Use the GPU package's pinned provider, not an
   arbitrary WebGPU library with a potentially incompatible C ABI.
 
+## SDL window-management contract (#1658)
+
+`Desktop.control` and its typed convenience methods address only its own live main-thread
+window. `Runner.desktop` exposes the same controls; `WindowSet` can route a request by stable
+application key. Unsupported operations and missing/stale windows are distinguishable from SDL
+operational errors. Headless mounting, native backend opt-in, and ordinary `run` are unchanged.
+SDL acceptance can precede the compositor's resize or state event; query `Desktop.geometry`
+for live window-unit size/flags, not `metrics`' physical drawable size or saved normal rectangle.
+
+Window state v1 remains byte-compatible. Opt-in `WindowPlacement` reads v1 and writes v2 with
+an additional fullscreen flag; minimizes, cursors and OS policy are not persistent state. Wayland
+geometry deliberately has no absolute desktop position and this SDL adapter doesn't expose an
+always-on-top role there. Requests cannot activate a blocked modal parent. No exclusive display
+mode is selected. Cursor resources are shared only within the SDL video session and selected by
+mouse focus; SDL's process-global cursor doesn't leak from one Radish window to another.
+
+`packages/radish/tests/window_control.c` uses the real C bridge and a deterministic SDL function
+table. The fixture tests API and lifetime contracts, not actual platform window manager policies.
+
 ## Asynchronous file filters (#1597)
 
 `choose_file_filtered(host, request, kind, filters, location)` takes a

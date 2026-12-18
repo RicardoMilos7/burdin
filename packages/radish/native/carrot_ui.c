@@ -61,6 +61,12 @@ static bool load_sdl(void) {
     UI_SDL_FUNCTIONS(UI_LOAD)
     UI_SDL_METAL(UI_LOAD)
 #undef UI_LOAD
+#define UI_LOAD_OPTIONAL(result, name, parameters) do { \
+    void (*fn)(void) = (void (*)(void))UI_SYMBOL(lib, "SDL_" #name); \
+    if (fn) memcpy(&api.name, &fn, sizeof(fn)); \
+} while (0);
+    UI_SDL_WINDOW_FUNCTIONS(UI_LOAD_OPTIONAL)
+#undef UI_LOAD_OPTIONAL
     void (*open_folder)(void) = (void (*)(void))UI_SYMBOL(lib, "SDL_ShowOpenFolderDialog");
     if (open_folder) memcpy(&api.ShowOpenFolderDialog, &open_folder, sizeof(open_folder));
     int version = api.GetVersion();
@@ -101,6 +107,7 @@ typedef struct Host {
     DropBatch *drop;
     DropStage drop_stage;
     bool drop_preview, preview_hidden, preview_minimized;
+    Cursor *window_cursor;
 } Host;
 
 static Host *hosts;
@@ -124,6 +131,7 @@ static Host *lookup(uint32_t id) {
 #include "host_preferences.h"
 #include "host_menu.h"
 #include "host_drop.h"
+#include "host_window_control.h"
 
 uint32_t carrot_ui_open(const char *title, int width, int height, uint32_t modal_parent) {
     if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
@@ -188,6 +196,7 @@ void carrot_ui_close(uint32_t id) {
         h->window = NULL;
         h->notifying = false;
     }
+    window_cursor_leave(h, true);
     clear_drop(h);
     carrot_ui_release_metal(id);
     clear_menu(h);
@@ -208,7 +217,10 @@ void carrot_ui_close(uint32_t id) {
         if (parent) --parent->children;
         h = parent;
     }
-    if (!hosts) sdl.QuitSubSystem(UI_VIDEO);
+    if (!hosts) {
+        window_cursor_reset();
+        sdl.QuitSubSystem(UI_VIDEO);
+    }
 }
 
 // Return Win32, Wayland, Xlib or CAMetalLayer. Unknown drivers (e.g. SDL's
@@ -253,14 +265,7 @@ int carrot_ui_metrics(uint32_t id, double *out) {
     // the last normal rectangle. Otherwise unmaximizing a restored window
     // incorrectly leaves a border-sized copy of the full desktop.
     uint64_t flags = sdl.GetWindowFlags(w);
-    if (!(flags & (UI_MINIMIZED | UI_FULLSCREEN))) {
-        h->maximized = !!(flags & UI_MAXIMIZED);
-        if (!h->maximized && ww > 0 && wh > 0) {
-            sdl.GetWindowPosition(w, &h->placement.x, &h->placement.y);
-            h->placement.w = ww;
-            h->placement.h = wh;
-        }
-    }
+    window_remember_placement(h, flags, ww, wh);
     float scale = sdl.GetWindowDisplayScale(w);
     // SDL can keep reporting the previous framebuffer size while minimized.
     // Suspend presentation until a restore/resize refreshes these metrics.
@@ -375,6 +380,7 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
         if (sdl.GetWindowFromID(h->id)) return 1; // stale notification
         // Keep the generation and ancillary resources until the presenter
         // releases its GPU surface, but reject all further window operations.
+        window_cursor_leave(h, true);
         clear_drop(h);
         h->window = NULL;
         return type;
@@ -402,6 +408,11 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
             return framed;
         }
     }
+    if (type == UI_ENTER) window_cursor_enter(h);
+    if (type == UI_LEAVE) window_cursor_leave(h, false);
+    // Both mode transitions invalidate drawable metrics even when the new
+    // fullscreen window has the same size as its previous rectangle.
+    if (type == UI_ENTER_FULLSCREEN || type == UI_LEAVE_FULLSCREEN) type = UI_RESIZED;
     if (type == UI_FOCUS || type == UI_BLUR || type == UI_MOVED ||
         (type >= UI_RESIZED && type <= UI_RESTORED) || type == UI_SCALE) access_window(h);
     double density = 1;

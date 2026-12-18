@@ -1,4 +1,6 @@
 //! Declarative desktop views and a retained, headless layout and event tree.
+use window.CursorIcon
+
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
 use app.{App, Derived, Effect, FrameTime, Poll, Program, Source, Subscription, Timer}
 use app_preferences.{PreferencesError, preferences_dir}
@@ -49,6 +51,14 @@ use platform_access.{
 }
 use platform_bridge.{AccessStatus, accessibility_status, update_accessibility}
 use platform_commands.{AppCommand, CommandError, CommandEvent, CommandPalette}
+use platform_control.{
+    WindowControl,
+    WindowGeometry,
+    WindowPlacement,
+    WindowPosition,
+    control_runner_window,
+    control_window,
+}
 use platform_events.{
     DesktopAction,
     DesktopEvent,
