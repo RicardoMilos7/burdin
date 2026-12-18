@@ -1,0 +1,230 @@
+//! Model-driven reveal uses ordinary view/frame scheduling, never a custom host.
+priv use app.App
+priv use driver.Driver
+priv use editor_widget.text_input
+priv use events.Input
+priv use retained.Tree
+priv use tree.{Element, column, column_of, scroll, spacer, stack, text}
+priv use widgets.dialog
+
+priv enum Message : Clone {
+    Edit(String),
+    Append,
+    Last,
+    Top,
+    Edge,
+    Missing,
+    Unrelated,
+}
+priv struct Chat {
+    draft: String,
+    count: usize,
+    target: usize,
+    request: u64,
+}
+Chat : App<Message> {
+    fn view(&self): Element<Message> {
+        let mut rows = List<Element<Message>>.new()
+        for index in 0..self.count {
+            let request = if self.target == index { self.request } else { 0 }
+            rows.push(text<Message>("Message {index}").key("message-{index}").height(20.0).reveal(request))
+        }
+        let edge = if self.target == self.count { self.request } else { 0 }
+        rows.push(spacer<Message>().width(1.0).height(1.0).key("edge").reveal(edge))
+        column([
+            text_input<Message>(self.draft.as_str()).key("draft").on_input(Message.Edit).height(30.0),
+            scroll(column_of(rows)).key("history").height(40.0),
+        ])
+    }
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Edit(value) => {
+                self.draft = value
+                return
+            }
+            Message.Append => {
+                self.count += 1
+                self.target = self.count - 1
+            }
+            Message.Last => { self.target = self.count - 1 }
+            Message.Top => { self.target = 0 }
+            Message.Edge => { self.target = self.count }
+            Message.Missing => { self.target = usize.MAX }
+            Message.Unrelated => return,
+        }
+        self.request += 1
+    }
+}
+
+test "model reveal requests append and revisit chat rows without taking editor focus or fighting wheel browsing" {
+    let model = Chat { draft: String.new(), count: 6, target: usize.MAX, request: 0 }
+    let mut driver = Driver<Chat, Message>.new(model, 160.0, 80.0)
+    assert(driver.focus("draft"))?
+    assert(driver.type_text("hello"))?
+    let focus = driver.program.tree.focus_id
+    driver.program.send(Message.Append)
+    assert(driver.program.frame())?
+    let latest = driver.find_key("message-6").unwrap()
+    let index = driver.program.tree.index_of(latest).unwrap()
+    assert_eq(driver.program.tree.nodes[index].clip.height, 20.0)?
+    assert_eq(driver.program.tree.focus_id, focus)?
+    assert_eq(driver.program.model.draft.as_str(), "hello")?
+    let history = driver.program.tree.find_key("history").unwrap()
+    let box = driver.program.tree.nodes[history].bounds
+    let _ = driver.input(Input.Scroll(box.x + 5.0, box.y + 5.0, 0.0, -1000.0))
+    assert_eq(driver.program.tree.nodes[history].scroll_y, 0.0)?
+    driver.program.send(Message.Unrelated)
+    assert(driver.program.frame())?
+    assert_eq(driver.program.tree.nodes[history].scroll_y, 0.0)?
+    driver.program.send(Message.Last)
+    assert(driver.program.frame())?
+    assert_eq(driver.program.tree.nodes[index].clip.height, 20.0)?
+    let offset = driver.program.tree.nodes[history].scroll_y
+    driver.program.send(Message.Missing)
+    assert(driver.program.frame())?
+    assert_eq(driver.program.tree.nodes[history].scroll_y, offset)?
+    driver.program.send(Message.Top)
+    assert(driver.program.frame())?
+    assert_eq(driver.program.tree.nodes[history].scroll_y, 0.0)?
+    driver.program.send(Message.Edge)
+    assert(driver.program.frame())?
+    assert_eq(driver.program.tree.nodes[history].scroll_y, 101.0)?
+    assert_eq(driver.program.tree.focus_id, focus)?
+}
+
+test "declarative reveal resolves nested viewports from inner to outer" {
+    let mut scene = Tree<i32>.new(100.0, 40.0)
+    let inner = scroll(column([
+            text<i32>("Earlier").height(80.0),
+            text<i32>("Target").key("target").height(20.0).reveal(1),
+        ])).key("inner").height(60.0)
+    scene.rebuild(scroll(column([spacer<i32>().height(40.0), inner])).key("outer"))
+    let inner = scene.find_key("inner").unwrap()
+    let target = scene.find_key("target").unwrap()
+    assert_eq(scene.nodes[inner].scroll_y, 40.0)?
+    assert_eq(scene.nodes[0].scroll_y, 60.0)?
+    assert_eq(scene.nodes[target].clip.height, 20.0)?
+}
+
+priv fn wide(version: u64, resize: bool): Element<i32> {
+    scroll(
+        stack([text<i32>("Target").key("target").width(30.0).height(20.0).at(260.0, 0.0).reveal(version, resize)])
+            .width(300.0)
+            .height(40.0),
+    )
+}
+
+test "mapped horizontal reveal is one shot unless resize following is explicitly enabled" {
+    let mut scene = Tree<String>.new(100.0, 40.0)
+    scene.rebuild(wide(1, false).map<String>(|n| "{n}"))
+    assert_eq(scene.nodes[0].scroll_x, 190.0)?
+    assert(scene.scroll_by(0, -1000.0, 0.0))?
+    scene.resize(80.0, 40.0)
+    assert_eq(scene.nodes[0].scroll_x, 0.0)?
+    scene.rebuild(wide(2, true).map<String>(|n| "{n}"))
+    assert_eq(scene.nodes[0].scroll_x, 210.0)?
+    assert(scene.scroll_by(0, -1000.0, 0.0))?
+    scene.resize(90.0, 40.0)
+    assert_eq(scene.nodes[0].scroll_x, 200.0)?
+    scene.set_scale(1.25)
+    let target = scene.find_key("target").unwrap()
+    assert(scene.nodes[target].clip.width > 0.0)?
+}
+
+test "reveal never scrolls covered application content and works inside the active dialog" {
+    let mut scene = Tree<i32>.new(180.0, 160.0)
+    let covered = scroll(column([text<i32>("Earlier").height(80.0), text<i32>("Behind").height(20.0).reveal(1)]))
+        .height(40.0)
+        .key("covered")
+    let inside = scroll(
+        column([text<i32>("Earlier").height(80.0), text<i32>("Inside").key("inside").height(20.0).reveal(1)]),
+    )
+        .height(40.0)
+        .key("dialog-scroll")
+    scene.rebuild(stack([covered, dialog("Review", inside, 0)]))
+    assert_eq(scene.nodes[scene.find_key("covered").unwrap()].scroll_y, 0.0)?
+    assert_eq(scene.nodes[scene.find_key("inside").unwrap()].clip.height, 20.0)?
+    assert(scene.nodes[scene.find_key("dialog-scroll").unwrap()].scroll_y > 0.0)?
+}
+
+priv fn lazy_history(revision: u64, request: u64): Element<i32> {
+    Element<i32>.new(tree.Kind.Column).key("lazy").lazy_children(revision, || List.from([
+            text<i32>("Earlier").height(80.0),
+            text<i32>("Target").key("lazy-target").height(20.0).reveal(request, true),
+        ]))
+}
+
+test "sparse reveal state survives memo reuse and drops on disable or unmount" {
+    let mut scene = Tree<i32>.new(120.0, 40.0)
+    scene.rebuild(scroll(lazy_history(1, 1)))
+    let id = scene.nodes[scene.find_key("lazy-target").unwrap()].id
+    assert_eq(scene.nodes.len(), 4)?
+    assert_eq(scene.reveals.len(), 1)?
+    assert_eq(scene.nodes[0].scroll_y, 60.0)?
+    assert(scene.scroll_by(0, 0.0, -1000.0))?
+    // The memo revision, not a hidden child's candidate view, controls reuse.
+    scene.rebuild(scroll(lazy_history(1, 2)))
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    assert_eq(scene.reveals.len(), 1)?
+    scene.resize(120.0, 20.0)
+    assert_eq(scene.nodes[0].scroll_y, 80.0)?
+    assert_eq(scene.nodes[scene.find_key("lazy-target").unwrap()].id, id)?
+    assert(scene.scroll_by(0, 0.0, -1000.0))?
+    scene.rebuild(scroll(lazy_history(2, 2)))
+    assert_eq(scene.nodes[0].scroll_y, 80.0)?
+    scene.rebuild(scroll(lazy_history(3, 0)))
+    assert_eq(scene.reveals.len(), 0)?
+    assert(scene.scroll_by(0, 0.0, -1000.0))?
+    scene.resize(120.0, 18.0)
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    scene.rebuild(scroll(lazy_history(4, 2)))
+    assert_eq(scene.reveals.len(), 1)?
+    scene.rebuild(text<i32>("Removed"))
+    assert_eq(scene.reveals.len(), 0)?
+}
+
+test "reveal preserves eager children appended later and maps lazy target metadata" {
+    let mut scene = Tree<String>.new(100.0, 40.0)
+    let view = Element<i32>
+        .new(tree.Kind.Column)
+        .key("target")
+        .height(20.0)
+        .reveal(1)
+        .child(text<i32>("Still present").key("eager"))
+    scene.rebuild(scroll(column([text<i32>("Before").height(80.0), view])).map<String>(|n| "{n}"))
+    assert_eq(scene.nodes[0].scroll_y, 60.0)?
+    assert(scene.find_key("eager").is_some())?
+    let lazy = Element<i32>
+        .new(tree.Kind.Column)
+        .key("target")
+        .height(20.0)
+        .lazy_children(1, || List.from([text<i32>("Lazy child").key("lazy-child")]))
+        .reveal(2)
+    scene.rebuild(scroll(column([text<i32>("Before").height(80.0), lazy])).map<String>(|n| "{n}"))
+    assert_eq(scene.nodes[0].scroll_y, 60.0)?
+    assert(scene.find_key("lazy-child").is_some())?
+    assert_eq(scene.reveals.len(), 1)?
+}
+
+test "failed keyed reconciliation leaves reveal state transactional and keyed moves do not repeat" {
+    let mut scene = Tree<i32>.new(100.0, 40.0)
+    scene.rebuild(scroll(column([
+                text<i32>("Before").key("before").height(80.0),
+                text<i32>("Target").key("target").height(20.0).reveal(1, true),
+            ])))
+    assert_eq(scene.nodes[0].scroll_y, 60.0)?
+    assert(scene.scroll_by(0, 0.0, -1000.0))?
+    let valid = scene.try_rebuild(scroll(column([
+                text<i32>("First").key("duplicate").reveal(2),
+                text<i32>("Second").key("duplicate"),
+            ])))
+    assert(!valid)?
+    assert_eq(scene.reveals.len(), 1)?
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    scene.rebuild(scroll(column([
+                text<i32>("Target").key("target").height(20.0).reveal(1, true),
+                text<i32>("Before").key("before").height(80.0),
+            ])))
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    assert_eq(scene.reveals.len(), 1)?
+}

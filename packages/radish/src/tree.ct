@@ -8,6 +8,7 @@ priv use popover.Popover
 priv use render_canvas.WidgetSemantics
 priv use render_list.DisplayList
 priv use render_style.Style
+priv use reveal.{DeferredView, RevealSetting, with_reveal}
 priv use widgets.{Fit, Span}
 
 /// Optional semantic role overrides for compound controls. Selection is expressed
@@ -273,7 +274,7 @@ struct Element<M> {
     tracks: List<Track>,
     position: Option<(f64, f64)>,
     revision: Option<u64>,
-    deferred: Option<FnOnce(): List<Element<M>>>,
+    deferred: Option<FnOnce(): DeferredView<M>>,
     rtl: bool,
     stop: bool,
     /// Skip this element's own pointer hit box, not its children.
@@ -607,6 +608,33 @@ Element<M> {
         if out.paint_handler.is_some() {
             out.paint_token = Option.Some(Shared.new(0 as u8))
         }
+        out
+    }
+
+    /// Reveal this target through its scroll ancestors after reconciliation,
+    /// without changing focus. A positive token requests on mount or change;
+    /// zero disables it. An unchanged token never fights passive wheel browsing.
+    /// Opt in to repeating after viewport/DPI resize for a persistent selection.
+    /// Requests stay inside the active modal and never pan behind a popover.
+    /// Bump an enclosing memo revision when changing a request hidden by memo.
+    /// With lazy children, chain reveal after lazy_children.
+    ///
+    /// ```
+    /// # use radish.{Tree, column, scroll, text}
+    /// let mut tree = Tree<i32>.new(120.0, 40.0)
+    /// tree.rebuild(scroll(column([text<i32>("Earlier").height(80.0), text<i32>("Latest").height(20.0).key("latest").reveal(1)])))
+    /// let target = tree.find_key("latest").unwrap()
+    /// assert_eq(tree.nodes[target].clip.height, 20.0)
+    /// ```
+    fn reveal(self, version: u64 = 1, on_resize: bool = false): Element<M> {
+        let mut out = self
+        if version == 0 && out.deferred.is_none() {
+            return out
+        }
+        let earlier = out.deferred.take()
+        let setting = RevealSetting { version, on_resize }
+        let deferred: FnOnce(): DeferredView<M> = || with_reveal(earlier, setting)
+        out.deferred = Option.Some(deferred)
         out
     }
 
@@ -977,7 +1005,11 @@ Element<M> {
     /// The builder replaces eager children and should be free of side effects.
     fn lazy_children(self, version: u64, build: FnOnce(): List<Element<M>>): Element<M> {
         let mut out = self.memo(version)
-        out.deferred = Option.Some(build)
+        let deferred: FnOnce(): DeferredView<M> = || DeferredView<M> {
+            children: Option.Some(build()),
+            reveal: Option.None,
+        }
+        out.deferred = Option.Some(deferred)
         out
     }
 }

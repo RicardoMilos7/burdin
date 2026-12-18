@@ -1,0 +1,79 @@
+//! Declarative non-focus reveal requests. The model owns a request token;
+//! the retained tree owns scroll offsets and resolves the actual layout.
+priv use retained.Tree
+priv use tree.Element
+
+// The deferred result carries owned metadata without adding fields to every
+// Element or retained Node. The tree keeps only explicitly requested targets.
+struct RevealSetting : Copy, Clone {
+    version: u64,
+    on_resize: bool,
+}
+
+struct DeferredView<M> {
+    children: Option<List<Element<M>>>,
+    reveal: Option<RevealSetting>,
+}
+
+fn with_reveal<M>(earlier: Option<FnOnce(): DeferredView<M>>, setting: RevealSetting): DeferredView<M> {
+    let mut view = match earlier {
+        Option.Some(build) => build(),
+        Option.None => DeferredView<M> { children: Option.None, reveal: Option.None },
+    }
+    view.reveal = Option.Some(setting)
+    view
+}
+
+Tree<M> {
+    priv fn reveal_target(&mut self, index: usize) {
+        let modal = self.modal_index
+        if index < modal || index >= self.nodes[modal].end {
+            return
+        }
+        let mut owner = index
+        loop {
+            if self.nodes[owner].popover_hidden() {
+                return
+            }
+            if owner == 0 {
+                break
+            }
+            owner = self.nodes[owner].parent
+        }
+        let mut parent = self.nodes[index].parent
+        loop {
+            if self.nodes[parent].scroll_surface() {
+                let bounds = self.nodes[index].bounds
+                let viewport = self.nodes[parent].scroll_viewport()
+                let left = bounds.x - viewport.x
+                let right = bounds.x + bounds.width - viewport.x - viewport.width
+                let top = bounds.y - viewport.y
+                let bottom = bounds.y + bounds.height - viewport.y - viewport.height
+                // Oversized targets align to their start rather than oscillate
+                // between edges. Unlike focus reveal, this never uses a caret.
+                let dx = if bounds.width > viewport.width { left } else { left.min(0.0) + right.max(0.0) }
+                let dy = if bounds.height > viewport.height { top } else { top.min(0.0) + bottom.max(0.0) }
+                let _ = self.scroll_by(parent, dx, dy)
+            }
+            if parent == 0 || parent == modal || self.nodes[parent].element.popover.is_some() {
+                break
+            }
+            parent = self.nodes[parent].parent
+        }
+    }
+
+    priv fn repeat_reveal(&self, id: usize): bool {
+        match self.reveals.get(&id) {
+            Option.Some(setting) => setting.on_resize,
+            Option.None => false,
+        }
+    }
+
+    priv fn reveal_resized(&mut self) {
+        for index in 0..self.nodes.len() {
+            if self.repeat_reveal(self.nodes[index].id) {
+                self.reveal_target(index)
+            }
+        }
+    }
+}

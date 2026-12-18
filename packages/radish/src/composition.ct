@@ -1,6 +1,7 @@
 //! Compose owned child views without adding indirection to ordinary elements.
 
 priv use events.{EventHandler, Input}
+priv use reveal.DeferredView
 priv use tree.{Element, Rect}
 
 Element<M> {
@@ -68,12 +69,19 @@ priv fn map_event<M, N>(handler: Option<EventHandler<M>>, route: &Shared<Fn(M): 
     Option.None
 }
 
-priv fn map_deferred<M, N>(builder: Option<FnOnce(): List<Element<M>>>, route: &Shared<Fn(M): N>): Option<
-    FnOnce(): List<Element<N>>,
+priv fn map_deferred<M, N>(builder: Option<FnOnce(): DeferredView<M>>, route: &Shared<Fn(M): N>): Option<
+    FnOnce(): DeferredView<N>,
 > {
     if let Option.Some(build) = builder {
         let owner = (*route).clone()
-        let deferred: FnOnce(): List<Element<N>> = || map_list(build(), &owner)
+        let deferred: FnOnce(): DeferredView<N> = || {
+            let view = build()
+            let children = match view.children {
+                Option.Some(items) => Option.Some(map_list(items, &owner)),
+                Option.None => Option.None,
+            }
+            DeferredView<N> { children, reveal: view.reveal }
+        }
         return Option.Some(deferred)
     }
     Option.None

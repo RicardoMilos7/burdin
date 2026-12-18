@@ -7,6 +7,7 @@ priv use fonts.Font
 priv use animation.AnimationSet
 priv use editor.Editor
 priv use events.Pointer
+priv use reveal.RevealSetting
 priv use tree.{Element, Kind, Rect, Track}
 
 /// The identity transition of a mounted widget between two successful commits.
@@ -173,6 +174,7 @@ struct Tree<M> {
     focus_id: usize,
     modal_index: usize,
     popovers: List<usize>,
+    reveals: Map<usize, RevealSetting>,
     hover_since: u64,
     tooltip_delay: u64,
     tooltip_id: usize,
@@ -195,6 +197,9 @@ priv struct Plan {
     slots: List<usize>,
     capacity: usize,
     cursor: usize,
+    requests: Map<usize, RevealSetting>,
+    next_reveals: Map<usize, RevealSetting>,
+    pending_reveals: List<usize>,
 }
 
 priv fn prepare<M>(old: &List<Node<M>>, candidate: usize, element: &mut Element<M>, plan: &mut Plan): bool {
@@ -213,7 +218,15 @@ priv fn prepare<M>(old: &List<Node<M>>, candidate: usize, element: &mut Element<
     }
     plan.capacity += 1
     if let Option.Some(build) = element.deferred.take() {
-        element.children = build()
+        let built = build()
+        if let Option.Some(children) = built.children {
+            element.children = children
+        }
+        if let Option.Some(setting) = built.reveal {
+            if setting.version != 0 {
+                plan.requests.insert(plan.slots.len() - 1, setting)
+            }
+        }
     }
     if element.children.is_empty() {
         return true
@@ -276,6 +289,7 @@ Tree<M> {
             focus_id: 0,
             modal_index: 0,
             popovers: List<usize>.new(),
+            reveals: Map<usize, RevealSetting>.new(),
             hover_since: 0,
             tooltip_delay: 500,
             tooltip_id: 0,
@@ -345,7 +359,14 @@ Tree<M> {
             return true
         }
         let mut view = root
-        let mut plan = Plan { slots: List<usize>.with_capacity(self.nodes.len()), capacity: 0, cursor: 0 }
+        let mut plan = Plan {
+            slots: List<usize>.with_capacity(self.nodes.len()),
+            capacity: 0,
+            cursor: 0,
+            requests: Map<usize, RevealSetting>.new(),
+            next_reveals: Map<usize, RevealSetting>.new(),
+            pending_reveals: List<usize>.new(),
+        }
         if !prepare(&self.nodes, 0, &mut view, &mut plan) {
             return false
         }
@@ -423,6 +444,10 @@ Tree<M> {
         if active && self.focus_id == 0 {
             let _ = self.focus_in(modal, false)
         }
+        self.reveals = plan.next_reveals
+        for index in plan.pending_reveals.into_iter() {
+            self.reveal_target(index)
+        }
         if let Option.Some(notify) = self.lifecycle {
             for i in 0..self.changes.len() {
                 notify(self.changes[i])
@@ -440,11 +465,12 @@ Tree<M> {
         ordinal: usize,
     ) {
         let index = self.nodes.len()
-        let previous = plan.slots[plan.cursor]
+        let slot = plan.cursor
+        let previous = plan.slots[slot]
         plan.cursor += 1
         let retain = previous < old.len()
         if retain && element.revision.is_some() && element.revision == old[previous].element.revision {
-            self.reuse(old, previous, parent, ordinal)
+            self.reuse(old, previous, parent, ordinal, plan)
             return
         }
         let mut view = element
@@ -456,6 +482,20 @@ Tree<M> {
             phase = if old[previous].ordinal == ordinal { Phase.Update } else { Phase.Move }
         } else {
             self.next_id += 1
+        }
+        let request = match plan.requests.get(&slot) {
+            Option.Some(setting) => Option.Some(*setting),
+            Option.None => Option.None,
+        }
+        if let Option.Some(setting) = request {
+            let changed = match self.reveals.get(&id) {
+                Option.Some(before) => before.version != setting.version,
+                Option.None => true,
+            }
+            plan.next_reveals.insert(id, setting)
+            if changed {
+                plan.pending_reveals.push(index)
+            }
         }
         let mut node = Node<M>.fresh(id, parent, ordinal, view)
         let mut start = old.len()
@@ -496,7 +536,7 @@ Tree<M> {
 
     // Rebase a memoized span without reconciling its descendants. Preserve the old
     // end offsets for the positional cursor until all siblings have been visited.
-    priv fn reuse(&mut self, old: &mut List<Node<M>>, start: usize, parent: usize, ordinal: usize) {
+    priv fn reuse(&mut self, old: &mut List<Node<M>>, start: usize, parent: usize, ordinal: usize, plan: &mut Plan) {
         let base = self.nodes.len()
         let limit = old[start].end
         self.memo_hits += 1
@@ -504,6 +544,9 @@ Tree<M> {
             self.changes.push(Change { id: old[start].id, phase: Phase.Move, kind: old[start].element.kind })
         }
         for i in start..limit {
+            if let Option.Some(setting) = self.reveals.get(&old[i].id) {
+                plan.next_reveals.insert(old[i].id, *setting)
+            }
             let element = mem.replace(&mut old[i].element, Element<M>.new(Kind.Spacer))
             let mut owner = parent
             let mut slot = ordinal

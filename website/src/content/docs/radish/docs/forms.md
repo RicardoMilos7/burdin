@@ -407,6 +407,61 @@ Import `stack_of` for the date-picker overlay above; add or remove layers in
 the list without naming a low-level container kind. Keep keys stable when
 inserting, removing or reordering dynamic controls so editor state survives.
 
+## Reveal a target without changing focus
+
+Mark the target with `.reveal(request)`, where the model increments a positive
+`u64` request token when it wants a jump. The tree resolves actual keyed layout
+and scrolls ancestors from the inside out. It doesn't focus or activate the
+target, and ordinary `run`/`Runner` apps use the same path as `Driver`.
+
+```carrot
+use radish.{App, Driver, Element, button, column, scroll, text}
+
+enum Jump : Clone, Eq { Latest, Top }
+struct History { latest: bool, request: u64 }
+History : App<Jump> {
+    fn view(&self): Element<Jump> {
+        let first: u64 = if self.latest { 0 } else { self.request }
+        let last: u64 = if self.latest { self.request } else { 0 }
+        column([
+            button("Jump to latest").on_press(Jump.Latest).key("jump"),
+            scroll(column([
+                text<Jump>("Earlier messages").height(80.0).reveal(first),
+                text<Jump>("Latest message").key("latest").height(20.0).reveal(last),
+            ])).height(40.0).key("history"),
+        ])
+    }
+    fn update(&mut self, message: Jump) {
+        self.latest = message == Jump.Latest
+        self.request += 1
+    }
+}
+fn main() {
+    let mut driver = Driver<History, Jump>.new(History { latest: false, request: 0 }, 200.0, 100.0)
+    assert(driver.click("jump"))
+    let target = driver.program.tree.find_key("latest").unwrap()
+    assert_eq(driver.program.tree.nodes[target].clip.height, 20.0)
+    assert_eq(driver.program.tree.focus_id, driver.find_key("jump").unwrap())
+    driver.program.send(Jump.Top)
+    let _ = driver.program.frame()
+    let history = driver.program.tree.find_key("history").unwrap()
+    assert_eq(driver.program.tree.nodes[history].scroll_y, 0.0)
+}
+```
+
+Zero disables the request. An unchanged token is passive, so a later wheel
+scroll or unrelated rebuild doesn't jump back. A missing, unmounted or covered
+modal target is ignored; it isn't replayed when a dialog later closes. Targets
+larger than a viewport align to its start. To reach an edge, put a small keyed
+spacer there and reveal it. Chain `.reveal(...)` after `.lazy_children(...)`
+when using both on one target. Bump an enclosing memo revision if it hides a new
+request behind a reused subtree.
+
+The default is one shot, including on resize. Use `.reveal(request, true)` for
+a current candidate that should be revealed again after viewport or DPI changes,
+such as a highlighted dropdown row. That opt-in still doesn't intercept wheel
+browsing. Keep at most one active target per viewport when practical.
+
 ## Test the behavior that matters
 
 With a [headless driver](../testing/#drive-a-real-radish-model), submit an invalid
