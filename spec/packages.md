@@ -608,6 +608,11 @@ the tools that read a manifest without loading a package (`manifest_patches`, `m
 loader's unit tests (`manifest_schema_is_strict_with_spans_and_suggestions`,
 `comments_are_ignored_but_unknown_sections_are_errors`), `crates/carrot_driver/tests/build_tool_issues.rs`.
 
+`[tool.radish]` and its subtables are reserved for the offline Radish app stager (`spec/ui-platform.md`). The
+compiler ignores their values: this namespace cannot declare dependencies, inherit workspace settings, or change
+build configuration. Other unknown tool sections still fail the manifest check. The stager validates the values
+when producing a bundle.
+
 **PKG52. Lockfile versioning, merges, and `--frozen`.** The lockfile format version is `1` (PKG5): a lockfile
 with another version is refused and never overwritten. Rendering is deterministic — packages sorted by name,
 one `[[package]]` per package — so two lockfiles of one graph are the same text. When requirements change, the
