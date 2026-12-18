@@ -287,8 +287,11 @@ Only the top modal subtree accepts input. Wheel gestures can pass from an
 inner scroller at its edge to an enclosing one, up to and including the
 active modal. They never scroll an ancestor behind a dialog or menu, even
 when all its content fits (`modal_wheel_tests.ct`, `menu_overflow_tests.ct`).
-Escape and outside presses request dismissal; unmount restores the preceding
-focus if the widget still exists.
+After any IME preedit is handled, Escape goes to the focused control within
+the active modal. An unconsumed Escape falls back to the modal's dismissal
+policy, without routing the same key twice. Outside presses also respect that
+policy. Unmount restores the preceding focus if the widget still exists.
+See `modal_escape_tests.ct` and `popover_tests.ct`.
 
 A `ComboBox.view` keeps a thirty-logical-pixel trigger in flow and mounts
 its open option menu as an anchored, window-clamped popover. Its search

@@ -1,4 +1,7 @@
 // Anchors, policy and actual frame output; no OS windows required.
+priv use std.atomic.AtomicI32
+priv use std.sync.Shared
+
 priv use popover.{Popover, Side}
 priv use tree.{Align, Rect}
 
@@ -137,20 +140,37 @@ test "popover dismissal policies consume the outside press without activating th
     }
 }
 
-test "popover Escape dismissal policies leave ignored Escape to the focused child" {
-    for policy in [PopoverDismiss.Any, PopoverDismiss.Escape, PopoverDismiss.Outside, PopoverDismiss.Manual] {
+test "modal Escape lets the focused popover child consume before all dismissal policies" {
+    for policy in [
+        PopoverDismiss.Any,
+        PopoverDismiss.Escape,
+        PopoverDismiss.Outside,
+        PopoverDismiss.Manual,
+        PopoverDismiss.Transient,
+    ] {
         let mut scene = Tree<i32>.new(320.0, 180.0)
-        let child = choice("Field", 2).on_event(|event| match event {
-            Input.KeyDown(Key.Escape, _) => Option.Some(77),
-            _ => Option.None,
+        let count = Shared.new(AtomicI32.new(0))
+        let handled = count.clone()
+        let child = choice("Field", 2).on_event(|event| {
+            if let Input.KeyDown(Key.Escape, _) = event {
+                if handled.get().fetch_add(1) == 0 {
+                    return Option.Some(77)
+                }
+            }
+            Option.None
         })
         let surface = Popover.new("filters").dismissal(policy).show(column([child]), 9).key("panel")
         scene.rebuild(stack([anchor(20.0, 10.0), surface]))
         let modal = scene.find_key("panel").unwrap()
         let field = key_id(&scene, "Field")
         assert_eq(scene.focus_id, field)?
-        let dismisses = policy == PopoverDismiss.Any || policy == PopoverDismiss.Escape
-        assert_eq(scene.dispatch(escape()), Option.Some(if dismisses { 9 } else { 77 }))?
+        assert_eq(scene.dispatch(escape()), Option.Some(77))?
+        assert(!scene.nodes[modal].popover_hidden())?
+        assert_eq(scene.focus_id, field)?
+        let dismisses =
+            policy == PopoverDismiss.Any || policy == PopoverDismiss.Escape || policy == PopoverDismiss.Transient
+        assert_eq(scene.dispatch(escape()), if dismisses { Option.Some(9) } else { Option.None })?
+        assert_eq(count.get().load(), 2)?
         assert_eq(scene.nodes[modal].popover_hidden(), dismisses)?
         if !dismisses {
             assert_eq(scene.modal_index, modal)?

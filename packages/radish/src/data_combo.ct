@@ -474,9 +474,12 @@ ComboBox {
             parts.push(panel)
         }
         let events = route.clone()
+        let open = self.open
         Element<M>.group(Kind.Column, parts).width(w).height(30.0).on_event(|input: Input|: Option<M> {
                 if let Input.KeyDown(key, _) = input {
-                    if navigation_key(key, false) {
+                    // After the menu closes, a second Escape can fall back
+                    // to the containing dialog instead of doing nothing.
+                    if navigation_key(key, false) && (key != Key.Escape || open) {
                         let send = events.get()
                         return Option.Some(send(ComboEvent.Navigate(key)))
                     }

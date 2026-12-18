@@ -1106,14 +1106,23 @@ Tree<M> where M: Clone {
             let _ = self.next_focus(mods.shift)
             return message
         }
-        if key == Key.Escape && self.nodes[modal].element.dismiss_message.is_some() {
+        let modal_escape = key == Key.Escape && self.nodes[modal].element.dismiss_message.is_some()
+        if modal_escape {
+            // An editor or nested control can cancel its own interaction
+            // before the default Escape closes this modal. IME handling
+            // above still has first priority.
+            if let Option.Some(i) = focused {
+                if i >= modal && i < self.nodes[modal].end && self.enabled_at(i) {
+                    let result = self.route(i, event)
+                    if result.is_some() {
+                        return result
+                    }
+                }
+            }
             let dismissed = self.dismiss_surface(modal, false)
             if dismissed.is_some() {
                 return dismissed
             }
-            // Outside-only and manual popovers do not own Escape. Keep the
-            // event inside the active modal scope and let its focused child
-            // (for example a nested date field or combo box) handle it.
         }
         // Printable keys and Enter belong to the focused editable control,
         // not sibling accelerators. Shift remains a text modifier; explicit
@@ -1129,9 +1138,11 @@ Tree<M> where M: Clone {
             }
         }
         if let Option.Some(i) = focused {
-            let result = self.route(i, event)
-            if result.is_some() {
-                return result
+            if !modal_escape {
+                let result = self.route(i, event)
+                if result.is_some() {
+                    return result
+                }
             }
             let kind = self.nodes[i].element.kind
             if !self.nodes[i].editing.is_empty() && key != Key.Tab && !(enter && kind == Kind.Input) {
