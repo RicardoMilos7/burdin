@@ -134,6 +134,33 @@ See the [guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/co
 [API rules](https://github.com/RicardoMilos7/carrot/blob/main/spec/gpu.md), [backend matrix](https://github.com/RicardoMilos7/carrot/blob/main/spec/gpu-backends.md),
 [provider licenses](https://github.com/RicardoMilos7/carrot/blob/main/packages/gpu/native/README.md) and [full example](https://github.com/RicardoMilos7/carrot/blob/main/packages/gpu/examples/headless.ct).
 
+## Write an image in a compute pass
+
+Create a single-level `Rgba8Unorm` texture with
+`TextureUsage.storage_binding()`. Add `TextureUsage.copy_src()` if you
+want to copy or read back the result. Add `copy_dst()` if you need to
+initialize it from pixels. Do not mix storage with sample or render usage.
+The device needs a storage texture slot, and the dimensions must fit its
+limits, 16,384 pixels per axis and 16 Mi texels total.
+
+Declare `texture_storage_2d<rgba8unorm, write>` in WGSL and use
+`textureStore` with integer texel coordinates. Check coordinates against
+`textureDimensions` when rounding the dispatch up to workgroup size.
+Use `BindingType.WriteOnlyRgba8StorageTexture` and `ShaderStage.Compute`
+for the slot in an explicit group layout, then build the pipeline with
+`compute_pipeline_with_layout`. Add the view with
+`builder.storage_texture(binding, &texture.view()?)`. There is one writable
+image slot per pipeline; this does not add inferred, render, read-only or
+read-write storage bindings. The shader must write channels in the
+texture's declared alpha convention.
+
+End the compute pass before recording a copy into an ordinary sampleable
+RGBA8 copy destination. That copy and dispatch can share one submission,
+without reading back to the CPU. Set `CARROT_GPU_STORAGE_TEXTURE_TEST_BACKEND`
+to `gl` or `vulkan` when running the GPU tests to require the named
+software backend and exact offscreen pixel checks. Supply an existing
+provider and software driver; these tests do not install one.
+
 ## Upload a BC1 mip chain
 
 On an adapter advertising `texture_compression_bc`, request a device with

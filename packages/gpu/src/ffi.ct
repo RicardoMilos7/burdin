@@ -176,6 +176,7 @@ extern "C" {
     priv fn cgp_pipeline_layout(device: CPtr<CVoid>, layouts: CPtr<CPtr<CVoid>>, count: usize): CPtr<CVoid>
     priv fn cgp_bindings(layout: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_bind(builder: CPtr<CVoid>, binding: u32, resource: CPtr<CVoid>, offset: u64, size: u64): i32
+    priv fn cgp_bind_storage_texture(builder: CPtr<CVoid>, binding: u32, view: CPtr<CVoid>): i32
     priv fn cgp_bind_group(builder: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_compute_pipeline(
         device: CPtr<CVoid>,

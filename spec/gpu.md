@@ -72,15 +72,25 @@ Depth copies and color alpha encodings on depth textures are not supported.
 `Device.texture` and `render_target` grant all four color usages and declare
 premultiplied alpha. `rgba_texture` uploads a tightly packed, top-row-first
 straight RGBA8 image with texture binding and copy usages, but no render
-attachment usage. Storage-texture binding is not part of this portable API.
+attachment usage. The legacy texture constructors do not enable storage.
+
+`TextureUsage.storage_binding()` opts a 2D RGBA8Unorm texture into write-only
+compute access. It permits one layer, one mip and one sample, and may combine
+only with copy source and destination. The device must expose a storage
+texture slot. Dimensions are limited by the device, 16,384 per axis and
+16 Mi texels in total. Shader writes do not convert the declared alpha
+encoding. Copy into a separate sampleable texture to use the result in a
+later rendering pass. Read-only and read-write images, other formats and
+sampling/rendering the storage texture directly are outside this API.
 
 `update_rgba` and `update_rgba_region` write RGBA8 copy destinations without
 alpha conversion; callers supply bytes in the texture's declared
 `TextureAlpha` convention. Regions are nonempty with source bytes starting at
 the first pixel. A source stride of zero means tightly packed; otherwise it is
 a multiple of four at least as large as the row. The final row needs no
-trailing padding. A sample or render texture can create an independent
-whole-texture view, but a shader binding needs texture binding usage.
+trailing padding. A sampled, render or storage texture can create an
+independent whole-texture view. Sampling and write-only compute use require
+their respective capabilities and binding methods.
 The shorthand sampler clamps to the edge and chooses nearest or linear
 min/mag filtering. The explicit color sampler descriptor selects clamp, repeat
 or mirror-repeat independently on U/V/W; nearest or linear minification,
@@ -120,6 +130,13 @@ Graphics defaults to `vs` and `fs`. The basic constructors infer group layouts;
 groups by index. A group builder retains buffers, texture views and samplers
 until `finish()`, rejects duplicate slots, checks offsets/sizes, and passes
 the complete group to provider validation. Layouts and pipelines are reusable.
+
+Use `BindingType.WriteOnlyRgba8StorageTexture` with `ShaderStage.Compute`
+in an explicit layout and declare `texture_storage_2d<rgba8unorm, write>`
+in WGSL. The pipeline can have one storage texture slot alongside normal
+resources. `BindGroupBuilder.storage_texture` accepts its matching owned
+view, not an ordinary sample view. Explicit slot metadata survives retrieval
+from the pipeline. Inferred layouts and render passes cannot bind this kind.
 
 Explicit layouts may use `BindingType.DynamicUniform` for uniform arrays
 or per-object records. When setting such a bind group, provide byte offsets

@@ -98,6 +98,7 @@ void *cgp_layout(void *device, const void *bindings, size_t count);
 void *cgp_pipeline_layout(void *device, void *const *layouts, size_t count);
 void *cgp_bindings(void *layout);
 int32_t cgp_bind(void *builder, uint32_t binding, void *resource, uint64_t offset, uint64_t size);
+int32_t cgp_bind_storage_texture(void *builder, uint32_t binding, void *view);
 void *cgp_bind_group(void *builder);
 void *cgp_compute_pipeline(void *device, void *shader, const uint8_t *entry, size_t count, void *layout);
 void *cgp_pipeline_group(void *pipeline, uint32_t index);

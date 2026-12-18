@@ -106,6 +106,8 @@ enum BindingType : Copy, Clone, Eq, Debug {
     ComparisonSampler,
     DepthTexture,
     DynamicUniform,
+    /// One `texture_storage_2d<rgba8unorm, write>` slot in an explicit compute layout.
+    WriteOnlyRgba8StorageTexture,
 }
 
 /// Stages which may access a binding.
@@ -152,6 +154,7 @@ Binding {
             BindingType.ComparisonSampler => 6,
             BindingType.DepthTexture => 7,
             BindingType.DynamicUniform => 8,
+            BindingType.WriteOnlyRgba8StorageTexture => 9,
         }
         let visible: u32 = match stage {
             ShaderStage.Vertex => 1,
@@ -369,6 +372,24 @@ BindGroupBuilder {
     #[track_caller]
     fn texture(&mut self, binding: u32, view: &TextureView): Result<(), GpuError> {
         checked(unsafe { ffi.cgp_bind(self.handle.ptr, binding, view.handle.ptr, 0, 0) }, "BindGroupBuilder.texture")
+    }
+
+    /// Bind a write-only RGBA8Unorm image to the explicit storage slot of
+    /// a compute group. Use a single-mip texture with storage_binding usage.
+    /// A temporary view can be dropped after this call; the builder retains it.
+    ///
+    /// ```
+    /// use gpu.{BindGroupBuilder, TextureView}
+    /// fn output(builder: &mut BindGroupBuilder, view: &TextureView) {
+    ///     let _ = builder.storage_texture(3, view)
+    /// }
+    /// ```
+    #[track_caller]
+    fn storage_texture(&mut self, binding: u32, view: &TextureView): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_bind_storage_texture(self.handle.ptr, binding, view.handle.ptr) },
+            "BindGroupBuilder.storage_texture",
+        )
     }
 
     /// Bind a sampler.

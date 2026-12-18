@@ -1,0 +1,205 @@
+//! Positive bounded write-only storage-image checks. No windows or raw handles.
+priv use std.env
+
+priv use drawing.{TextureAlpha, TextureFormat, TextureUsage}
+priv use gpu.{Backend, Device}
+priv use pipelines.{Binding, BindingType, ShaderStage}
+
+priv fn open_storage_texture_device(): Result<Device> {
+    let backend = match env.get("CARROT_GPU_STORAGE_TEXTURE_TEST_BACKEND") {
+        Option.Some(name) if name.as_str() == "gl" => Backend.GL,
+        Option.Some(name) if name.as_str() == "vulkan" => Backend.Vulkan,
+        Option.Some(_) => panic("CARROT_GPU_STORAGE_TEXTURE_TEST_BACKEND must be gl or vulkan"),
+        Option.None => Backend.Auto,
+    }
+    let device = match Device.open(backend) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if backend != Backend.Auto {
+                panic(format("software storage texture backend required: {reason}").as_str())
+            }
+            skip("storage texture GPU adapter unavailable")
+        }
+    }
+    let info = device.info()
+    if backend != Backend.Auto {
+        assert_eq(info.backend, backend)?
+        assert(info.software)?
+    }
+    let limit = device.resource_limits()?.max_storage_textures_per_shader_stage
+    if limit == 0 || limit == u32.MAX {
+        if backend != Backend.Auto {
+            panic("selected software backend must expose a storage texture slot")
+        }
+        skip("GPU device exposes no usable storage texture slots")
+    }
+    println("Storage texture oracle: {} ({:?}, software={})", info.name, info.backend, info.software)
+    Result.Ok(device)
+}
+
+test "storage texture has an additive usage bit and preserves the 12-byte binding transport" {
+    assert_eq(Binding.size(), 12)?
+    assert_eq(TextureUsage.copy_src().flags, 1)?
+    assert_eq(TextureUsage.copy_dst().flags, 2)?
+    assert_eq(TextureUsage.texture_binding().flags, 4)?
+    assert_eq(TextureUsage.storage_binding().flags, 8)?
+    assert_eq(TextureUsage.render_attachment().flags, 16)?
+    let kinds = [
+        BindingType.Uniform,
+        BindingType.Storage,
+        BindingType.ReadOnlyStorage,
+        BindingType.Texture,
+        BindingType.Sampler,
+        BindingType.NonFilteringSampler,
+        BindingType.ComparisonSampler,
+        BindingType.DepthTexture,
+        BindingType.DynamicUniform,
+        BindingType.WriteOnlyRgba8StorageTexture,
+    ]
+    for index in 0..10 as usize {
+        let binding = Binding.new(3, kinds[index], ShaderStage.Compute)
+        assert_eq(binding.index, 3)?
+        assert_eq(binding.kind, index as u32)?
+        assert_eq(binding.visibility, 4)?
+    }
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_STORAGE_TEXTURE_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "storage texture compute writes and copies exact offscreen RGBA8 rows" {
+    let mut device = open_storage_texture_device()?
+    let storage = TextureUsage.storage_binding()
+    let copy_out = storage.combine(TextureUsage.copy_src())
+    let format = TextureFormat.Rgba8Unorm
+    let image = device.texture_with_usage(3, 2, format, copy_out, TextureAlpha.Straight)?
+    let sampled_usage = TextureUsage.texture_binding().combine(TextureUsage.copy_dst()).combine(TextureUsage.copy_src())
+    let sampled = device.texture_with_usage(3, 2, format, sampled_usage, TextureAlpha.Straight)?
+    assert_eq(image.mip_count(), 1)?
+    assert_eq(image.usage(), copy_out)?
+    assert(!sampled.usage().contains(storage))?
+
+    let shader = device.shader(
+        "
+        @group(0) @binding(3) var destination: texture_storage_2d<rgba8unorm, write>;
+        @compute @workgroup_size(2, 2) fn main(@builtin(global_invocation_id) id: vec3u) {{
+            let extent = textureDimensions(destination);
+            if (id.x >= extent.x || id.y >= extent.y) {{ return; }}
+            let rgba = vec4u(32u + 23u * id.x, 70u + 19u * id.y, 101u + id.x + 17u * id.y, 40u * (id.x + id.y));
+            textureStore(destination, vec2i(id.xy), vec4f(rgba) / 255.0);
+        }}",
+    )?
+    let pipeline = {
+        let slots = [Binding.new(3, BindingType.WriteOnlyRgba8StorageTexture, ShaderStage.Compute)]
+        let layouts = [device.bind_group_layout(slots[0..1])?]
+        let layout = device.pipeline_layout(layouts[0..1])?
+        device.compute_pipeline_with_layout(&shader, &layout)?
+    }
+    // Both original layout owners are gone; retrieving the pipeline's
+    // group must preserve the explicit storage slot's metadata.
+    let layout = pipeline.bind_group_layout(0)?
+    device.push_error_scope()?
+    assert(layout.bindings()?.finish().is_err())?
+    let mut builder = layout.bindings()?
+    assert(builder.texture(3, &image.view()?).is_err())?
+    assert(builder.storage_texture(3, &sampled.view()?).is_err())?
+    assert(builder.storage_texture(4, &image.view()?).is_err())?
+    {
+        let view = image.view()?
+        builder.storage_texture(3, &view)?
+    }
+    assert(builder.storage_texture(3, &image.view()?).is_err())?
+    let group = builder.finish()?
+    assert(device.pop_error_scope()?.is_none())?
+
+    let queue = device.queue()?
+    let mut pass = device.command_encoder()?.begin_compute()?
+    pass.set_pipeline(&pipeline)?
+    pass.set_bind_group(0, &group)?
+    pass.dispatch(2, 1, 1)?
+    let mut encoder = pass.end()?
+    encoder.copy_texture(&image, &sampled)?
+    queue.submit(encoder.finish()?)?
+
+    let expected = List<u8>.from([
+        32,
+        70,
+        101,
+        0,
+        55,
+        70,
+        102,
+        40,
+        78,
+        70,
+        103,
+        80,
+        32,
+        89,
+        118,
+        40,
+        55,
+        89,
+        119,
+        80,
+        78,
+        89,
+        120,
+        120,
+    ])
+    assert_eq(device.read_rgba_raw(&image)?, expected)?
+    assert_eq(device.read_rgba_raw(&sampled)?, expected)?
+
+    // The copy destination still accepts an ordinary sampled binding.
+    let sample_slot = [Binding.new(0, BindingType.Texture, ShaderStage.Fragment)]
+    let mut sample = device.bind_group_layout(sample_slot[0..1])?.bindings()?
+    sample.texture(0, &sampled.view()?)?
+    let _ = sample.finish()?
+
+    let render_target = device.render_target(3, 2)?
+    let mut render = device.command_encoder()?.begin_render(&render_target)?
+    assert(render.set_bind_group(0, &group).is_err())?
+    queue.submit(render.end()?.finish()?)?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_STORAGE_TEXTURE_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "storage texture policies reject mixed usage, other formats and extra write slots before the provider" {
+    let mut device = open_storage_texture_device()?
+    let storage = TextureUsage.storage_binding()
+    let format = TextureFormat.Rgba8Unorm
+    let kind = BindingType.WriteOnlyRgba8StorageTexture
+    device.push_error_scope()?
+    assert(device.texture_with_usage(1, 1, TextureFormat.Bgra8Unorm, storage).is_err())?
+    assert(device.texture_with_usage(1, 1, TextureFormat.Depth24Plus, storage).is_err())?
+    assert(device.texture_with_usage(1, 1, format, storage.combine(TextureUsage.texture_binding())).is_err())?
+    assert(device.texture_with_usage(1, 1, format, storage.combine(TextureUsage.render_attachment())).is_err())?
+    let wrong_stage = [Binding.new(3, kind, ShaderStage.Fragment)]
+    assert(device.bind_group_layout(wrong_stage[0..1]).is_err())?
+    let two_slots = [Binding.new(3, kind, ShaderStage.Compute), Binding.new(4, kind, ShaderStage.Compute)]
+    assert(device.bind_group_layout(two_slots[0..2]).is_err())?
+    let two_groups = [device.bind_group_layout(two_slots[0..1])?, device.bind_group_layout(two_slots[1..2])?]
+    assert(device.pipeline_layout(two_groups[0..2]).is_err())?
+    let storage_only = device.texture_with_usage(1, 1, format, storage)?
+    assert(device.read_rgba_raw(&storage_only).is_err())?
+    let ordinary_slot = [Binding.new(3, BindingType.Texture, ShaderStage.Compute)]
+    let ordinary = device.bind_group_layout(ordinary_slot[0..1])?
+    let mut builder = ordinary.bindings()?
+    assert(builder.storage_texture(3, &storage_only.view()?).is_err())?
+    assert(device.pop_error_scope()?.is_none())?
+}

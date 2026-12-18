@@ -162,6 +162,8 @@ typedef struct {
     int per_instance, strip;
 } VertexInput;
 enum { HAS_PIPELINE = 1u, NEEDS_BLEND_CONSTANT = 2u, HAS_BLEND_CONSTANT = 4u };
+// In the flags of explicit layout, builder and bind group objects only.
+enum { HAS_STORAGE_TEXTURE_SLOT = 1u };
 
 typedef struct {
     uint32_t binding;
@@ -209,6 +211,7 @@ typedef struct Object {
     size_t layout_count;
     DynamicUniform *dynamic_uniforms;
     size_t dynamic_count;
+    uint32_t storage_texture_binding; // This explicit layout's single writable image slot.
 } Object;
 
 static void release_context(Context *ctx) {
@@ -835,6 +838,11 @@ static WGPUExtent3D extent(Object *tex) {
 }
 // Only the opt-in, attachment-only path uses the portable four-sample count.
 enum { COLOR_MSAA_SAMPLES = 4 };
+enum { STORAGE_TEXTURE_MAX_AXIS = 16384, STORAGE_TEXTURE_MAX_PIXELS = 16 * 1024 * 1024 };
+static int supports_storage_texture(const Context *ctx) {
+    uint32_t limit = ctx->limits.maxStorageTexturesPerShaderStage;
+    return limit != 0 && limit != WGPU_LIMIT_U32_UNDEFINED;
+}
 static uint32_t max_texture_mips(uint32_t width, uint32_t height) {
     uint32_t longest = width > height ? width : height;
     uint32_t levels = 1;
@@ -851,7 +859,8 @@ static void *make_texture(Context *ctx, const WGPUTextureDescriptor *desc, uint3
     obj->sample_count = desc->sampleCount;
     obj->flags = alpha;
     obj->usage = desc->usage;
-    int needs_view = (desc->usage & (WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment)) != 0;
+    int needs_view = (desc->usage & (WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
+                                     WGPUTextureUsage_StorageBinding)) != 0;
     if (needs_view) obj->view = p.TextureCreateView(obj->raw, NULL);
     if (!healthy(ctx) || (needs_view && !obj->view)) { cgp_release(obj); return NULL; }
     return obj;
@@ -865,9 +874,21 @@ static void *texture_levels(void *device, uint32_t width, uint32_t height, uint3
         formats[format] == WGPUTextureFormat_Undefined)
         return fail("invalid format, empty texture, or texture dimensions exceed device limits");
     const WGPUTextureUsage supported = WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst |
-                                       WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment;
+                                       WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment |
+                                       WGPUTextureUsage_StorageBinding;
     if (!usage || (usage & ~supported) || alpha >= ALPHA_COUNT)
         return fail("expected supported texture usages and alpha encoding");
+    if (usage & WGPUTextureUsage_StorageBinding) {
+        const WGPUTextureUsage storage = WGPUTextureUsage_StorageBinding |
+                                         WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
+        if (formats[format] != WGPUTextureFormat_RGBA8Unorm || levels != 1 || samples != 1 || (usage & ~storage))
+            return fail("storage textures require single-level, single-sample RGBA8 and optional copy usages only");
+        if (!supports_storage_texture(ctx))
+            return fail("device has no usable storage texture slots");
+        if (width > STORAGE_TEXTURE_MAX_AXIS || height > STORAGE_TEXTURE_MAX_AXIS ||
+            (uint64_t)width * height > STORAGE_TEXTURE_MAX_PIXELS)
+            return fail("storage texture exceeds 16384 pixels per axis or 16 Mi texels");
+    }
     if (!color_format(formats[format])) {
         uint32_t mask = WGPUTextureUsage_RenderAttachment;
         if (formats[format] == WGPUTextureFormat_Depth24Plus) mask |= WGPUTextureUsage_TextureBinding;
@@ -931,7 +952,12 @@ void *cgp_view(void *texture) {
         return fail("copy-only or multisampled color texture has no public view");
     p.TextureViewAddRef(tex->view);
     Object *view = wrap(tex->ctx, VIEW, tex->view);
-    if (view) { view->format = tex->format; view->usage = tex->usage; }
+    if (view) {
+        view->format = tex->format;
+        view->usage = tex->usage;
+        view->mip_count = tex->mip_count;
+        view->sample_count = tex->sample_count;
+    }
     return view;
 }
 static WGPUSampler sampler_new(Context *ctx, int linear) {
@@ -2004,6 +2030,8 @@ void *cgp_layout(void *device, const void *bindings, size_t count) {
     WGPUBindGroupLayoutEntry *entries = calloc(count ? count : 1, sizeof *entries);
     if (!entries) return fail("out of memory allocating layout");
     size_t dynamic_count = 0;
+    int has_storage_texture = 0;
+    uint32_t storage_texture_binding = 0;
     for (size_t i = 0; i < count; ++i) {
         // Matches Binding's repr(C) layout. Avoid type-punning Carrot memory.
         uint32_t args[3];
@@ -2031,6 +2059,17 @@ void *cgp_layout(void *device, const void *bindings, size_t count) {
             e.buffer.hasDynamicOffset = 1;
             ++dynamic_count;
             break;
+        case 9:
+            if (e.visibility != WGPUShaderStage_Compute || has_storage_texture || !supports_storage_texture(ctx)) {
+                free(entries);
+                return fail("expected one RGBA8 storage texture slot visible only to compute on a supported device");
+            }
+            e.storageTexture.access = WGPUStorageTextureAccess_WriteOnly;
+            e.storageTexture.format = WGPUTextureFormat_RGBA8Unorm;
+            e.storageTexture.viewDimension = WGPUTextureViewDimension_2D;
+            has_storage_texture = 1;
+            storage_texture_binding = e.binding;
+            break;
         default: free(entries); return fail("unknown binding type");
         }
         entries[i] = e;
@@ -2053,6 +2092,10 @@ void *cgp_layout(void *device, const void *bindings, size_t count) {
     if (!out) { free(dynamic); return NULL; }
     out->dynamic_uniforms = dynamic;
     out->dynamic_count = dynamic_count;
+    if (has_storage_texture) {
+        out->flags |= HAS_STORAGE_TEXTURE_SLOT;
+        out->storage_texture_binding = storage_texture_binding;
+    }
     return out;
 }
 void *cgp_pipeline_layout(void *device, void *const *layouts, size_t count) {
@@ -2061,9 +2104,17 @@ void *cgp_pipeline_layout(void *device, void *const *layouts, size_t count) {
     if (count > ctx->limits.maxBindGroups) return fail("pipeline layout exceeds bind group limit");
     WGPUBindGroupLayout *groups = calloc(count ? count : 1, sizeof *groups);
     if (!groups) return fail("out of memory allocating pipeline layout");
+    int has_storage_texture = 0;
     for (size_t i = 0; i < count; ++i) {
         Object *obj = layouts[i];
         if (!same_device(ctx, obj)) { free(groups); return NULL; }
+        if (obj->flags & HAS_STORAGE_TEXTURE_SLOT) {
+            if (has_storage_texture) {
+                free(groups);
+                return fail("a pipeline layout may have only one writable storage texture");
+            }
+            has_storage_texture = 1;
+        }
         groups[i] = obj->raw;
     }
     WGPUPipelineLayoutDescriptor desc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
@@ -2104,9 +2155,17 @@ void *cgp_bindings(void *layout) {
     if (out) out->parent = retain(group);
     return out;
 }
-int32_t cgp_bind(void *builder, uint32_t binding, void *resource, uint64_t offset, uint64_t size) {
+static int32_t bind_resource(void *builder, uint32_t binding, void *resource,
+                             uint64_t offset, uint64_t size, int storage) {
     Object *desc = builder, *obj = resource;
     if (!same_device(desc->ctx, obj)) return 0;
+    Object *layout = desc->parent;
+    int storage_slot = (layout->flags & HAS_STORAGE_TEXTURE_SLOT) && layout->storage_texture_binding == binding;
+    if (storage != storage_slot) {
+        fail(storage ? "storage texture needs the explicit write-only RGBA8 slot" :
+                     "write-only storage texture slot requires storage_texture");
+        return 0;
+    }
     Bindings *list = desc->raw;
     if (list->count >= desc->ctx->limits.maxBindingsPerBindGroup) {
         fail("too many bind group entries"); return 0;
@@ -2116,7 +2175,14 @@ int32_t cgp_bind(void *builder, uint32_t binding, void *resource, uint64_t offse
     }
     WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
     entry.binding = binding;
-    if (obj->kind == BUFFER) {
+    if (storage) {
+        if (obj->kind != VIEW || !(obj->usage & WGPUTextureUsage_StorageBinding) ||
+            obj->format != WGPUTextureFormat_RGBA8Unorm || obj->sample_count != 1 || obj->mip_count != 1) {
+            fail("expected a single-level RGBA8 storage texture view");
+            return 0;
+        }
+        entry.textureView = obj->raw;
+    } else if (obj->kind == BUFFER) {
         if (!(obj->usage & (WGPUBufferUsage_Storage | WGPUBufferUsage_Uniform)) ||
             offset >= obj->size || !range_ok(obj, offset, size) || ((offset | size) & 3)) {
             fail("expected an aligned, nonempty storage or uniform buffer range");
@@ -2136,17 +2202,26 @@ int32_t cgp_bind(void *builder, uint32_t binding, void *resource, uint64_t offse
     slot->next = list->head;
     list->head = slot;
     ++list->count;
+    if (storage) desc->flags |= HAS_STORAGE_TEXTURE_SLOT;
     return 1;
+}
+int32_t cgp_bind(void *builder, uint32_t binding, void *resource, uint64_t offset, uint64_t size) {
+    return bind_resource(builder, binding, resource, offset, size, 0);
+}
+int32_t cgp_bind_storage_texture(void *builder, uint32_t binding, void *view) {
+    return bind_resource(builder, binding, view, 0, 0, 1);
 }
 void *cgp_bind_group(void *builder) {
     Object *obj = builder;
     if (!alive(obj->ctx)) return NULL;
+    Object *layout = obj->parent;
+    if ((layout->flags & HAS_STORAGE_TEXTURE_SLOT) && !(obj->flags & HAS_STORAGE_TEXTURE_SLOT))
+        return fail("missing write-only RGBA8 storage texture binding");
     Bindings *list = obj->raw;
     WGPUBindGroupEntry *entries = calloc(list->count ? list->count : 1, sizeof *entries);
     if (!entries) return fail("out of memory creating bind group");
     size_t i = 0;
     for (Slot *slot = list->head; slot; slot = slot->next) entries[i++] = slot->entry;
-    Object *layout = obj->parent;
     DynamicUniform *dynamic = NULL;
     if (layout->dynamic_count) {
         dynamic = calloc(layout->dynamic_count, sizeof *dynamic);
@@ -2184,6 +2259,7 @@ void *cgp_bind_group(void *builder) {
     if (!out) { free(dynamic); return NULL; }
     out->dynamic_uniforms = dynamic;
     out->dynamic_count = layout->dynamic_count;
+    out->flags = obj->flags & HAS_STORAGE_TEXTURE_SLOT;
     return out;
 }
 
@@ -2206,7 +2282,7 @@ void *cgp_pipeline_group(void *pipeline, uint32_t index) {
     if (obj->parent) {
         if (index >= obj->parent->layout_count) return fail("bind group index is outside the explicit pipeline layout");
         Object *known = obj->parent->layouts[index];
-        if (known->dynamic_count) return retain(known);
+        if (known->dynamic_count || (known->flags & HAS_STORAGE_TEXTURE_SLOT)) return retain(known);
     }
     WGPUBindGroupLayout raw = obj->kind == COMPUTE_PIPE ?
         p.ComputePipelineGetBindGroupLayout(obj->raw, index) : p.RenderPipelineGetBindGroupLayout(obj->raw, index);
@@ -2257,6 +2333,10 @@ int32_t cgp_group_offsets(void *pass, uint32_t index, void *group, const uint32_
     Object *record = pass, *obj = group;
     if (!same_device(record->ctx, obj)) return 0;
     if (index >= record->ctx->limits.maxBindGroups) { fail("bind group index exceeds device limit"); return 0; }
+    if ((obj->flags & HAS_STORAGE_TEXTURE_SLOT) && record->kind != COMPUTE_PASS) {
+        fail("write-only storage texture groups are compute-only");
+        return 0;
+    }
     if (count != obj->dynamic_count || (count && !offsets)) {
         fail("expected one offset per dynamic uniform binding, in ascending binding order");
         return 0;

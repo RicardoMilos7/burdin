@@ -38,7 +38,7 @@ enum TextureAlpha : Copy, Clone, Eq, Debug {
 }
 
 /// Explicit capabilities for a portable 2D texture. Only the requested
-/// capabilities are enabled, so a copy-only texture has no render/sample view.
+/// capabilities are enabled, so a copy-only texture has no view.
 ///
 /// ```
 /// use gpu.TextureUsage
@@ -80,6 +80,19 @@ TextureUsage {
         TextureUsage { flags: 4 }
     }
 
+    /// Bind one RGBA8Unorm image for write-only compute access. May be
+    /// combined with copy source and destination, but not sampled or rendered.
+    /// Storage images have one mip, one sample and one 2D layer.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let usage = TextureUsage.storage_binding().combine(TextureUsage.copy_src())
+    /// assert(usage.contains(TextureUsage.storage_binding()))
+    /// ```
+    fn storage_binding(): TextureUsage {
+        TextureUsage { flags: 8 }
+    }
+
     /// Attach the texture to a render pass.
     ///
     /// ```
@@ -115,7 +128,7 @@ priv fn image_usage(): TextureUsage {
     TextureUsage.texture_binding().combine(TextureUsage.copy_src()).combine(TextureUsage.copy_dst())
 }
 
-/// One 2D texture with a pixel format and explicit render/sample/copy capabilities.
+/// One 2D texture with a pixel format and explicit texture usage.
 ///
 /// ```
 /// use gpu.Device
@@ -168,8 +181,8 @@ MultisampledColor {
     }
 }
 
-/// An independently owned whole-texture view spanning all mip levels. Sampling requires the
-/// texture-binding capability on its original texture.
+/// An independently owned whole-texture view spanning all mip levels.
+/// Sampling or write-only compute access requires the matching texture usage.
 ///
 /// ```
 /// use gpu.Device
@@ -360,8 +373,8 @@ Texture {
         unsafe { ffi.cgp_id(self.handle.ptr) }
     }
 
-    /// Reference the entire texture. A copy-only texture has no view;
-    /// binding to a shader also requires TextureUsage.texture_binding().
+    /// Reference the entire texture. A copy-only texture has no view. Use
+    /// texture_binding for sampling or storage_binding for write-only compute.
     ///
     /// ```
     /// use gpu.Device
@@ -450,6 +463,9 @@ Device {
     /// Create a texture with exactly the supplied usages and color encoding.
     /// Choose Straight if uploads and custom passes will store unassociated
     /// RGB. Depth24Plus can also be sampled; Depth24PlusStencil8 is render-only.
+    /// Storage usage is limited to RGBA8Unorm, one mip and sample, and may only
+    /// combine with copies. It requires a device storage slot, and is capped
+    /// at 16,384 pixels per axis and 16 Mi texels, within device limits.
     ///
     /// ```
     /// use gpu.{Device, TextureFormat, TextureUsage}
