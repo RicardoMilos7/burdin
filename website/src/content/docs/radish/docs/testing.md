@@ -9,7 +9,8 @@ model, send input to the retained tree, and assert on the next view and pixels.
 
 On the [Examples page](../../examples/), open **Code** and choose **Copy**.
 If clipboard access is blocked, the page focuses the source and selects it for
-manual copying with Ctrl+C or Command+C.
+manual copying with Ctrl+C or Command+C. The Counter card has separate day
+and night captures; the other cards keep their captured palette in either site theme.
 
 ## Run the examples and capture pipeline
 

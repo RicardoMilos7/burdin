@@ -43,6 +43,10 @@ for (const page of [html, examples, architecture, start]) {
 const carrot = read('index.html');
 assert.match(carrot, /Explore Radish, the desktop UI framework/);
 
+// Only Counter currently ships both palette captures; don't imply collection-wide parity.
+assert.ok(examples.includes('Counter in day and night'));
+assert.doesNotMatch(examples, /Day and night ready/);
+
 // Multi-route navigation and active states.
 assert.match(examples, /<h1[^>]*>Examples/);
 assert.match(examples, /<a href="[^"]*\/radish\/examples\/" aria-current="page">Examples<\/a>/);
