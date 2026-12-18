@@ -50,6 +50,60 @@ fn main(): Result<()> {
 }
 ```
 
+### Configure startup without a custom event loop
+
+Use `RunOptions` and `run_with` when defaults aren't enough. `run` stays the
+same short entry point and still uses `App.initial_assets` when the app provides it.
+
+```carrot no-run
+use radish.{App, Element, RenderMode, RunOptions, Theme, run_with, text}
+
+struct Board {}
+
+Board : App<i32> {
+    fn view(&self): Element<i32> { text<i32>("Configured before the first frame") }
+}
+
+fn main(): Result<()> {
+    let options = RunOptions<Board, i32>.new("Workspace")
+        .logical_size(600, 360)
+        .render_mode(RenderMode.Software)
+        .theme(Theme.dark())
+        .system_fonts(false)
+    run_with<Board, i32>(Board {}, options)
+}
+```
+
+- **Window:** `logical_size` uses layout units; `physical_size` requests an
+  actual drawable pixel size. The window manager may round or apply the size
+  asynchronously. Supply `restore(saved)` instead of an explicit size to restore
+  pose and mode. `resizable(false)` applies at creation, and `icon(image)`
+  requests a square per-window icon where the platform supports it.
+- **Appearance:** `theme` pins a palette instead of following the system. The
+  default uses system fonts on the desktop and embedded fonts headlessly.
+  `custom_font(bytes, 16.0)` uses the first face in a local TTF/OTF buffer at
+  that logical size for layout, editing, and painting at the current DPI.
+  Other sizes still use the chosen system or embedded policy. Unavailable
+  providers and invalid font data are returned as startup errors.
+- **Work and services:** `assets` adds to the model's catalog, and
+  `configure_renderer` runs once before paint. `on_close`, `on_service` and
+  `on_drop_preview` use the same event model as `Runner`. `initial_effect`
+  queues additional work without replacing the app's `init_effect`.
+- **Verification:** Call `options.headless(model, scale)` to reuse the viewport,
+  appearance, assets and initial work with a CPU-rendered `Driver`. Native
+  window state, icon, close and service callbacks are not simulated there.
+  `options.open(model)` returns a configured `Runner` for advanced hosts.
+
+The `configured_window.ct` example includes an initial asset, a startup message,
+software or strict GPU selection, and a close guard for a temporary draft.
+Use `--font LOCAL.ttf` to try an app font, or capture a headless frame:
+
+```sh
+carrot run packages/radish/examples/configured_window.ct -- --capture startup.png
+```
+
+![Headless Radish startup preview showing a custom palette, image, and ready status](../../configured-window.png)
+
 ## Manage the window
 
 Use `Desktop` to change window size, placement and mode without recreating the
