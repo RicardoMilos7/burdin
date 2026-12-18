@@ -12,6 +12,10 @@ If clipboard access is blocked, the page focuses the source and selects it for
 manual copying with Ctrl+C or Command+C. The Counter card has separate day
 and night captures; the other cards keep their captured palette in either site theme.
 
+The website checks also verify page-specific titles, descriptions, and canonical
+links on every Radish route. Shared links use the existing Carrot social preview
+image; they are not screenshots of a running app.
+
 ## Run the examples and capture pipeline
 
 From a Carrot source checkout that contains Radish:

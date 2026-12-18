@@ -108,6 +108,14 @@ $ bun run check:links        # every internal link leads to a file or an id
 `CARROT_SITE_URL` (default `https://ricardomilos7.github.io`) sets the site address; with a custom domain, set it and
 build without a base.
 
+## Social previews
+
+Every Radish route shares its page title and description through Open Graph and
+Twitter metadata, with an absolute canonical URL and the shared Carrot `social.png`
+card. The URLs honor `CARROT_SITE_URL` and `CARROT_SITE_BASE`, including nightly
+docs deployments. `check:links` checks the metadata on every built Radish route
+and verifies that the preview image exists in the same static build.
+
 ## The API reference
 
 The API pages are not written by hand: `carrot doc` generates one site per official package in `../packages/`, and
