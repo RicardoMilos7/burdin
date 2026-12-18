@@ -1,0 +1,280 @@
+//! Bounded app-owned undo state. This module never replays effects or editor state.
+priv use std.mem
+
+priv use platform_menu.{MenuCommand, valid_label}
+
+priv struct Snapshot<T> {
+    state: T,
+    bytes: usize,
+    version: u64,
+    label: String,
+}
+
+/// Undo/redo for owned model snapshots, independent of the text editor's history.
+/// Store only data you intend to undo, not a whole window, focus or async state.
+/// The application supplies retained byte estimates (including any owned
+/// backing allocations); this is not a measurement of process memory.
+struct History<T> {
+    priv state: T,
+    priv bytes: usize,
+    priv version: u64,
+    priv next_version: u64,
+    priv saved_version: u64,
+    priv group: Option<String>,
+    priv past: List<Snapshot<T>>,
+    priv future: List<Snapshot<T>>,
+    priv retained: usize,
+    priv entries_limit: usize,
+    priv bytes_limit: usize,
+}
+
+History<T> {
+    /// A clean document with a shared budget for both stacks. The current
+    /// snapshot is not in the retained budget. Zero disables history.
+    fn new(initial: T, bytes: usize, entries_limit: usize = 96, bytes_limit: usize = 4 * 1024 * 1024): History<T> {
+        History<T> {
+            state: initial,
+            bytes,
+            version: 0,
+            next_version: 1,
+            saved_version: 0,
+            group: Option.None,
+            past: List<Snapshot<T>>.new(),
+            future: List<Snapshot<T>>.new(),
+            retained: 0,
+            entries_limit: entries_limit.min(4096),
+            bytes_limit,
+        }
+    }
+
+    /// Current app-owned state. Submit replacement snapshots using `apply`.
+    fn current(&self): &T {
+        &self.state
+    }
+
+    /// Version identity for matching asynchronous save completions. Undo or
+    /// redo restores the exact version, not an arithmetic operation count.
+    fn version(&self): u64 {
+        self.version
+    }
+
+    fn dirty(&self): bool {
+        self.version != self.saved_version
+    }
+    fn retained_bytes(&self): usize {
+        self.retained
+    }
+    fn can_undo(&self): bool {
+        !self.past.is_empty()
+    }
+    fn can_redo(&self): bool {
+        !self.future.is_empty()
+    }
+
+    fn undo_label(&self): String {
+        if let Option.Some(entry) = self.past.last() {
+            return format("Undo {}", entry.label)
+        }
+        "Undo".to_string()
+    }
+
+    fn redo_label(&self): String {
+        if let Option.Some(entry) = self.future.last() {
+            return format("Redo {}", entry.label)
+        }
+        "Redo".to_string()
+    }
+
+    /// State-aware descriptor for an app menu or command palette. Map the
+    /// chosen command ID to `undo` in your model's update function.
+    fn undo_command(&self, id: u32): MenuCommand {
+        MenuCommand.new(self.undo_label().as_str(), id).primary('z').disabled(!self.can_undo())
+    }
+
+    /// The matching Shift+Ctrl/Cmd+Z redo command.
+    fn redo_command(&self, id: u32): MenuCommand {
+        let mut item = MenuCommand.new(self.redo_label().as_str(), id).primary('z').disabled(!self.can_redo())
+        item.modifiers.shift = true
+        item
+    }
+
+    /// Mark the current version saved and begin a new coalescing interval.
+    fn checkpoint(&mut self) {
+        self.saved_version = self.version
+        self.end_group()
+    }
+
+    /// Close a drag, typing burst or other app-defined grouping interval.
+    fn end_group(&mut self) {
+        self.group = Option.None
+    }
+
+    /// Forget both stacks without treating unsaved changes as saved.
+    fn clear(&mut self) {
+        self.clear_past()
+        self.clear_future()
+        self.end_group()
+    }
+
+    priv fn clear_past(&mut self) {
+        for entry in self.past {
+            self.retained -= entry.bytes
+        }
+        self.past.clear()
+    }
+
+    priv fn clear_future(&mut self) {
+        for entry in self.future {
+            self.retained -= entry.bytes
+        }
+        self.future.clear()
+    }
+
+    priv fn retain(&mut self, snapshot: Snapshot<T>, redo: bool) {
+        let bytes = snapshot.bytes
+        if self.entries_limit == 0 || self.bytes_limit == 0 || bytes > self.bytes_limit {
+            // Do not jump over a missing step in the same direction.
+            if redo {
+                self.clear_future()
+            } else {
+                self.clear_past()
+            }
+            return
+        }
+        while self.past.len() + self.future.len() >= self.entries_limit || self.retained > self.bytes_limit - bytes {
+            if !self.past.is_empty() {
+                self.retained -= self.past.remove(0).bytes
+            } else {
+                self.retained -= self.future.remove(0).bytes
+            }
+        }
+        self.retained += bytes
+        if redo {
+            self.future.push(snapshot)
+        } else {
+            self.past.push(snapshot)
+        }
+    }
+
+    /// Commit a replacement with an action label. Consecutive replacements
+    /// in the same nonempty `group` undo together, unless checkpointed,
+    /// interrupted by undo/redo, or explicitly ended. Build a multi-edit
+    /// transaction on the model first, then apply its combined result once.
+    /// Returns false only if no fresh version identity remains.
+    fn apply(&mut self, next: T, bytes: usize, label: str, group: str = ""): bool {
+        if self.next_version == u64.MAX {
+            return false
+        }
+        let label = if label.len() > 256 || !valid_label(label) { "Change" } else { label }
+        let group = if group.len() > 128 { "" } else { group }
+        self.clear_future()
+        let merge =
+            !group.is_empty()
+            && !self.past.is_empty()
+            && self.dirty()
+            && self.group.is_some_and(|key| key.as_str() == group)
+        let old = mem.replace(&mut self.state, next)
+        let previous = self.bytes
+        self.bytes = bytes
+        let version = self.version
+        self.version = self.next_version
+        self.next_version += 1
+        if merge {
+            let end = self.past.len() - 1
+            self.past[end].label = label.to_string()
+        } else {
+            self.retain(Snapshot<T> { state: old, bytes: previous, version, label: label.to_string() }, false)
+        }
+        self.group = if group.is_empty() { Option.None } else { Option.Some(group.to_string()) }
+        true
+    }
+
+    /// Restore the previous snapshot, when retained by the budget.
+    fn undo(&mut self): bool {
+        self.end_group()
+        let before = self.past.pop() orelse return false
+        self.retained -= before.bytes
+        let after = mem.replace(&mut self.state, before.state)
+        let saved = Snapshot<T> { state: after, bytes: self.bytes, version: self.version, label: before.label }
+        self.version = before.version
+        self.bytes = before.bytes
+        self.retain(saved, true)
+        true
+    }
+
+    /// Restore the next snapshot, if not discarded by a later edit or budget.
+    fn redo(&mut self): bool {
+        self.end_group()
+        let after = self.future.pop() orelse return false
+        self.retained -= after.bytes
+        let before = mem.replace(&mut self.state, after.state)
+        let saved = Snapshot<T> { state: before, bytes: self.bytes, version: self.version, label: after.label }
+        self.version = after.version
+        self.bytes = after.bytes
+        self.retain(saved, false)
+        true
+    }
+}
+
+test "app history applies, undoes and redoes labeled versions" {
+    let mut history = History<i32>.new(0, 4)
+    assert(!history.dirty() && !history.can_undo() && !history.can_redo())?
+    assert(history.apply(1, 4, "Move task"))?
+    assert(history.dirty())?
+    assert_eq(history.undo_label().as_str(), "Undo Move task")?
+    let moved = history.version()
+    assert(history.undo())?
+    assert_eq(*history.current(), 0)?
+    assert(!history.dirty())?
+    assert_eq(history.redo_label().as_str(), "Redo Move task")?
+    assert(history.redo())?
+    assert_eq(history.version(), moved)?
+    assert_eq(*history.current(), 1)?
+    history.checkpoint()
+    assert(!history.dirty())?
+    assert(history.undo())?
+    assert(history.dirty())?
+    assert(history.apply(2, 4, "Delete task"))?
+    assert(!history.can_redo())?
+    assert_eq(history.undo_label().as_str(), "Undo Delete task")?
+    assert(history.version() != moved)?
+}
+
+test "app history groups edits until released or checkpointed" {
+    let mut history = History<i32>.new(0, 4)
+    assert(history.apply(1, 4, "Drag", group: "volume"))?
+    assert(history.apply(2, 4, "Set volume", group: "volume"))?
+    assert_eq(history.retained_bytes(), 4)?
+    assert_eq(history.undo_label().as_str(), "Undo Set volume")?
+    history.checkpoint()
+    assert(history.apply(3, 4, "New drag", group: "volume"))?
+    assert(history.undo())?
+    assert_eq(*history.current(), 2)?
+    assert(!history.dirty())?
+    assert(history.undo())?
+    assert_eq(*history.current(), 0)?
+    assert(!history.can_undo())?
+    assert(history.redo())?
+    history.end_group()
+    assert(history.apply(4, 4, "Released", group: "volume"))?
+    assert(history.undo())?
+    assert_eq(*history.current(), 2)?
+}
+
+test "app history enforces entry and byte limits without skipping missing steps" {
+    let mut history = History<i32>.new(0, 5, 2, 10)
+    for i in [1, 2, 3] {
+        assert(history.apply(i, 5, "Edit"))?
+    }
+    assert_eq(history.retained_bytes(), 10)?
+    assert(history.undo() && history.undo())?
+    assert_eq(*history.current(), 1)?
+    assert(!history.undo())?
+    assert_eq(history.retained_bytes(), 10)?
+    assert(history.apply(5, 11, "Large"))?
+    assert(history.apply(6, 5, "Small"))?
+    assert(!history.can_undo())?
+    assert_eq(history.retained_bytes(), 0)?
+    history.clear()
+    assert(history.dirty())?
+}

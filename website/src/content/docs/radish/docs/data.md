@@ -12,6 +12,8 @@ using it as a key can move focus or selection to the wrong item after sorting.
 | `VirtualList` | Many fixed- or variable-height rows | Items, IDs, and row data; pass visible indices to a view builder |
 | `ReorderList` | Reorder virtual rows by dragging or using the keyboard | Ordered item keys and a reverse index |
 | `DataTable` | Sortable columns, resize grips, selection and editing | Rows and columns; handle edits when the table emits them |
+| `TreeView` | Hierarchies that load on expansion | Root IDs and child-loading results |
+| `ComboBox` | A searchable selection of typed options | The selected key, not the filtered row index |
 
 For a wide table, use `table.view_in(width, wrap)` in place of `view`.
 It pans the header and visible body columns together in an outer viewport,
@@ -23,8 +25,30 @@ by eight logical pixels; Home selects its minimum, and End selects the
 keyboard resize ceiling (4096 pixels, or a wider existing width).
 Assistive number adjustment uses the same range. Direct programmatic sizing
 and pointer dragging keep their existing behavior.
-| `TreeView` | Hierarchies that load on expansion | Root IDs and child-loading results |
-| `ComboBox` | A searchable selection of typed options | The selected key, not the filtered row index |
+
+## Undo app edits
+
+Keep `History<T>` in the model for changes such as moving or deleting a row.
+Build the new typed snapshot and call `apply(next, bytes, label)` once for
+a whole transaction. Reuse an explicit group key for a slider drag or similar
+burst; call `end_group()` when it ends. `checkpoint()` marks the current
+version saved and splits the group. `dirty()` tracks that saved version even
+when you undo or redo; pair it with the app's normal `CloseGuard` flow.
+
+The entry and estimated-byte limits apply across both undo and redo stacks,
+not the current model. Estimate all retained backing allocations in `bytes`.
+The journal never replays requests, timers or other effects. Keep selections,
+focus, scroll offsets or editor state out of the snapshots unless you intend
+for them to be restored along with the data.
+
+Use `undo_command(id)` and `redo_command(id)` to populate a menu or command
+palette with current labels and disabled state. For view-level shortcuts,
+the editor gets its own undo/redo keys first. The list example uses primary
+Z and Shift+primary+Z for the app history when focus is outside the editor:
+
+```sh
+carrot run packages/radish/examples/undoable_tasks.ct
+```
 
 > **The core rule:** model rows own identity; the control owns only what is
 > visible. Derive positions from model IDs instead of storing indices across
