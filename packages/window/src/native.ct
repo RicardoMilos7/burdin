@@ -265,6 +265,7 @@ struct NativeEventLoop {
     priv text_bytes: usize,
     priv dialogs: List<NativePendingDialog>,
     priv answers: List<NativeDialogAnswer>,
+    priv selections: List<NativeFileSelectionAnswer>,
 }
 
 NativeEventLoop {
@@ -306,6 +307,7 @@ NativeEventLoop {
                 text_bytes: 0,
                 dialogs: List<NativePendingDialog>.new(),
                 answers: List<NativeDialogAnswer>.new(),
+                selections: List<NativeFileSelectionAnswer>.new(),
             },
         )
     }
@@ -717,7 +719,7 @@ NativeEventLoop {
                 self.remove_dialogs(id)
             }
             if values[1] == 19 {
-                self.accept_dialog(id, values[5] as u32, values[2] as i32, values[3] != 0, text)
+                self.accept_dialog(id, values[5] as u32, values[2] as i32, values[3] != 0, values[4] != 0, text)
                 continue
             }
             let event = if values[1] >= 16 && values[1] <= 18 {
@@ -1045,12 +1047,44 @@ struct NativeDialogAnswer : Clone, Eq, Debug {
     request: u32,
     result: NativeDialogResult,
 }
+/// Ordered results for a native multi-file open request. The transport does
+/// not open any of the paths. Unsupported or malformed selections fail as a whole.
+enum NativeFileSelectionResult : Clone, Eq, Debug {
+    Selected(List<String>),
+    Cancelled,
+    Failed(String),
+}
+
+struct NativeFileSelectionAnswer : Clone, Eq, Debug {
+    window_id: WindowId,
+    request: u32,
+    result: NativeFileSelectionResult,
+}
+
 priv struct NativePendingDialog {
     window: u64,
     request: u32,
     status: i32,
     text: String,
     invalid: bool,
+    multiple: bool,
+    paths: List<String>,
+    bytes: usize,
+}
+
+NativePendingDialog {
+    priv fn new(window: u64, request: u32, multiple: bool): NativePendingDialog {
+        NativePendingDialog {
+            window: window,
+            request: request,
+            status: 2,
+            text: String.new(),
+            invalid: false,
+            multiple: multiple,
+            paths: List<String>.new(),
+            bytes: 0,
+        }
+    }
 }
 
 /// One validated native chooser label and extension hint. Filters are not an
@@ -1204,7 +1238,35 @@ NativeEventLoop {
         filters: [NativeFileFilter],
         location: str = "",
     ): Result<(), WindowError> {
-        if self.dialogs.len() + self.answers.len() >= 128 {
+        let tag = match kind {
+            NativeDialogKind.Open => 1,
+            NativeDialogKind.Save => 2,
+            NativeDialogKind.Folder => 3,
+        }
+        self.open_dialog(id, request, tag, filters, location)
+    }
+
+    /// Open an asynchronous native chooser for one or more files. Use
+    /// take_file_selections after polling. Filters and location are hints only.
+    fn choose_files(
+        &mut self,
+        id: WindowId,
+        request: u32,
+        filters: [NativeFileFilter],
+        location: str = "",
+    ): Result<(), WindowError> {
+        self.open_dialog(id, request, 4, filters, location)
+    }
+
+    priv fn open_dialog(
+        &mut self,
+        id: WindowId,
+        request: u32,
+        tag: i32,
+        filters: [NativeFileFilter],
+        location: str,
+    ): Result<(), WindowError> {
+        if self.dialogs.len() + self.answers.len() + self.selections.len() >= 128 {
             return Result.Err(WindowError.BackendError("at most 128 native dialogs may be pending".to_string()))
         }
         for pending in self.dialogs.iter() {
@@ -1221,8 +1283,17 @@ NativeEventLoop {
                 )
             }
         }
+        for answer in self.selections.iter() {
+            if answer.window_id == id && answer.request == request {
+                return Result.Err(
+                    WindowError.BackendError(
+                        "take the previous native chooser answer before reusing its request ID".to_string(),
+                    ),
+                )
+            }
+        }
         if filters.len() > 32
-            || (kind == NativeDialogKind.Folder && !filters.is_empty())
+            || (tag == 3 && !filters.is_empty())
             || location.len() > 1048576
             || location.contains("\0") {
             return Result.Err(WindowError.BackendError("invalid native chooser filters or location".to_string()))
@@ -1236,11 +1307,6 @@ NativeEventLoop {
         }
         let bytes = CString.from(packed.as_str())
         let start = CString.from(location)
-        let tag = match kind {
-            NativeDialogKind.Open => 1,
-            NativeDialogKind.Save => 2,
-            NativeDialogKind.Folder => 3,
-        }
         native_checked(
             unsafe {
                 carrot_window_dialog(
@@ -1254,15 +1320,7 @@ NativeEventLoop {
                 )
             },
         )?
-        self.dialogs.push(
-            NativePendingDialog {
-                window: id.as_u64(),
-                request: request,
-                status: 2,
-                text: String.new(),
-                invalid: false,
-            },
-        )
+        self.dialogs.push(NativePendingDialog.new(id.as_u64(), request, tag == 4))
         Result.Ok(())
     }
 
@@ -1281,6 +1339,15 @@ NativeEventLoop {
             answers.push(self.answers.remove(0))
         }
         answers
+    }
+
+    /// Take completed native multi-file selections without pumping the OS.
+    fn take_file_selections(&mut self): List<NativeFileSelectionAnswer> {
+        let mut selections = List<NativeFileSelectionAnswer>.new()
+        while !self.selections.is_empty() {
+            selections.push(self.selections.remove(0))
+        }
+        selections
     }
 
     /// Explicitly acquire a CAMetalLayer on AppKit. This can switch the native
@@ -1330,8 +1397,24 @@ NativeEventLoop {
                 i = i + 1
             }
         }
+        i = 0
+        while i < self.selections.len() {
+            if self.selections[i].window_id.as_u64() == id {
+                let _ = self.selections.remove(i)
+            } else {
+                i = i + 1
+            }
+        }
     }
-    priv fn accept_dialog(&mut self, window: u64, request: u32, status: i32, continuation: bool, text: String) {
+    priv fn accept_dialog(
+        &mut self,
+        window: u64,
+        request: u32,
+        status: i32,
+        continuation: bool,
+        more_paths: bool,
+        text: String,
+    ) {
         let mut i: usize = 0
         while i < self.dialogs.len() {
             if self.dialogs[i].window == window && self.dialogs[i].request == request {
@@ -1346,7 +1429,11 @@ NativeEventLoop {
             self.dialogs[i].invalid = true
         }
         self.dialogs[i].status = status
-        if text.contains("\0") || self.dialogs[i].text.len() + text.len() > 1048576 || status < -1 || status > 1 {
+        if text.contains("\0")
+            || self.dialogs[i].bytes + self.dialogs[i].text.len() + text.len() > 1048576
+            || status < -1
+            || status > 1
+            || (more_paths && (continuation || status != 1 || !self.dialogs[i].multiple)) {
             self.dialogs[i].invalid = true
         }
         if !self.dialogs[i].invalid {
@@ -1355,7 +1442,37 @@ NativeEventLoop {
         if continuation {
             return
         }
+        if self.dialogs[i].multiple && status == 1 && !self.dialogs[i].invalid {
+            let path_bytes = self.dialogs[i].text.len()
+            let total = self.dialogs[i].bytes + path_bytes + 1
+            if path_bytes == 0 || total > 1048576 || self.dialogs[i].paths.len() >= 256 {
+                self.dialogs[i].invalid = true
+            } else {
+                let path = self.dialogs[i].text.clone()
+                self.dialogs[i].paths.push(path)
+                self.dialogs[i].text = String.new()
+                self.dialogs[i].bytes = total
+            }
+        }
+        if more_paths && self.dialogs[i].multiple {
+            return
+        }
         let pending = self.dialogs.remove(i)
+        if pending.multiple {
+            let result = if pending.invalid {
+                NativeFileSelectionResult.Failed("invalid or oversized native chooser response".to_string())
+            } else if status == 1 {
+                NativeFileSelectionResult.Selected(pending.paths)
+            } else if status == 0 {
+                NativeFileSelectionResult.Cancelled
+            } else {
+                NativeFileSelectionResult.Failed(pending.text)
+            }
+            self.selections.push(
+                NativeFileSelectionAnswer { window_id: WindowId.new(window), request: request, result: result },
+            )
+            return
+        }
         let result = if pending.invalid || (status == 1 && pending.text.is_empty()) {
             NativeDialogResult.Failed("invalid or oversized native chooser response".to_string())
         } else if status == 1 {
@@ -1379,6 +1496,7 @@ priv fn native_test_owner(): NativeEventLoop {
         text_bytes: 0,
         dialogs: List<NativePendingDialog>.new(),
         answers: List<NativeDialogAnswer>.new(),
+        selections: List<NativeFileSelectionAnswer>.new(),
     }
 }
 
@@ -1427,11 +1545,11 @@ test "native drop windows remain isolated and retired gestures cannot finish" {
 
 test "native chooser assembly owns Unicode paths distinguishes cancel and ignores retired callbacks" {
     let mut host = native_test_owner()
-    host.dialogs.push(NativePendingDialog { window: 4, request: 9, status: 2, text: String.new(), invalid: false })
-    host.accept_dialog(5, 9, 1, false, "foreign".to_string())
+    host.dialogs.push(NativePendingDialog.new(4, 9, false))
+    host.accept_dialog(5, 9, 1, false, false, "foreign".to_string())
     assert(host.answers.is_empty())?
-    host.accept_dialog(4, 9, 1, true, "/home/🥕 with space/".to_string())
-    host.accept_dialog(4, 9, 1, false, "résumé.ct".to_string())
+    host.accept_dialog(4, 9, 1, true, false, "/home/🥕 with space/".to_string())
+    host.accept_dialog(4, 9, 1, false, false, "résumé.ct".to_string())
     assert_eq(
         host.take_dialogs(),
         List<NativeDialogAnswer>.from(
@@ -1444,12 +1562,12 @@ test "native chooser assembly owns Unicode paths distinguishes cancel and ignore
             ],
         ),
     )?
-    host.dialogs.push(NativePendingDialog { window: 4, request: 10, status: 2, text: String.new(), invalid: false })
-    host.accept_dialog(4, 10, 0, false, String.new())
+    host.dialogs.push(NativePendingDialog.new(4, 10, false))
+    host.accept_dialog(4, 10, 0, false, false, String.new())
     assert_eq(host.take_dialogs()[0].result, NativeDialogResult.Cancelled)?
-    host.dialogs.push(NativePendingDialog { window: 4, request: 11, status: 2, text: String.new(), invalid: false })
+    host.dialogs.push(NativePendingDialog.new(4, 11, false))
     host.remove_dialogs(4)
-    host.accept_dialog(4, 11, 1, false, "late".to_string())
+    host.accept_dialog(4, 11, 1, false, false, "late".to_string())
     assert(host.take_dialogs().is_empty())?
 }
 
@@ -1475,9 +1593,9 @@ test "oversized native text is rejected as a whole and releases its shared budge
 
 test "native chooser rejects mixed status and empty selected paths and filters are validated" {
     let mut host = native_test_owner()
-    host.dialogs.push(NativePendingDialog { window: 4, request: 1, status: 2, text: String.new(), invalid: false })
-    host.accept_dialog(4, 1, 1, true, "partial".to_string())
-    host.accept_dialog(4, 1, -1, false, "error".to_string())
+    host.dialogs.push(NativePendingDialog.new(4, 1, false))
+    host.accept_dialog(4, 1, 1, true, false, "partial".to_string())
+    host.accept_dialog(4, 1, -1, false, false, "error".to_string())
     assert_eq(
         host.take_dialogs()[0].result,
         NativeDialogResult.Failed("invalid or oversized native chooser response".to_string()),
@@ -1707,4 +1825,47 @@ test "native initial managed state encoding and unsupported requests" {
     let exclusive = fullscreen.with_fullscreen(FullscreenMode.Exclusive(VideoMode.new(1920, 1080, 60000, 32)))
     assert(native_window_config(BackendKind.Win32, &exclusive).is_err())?
     assert_eq(native_window_config(BackendKind.Win32, &WindowConfig.new("Normal", 320.0, 200.0))?[8], 7)?
+}
+
+test "native multi-file dialog delivers a whole ordered selection" {
+    let mut host = native_test_owner()
+    host.dialogs.push(NativePendingDialog.new(4, 7, true))
+    host.accept_dialog(4, 7, 1, true, false, "/home/🥕 with space/".to_string())
+    host.accept_dialog(4, 7, 1, false, true, "one\n.txt".to_string())
+    host.accept_dialog(5, 7, 1, false, false, "foreign".to_string())
+    assert(host.take_file_selections().is_empty())?
+    host.accept_dialog(4, 7, 1, false, false, "/home/two.txt".to_string())
+    assert_eq(
+        host.take_file_selections(),
+        List<NativeFileSelectionAnswer>.from([
+            NativeFileSelectionAnswer {
+                window_id: WindowId.new(4),
+                request: 7,
+                result: NativeFileSelectionResult.Selected(
+                    List<String>.from(["/home/🥕 with space/one\n.txt".to_string(), "/home/two.txt".to_string()]),
+                ),
+            },
+        ]),
+    )?
+    assert(host.take_dialogs().is_empty())?
+}
+
+test "native multi-file dialog never returns a malformed selection prefix" {
+    let mut host = native_test_owner()
+    host.dialogs.push(NativePendingDialog.new(4, 7, true))
+    host.accept_dialog(4, 7, 1, false, true, "valid".to_string())
+    host.accept_dialog(4, 7, 0, false, false, String.new())
+    assert_eq(
+        host.take_file_selections()[0].result,
+        NativeFileSelectionResult.Failed("invalid or oversized native chooser response".to_string()),
+    )?
+    host.dialogs.push(NativePendingDialog.new(4, 8, true))
+    for _ in 0..256 {
+        host.accept_dialog(4, 8, 1, false, true, "valid".to_string())
+    }
+    host.accept_dialog(4, 8, 1, false, false, "last".to_string())
+    assert_eq(
+        host.take_file_selections()[0].result,
+        NativeFileSelectionResult.Failed("invalid or oversized native chooser response".to_string()),
+    )?
 }

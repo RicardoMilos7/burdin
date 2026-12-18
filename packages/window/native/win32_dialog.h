@@ -16,6 +16,8 @@
 #define CW_WIN32_DIALOG_FILTERS 32u
 #define CW_WIN32_DIALOG_FILTER_BYTES 16384u
 #define CW_WIN32_DIALOG_PATH_UNITS 32767u
+#define CW_WIN32_DIALOG_PATHS 256u
+#define CW_WIN32_DIALOG_BYTES ((size_t)1024 * 1024)
 #define CW_WIN32_DIALOG_TIMER ((UINT_PTR)1)
 
 struct CwWin32Dialog {
@@ -31,7 +33,11 @@ struct CwWin32Dialog {
     int status;
     char error[128];
     char *result;
-    size_t result_bytes, sent;
+    // A completely staged, owned UTF-8 selection. NULs are storage only;
+    // each path is streamed independently after the STA publishes finished.
+    size_t result_bytes, result_capacity, sent;
+    uint32_t result_offsets[CW_WIN32_DIALOG_PATHS];
+    UINT result_count, result_index;
 };
 
 static volatile LONG cw_win32_dialog_threads;
@@ -162,8 +168,9 @@ static HRESULT cw_win32_dialog_options(CwWin32Dialog *job) {
     HRESULT result = IFileDialog_GetOptions(job->picker, &options);
     if (FAILED(result)) return result;
     options |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST;
-    options &= ~FOS_ALLOWMULTISELECT;
-    if (job->kind == 1) options |= FOS_FILEMUSTEXIST;
+    if (job->kind == 4) options |= FOS_ALLOWMULTISELECT;
+    else options &= ~FOS_ALLOWMULTISELECT;
+    if (job->kind == 1 || job->kind == 4) options |= FOS_FILEMUSTEXIST;
     if (job->kind == 2) options |= FOS_OVERWRITEPROMPT;
     if (job->kind == 3) options |= FOS_PICKFOLDERS;
     result = IFileDialog_SetOptions(job->picker, options);
@@ -187,28 +194,85 @@ static HRESULT cw_win32_dialog_options(CwWin32Dialog *job) {
     return S_OK;
 }
 
+// Copy each filesystem path while its COM owner is still live. The whole
+// selection is bounded including storage terminators, not just event bytes.
+static HRESULT cw_win32_dialog_add_path(CwWin32Dialog *job, const wchar_t *wide) {
+    if (!wide) return E_INVALIDARG;
+    size_t units = 0;
+    while (units <= CW_WIN32_DIALOG_PATH_UNITS && wide[units]) ++units;
+    int bytes = units > 0 && units <= CW_WIN32_DIALOG_PATH_UNITS ?
+        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)units, NULL, 0, NULL, NULL) : 0;
+    if (bytes <= 0) return HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
+    if (job->result_count >= CW_WIN32_DIALOG_PATHS ||
+        (size_t)bytes >= CW_WIN32_DIALOG_BYTES - job->result_bytes)
+        return HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW);
+    size_t required = job->result_bytes + (size_t)bytes + 1;
+    if (required > job->result_capacity) {
+        size_t capacity = job->result_capacity ? job->result_capacity : 256;
+        while (capacity < required) capacity *= 2;
+        char *packed = realloc(job->result, capacity);
+        if (!packed) return E_OUTOFMEMORY;
+        job->result = packed;
+        job->result_capacity = capacity;
+    }
+    char *text = job->result + job->result_bytes;
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)units,
+            text, bytes, NULL, NULL) != bytes)
+        return HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
+    text[bytes] = 0;
+    job->result_offsets[job->result_count++] = (uint32_t)job->result_bytes;
+    job->result_bytes = required;
+    return S_OK;
+}
+
+static HRESULT cw_win32_dialog_item_path(CwWin32Dialog *job, IShellItem *item) {
+    wchar_t *wide = NULL;
+    HRESULT result = IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &wide);
+    if (SUCCEEDED(result)) result = wide ? cw_win32_dialog_add_path(job, wide) : E_FAIL;
+    CoTaskMemFree(wide);
+    return result;
+}
+
 static HRESULT cw_win32_dialog_path(CwWin32Dialog *job) {
     IShellItem *item = NULL;
-    HRESULT result = IFileDialog_GetResult(job->picker, &item);
-    if (FAILED(result) || !item) return FAILED(result) ? result : E_FAIL;
-    wchar_t *wide = NULL;
-    result = IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &wide);
-    IShellItem_Release(item);
-    if (SUCCEEDED(result) && wide) {
-        size_t units = 0;
-        while (units <= CW_WIN32_DIALOG_PATH_UNITS && wide[units]) ++units;
-        int bytes = units > 0 && units <= CW_WIN32_DIALOG_PATH_UNITS ?
-            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)units, NULL, 0, NULL, NULL) : 0;
-        if (bytes <= 0) result = HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
-        else {
-            job->result = malloc((size_t)bytes);
-            if (!job->result) result = E_OUTOFMEMORY;
-            else if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)units,
-                         job->result, bytes, NULL, NULL) != bytes) result = HRESULT_FROM_WIN32(ERROR_NO_UNICODE_TRANSLATION);
-            else job->result_bytes = (size_t)bytes;
+    IShellItemArray *items = NULL;
+    IFileOpenDialog *open = NULL;
+    HRESULT result;
+    if (job->kind == 4) {
+        result = IFileDialog_QueryInterface(job->picker, &IID_IFileOpenDialog, (void **)&open);
+        if (FAILED(result) || !open) { if (SUCCEEDED(result)) result = E_FAIL; goto finish; }
+        result = IFileOpenDialog_GetResults(open, &items);
+        if (FAILED(result) || !items) { if (SUCCEEDED(result)) result = E_FAIL; goto finish; }
+        DWORD count = 0;
+        result = IShellItemArray_GetCount(items, &count);
+        if (FAILED(result)) goto finish;
+        if (!count || count > CW_WIN32_DIALOG_PATHS) {
+            result = HRESULT_FROM_WIN32(count ? ERROR_BUFFER_OVERFLOW : ERROR_INVALID_DATA);
+            goto finish;
         }
-    } else if (SUCCEEDED(result)) result = E_FAIL;
-    CoTaskMemFree(wide);
+        for (DWORD i = 0; i < count; ++i) {
+            result = IShellItemArray_GetItemAt(items, i, &item);
+            if (FAILED(result) || !item) { if (SUCCEEDED(result)) result = E_FAIL; goto finish; }
+            result = cw_win32_dialog_item_path(job, item);
+            IShellItem_Release(item);
+            item = NULL;
+            if (FAILED(result)) goto finish;
+        }
+    } else {
+        result = IFileDialog_GetResult(job->picker, &item);
+        if (SUCCEEDED(result)) result = item ? cw_win32_dialog_item_path(job, item) : E_FAIL;
+    }
+finish:
+    if (item) IShellItem_Release(item);
+    if (items) IShellItemArray_Release(items);
+    if (open) IFileOpenDialog_Release(open);
+    if (FAILED(result)) {
+        // Never expose a selected prefix if any later item cannot be copied.
+        free(job->result);
+        job->result = NULL;
+        job->result_bytes = job->result_capacity = job->sent = 0;
+        job->result_count = job->result_index = 0;
+    }
     return result;
 }
 
@@ -258,7 +322,7 @@ static int cw_win32_dialog(void *state, void *owner, uint32_t request, int kind,
     CwWin32Loop *loop = state;
     CwWin32Window *window = cw_win32_live(loop, owner);
     if (!window) return 0;
-    if (kind < 1 || kind > 3 || (length && !filters) || length > CW_WIN32_DIALOG_FILTER_BYTES ||
+    if (kind < 1 || kind > 4 || (length && !filters) || length > CW_WIN32_DIALOG_FILTER_BYTES ||
         (kind == 3 && length) || !location) return cw_fail("Invalid Win32 file chooser configuration");
     size_t pending = 0;
     for (CwWin32Dialog *job = loop->dialogs; job; job = job->next) {
@@ -314,18 +378,27 @@ static int cw_win32_dialog_poll(CwWin32Loop *loop, CwEvent *out) {
         CwWin32Dialog *job = *next;
         // Interlocked reads synchronize with the worker's completion write.
         if (!cw_win32_get_flag(&job->finished)) continue;
-        const char *text = job->status == 1 ? job->result : job->error;
-        size_t available = job->status == 1 ? job->result_bytes : strlen(job->error);
+        const char *text = job->error;
+        size_t available = strlen(job->error);
+        if (job->status == 1) {
+            size_t offset = job->result_offsets[job->result_index];
+            size_t end = job->result_index + 1 < job->result_count ?
+                job->result_offsets[job->result_index + 1] : job->result_bytes;
+            text = job->result + offset;
+            available = end - offset - 1; // omit the packed path's NUL
+        }
         size_t length = available - job->sent;
         if (length >= sizeof(out->text)) {
             length = sizeof(out->text) - 1;
             while (((unsigned char)text[job->sent + length] & 0xc0) == 0x80) --length;
         }
         int more = job->sent + length < available;
+        int more_paths = job->status == 1 && !more && job->result_index + 1 < job->result_count;
         *out = (CwEvent){.window = job->window, .kind = CW_DIALOG, .a = job->status,
-            .b = more, .code = job->request, .length = length};
+            .b = more, .modifiers = (uint32_t)more_paths, .code = job->request, .length = length};
         if (length) memcpy(out->text, text + job->sent, length);
         if (more) job->sent += length;
+        else if (more_paths) { ++job->result_index; job->sent = 0; }
         else {
             *next = job->next;
             cw_win32_dialog_release(job);

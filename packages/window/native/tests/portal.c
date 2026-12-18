@@ -27,6 +27,84 @@ static CwPortalVariant *response_value(uint32_t status, const char *first, const
     return value;
 }
 
+static void multiple_selection(void) {
+    CwPortalGio *api = &cw_portal_gio;
+    CwPortalJob bad = {.kind = 4};
+    CwPortalVariant *response = response_value(0, "file:///mock/first", "file://remote.invalid/mock/second");
+    cw_portal_unpack(&bad, response);
+    assert(bad.status == -1 && !bad.result && !bad.selection);
+    api->g_variant_unref(response);
+    response = response_value(0, NULL, NULL);
+    cw_portal_unpack(&bad, response);
+    assert(bad.status == -1 && !bad.result && !bad.selection);
+    api->g_variant_unref(response);
+    response = response_value(1, NULL, NULL);
+    cw_portal_unpack(&bad, response);
+    assert(bad.status == 0 && !bad.result && !bad.selection);
+    api->g_variant_unref(response);
+
+    CwPortalBuilder *dict = api->g_variant_builder_new(CW_PORTAL_TYPE("a{sv}"));
+    CwPortalBuilder *uris = api->g_variant_builder_new(CW_PORTAL_TYPE("as"));
+    for (size_t i = 0; i <= CW_URI_MAX_PATHS; ++i) api->g_variant_builder_add(uris, "s", "file:///mock/doc");
+    api->g_variant_builder_add(dict, "{sv}", "uris", api->g_variant_builder_end(uris));
+    response = api->g_variant_new("(u@a{sv})", 0u, api->g_variant_builder_end(dict));
+    api->g_variant_builder_unref(uris);
+    api->g_variant_builder_unref(dict);
+    cw_portal_unpack(&bad, response);
+    assert(bad.status == -1 && !bad.result && !bad.selection);
+    api->g_variant_unref(response);
+
+    size_t giant_length = CW_URI_MAX_BYTES / 2u + 8u;
+    char *giant = malloc(giant_length + 1u);
+    assert(giant);
+    memcpy(giant, "file:///", 8u);
+    memset(giant + 8u, 'a', giant_length - 8u);
+    giant[giant_length] = 0;
+    response = response_value(0, giant, giant);
+    free(giant);
+    cw_portal_unpack(&bad, response);
+    assert(bad.status == -1 && !bad.result && !bad.selection);
+    api->g_variant_unref(response);
+
+    CwPortalJob *job = calloc(1, sizeof(*job));
+    assert(job);
+    atomic_init(&job->refs, 1);
+    atomic_init(&job->finished, 0);
+    atomic_init(&job->retired, 0);
+    job->kind = 4;
+    job->window = 7;
+    job->request = 13;
+    CwPortalVariant *opts = cw_portal_options(job, "carrot_13");
+    CwPortalVariant *value = api->g_variant_lookup_value(opts, "multiple", CW_PORTAL_TYPE("b"));
+    int multiple = 0;
+    assert(value);
+    api->g_variant_get(value, "b", &multiple);
+    assert(multiple);
+    api->g_variant_unref(value);
+    api->g_variant_unref(opts);
+
+    char uri[12u + 3u * 422u];
+    memcpy(uri, "file:///abc", 11u);
+    for (size_t i = 11u; i + 3u < sizeof(uri); i += 3u) memcpy(uri + i, "\xe9\x9b\xaa", 3u);
+    uri[sizeof(uri) - 1u] = 0;
+    response = response_value(0, uri, "file:///mock/two%0Alines");
+    cw_portal_unpack(job, response);
+    api->g_variant_unref(response);
+    assert(job->status == 1 && job->selection && job->selection->count == 2);
+    atomic_store_explicit(&job->finished, 1, memory_order_release);
+    CwPortal portal = {.jobs = job};
+    CwEvent event;
+    assert(cw_portal_poll(&portal, &event) == 1 && event.kind == CW_DIALOG && event.a == 1 && event.b == 1);
+    assert(event.window == 7 && event.code == 13 && !event.modifiers && cw_file_utf8(event.text, event.length));
+    size_t first = event.length;
+    assert(cw_portal_poll(&portal, &event) == 1 && event.a == 1 && !event.b && event.modifiers == 1);
+    assert(event.window == 7 && event.code == 13 && first + event.length == 4u + 3u * 422u);
+    assert(cw_file_utf8(event.text, event.length));
+    assert(cw_portal_poll(&portal, &event) == 1 && event.a == 1 && !event.b && !event.modifiers);
+    assert(event.window == 7 && event.code == 13 && !strcmp(event.text, "/mock/two\nlines"));
+    assert(!portal.jobs && !cw_portal_poll(&portal, &event));
+}
+
 static void pure_codecs(void) {
     CwPortalGio *api = &cw_portal_gio;
     assert(cw_portal_load());
@@ -128,6 +206,7 @@ static void pure_codecs(void) {
     assert(cw_portal_poll(&portal, &event) == 1 && event.a == 1 && !event.b && cw_file_utf8(event.text, event.length));
     assert(!portal.jobs && !cw_portal_poll(&portal, &event));
     cw_portal_close(&portal);
+    multiple_selection();
 }
 
 // The fake service uses the same system GIO through additional test-only
@@ -167,7 +246,7 @@ typedef struct FakeChooser {
     unsigned issued, closed, version, registration;
     int kind, hold, mismatch;
     uint32_t response;
-    const char *uri, *parent;
+    const char *uri, *second_uri, *parent;
     char sender[128], path[256];
 } FakeChooser;
 
@@ -198,6 +277,14 @@ static void fake_open(CwPortalBus *bus, const char *sender, const char *path, co
     api->g_variant_get(value, "b", &flag);
     assert(flag == (*parent != 0));
     api->g_variant_unref(value);
+    value = api->g_variant_lookup_value(opts, "multiple", CW_PORTAL_TYPE("b"));
+    if (fake->kind == 2) assert(!value);
+    else {
+        assert(value);
+        api->g_variant_get(value, "b", &flag);
+        assert(flag == (fake->kind == 4));
+        api->g_variant_unref(value);
+    }
     if (fake->kind == 3) {
         value = api->g_variant_lookup_value(opts, "directory", CW_PORTAL_TYPE("b"));
         assert(value);
@@ -229,7 +316,7 @@ static void fake_open(CwPortalBus *bus, const char *sender, const char *path, co
     // Deliberately send Response before replying to the initial method.
     if (!fake->hold && !fake->mismatch)
         assert(gio.g_dbus_connection_emit_signal(bus, sender, fake->path, CW_PORTAL_REQUEST, "Response",
-            response_value(fake->response, fake->uri, NULL), NULL));
+            response_value(fake->response, fake->uri, fake->second_uri), NULL));
     gio.g_dbus_method_invocation_return_value(call, api->g_variant_new("(o)", fake->path));
 }
 
@@ -352,6 +439,19 @@ static void fake_bus(void) {
     wait_counter(context, &fake.issued, 6);
     cw_portal_retire(&portal, 12);
     wait_counter(context, &fake.closed, 2);
+    assert(!cw_portal_poll(&portal, &event));
+
+    fake.hold = 0;
+    fake.kind = 4;
+    fake.uri = "file:///mock/first";
+    fake.second_uri = "file:///mock/second%0Aline";
+    assert(cw_portal_dialog(&portal, 13, "", 8, 4, NULL, 0, "/mock/folder"));
+    event = wait_reply(&portal, context);
+    assert(event.a == 1 && event.window == 13 && event.code == 8 && !event.b && event.modifiers == 1);
+    assert(!strcmp(event.text, "/mock/first"));
+    event = wait_reply(&portal, context);
+    assert(event.a == 1 && event.window == 13 && event.code == 8 && !event.b && !event.modifiers);
+    assert(!strcmp(event.text, "/mock/second\nline"));
     assert(!cw_portal_poll(&portal, &event));
     cw_portal_close(&portal);
 

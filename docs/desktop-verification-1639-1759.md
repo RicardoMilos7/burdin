@@ -431,10 +431,16 @@ and that an active IME follows it. Separate headless package checks cover
 dialog focus, independent windows, deletion and scrolling. They do not
 verify native announcements or IME positioning.
 
-## #1750: multiple file selection with the SDL runner
+## #1750: multiple file selection with SDL and native runners
 
 ```sh
+# SDL default
 target/ci/carrot run packages/radish/examples/multi_file_picker.ct
+# On each corresponding desktop, run one of:
+target/ci/carrot run packages/radish/examples/multi_file_picker.ct -- x11
+target/ci/carrot run packages/radish/examples/multi_file_picker.ct -- wayland
+target/ci/carrot run packages/radish/examples/multi_file_picker.ct -- win32
+target/ci/carrot run packages/radish/examples/multi_file_picker.ct -- cocoa
 ```
 
 - [ ] Use **Choose files…**, select two or more paths, and confirm the
@@ -450,5 +456,7 @@ target/ci/carrot run packages/radish/examples/multi_file_picker.ct
 The app never reads or modifies a chosen file. Native callback mocks
 cover ownership, cancellation/error, token routing, and rejecting
 oversized or invalid batches without returning a prefix. They do not
-validate a real operating-system chooser. This first multi-select
-implementation uses the SDL Runner/WindowSet, not NativeRunner.
+validate a real operating-system chooser. NativeRunner uses the desktop
+portal on X11/Wayland, IFileOpenDialog on Windows, and NSOpenPanel on macOS.
+If a Linux session does not provide a FileChooser portal, expect a chooser
+error instead of a selection; no fallback silently changes the request.

@@ -1190,11 +1190,18 @@ case for the new variant.
 The selection is ordered as reported by the platform and never silently
 truncated. The limit is 256 UTF-8 paths, up to 1 MiB including
 terminators. A selected path is not a guarantee of access, and Radish
-does not open it. NativeRunner multi-select is not part of this API yet.
+does not open it. With an opt-in `NativeRunner`, call
+`runner.choose_files(request, filters)` with `window.NativeFileFilter` values
+and handle the same `DesktopAction.FileSelection` event. On Linux the
+native chooser requires an available desktop FileChooser portal.
 
 ```shell
 carrot run packages/radish/examples/multi_file_picker.ct
+# Opt-in native backend for the current desktop:
+carrot run packages/radish/examples/multi_file_picker.ct -- wayland
 ```
+
+Use `x11`, `win32`, or `cocoa` instead for the corresponding desktop.
 
 ### Observe terminal run errors
 

@@ -245,6 +245,68 @@ static CwWin32Dialog *test_dialog(CwWin32Loop *loop, uint64_t window, uint32_t r
     return job;
 }
 
+// No shell dialog is opened: these exercise owned packing and per-path
+// continuation using the same finished-job transport as a completed STA.
+static void check_dialog_selections(const CwBackend *backend, void *state) {
+    CwWin32Loop *loop = state;
+    wchar_t long_path[520] = L"C:\\";
+    for (size_t i = 3; i < 519; ++i) long_path[i] = L'\u96ea';
+    long_path[519] = 0;
+    const wchar_t *paths[] = {L"C:\\Carrot patches\\leaf \U0001f331.txt", long_path, L"C:\\Radish\\semicolon;name.txt"};
+    char expected[3][2048];
+    int bytes[3];
+    CwWin32Dialog *job = test_dialog(loop, 10, 8, 1);
+    job->kind = 4;
+    for (size_t i = 0; i < 3; ++i) {
+        bytes[i] = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, paths[i], (int)wcslen(paths[i]),
+            expected[i], sizeof(expected[i]), NULL, NULL);
+        assert(bytes[i] > 0 && SUCCEEDED(cw_win32_dialog_add_path(job, paths[i])));
+    }
+    assert(job->result_count == 3 && job->result_bytes < CW_WIN32_DIALOG_BYTES);
+    memset(long_path, 0, sizeof(long_path)); // packed bytes no longer borrow UTF-16 inputs
+    InterlockedExchange(&job->finished, 1);
+    for (size_t i = 0; i < 3; ++i) {
+        size_t read = 0;
+        CwEvent event;
+        do {
+            assert(backend->poll(loop, &event) == 1);
+            assert(event.window == 10 && event.kind == CW_DIALOG && event.code == 8 && event.a == 1);
+            assert(event.length > 0 && event.length < sizeof(event.text));
+            assert(read + event.length <= (size_t)bytes[i] && !event.text[event.length]);
+            assert(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, event.text, (int)event.length, NULL, 0) > 0);
+            assert(!memcmp(event.text, expected[i] + read, event.length));
+            assert(event.modifiers == (uint32_t)(!event.b && i + 1 < 3));
+            read += event.length;
+        } while (event.b);
+        assert(read == (size_t)bytes[i]);
+    }
+    assert(!loop->dialogs);
+
+    job = test_dialog(loop, 10, 9, 0);
+    for (size_t i = 0; i < CW_WIN32_DIALOG_PATHS; ++i)
+        assert(SUCCEEDED(cw_win32_dialog_add_path(job, L"C:\\Radish\\file.txt")));
+    size_t used = job->result_bytes;
+    assert(cw_win32_dialog_add_path(job, L"C:\\Radish\\extra.txt") == HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW));
+    assert(job->result_count == CW_WIN32_DIALOG_PATHS && job->result_bytes == used);
+    cw_win32_cancel_dialogs(loop, 10);
+
+    // Exactly 1 MiB including the 32 packed NULs is permitted. The next
+    // complete path is rejected without changing the existing selection.
+    wchar_t *maximum = malloc(((size_t)CW_WIN32_DIALOG_PATH_UNITS + 1) * sizeof(*maximum));
+    assert(maximum);
+    maximum[0] = L'C'; maximum[1] = L':'; maximum[2] = L'\\';
+    for (size_t i = 3; i < CW_WIN32_DIALOG_PATH_UNITS; ++i) maximum[i] = L'a';
+    maximum[CW_WIN32_DIALOG_PATH_UNITS] = 0;
+    job = test_dialog(loop, 10, 10, 0);
+    for (size_t i = 0; i < 32; ++i) assert(SUCCEEDED(cw_win32_dialog_add_path(job, maximum)));
+    assert(job->result_count == 32 && job->result_bytes == CW_WIN32_DIALOG_BYTES);
+    assert(cw_win32_dialog_add_path(job, L"C:\\extra.txt") == HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW));
+    assert(job->result_count == 32 && job->result_bytes == CW_WIN32_DIALOG_BYTES);
+    free(maximum);
+    cw_win32_cancel_dialogs(loop, 10);
+    assert(!loop->dialogs);
+}
+
 static void check_dialog_transport(const CwBackend *backend, void *state, void *first) {
     CwWin32Loop *loop = state;
     const char filters[] = "Text\0txt\0Trees \xf0\x9f\x8c\xb1\0tar.gz;csv\0";
@@ -262,16 +324,18 @@ static void check_dialog_transport(const CwBackend *backend, void *state, void *
     char path[4 + 3 * 430];
     memcpy(path, "C:\\x", 4);
     for (size_t i = 4; i < path_bytes; i += 3) memcpy(path + i, "\xe9\x9b\xaa", 3);
-    job->result = malloc(path_bytes);
+    job->result = malloc(path_bytes + 1);
     assert(job->result);
     memcpy(job->result, path, path_bytes);
-    job->result_bytes = path_bytes;
+    job->result[path_bytes] = 0;
+    job->result_bytes = job->result_capacity = path_bytes + 1;
+    job->result_count = 1;
     InterlockedExchange(&job->finished, 1);
     size_t read = 0;
     CwEvent event;
     do {
         assert(backend->poll(loop, &event) == 1);
-        assert(event.window == 10 && event.kind == CW_DIALOG && event.a == 1 && event.code == 4);
+        assert(event.window == 10 && event.kind == CW_DIALOG && event.a == 1 && event.code == 4 && !event.modifiers);
         assert(event.length > 0 && read + event.length <= path_bytes);
         assert(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, event.text, (int)event.length, NULL, 0) > 0);
         assert(!memcmp(event.text, path + read, event.length));
@@ -281,11 +345,11 @@ static void check_dialog_transport(const CwBackend *backend, void *state, void *
 
     job = test_dialog(loop, 10, 5, 0);
     InterlockedExchange(&job->finished, 1);
-    assert(backend->poll(loop, &event) == 1 && event.a == 0 && event.code == 5 && !event.length && !event.b);
+    assert(backend->poll(loop, &event) == 1 && event.a == 0 && event.code == 5 && !event.length && !event.b && !event.modifiers);
     job = test_dialog(loop, 10, 6, 0);
     cw_win32_dialog_error(job, "Example file chooser failure", E_FAIL);
     InterlockedExchange(&job->finished, 1);
-    assert(backend->poll(loop, &event) == 1 && event.a == -1 && event.code == 6 && event.length && !event.b);
+    assert(backend->poll(loop, &event) == 1 && event.a == -1 && event.code == 6 && event.length && !event.b && !event.modifiers);
 
     job = test_dialog(loop, 10, 7, 0);
     InterlockedIncrement(&job->refs); // simulate still-live STA's own reference
@@ -302,6 +366,7 @@ static void check_dialog_transport(const CwBackend *backend, void *state, void *
     // Rejection precedes thread creation: ordinary smoke never raises a
     // real chooser or waits for any desktop input.
     assert(!backend->dialog(loop, first, 92, 1, incomplete, sizeof(incomplete) - 1, ""));
+    check_dialog_selections(backend, state);
 }
 
 // These assertions run only on a real Windows desktop. Cross-linking this

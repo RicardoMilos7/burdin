@@ -1,13 +1,17 @@
 //! Multi-select chooser showing owned paths. The app never opens the files.
 use std.env
 
+use window.{BackendKind, NativeFileFilter}
+
 use radish.{
     App,
     DesktopAction,
     Element,
     FileFilter,
     FileSelectionResult,
+    NativeRunner,
     Program,
+    RenderMode,
     Runner,
     button,
     choose_files_filtered,
@@ -92,11 +96,46 @@ fn service(action: DesktopAction): Option<Message> {
     }
 }
 
+fn run_native(backend: BackendKind): Result<()> {
+    let filters = [
+        NativeFileFilter.new("Text and Carrot files", "ct;md;txt")?,
+        NativeFileFilter.new("All files", "*")?,
+    ]
+    let program = Program<Picker, Message>.new(Picker.new(), 550.0, 290.0)
+    let mut runner = NativeRunner<Picker, Message>.open(
+        program,
+        "Choose multiple files",
+        backend,
+        RenderMode.Software,
+    )?
+    runner.on_service(service)
+    while runner.step()? {
+        if runner.program.model.start {
+            let ticket = runner.program.model.ticket
+            runner.program.send(Message.Started)
+            if let Result.Err(reason) = runner.choose_files(ticket, filters[0..2]) {
+                runner.program.send(Message.Reply(ticket, FileSelectionResult.Failed(format("{reason}"))))
+            }
+        }
+    }
+    Result.Ok(())
+}
+
 fn main(): Result<()> {
     let args = env.args()
-    if args.len() > 1 && args[1].as_str() == "--help" {
-        println("Open the multi-file chooser and use your platform's selection keys. No files are read.")
-        return Result.Ok(())
+    if args.len() > 1 {
+        return match args[1].as_str() {
+            "x11" => run_native(BackendKind.X11),
+            "wayland" => run_native(BackendKind.Wayland),
+            "win32" => run_native(BackendKind.Win32),
+            "cocoa" => run_native(BackendKind.Cocoa),
+            _ => {
+                println(
+                    "Choose multiple paths; no files are read. Optional native backend: x11, wayland, win32, cocoa.",
+                )
+                Result.Ok(())
+            }
+        }
     }
     let filters = [
         FileFilter.new("Text and Carrot files", "ct;md;txt").unwrap(),

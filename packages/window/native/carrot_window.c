@@ -327,7 +327,7 @@ int carrot_window_dialog(uint64_t token, uint64_t id, uint32_t request, int kind
     CwLoop *loop = cw_loop(token);
     CwWindow *window = cw_window(loop, id);
     if (!window) return 0;
-    if (kind < 1 || kind > 3 || !filters || length > 16384 || !location || (kind == 3 && length))
+    if (kind < 1 || kind > 4 || !filters || length > 16384 || !location || (kind == 3 && length))
         return cw_fail("Invalid native dialog request");
     if (!loop->api->dialog) return cw_fail("Native dialogs are not implemented for this backend");
     return loop->api->dialog(loop->state, window->state, request, kind, filters, length, location);

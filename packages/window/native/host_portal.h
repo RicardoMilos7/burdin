@@ -137,7 +137,8 @@ typedef struct CwPortalJob {
     int status;
     char error[128];
     char *result;       // worker writes before finished release
-    size_t bytes, sent; // sent is display-thread only
+    CwUriBatch *selection; // optional OpenMultiple offsets into result; no path escapes the job
+    size_t bytes, sent, path_index; // sent and path_index are display-thread only
 } CwPortalJob;
 
 typedef struct CwPortal { CwPortalJob *jobs; } CwPortal; // initialize with zeroes
@@ -258,7 +259,8 @@ static CwPortalVariant *cw_portal_options(const CwPortalJob *job, const char *ha
     CwPortalBuilder *options = api->g_variant_builder_new(CW_PORTAL_TYPE("a{sv}"));
     api->g_variant_builder_add(options, "{sv}", "handle_token", api->g_variant_new_string(handle_token));
     api->g_variant_builder_add(options, "{sv}", "modal", api->g_variant_new_boolean(job->parent[0] != 0));
-    if (job->kind != 2) api->g_variant_builder_add(options, "{sv}", "multiple", api->g_variant_new_boolean(0));
+    if (job->kind != 2)
+        api->g_variant_builder_add(options, "{sv}", "multiple", api->g_variant_new_boolean(job->kind == 4));
     if (job->kind == 3) api->g_variant_builder_add(options, "{sv}", "directory", api->g_variant_new_boolean(1));
     if (job->location) api->g_variant_builder_add(options, "{sv}", "current_folder", api->g_variant_new_bytestring(job->location));
     if (job->filters_bytes) {
@@ -288,6 +290,7 @@ static void cw_portal_release(CwPortalJob *job) {
     free(job->location);
     free(job->address);
     free(job->result);
+    free(job->selection);
     free(job);
 }
 
@@ -298,6 +301,55 @@ typedef struct CwPortalResponse {
     const char *path;
     int received, released;
 } CwPortalResponse;
+
+// Build the whole selection before publishing any paths. Decoded paths may
+// contain newlines, so keep private offsets rather than using text separators.
+static int cw_portal_unpack_selection(CwPortalJob *job, CwPortalVariant *uris, size_t count) {
+    if (!count || count > CW_URI_MAX_PATHS) return 0;
+    CwPortalGio *api = &cw_portal_gio;
+    CwUriBatch *selection = malloc(sizeof(*selection));
+    if (!selection) return 0;
+    selection->count = count;
+    char *packed = NULL;
+    size_t capacity = 0, used = 0;
+    for (size_t i = 0; i < count; ++i) {
+        CwPortalVariant *item = api->g_variant_get_child_value(uris, i);
+        size_t length = 0, written = 0;
+        const char *uri = api->g_variant_get_string(item, &length);
+        char *path = length && length <= CW_URI_MAX_BYTES ? malloc(length + 1) : NULL;
+        int valid = path && cw_file_path(uri, length, path, &written);
+        api->g_variant_unref(item);
+        // Include each terminator in the aggregate 1 MiB allocation budget.
+        if (!valid || written >= CW_URI_MAX_BYTES - used) {
+            free(path);
+            goto invalid;
+        }
+        size_t need = used + written + 1;
+        if (need > capacity) {
+            size_t next = capacity ? capacity : 256u;
+            while (next < need) next *= 2u; // need is bounded by the power-of-two limit
+            char *grown = realloc(packed, next);
+            if (!grown) { free(path); goto invalid; }
+            packed = grown;
+            capacity = next;
+        }
+        memcpy(packed + used, path, written);
+        packed[used + written] = 0;
+        selection->start[i] = used;
+        selection->length[i] = written;
+        used = need;
+        free(path);
+    }
+    job->result = packed;
+    job->selection = selection;
+    job->bytes = used;
+    return 1;
+
+invalid:
+    free(packed);
+    free(selection);
+    return 0;
+}
 
 static void cw_portal_unpack(CwPortalJob *job, CwPortalVariant *params) {
     CwPortalGio *api = &cw_portal_gio;
@@ -312,7 +364,11 @@ static void cw_portal_unpack(CwPortalJob *job, CwPortalVariant *params) {
     else if (code != 0) cw_portal_fail(job, "Linux file chooser did not complete successfully");
     else {
         CwPortalVariant *uris = api->g_variant_lookup_value(dict, "uris", CW_PORTAL_TYPE("as"));
-        if (uris && api->g_variant_n_children(uris) == 1) {
+        size_t count = uris ? api->g_variant_n_children(uris) : 0;
+        if (job->kind == 4) {
+            if (cw_portal_unpack_selection(job, uris, count)) job->status = 1;
+            else cw_portal_fail(job, "Linux file chooser must return 1 to 256 bounded local UTF-8 paths (1 MiB total)");
+        } else if (count == 1) {
             CwPortalVariant *item = api->g_variant_get_child_value(uris, 0);
             size_t length = 0;
             const char *uri = api->g_variant_get_string(item, &length);
@@ -428,7 +484,8 @@ static void *cw_portal_worker(void *data) {
         api->g_variant_unref(options);
         goto unsubscribe;
     }
-    const char *title = job->kind == 1 ? "Open File" : job->kind == 2 ? "Save File" : "Choose Folder";
+    const char *title = job->kind == 4 ? "Open Files" : job->kind == 2 ? "Save File" :
+                        job->kind == 3 ? "Choose Folder" : "Open File";
     CwPortalVariant *reply = api->g_dbus_connection_call_sync(bus, CW_PORTAL_SERVICE, CW_PORTAL_OBJECT,
         CW_PORTAL_CHOOSER, job->kind == 2 ? "SaveFile" : "OpenFile",
         api->g_variant_new("(ss@a{sv})", job->parent, title, options), CW_PORTAL_TYPE("(o)"), 0,
@@ -477,7 +534,7 @@ finished:
 static int cw_portal_dialog(CwPortal *portal, uint64_t window, const char *parent, uint32_t request, int kind,
                             const char *filters, size_t filters_bytes, const char *location) {
     size_t location_bytes = cw_portal_length(location, CW_PORTAL_LOCATION_BYTES);
-    if (!portal || !window || kind < 1 || kind > 3 || !cw_portal_parent(parent) || !location ||
+    if (!portal || !window || kind < 1 || kind > 4 || !cw_portal_parent(parent) || !location ||
         location_bytes > CW_PORTAL_LOCATION_BYTES || !cw_file_utf8(location, location_bytes) ||
         (kind == 3 && filters_bytes) || !cw_portal_filters(filters, filters_bytes, NULL))
         return cw_fail("Invalid Linux file chooser request or filter hints");
@@ -550,17 +607,25 @@ static int cw_portal_poll(CwPortal *portal, CwEvent *out) {
         CwPortalJob *job = *next;
         if (!atomic_load_explicit(&job->finished, memory_order_acquire)) continue;
         const char *text = job->status == 1 ? job->result : job->error;
-        size_t remaining = (job->status == 1 ? job->bytes : strlen(job->error)) - job->sent;
+        size_t bytes = job->status == 1 ? job->bytes : strlen(job->error);
+        const CwUriBatch *selection = job->status == 1 ? job->selection : NULL;
+        if (selection) {
+            text += selection->start[job->path_index];
+            bytes = selection->length[job->path_index];
+        }
+        size_t remaining = bytes - job->sent;
         size_t length = remaining;
         if (length >= sizeof(out->text)) {
             length = sizeof(out->text) - 1;
             while (((unsigned char)text[job->sent + length] & 0xc0) == 0x80) --length;
         }
         int more = length < remaining;
+        int more_paths = !more && selection && job->path_index + 1 < selection->count;
         *out = (CwEvent){.window = job->window, .kind = CW_DIALOG, .a = job->status, .b = more,
-            .code = job->request, .length = length};
+            .modifiers = (uint32_t)more_paths, .code = job->request, .length = length};
         if (length) memcpy(out->text, text + job->sent, length);
         if (more) job->sent += length;
+        else if (more_paths) { ++job->path_index; job->sent = 0; }
         else { *next = job->next; cw_portal_release(job); }
         return 1;
     }

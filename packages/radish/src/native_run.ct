@@ -8,6 +8,7 @@ priv use window.{
     NativeDialogResult,
     NativeEventLoop,
     NativeFileFilter,
+    NativeFileSelectionResult,
     NativeMetrics,
     NativePresent,
     WindowConfig,
@@ -24,7 +25,7 @@ priv use events.Input
 priv use native_access.NativeAccess
 priv use platform_access.access_action
 priv use platform_bridge.{AccessStatus, accesskit_provider_status}
-priv use platform_events.{DesktopAction, DialogResult, WindowInput}
+priv use platform_events.{DesktopAction, DialogResult, FileSelectionResult, WindowInput}
 priv use render.{CaptureError, Renderer, SceneCapture}
 priv use render_fonts.system_font_warning
 priv use render_list.Scissor
@@ -389,6 +390,17 @@ where
         Result.Ok(self.host.choose_file(self.window, request, kind, filters, location)?)
     }
 
+    /// Open a native multi-file chooser and receive DesktopAction.FileSelection.
+    /// This does not open or modify selected files.
+    fn choose_files(
+        &mut self,
+        request: u32,
+        filters: [NativeFileFilter],
+        location: str = "",
+    ): Result<()> {
+        Result.Ok(self.host.choose_files(self.window, request, filters, location)?)
+    }
+
     priv fn service(&mut self, action: DesktopAction) {
         if let Option.Some(handler) = self.services {
             if let Option.Some(message) = handler(action) {
@@ -660,6 +672,16 @@ where
                     NativeDialogResult.Failed(text) => DialogResult.Failed(text),
                 }
                 self.service(DesktopAction.File(answer.request, result))
+            }
+        }
+        for answer in self.host.take_file_selections().into_iter() {
+            if answer.window_id == self.window {
+                let result = match answer.result {
+                    NativeFileSelectionResult.Selected(paths) => FileSelectionResult.Selected(paths),
+                    NativeFileSelectionResult.Cancelled => FileSelectionResult.Cancelled,
+                    NativeFileSelectionResult.Failed(text) => FileSelectionResult.Failed(text),
+                }
+                self.service(DesktopAction.FileSelection(answer.request, result))
             }
         }
         let accessibility_action = self.pump_accessibility()

@@ -542,6 +542,8 @@ use native.{
     NativeDialogResult,
     NativeEventLoop,
     NativeFileFilter,
+    NativeFileSelectionAnswer,
+    NativeFileSelectionResult,
     NativeMetrics,
     NativePresent,
 }

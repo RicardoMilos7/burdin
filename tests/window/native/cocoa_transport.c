@@ -164,7 +164,33 @@ int main(void) {
     assert(cw_cocoa_dialog_result(&first,42,1,result,2049));assert(loop.count==3);
     offset=0;
     for(size_t i=0;i<3;i++){assert(loop.events[i].code==42&&loop.events[i].a==1&&loop.events[i].b==(i<2));assert(memcmp(loop.events[i].text,result+offset,loop.events[i].length)==0);offset+=loop.events[i].length;}
-    assert(offset==2049);free(result);free(loop.events);
+    assert(offset==2049);free(loop.events);
+    loop=(CwCocoaLoop){0};first.loop=&loop;first.live=1;
+    CwCocoaDialogPaths selected={0};
+    const char second_path[]="/tmp/second\n🥕.ct";
+    assert(cw_cocoa_dialog_append(&selected,result,2049));
+    assert(!cw_cocoa_dialog_append(&selected,"relative.ct",11));
+    assert(!cw_cocoa_dialog_append(&selected,"/bad\0path",9));
+    assert(!cw_cocoa_dialog_append(&selected,"/",CW_COCOA_TEXT_LIMIT));
+    assert(!loop.count && selected.count==1 && selected.total==2049);
+    assert(cw_cocoa_dialog_append(&selected,second_path,sizeof(second_path)-1u));
+    free(result); // The staged paths own their bytes.
+    assert(cw_cocoa_dialog_results(&first,43,&selected)&&loop.count==4);
+    offset=0;
+    for(size_t i=0;i<3;i++) {
+        CwEvent *fragment=&loop.events[i];
+        assert(fragment->code==43&&fragment->window==first.token&&fragment->a==1);
+        assert(fragment->b==(i<2)&&fragment->modifiers==(i==2));
+        assert(memcmp(fragment->text,selected.bytes+offset,fragment->length)==0);
+        offset+=fragment->length;
+    }
+    assert(offset==2049&&loop.events[3].a==1&&loop.events[3].code==43&&!loop.events[3].b&&!loop.events[3].modifiers);
+    assert(loop.events[3].length==sizeof(second_path)-1u&&memcmp(loop.events[3].text,second_path,sizeof(second_path)-1u)==0);
+    // Fewer slots than the full result may not leave a partial selection.
+    assert(cw_cocoa_reserve(&loop,CW_COCOA_QUEUE_LIMIT-loop.count));
+    loop.count=CW_COCOA_QUEUE_LIMIT-3u;
+    assert(!cw_cocoa_dialog_results(&first,44,&selected)&&loop.count==CW_COCOA_QUEUE_LIMIT-3u&&loop.failed);
+    free(selected.bytes);free(loop.events);
     CwCocoaDialog *dialog=calloc(1,sizeof(*dialog));assert(dialog);atomic_init(&dialog->references,1);
     CwCocoaDialogBlock source={.dialog=dialog},copy={0};
     cw_cocoa_block_copy(&copy,&source);assert(atomic_load(&dialog->references)==2);
