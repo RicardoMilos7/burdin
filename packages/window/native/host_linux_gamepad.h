@@ -189,9 +189,12 @@ static void cw_pad_input(CwGamepads *pads, CwPad *pad, const struct input_event 
         }
         for (size_t i = 0; i < 6; i++)
             if ((pad->axis_mask & (1u << i)) && cw_pad_axes[i] == event->code) {
+                double value = cw_pad_axis_value(&pad->axes[i], event->value, i >= 4);
+                // evdev stick Y normally increases down; match XInput and
+                // GameController where pulling a stick up is positive.
+                if (i == 1 || i == 3) value = -value;
                 cw_pad_enqueue(pads, (CwEvent){.window = pad->announced, .kind = CW_GAMEPAD,
-                                               .code = pad->id, .a = 3, .scan = (uint32_t)i,
-                                               .x = cw_pad_axis_value(&pad->axes[i], event->value, i >= 4)});
+                                               .code = pad->id, .a = 3, .scan = (uint32_t)i, .x = value});
                 break;
             }
     }

@@ -168,8 +168,9 @@ int main(void) {
     CwGamepads pads = {.target = 41, .scan_after = UINT64_MAX};
     assert(cw_pad_candidate("event12") && !cw_pad_candidate("event../0"));
     assert(cw_pad_button(KEY_A) == -1 && cw_pad_button(BTN_SOUTH) == 0);
-    CwPad pad = {.id = 3, .name = "Test pad", .axis_mask = 1u};
+    CwPad pad = {.id = 3, .name = "Test pad", .axis_mask = 3u};
     pad.axes[0] = (struct input_absinfo){.minimum = -100, .maximum = 100, .flat = 10};
+    pad.axes[1] = pad.axes[0];
     assert(cw_pad_axis_value(&pad.axes[0], 5, 0) == 0.0);
     assert(cw_pad_axis_value(&pad.axes[0], 100, 0) == 1.0);
     assert(cw_pad_axis_value(&pad.axes[0], -100, 0) == -1.0);
@@ -177,12 +178,14 @@ int main(void) {
     cw_pad_input(&pads, &pad, &(struct input_event){.type = EV_KEY, .code = KEY_A, .value = 1});
     cw_pad_input(&pads, &pad, &(struct input_event){.type = EV_KEY, .code = BTN_SOUTH, .value = 1});
     cw_pad_input(&pads, &pad, &(struct input_event){.type = EV_ABS, .code = ABS_X, .value = -100});
+    cw_pad_input(&pads, &pad, &(struct input_event){.type = EV_ABS, .code = ABS_Y, .value = 100});
     cw_pad_disconnect(&pads, &pad);
-    assert(pads.event_count == 4);
+    assert(pads.event_count == 5);
     CwEvent gamepad;
     assert(cw_pad_next(&pads, 1, 41, &gamepad) && gamepad.a == 0 && !strcmp(gamepad.text, "Test pad"));
     assert(cw_pad_next(&pads, 1, 41, &gamepad) && gamepad.a == 2 && gamepad.b == 1 && gamepad.scan == 0);
     assert(cw_pad_next(&pads, 1, 41, &gamepad) && gamepad.a == 3 && gamepad.x == -1.0);
+    assert(cw_pad_next(&pads, 1, 41, &gamepad) && gamepad.a == 3 && gamepad.scan == 1 && gamepad.x == -1.0);
     assert(cw_pad_next(&pads, 1, 41, &gamepad) && gamepad.a == 1);
     cw_pad_close(&pads);
 
