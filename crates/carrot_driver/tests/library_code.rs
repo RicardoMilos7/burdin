@@ -681,12 +681,12 @@ fn native_doc_tests_keep_the_tested_entry_identity() {
     for (name, signature, call) in fixtures {
         let manifest = format!(
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2027\"\n\
-             [target.'cfg(target_os = \"linux\")'.link]\nlibs = [\"dl\"]\n"
+             [target.linux.link]\nlibs = [\"dl\"]\n"
         );
         // Radish's shim calls the window package's, so its libraries are those of both manifests.
         let manifest = if name == "radish" {
             format!(
-                "{manifest}[target.'cfg(windows)'.link]\n\
+                "{manifest}[target.windows.link]\n\
                  libs = [\"user32\", \"gdi32\", \"shell32\", \"imm32\", \"ole32\", \"uuid\"]\n"
             )
         } else {
