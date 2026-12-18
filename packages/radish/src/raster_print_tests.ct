@@ -117,6 +117,10 @@ test "raster print exports two deterministic headless table pages with repeated 
         let image = driver.screenshot().unwrap()
         assert_eq((image.width(), image.height()), (224, 184))?
         assert_eq(image.get_pixel(4, 4), Option.Some(logo))?
+        let preview = plan.preview_page(&image, 120)?
+        assert_eq((preview.width(), preview.height()), (120, 100))?
+        assert_eq(preview.get_pixel(0, 0), Option.Some(Rgba.white()))?
+        assert_eq(preview.get_pixel(6, 6), Option.Some(logo))?
         rasters.push(image)
     }
     let bytes = plan.encode_pdf(rasters.as_slice())?
@@ -128,4 +132,5 @@ test "raster print exports two deterministic headless table pages with repeated 
     assert(plan.encode_pdf(rasters[0..1]).is_err())?
     let small = List<Image>.from([Image.filled(1, 1, Rgba.white())?, Image.filled(1, 1, Rgba.white())?])
     assert(plan.encode_pdf(small.as_slice()).is_err())?
+    assert(plan.preview_page(&small[0], 120).is_err())?
 }

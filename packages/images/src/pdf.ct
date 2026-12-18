@@ -1,4 +1,4 @@
-//! Opt-in deterministic raster PDF export. This module never opens a file or printer.
+//! Opt-in raster PDF export and page previews. Never opens a file or printer.
 priv use color.{ColorType, Rgb}
 priv use errors.ImageError
 priv use image.Image
@@ -8,6 +8,7 @@ priv const PDF_MAX_AXIS: u32 = 16384
 priv const PDF_MAX_PIXELS: usize = 8 * 1024 * 1024
 priv const PDF_PAGE_OVERHEAD: usize = 2048
 priv const PDF_GLOBAL_OVERHEAD: usize = 4096
+priv const PDF_PREVIEW_MAX_EDGE: u32 = 1024
 
 /// Paper dimensions in PDF points (72 points per inch), a margin, and an
 /// explicit opaque sRGB backdrop. Every supplied raster becomes one page.
@@ -30,8 +31,8 @@ struct RasterPdfOptions : Copy, Clone, Eq, Debug {
 }
 
 RasterPdfOptions {
-    /// Select fixed paper and an opaque background. Validation happens when
-    /// encoding: each axis is 1–14,400 points and the margin must leave room.
+    /// Select fixed paper and an opaque background. Export and preview validate
+    /// that each axis is 1–14,400 points and the margin leaves usable space.
     ///
     /// ```
     /// use images.{RasterPdfOptions, Rgb}
@@ -51,12 +52,7 @@ priv fn pdf_limit(message: str): ImageError {
     ImageError.LimitExceeded(message.to_string())
 }
 
-// Validate all pages before allocating the document. Image fields are public,
-// so do not assume that a caller used Image.from_raw to validate their storage.
-priv fn pdf_budget(pages: [Image], options: RasterPdfOptions): Result<usize, ImageError> {
-    if pages.is_empty() || pages.len() > PDF_MAX_PAGES {
-        return Result.Err(pdf_invalid("raster PDF requires 1 to 32 explicit pages"))
-    }
+priv fn pdf_check_paper(options: RasterPdfOptions): Result<(), ImageError> {
     if options.width_points == 0
         || options.height_points == 0
         || options.width_points > 14400
@@ -65,27 +61,42 @@ priv fn pdf_budget(pages: [Image], options: RasterPdfOptions): Result<usize, Ima
         || (options.margin_points as u64) * 2 >= options.height_points as u64 {
         return Result.Err(pdf_invalid("invalid PDF paper size or margin"))
     }
+    Result.Ok(())
+}
+
+// Image fields are public; validate packed source geometry before accessing samples.
+priv fn pdf_page_pixels(page: &Image, remaining: usize): Result<usize, ImageError> {
+    if page.color_type() != ColorType.Rgba8 {
+        return Result.Err(ImageError.Unsupported("raster PDF requires straight RGBA8 pages".to_string()))
+    }
+    let width = page.width()
+    let height = page.height()
+    if width == 0 || height == 0 {
+        return Result.Err(pdf_invalid("PDF image dimensions must be positive"))
+    }
+    if width > PDF_MAX_AXIS || height > PDF_MAX_AXIS {
+        return Result.Err(pdf_limit("PDF image axis exceeds 16384 pixels"))
+    }
+    let pixels = (width as u64) * (height as u64)
+    if pixels > remaining as u64 {
+        return Result.Err(pdf_limit("PDF pages exceed the aggregate 8 Mi pixel limit"))
+    }
+    if page.as_bytes().len() as u64 != pixels * 4 {
+        return Result.Err(pdf_invalid("PDF image dimensions disagree with RGBA8 storage"))
+    }
+    Result.Ok(pixels as usize)
+}
+
+// Validate every page before allocating the document.
+priv fn pdf_budget(pages: [Image], options: RasterPdfOptions): Result<usize, ImageError> {
+    if pages.is_empty() || pages.len() > PDF_MAX_PAGES {
+        return Result.Err(pdf_invalid("raster PDF requires 1 to 32 explicit pages"))
+    }
+    pdf_check_paper(options)?
     let mut remaining = PDF_MAX_PIXELS
-    for page in pages {
-        if page.color_type() != ColorType.Rgba8 {
-            return Result.Err(ImageError.Unsupported("raster PDF requires straight RGBA8 pages".to_string()))
-        }
-        let width = page.width()
-        let height = page.height()
-        if width == 0 || height == 0 {
-            return Result.Err(pdf_invalid("PDF image dimensions must be positive"))
-        }
-        if width > PDF_MAX_AXIS || height > PDF_MAX_AXIS {
-            return Result.Err(pdf_limit("PDF image axis exceeds 16384 pixels"))
-        }
-        let pixels = (width as u64) * (height as u64)
-        if pixels > remaining as u64 {
-            return Result.Err(pdf_limit("PDF pages exceed the aggregate 8 Mi pixel limit"))
-        }
-        if page.as_bytes().len() as u64 != pixels * 4 {
-            return Result.Err(pdf_invalid("PDF image dimensions disagree with RGBA8 storage"))
-        }
-        remaining = remaining - pixels as usize
+    for index in 0..pages.len() {
+        let pixels = pdf_page_pixels(&pages[index], remaining)?
+        remaining -= pixels
     }
     Result.Ok((PDF_MAX_PIXELS - remaining) * 3 + pages.len() * PDF_PAGE_OVERHEAD + PDF_GLOBAL_OVERHEAD)
 }
@@ -147,6 +158,89 @@ priv fn pdf_placement(width: u32, height: u32, options: RasterPdfOptions): (u64,
 
 priv fn pdf_composite(component: u8, alpha: u8, backdrop: u8): u8 {
     (((component as u32) * (alpha as u32) + (backdrop as u32) * (255 - alpha as u32) + 127) / 255) as u8
+}
+
+// Coordinates and the placed rectangle use the same integer denominator:
+// twice the output size on this axis. Right and bottom are exclusive.
+priv fn pdf_preview_sample(center: u64, start: u64, extent: u64, samples: u64): Option<usize> {
+    if center < start || center - start >= extent {
+        return Option.None
+    }
+    Option.Some(((center - start) * samples / extent) as usize)
+}
+
+RasterPdfOptions {
+    /// Preview one app-provided RGBA8 page on the same paper, using the same
+    /// centered placement and opaque backdrop as raster PDF export. Samples
+    /// are nearest neighbor at preview pixel centers, not a viewer's print
+    /// proof. The shorter output axis rounds down to at least one pixel.
+    ///
+    /// The longer axis is `max_edge` (1–1024). Input is limited to 8 Mi pixels,
+    /// 16,384 pixels per axis and 32 MiB retained storage. One fallible output
+    /// allocation holds at most 4 MiB. This parses no PDF and opens no file,
+    /// viewer or printer.
+    ///
+    /// ```
+    /// use images.{Image, RasterPdfOptions, Rgb, Rgba}
+    /// let paper = RasterPdfOptions.new(8, 6, Rgb.new(255, 255, 255), 1)
+    /// let page = Image.filled(2, 2, Rgba.black()).unwrap()
+    /// let preview = paper.preview_page(&page, 8).unwrap()
+    /// assert_eq(preview.get_pixel(0, 0), Option.Some(Rgba.white()))
+    /// assert_eq(preview.get_pixel(2, 1), Option.Some(Rgba.black()))
+    /// ```
+    fn preview_page(&self, page: &Image, max_edge: u32 = 768): Result<Image, ImageError> {
+        if max_edge == 0 || max_edge > PDF_PREVIEW_MAX_EDGE {
+            return Result.Err(pdf_invalid("raster PDF preview edge must be between 1 and 1024 pixels"))
+        }
+        let options = *self
+        pdf_check_paper(options)?
+        let _ = pdf_page_pixels(page, PDF_MAX_PIXELS)?
+        if page.data.capacity() > PDF_MAX_PIXELS * 4 {
+            return Result.Err(pdf_limit("raster PDF preview source exceeds 32 MiB retained storage"))
+        }
+        let paper_w = (options.width_points as u64) * 1000000
+        let paper_h = (options.height_points as u64) * 1000000
+        let paper_edge = paper_w.max(paper_h)
+        let width = (paper_w * (max_edge as u64) / paper_edge).max(1)
+        let height = (paper_h * (max_edge as u64) / paper_edge).max(1)
+        let (placed_w, placed_h, x, bottom) = pdf_placement(page.width(), page.height(), options)
+        let top = paper_h - bottom - placed_h
+        // The helper uses rational pixel centers without truncating to micro-
+        // points. All products fit u64: paper <= 14400 points, preview axis
+        // <= 1024, source axis <= 16384. A covered sample is in range.
+        let left_num = x * width * 2
+        let top_num = top * height * 2
+        let width_num = placed_w * width * 2
+        let height_num = placed_h * height * 2
+        let source_w = page.width()
+        let source_h = page.height()
+        let source = page.as_bytes()
+        let count = (width * height * 4) as usize
+        let mut data = List<u8>.try_with_capacity(count).map_err(|_| pdf_limit("cannot allocate raster PDF preview"))?
+        for py in 0..height {
+            let sy = pdf_preview_sample((2 * py + 1) * paper_h, top_num, height_num, source_h as u64)
+            for px in 0..width {
+                let mut color = options.background
+                if let Option.Some(row) = sy {
+                    let sx = pdf_preview_sample((2 * px + 1) * paper_w, left_num, width_num, source_w as u64)
+                    if let Option.Some(col) = sx {
+                        let at = (row * (source_w as usize) + col) * 4
+                        let alpha = source[at + 3]
+                        color = Rgb.new(
+                            pdf_composite(source[at], alpha, color.r),
+                            pdf_composite(source[at + 1], alpha, color.g),
+                            pdf_composite(source[at + 2], alpha, color.b),
+                        )
+                    }
+                }
+                data.push(color.r)
+                data.push(color.g)
+                data.push(color.b)
+                data.push(255)
+            }
+        }
+        Result.Ok(Image { width: width as u32, height: height as u32, color_type: ColorType.Rgba8, data })
+    }
 }
 
 /// Encode one raster per explicit PDF page, fitted and centered without

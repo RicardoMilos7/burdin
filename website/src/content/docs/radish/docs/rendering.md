@@ -595,6 +595,21 @@ that returns a typed result message. Building and capturing the views is
 still the app's responsibility. The planner does not automatically print
 or paginate a live widget tree.
 
+### Preview a page before exporting it
+
+Call `plan.preview_page(&page, 768)` on the same captured raster you plan
+to export. For a raster PDF without a print plan, use
+`RasterPdfOptions.preview_page` instead. The returned opaque RGBA8
+thumbnail uses the PDF's paper size, proportional placement and backdrop,
+including the margin and flattened transparency. No PDF has to exist yet.
+
+The app chooses which page to preview. The longer thumbnail axis is
+1–1024 pixels, with at most 4 MiB of new pixel storage. It uses nearest
+neighbor at pixel centers, so tiny details may disappear in a small
+thumbnail. Place the image in your own preview with a label such as
+"Page 1 of 3". It is not a PDF viewer, printer proof or print dialog,
+and never saves or prints anything.
+
 ## Draw a textured mesh outside Radish
 
 Carrot's GPU package can also drive a native window directly. The cube

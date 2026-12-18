@@ -166,6 +166,17 @@ RasterPrintPlan {
         (self.header_height, self.body_height, self.footer_height)
     }
 
+    /// Preview one app-rendered page with the PDF's paper, margins and backdrop.
+    /// The app selects the raster; its dimensions must match `page_pixels()`.
+    /// This returns one opaque RGBA8 thumbnail (at most 1024 pixels per axis)
+    /// and never reads a PDF, opens a viewer, or saves anything.
+    fn preview_page(&self, page: &Image, max_edge: u32 = 768): Result<Image, ImageError> {
+        if page.width() != self.width_pixels || page.height() != self.height_pixels {
+            return Result.Err(ImageError.InvalidParameter("raster size does not match the print plan".to_string()))
+        }
+        self.paper.preview_page(page, max_edge)
+    }
+
     /// Borrow one matching app-rendered RGBA8 raster per page and return PDF
     /// bytes. Identical raster dimensions preserve paper scaling between pages.
     /// This does no layout, capture, saving, or platform printing.
