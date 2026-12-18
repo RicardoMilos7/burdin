@@ -25,7 +25,7 @@ enum {
     CW_CLOSE = 1, CW_DESTROYED, CW_RESIZED, CW_MOVED, CW_FOCUS,
     CW_REDRAW, CW_KEY, CW_MOTION, CW_ENTER, CW_LEAVE, CW_BUTTON,
     CW_WHEEL, CW_TEXT, CW_PREEDIT, CW_SCALE,
-    CW_DROP_BEGIN, CW_DROP_FILE, CW_DROP_END, CW_DIALOG, CW_IME_COMMIT
+    CW_DROP_BEGIN, CW_DROP_FILE, CW_DROP_END, CW_DIALOG, CW_IME_COMMIT, CW_TOUCH, CW_GAMEPAD
 };
 // Modifiers: shift=1, ctrl=2, alt=4, super=8, caps=16, num=32.
 // KEY a=pressed, b=repeat, code=native virtual key/keysym, scan=scan code.
@@ -33,6 +33,9 @@ enum {
 // WHEEL a=0 lines/1 pixels, x/y are signed deltas.
 // TEXT/PREEDIT length bytes are valid UTF-8, excluding the final terminator.
 // PREEDIT a/b are UTF-8 byte cursor offsets (-1 means unknown).
+// TOUCH a=0 start/1 move/2 end/3 cancel, code=contact id, x/y physical.
+// GAMEPAD a=0 connect/1 disconnect/2 button/3 axis, code=device id,
+// scan=button/axis declaration order, b=pressed, x=normalized value.
 // DROP_FILE a=1 continuation / a=0 final UTF-8 path fragment. Backends stage
 // the complete bounded gesture before BEGIN; no truncated paths are published.
 // DIALOG code=request, a=1 selected/0 cancelled/-1 failed; b=1 continuation,
@@ -51,7 +54,7 @@ enum {
     CW_CAP_POINTER = 8, CW_CAP_KEYBOARD = 16, CW_CAP_TEXT = 32,
     CW_CAP_PREEDIT = 64, CW_CAP_HIDPI = 128,
     CW_CAP_CLIPBOARD = 256, CW_CAP_DIALOGS = 512, CW_CAP_DROP = 1024,
-    CW_CAP_CURSOR = 2048, CW_CAP_MANAGE = 4096
+    CW_CAP_CURSOR = 2048, CW_CAP_MANAGE = 4096, CW_CAP_TOUCH = 8192, CW_CAP_GAMEPAD = 16384
 };
 
 typedef struct CwBackend {

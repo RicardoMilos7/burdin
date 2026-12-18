@@ -6,7 +6,23 @@ priv use backend_cocoa.cocoa_keycode_to_keycode
 priv use backend_wayland.wayland_scancode_to_keycode
 priv use backend_win32.win32_vk_to_keycode
 priv use backend_x11.x11_keysym_to_keycode
-priv use events.{DragDropEvent, ImeEvent, KeyCode, KeyEvent, KeyState, Modifiers, MouseButton, ScrollDelta, WindowEvent}
+priv use events.{
+    DragDropEvent,
+    GamepadAxis,
+    GamepadButton,
+    GamepadEvent,
+    GamepadId,
+    ImeEvent,
+    KeyCode,
+    KeyEvent,
+    KeyState,
+    Modifiers,
+    MouseButton,
+    ScrollDelta,
+    TouchEvent,
+    TouchPhase,
+    WindowEvent,
+}
 priv use types.{
     BackendKind,
     CursorGrabMode,
@@ -572,6 +588,74 @@ NativeEventLoop : Drop {
     }
 }
 
+priv fn native_gamepad_button(code: i64): GamepadButton {
+    match code {
+        0 => GamepadButton.South,
+        1 => GamepadButton.East,
+        2 => GamepadButton.West,
+        3 => GamepadButton.North,
+        4 => GamepadButton.LeftBumper,
+        5 => GamepadButton.RightBumper,
+        6 => GamepadButton.LeftTrigger,
+        7 => GamepadButton.RightTrigger,
+        8 => GamepadButton.Select,
+        9 => GamepadButton.Start,
+        10 => GamepadButton.Mode,
+        11 => GamepadButton.LeftThumb,
+        12 => GamepadButton.RightThumb,
+        13 => GamepadButton.DPadUp,
+        14 => GamepadButton.DPadDown,
+        15 => GamepadButton.DPadLeft,
+        16 => GamepadButton.DPadRight,
+        _ => GamepadButton.Unknown(code as u16),
+    }
+}
+priv fn native_gamepad_axis(code: i64): GamepadAxis {
+    match code {
+        0 => GamepadAxis.LeftStickX,
+        1 => GamepadAxis.LeftStickY,
+        2 => GamepadAxis.RightStickX,
+        3 => GamepadAxis.RightStickY,
+        4 => GamepadAxis.LeftTrigger,
+        5 => GamepadAxis.RightTrigger,
+        _ => GamepadAxis.Unknown(code as u16),
+    }
+}
+priv fn native_gamepad(values: &[i64; 8], coords: &[f64; 2], text: String): Option<GamepadEvent> {
+    let id = GamepadId.new(values[5] as u32)
+    let value = coords[0]
+    Option.Some(
+        match values[2] {
+            0 => GamepadEvent.Connected { id, name: text },
+            1 => GamepadEvent.Disconnected(id),
+            2 => {
+                if !value.is_finite() {
+                    return Option.None
+                }
+                GamepadEvent.ButtonChanged {
+                    id,
+                    button: native_gamepad_button(values[6]),
+                    pressed: values[3] != 0,
+                    value: value.clamp(0.0, 1.0),
+                }
+            }
+            3 => {
+                if !value.is_finite() {
+                    return Option.None
+                }
+                let axis = native_gamepad_axis(values[6])
+                let minimum = if axis == GamepadAxis.LeftTrigger || axis == GamepadAxis.RightTrigger {
+                    0.0
+                } else {
+                    -1.0
+                }
+                GamepadEvent.AxisChanged { id, axis, value: value.clamp(minimum, 1.0) }
+            }
+            _ => return Option.None,
+        },
+    )
+}
+
 priv fn native_event(backend: BackendKind, values: &[i64; 8], coords: &[f64; 2], text: String): Option<WindowEvent> {
     let flags = values[4] as u32
     let modifiers = Modifiers {
@@ -644,9 +728,62 @@ priv fn native_event(backend: BackendKind, values: &[i64; 8], coords: &[f64; 2],
                 scale_factor: coords[0],
                 new_inner_size: PhysicalSize.new(values[2] as u32, values[3] as u32),
             },
+            20 => WindowEvent.Ime(ImeEvent.Commit(text)),
+            21 => {
+                if !coords[0].is_finite() || !coords[1].is_finite() {
+                    return Option.None
+                }
+                let phase = match values[2] {
+                    0 => TouchPhase.Started,
+                    1 => TouchPhase.Moved,
+                    2 => TouchPhase.Ended,
+                    3 => TouchPhase.Cancelled,
+                    _ => return Option.None,
+                }
+                WindowEvent.Touch(TouchEvent {
+                    id: values[5] as u64,
+                    phase,
+                    position: PhysicalPosition.new(coords[0] as i32, coords[1] as i32),
+                    force: Option.None,
+                })
+            }
+            22 => WindowEvent.Gamepad(native_gamepad(values, coords, text) orelse return Option.None),
             _ => return Option.None,
         },
     )
+}
+
+test "native input keeps IME commits touch identity and normalized gamepads" {
+    let mut event: [i64; 8] = [0; 8]
+    let xy: [f64; 2] = [-12.0, 40.0]
+    event[1] = 20
+    assert_eq(
+        native_event(BackendKind.Wayland, &event, &xy, "入力".to_string()),
+        Option.Some(WindowEvent.Ime(ImeEvent.Commit("入力".to_string()))),
+    )?
+    event[1] = 21
+    event[2] = 3
+    event[5] = 17
+    assert_eq(
+        native_event(BackendKind.Wayland, &event, &xy, String.new()),
+        Option.Some(WindowEvent.Touch(TouchEvent {
+                id: 17,
+                phase: TouchPhase.Cancelled,
+                position: PhysicalPosition.new(-12, 40),
+                force: Option.None,
+            })),
+    )?
+    event[1] = 22
+    event[2] = 3
+    event[6] = 4
+    assert_eq(
+        native_event(BackendKind.Wayland, &event, &xy, String.new()),
+        Option.Some(WindowEvent.Gamepad(GamepadEvent.AxisChanged {
+                id: GamepadId.new(17),
+                axis: GamepadAxis.LeftTrigger,
+                value: 0.0,
+            })),
+    )?
 }
 
 test "native event adapter keeps signed positions window input modifiers and Unicode" {
