@@ -137,6 +137,53 @@ test "popover dismissal policies consume the outside press without activating th
     }
 }
 
+test "popover Escape dismissal policies leave ignored Escape to the focused child" {
+    for policy in [PopoverDismiss.Any, PopoverDismiss.Escape, PopoverDismiss.Outside, PopoverDismiss.Manual] {
+        let mut scene = Tree<i32>.new(320.0, 180.0)
+        let child = choice("Field", 2).on_event(|event| match event {
+            Input.KeyDown(Key.Escape, _) => Option.Some(77),
+            _ => Option.None,
+        })
+        let surface = Popover.new("filters").dismissal(policy).show(column([child]), 9).key("panel")
+        scene.rebuild(stack([anchor(20.0, 10.0), surface]))
+        let modal = scene.find_key("panel").unwrap()
+        let field = key_id(&scene, "Field")
+        assert_eq(scene.focus_id, field)?
+        let dismisses = policy == PopoverDismiss.Any || policy == PopoverDismiss.Escape
+        assert_eq(scene.dispatch(escape()), Option.Some(if dismisses { 9 } else { 77 }))?
+        assert_eq(scene.nodes[modal].popover_hidden(), dismisses)?
+        if !dismisses {
+            assert_eq(scene.modal_index, modal)?
+            assert_eq(scene.focus_id, field)?
+        }
+    }
+}
+
+test "popover ignored Escape bubbles inside its nested modal scope without dismissing the dialog" {
+    for policy in [PopoverDismiss.Outside, PopoverDismiss.Manual] {
+        let mut scene = Tree<i32>.new(420.0, 300.0)
+        let inner = dialog("Settings", choice("Filter", 1).key("inside"), 7).key("dialog")
+        let surface = Popover
+            .new("inside")
+            .dismissal(policy)
+            .show(choice("Field", 2), 9)
+            .key("panel")
+            .on_event(|event| match event {
+                Input.KeyDown(Key.Escape, _) => Option.Some(88),
+                _ => Option.None,
+            })
+        scene.rebuild(stack([inner, surface]))
+        let modal = scene.find_key("panel").unwrap()
+        assert_eq(scene.focus_id, key_id(&scene, "Field"))?
+        assert_eq(scene.dispatch(escape()), Option.Some(88))?
+        assert_eq(scene.modal_index, modal)?
+        assert(!scene.nodes[modal].popover_hidden())?
+        // Removing the panel restores the ordinary dialog's Escape default.
+        scene.rebuild(stack([dialog("Settings", choice("Filter", 1).key("inside"), 7).key("dialog")]))
+        assert_eq(scene.dispatch(escape()), Option.Some(7))?
+    }
+}
+
 test "popover follows clipped anchor scrolling, relocation, resize and device scale" {
     let mut scene = Tree<i32>.new(320.0, 180.0)
     scene.set_scale(1.25)

@@ -750,7 +750,13 @@ Tree<M> where M: Clone {
             }
         }
         if key == Key.Escape && self.nodes[modal].element.dismiss_message.is_some() {
-            return self.dismiss_surface(modal, false)
+            let dismissed = self.dismiss_surface(modal, false)
+            if dismissed.is_some() {
+                return dismissed
+            }
+            // Outside-only and manual popovers do not own Escape. Keep the
+            // event inside the active modal scope and let its focused child
+            // (for example a nested date field or combo box) handle it.
         }
         for i in modal..self.nodes[modal].end {
             if let Option.Some((target, required)) = self.nodes[i].element.accelerator {
