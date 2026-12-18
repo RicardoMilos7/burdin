@@ -7,6 +7,7 @@ priv use window.{WindowError, WindowId}
 
 priv use app.{Effect, EffectQueue, WindowRequest}
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+priv use editor_menu.EditorMenuClipboard
 priv use events.Input
 priv use platform.{Desktop, DesktopMetrics, WindowState}
 priv use platform_access.{AccessAction, access_action}
@@ -127,13 +128,18 @@ Pane<M> where M: Clone {
             }
         }
         let direct = self.tree.dispatch(input)
+        self.flush_clipboard()?
+        Result.Ok(direct)
+    }
+
+    priv fn flush_clipboard(&mut self): Result<()> {
         if self.tree.clipboard_changed {
             if let Option.Some(output) = self.output.first() {
                 set_clipboard_text(output.desktop(), self.tree.clipboard.as_str())?
                 self.tree.clipboard_changed = false
             }
         }
-        Result.Ok(direct)
+        Result.Ok(())
     }
 
     priv fn present(&mut self): Result<()> {
@@ -385,6 +391,9 @@ where
             self.flush(i, direct)
         }
         let mut tree = Tree<M>.new(m.logical_width(), m.logical_height())
+        tree.set_editor_menu_clipboard(
+            if output.is_some() { EditorMenuClipboard.HostExport } else { EditorMenuClipboard.Memory },
+        )
         let mut presenters = List<Presenter>.new()
         if let Option.Some(host) = output {
             if self.preview_handler.is_some() {
@@ -646,16 +655,24 @@ where
     /// Returns false for a missing target or a window blocked by a modal.
     /// The widget may still decline an unsupported action.
     fn assist(&mut self, key: usize, id: usize, action: AccessAction): bool {
-        if self.child(key).is_some() {
-            return false
+        match self.assist_routed(key, id, action) {
+            Result.Ok(handled) => handled,
+            Result.Err(_) => false,
         }
-        let index = self.index(key) orelse return false
+    }
+
+    priv fn assist_routed(&mut self, key: usize, id: usize, action: AccessAction): Result<bool> {
+        if self.child(key).is_some() {
+            return Result.Ok(false)
+        }
+        let index = self.index(key) orelse return Result.Ok(false)
         if self.panes[index].tree.index_of(id).is_none() {
-            return false
+            return Result.Ok(false)
         }
         let direct = access_action(&mut self.panes[index].tree, id, action)
         self.flush(index, direct)
-        true
+        self.panes[index].flush_clipboard()?
+        Result.Ok(true)
     }
 
     /// Invalidate all views after editing the model directly.
@@ -843,7 +860,7 @@ where
                 let _ = self.dispatch(key, Input.Text(value))?
             }
             DesktopAction.Access(id, action) => {
-                let _ = self.assist(key, id, action)
+                let _ = self.assist_routed(key, id, action)?
             }
             DesktopAction.File(_, _)
                 | DesktopAction.Files(_)

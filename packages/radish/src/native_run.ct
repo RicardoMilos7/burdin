@@ -21,6 +21,7 @@ priv use app.{App, Program}
 priv use assets.Assets
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
 priv use diagnostics.{DiagnosticHost, DiagnosticPhase, RunDiagnostic, notify_failure}
+priv use editor_menu.EditorMenuClipboard
 priv use events.Input
 priv use native_access.NativeAccess
 priv use platform_access.access_action
@@ -216,6 +217,13 @@ where
         }
         let metrics = host.metrics(id)?
         let capabilities = host.capabilities()
+        app.tree.set_editor_menu_clipboard(
+            if (capabilities & NATIVE_CLIPBOARD) != 0 {
+                EditorMenuClipboard.HostExport
+            } else {
+                EditorMenuClipboard.Disabled
+            },
+        )
         access.window(false, metrics)
         if let Option.Some(warning) = system_font_warning() {
             eprintln("{}", warning)
@@ -563,23 +571,27 @@ where
                         return Result.Ok(())
                     }
                     let _ = self.program.dispatch(input)
-                    if self.program.tree.clipboard_changed {
-                        self.program.tree.clipboard_changed = false
-                        if (self.capabilities & NATIVE_CLIPBOARD) != 0 {
-                            if let Result.Err(err) = self.host.set_clipboard_text(
-                                self.window,
-                                self.program.tree.clipboard.as_str(),
-                            ) {
-                                self.desktop_error = Option.Some(format("{}", err))
-                            }
-                        }
-                    }
+                    self.flush_clipboard()
                 }
                 DesktopAction.Files(_) => self.service(action),
                 _ => (),
             }
         }
         Result.Ok(())
+    }
+
+    priv fn flush_clipboard(&mut self) {
+        if self.program.tree.clipboard_changed {
+            self.program.tree.clipboard_changed = false
+            if (self.capabilities & NATIVE_CLIPBOARD) != 0 {
+                if let Result.Err(err) = self.host.set_clipboard_text(
+                    self.window,
+                    self.program.tree.clipboard.as_str(),
+                ) {
+                    self.desktop_error = Option.Some(format("{}", err))
+                }
+            }
+        }
     }
 
     priv fn pump_accessibility(&mut self): bool {
@@ -591,6 +603,7 @@ where
                         if let Option.Some(message) = access_action(&mut self.program.tree, id, action) {
                             self.program.send(message)
                         }
+                        self.flush_clipboard()
                         changed = true
                     }
                 }

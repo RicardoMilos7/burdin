@@ -576,3 +576,16 @@ appropriate. An OS touchpad that does not send raw contacts may not work.
 Headless tests feed synthetic points to the helper. They do not establish
 whether each desktop reports physical contacts, or whether SDL and Radish
 route them to applications.
+
+## #1663: open the built-in text editing menu
+
+Run `carrot run packages/radish/examples/editor_context_menu.ct` on your
+desktop. Select part of the title and open the menu with secondary click,
+the Menu key, or Shift+F10. Check that Escape and an outside click return
+to the field without changing its selection. Move through the enabled
+items with the arrow keys and activate Copy or Undo with Enter. Verify
+the menu and its item names with the active screen reader.
+
+Native menu Paste is not offered in this checkpoint. Check that the
+normal paste shortcut still reads the current system clipboard. Only
+the headless capture can use the in-memory Paste menu item.

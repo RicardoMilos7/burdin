@@ -273,11 +273,11 @@ Node<M> {
     }
 
     priv fn modal_menu(&self): bool {
-        self.element.kind == Kind.Menu && self.element.dismiss_message.is_some()
+        self.element.kind == Kind.Menu && (self.element.dismiss_message.is_some() || self.element.popover.is_some())
     }
 
     priv fn modal_surface(&self): bool {
-        (self.element.kind == Kind.Dialog && !self.popover_hidden()) || self.modal_menu()
+        (self.element.kind == Kind.Dialog || self.modal_menu()) && !self.popover_hidden()
     }
 
     // A menu can sit inside a clipped application scroller. Its rows should

@@ -443,6 +443,7 @@ fn accessibility<M>(tree: &Tree<M>): Accessibility {
                 activate: active
                     && (
                         el.message.is_some()
+                            || tree.editor_command_at(i).is_some()
                             || (el.focusable && role != Role.SpinButton && el.event_handler.is_some())
                             || (el.semantic_hint == Semantic.ComboBox(true) && el.dismiss_message.is_some())
                     ),
@@ -600,7 +601,7 @@ fn access_action<M: Clone>(tree: &mut Tree<M>, id: usize, action: AccessAction):
                 && tree.nodes[index].element.dismiss_message.is_some() {
                 return tree.nodes[index].element.dismiss_message.clone()
             }
-            tree.activate(id)
+            tree.activate_control(id)
         }
         AccessAction.Expand | AccessAction.Collapse => {
             let open = action == AccessAction.Expand

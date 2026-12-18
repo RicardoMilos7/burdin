@@ -515,6 +515,13 @@ Tree<M> {
             let mut parent = self.nodes[index].parent
             loop {
                 if self.nodes[parent].element.popover.is_some() {
+                    // A portalled menu owns its own scroll viewport. Reveal
+                    // the row without ever scrolling the covered application.
+                    if self.nodes[parent].modal_menu()
+                        && parent == self.modal_index
+                        && self.nodes[parent].scroll_surface() {
+                        self.reveal_in(parent, index)
+                    }
                     break
                 }
                 if self.nodes[parent].scroll_surface() {
@@ -1019,7 +1026,7 @@ Tree<M> where M: Clone {
                         return result
                     }
                 }
-                return self.activate(id)
+                return self.activate_control(id)
             }
         }
         Option.None
@@ -1121,6 +1128,10 @@ Tree<M> where M: Clone {
                 }
             }
         }
+        if key == Key.Escape && self.editor_menu_scope(modal).is_some() {
+            let _ = self.close_editor_menu(true)
+            return Option.None
+        }
         if key == Key.Tab && !mods.ctrl && !mods.alt && !mods.meta && self.transient_panel(modal) {
             let message = self.retire_transient(modal)
             let _ = self.next_focus(mods.shift)
@@ -1165,6 +1176,17 @@ Tree<M> where M: Clone {
                 }
             }
             let kind = self.nodes[i].element.kind
+            let menu_key =
+                !mods.ctrl
+                && !mods.alt
+                && !mods.meta
+                && ((key == Key.ContextMenu && !mods.shift) || (key == Key.F10 && mods.shift))
+            if menu_key {
+                let clip = self.nodes[i].clip
+                if self.open_editor_menu(i, clip.x, clip.y + clip.height) {
+                    return Option.None
+                }
+            }
             if !self.nodes[i].editing.is_empty() && key != Key.Tab && !(enter && kind == Kind.Input) {
                 if key == Key.KeypadEnter {
                     return self.edit(i, &Input.KeyDown(Key.Enter, mods))
@@ -1172,7 +1194,8 @@ Tree<M> where M: Clone {
                 return self.edit(i, event)
             }
             if enter || key == Key.Space {
-                return self.activate(self.focus_id)
+                let focus = self.focus_id
+                return self.activate_control(focus)
             }
             let previous = key == Key.Left || key == Key.Up
             let next = key == Key.Right || key == Key.Down
@@ -1248,7 +1271,13 @@ Tree<M> where M: Clone {
             Input.Scroll(x, y, dx, dy) => self.handle_wheel(x, y, dx, dy, &input),
             Input.ContextMenu(x, y) => {
                 if let Option.Some(i) = self.hit_test(x, y) {
-                    return self.route(i, &input)
+                    let message = self.route(i, &input)
+                    if message.is_some() {
+                        return message
+                    }
+                    let _ = self.open_editor_menu(i, x, y)
+                } else if self.editor_menu.is_some() {
+                    let _ = self.close_editor_menu(true)
                 }
                 Option.None
             }
@@ -1261,6 +1290,7 @@ Tree<M> where M: Clone {
                 Option.None
             }
             Input.Blur => {
+                let _ = self.close_editor_menu(false)
                 let modal = self.modal()
                 let message: Option<M> = if self.nodes.is_empty() { Option.None } else { self.retire_transient(modal) }
                 self.release()

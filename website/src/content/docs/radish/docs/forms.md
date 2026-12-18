@@ -103,6 +103,28 @@ The native bridge passes the field description and live text to the available
 accessibility adapter. It does not set a separate platform invalid property.
 Check what actual assistive technology presents on each platform.
 
+## Use the editing menu
+
+Secondary-click a focused or unfocused text input or text area, or press the
+Menu key or Shift+F10 in the field. The menu keeps the existing selection.
+Enter or Space chooses the focused command; Escape dismisses without editing.
+The same editor handles numeric SpinBox drafts, undo history, and validation.
+The built-in menu stays closed during active IME composition. Password fields never offer Copy or Cut.
+
+The desktop clipboard menu currently offers Cut and Copy only where the host
+supports export. Desktop Paste remains available through the existing keyboard
+shortcut, which reads fresh clipboard text. In headless tests, Paste uses the
+driver's in-memory clipboard. Existing application handlers can still handle
+the context gesture first.
+
+<img src="../../editor-context-menu.png" width="900" height="532" loading="lazy" alt="Radish editing menu over selected text, with Cut focused" />
+
+The capture uses the headless clipboard, which is why the menu shows Paste.
+
+```sh
+carrot run packages/radish/examples/editor_context_menu.ct -- --capture editor-context-menu.png
+```
+
 ## Accept only a valid quantity
 
 Give a spin box an accessible label, inclusive bounds and an optional

@@ -3,6 +3,7 @@
 
 priv use app.{App, Program, WindowRequest}
 priv use assets.Assets
+priv use editor_menu.EditorMenuClipboard
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.{Accessibility, Role, accessibility}
 priv use render.Renderer
@@ -382,6 +383,7 @@ fn prepare_driver<A: App<M>, M: Clone>(
         height / divisor,
         options.theme.reduced_motion,
     )
+    program.tree.set_editor_menu_clipboard(EditorMenuClipboard.Memory)
     program.tree.set_scale(scale)
     program.tree.use_system_fonts(options.system_fonts)
     let mut renderer = Renderer.new()

@@ -6,6 +6,7 @@ priv use fonts.Font
 
 priv use animation.{AnimationSet, Entrance}
 priv use editor.Editor
+priv use editor_menu.{EditorMenu, EditorMenuClipboard}
 priv use events.Pointer
 priv use paragraph.ParagraphLayout
 priv use reveal.RevealSetting
@@ -184,6 +185,8 @@ struct Tree<M> {
     focus_id: usize,
     modal_index: usize,
     popovers: List<usize>,
+    priv editor_menu: Option<EditorMenu>,
+    priv editor_menu_clipboard: EditorMenuClipboard,
     reveals: Map<usize, RevealSetting>,
     hover_since: u64,
     tooltip_delay: u64,
@@ -307,6 +310,8 @@ Tree<M> {
             focus_id: 0,
             modal_index: 0,
             popovers: List<usize>.new(),
+            editor_menu: Option.None,
+            editor_menu_clipboard: EditorMenuClipboard.Disabled,
             reveals: Map<usize, RevealSetting>.new(),
             hover_since: 0,
             tooltip_delay: 500,
@@ -389,6 +394,9 @@ Tree<M> {
         if !prepare(&self.nodes, 0, &mut view, &mut plan) {
             return false
         }
+        // The app's root span excludes an internal editor menu. Keep it alive
+        // after invalid commits, but drop it before replacing the owning view.
+        let _ = self.close_editor_menu(true)
         self.animations.restore(&mut self.nodes)
         let count = self.nodes.len()
         let previous_focus = self.focus_id

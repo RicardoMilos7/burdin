@@ -11,6 +11,7 @@ priv use app.{App, Program}
 priv use assets.Assets
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
 priv use diagnostics.{DiagnosticHost, DiagnosticPhase, RunDiagnostic, notify_failure}
+priv use editor_menu.EditorMenuClipboard
 priv use events.Input
 priv use inspect_stats.{FrameSample, FrameStats}
 priv use platform.{Desktop, DesktopMetrics, NativeSurface}
@@ -397,6 +398,7 @@ where
         if let Option.Some(catalog) = app.model.initial_assets() {
             let _ = catalog.install(&mut renderer)
         }
+        app.tree.set_editor_menu_clipboard(EditorMenuClipboard.HostExport)
         app.tree.set_reduced_motion(renderer.theme.reduced_motion)
         if system_fonts {
             if let Option.Some(warning) = system_font_warning() {
@@ -653,15 +655,13 @@ where
                     return Result.Ok(())
                 }
                 let _ = self.program.dispatch(input)
-                if self.program.tree.clipboard_changed {
-                    self.program.tree.clipboard_changed = false
-                    set_clipboard_text(&self.output.host, self.program.tree.clipboard.as_str())?
-                }
+                self.flush_clipboard()?
             }
             DesktopAction.Access(id, action) => {
                 if let Option.Some(msg) = access_action(&mut self.program.tree, id, action) {
                     self.program.send(msg)
                 }
+                self.flush_clipboard()?
             }
             DesktopAction.DropText(text) => {
                 let _ = self.program.dispatch(Input.Text(text))
@@ -678,6 +678,14 @@ where
             }
         }
         self.settle_close()
+        Result.Ok(())
+    }
+
+    priv fn flush_clipboard(&mut self): Result<()> {
+        if self.program.tree.clipboard_changed {
+            self.program.tree.clipboard_changed = false
+            set_clipboard_text(&self.output.host, self.program.tree.clipboard.as_str())?
+        }
         Result.Ok(())
     }
 
