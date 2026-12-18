@@ -601,3 +601,29 @@ interrupt a worker already writing.
 > the path helper itself supports Windows. Verify the actual replacement
 > behavior on your target filesystem before relying on it. Don't store
 > credentials in this preferences file.
+
+## Experimental native window runner
+
+`NativeRunner` opts a single-window Elm program into the Carrot `window`
+package's own host instead of SDL3. It remains separate from `Runner` and
+`WindowSet`; don't switch a production app that requires their desktop services
+or accessibility integration yet.
+
+Build the compiler from the same checkout so it contains the native shim, then
+run the example on a supported desktop. Select the backend explicitly:
+
+```bash
+target/ci/carrot run packages/radish/examples/native_counter.ct -- x11 software
+target/ci/carrot run packages/radish/examples/native_counter.ct -- wayland auto
+```
+
+`software` does not open a GPU device. `gpu` requires a direct surface; failure
+is reported instead of falling back. `auto` tries a direct GPU surface, then
+presents software pixels and exposes the reason in `fallback_reason`. A device
+opening successfully does not by itself prove a frame was presented: inspect
+`presentation`. Direct AppKit/Metal integration is not available in this
+initial runner.
+
+When testing, click **Increment**, then focus it with Tab and activate it with
+the keyboard. Resize and close the window. Repeat the check with `gpu` and use
+a real supported adapter before reporting hardware GPU presentation.

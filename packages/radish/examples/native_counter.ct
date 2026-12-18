@@ -1,0 +1,55 @@
+use std.env
+
+use window.BackendKind
+
+use radish.{App, Element, NativeRunner, Program, RenderMode, button, column, text}
+
+struct Counter {
+    count: i32,
+}
+
+Counter : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            text<i32>(format("Count: {}", self.count).as_str()),
+            button("Increment").on_press(1),
+        ]).padding(24.0)
+    }
+
+    fn update(&mut self, amount: i32) {
+        self.count += amount
+    }
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() < 2 || args[1].as_str() == "--help" {
+        println("Usage: native_counter x11|wayland|win32|cocoa [auto|software|gpu]")
+        return Result.Ok(())
+    }
+    let backend = match args[1].as_str() {
+        "x11" => BackendKind.X11,
+        "wayland" => BackendKind.Wayland,
+        "win32" => BackendKind.Win32,
+        "cocoa" => BackendKind.Cocoa,
+        _ => {
+            eprintln("Choose x11, wayland, win32 or cocoa.")
+            return Result.Ok(())
+        }
+    }
+    let mut mode = RenderMode.Auto
+    if args.len() >= 3 {
+        mode = match args[2].as_str() {
+            "auto" => RenderMode.Auto,
+            "software" => RenderMode.Software,
+            "gpu" => RenderMode.Gpu,
+            _ => {
+                eprintln("Choose auto, software or gpu.")
+                return Result.Ok(())
+            }
+        }
+    }
+    let program = Program<Counter, i32>.new(Counter { count: 0 }, 400.0, 250.0)
+    let mut runner = NativeRunner<Counter, i32>.open(program, "Radish native counter", backend, mode)?
+    runner.run()
+}

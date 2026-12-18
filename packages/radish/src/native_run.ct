@@ -1,0 +1,301 @@
+//! Opt-in Radish presentation using the window package's native transport.
+priv use std.time.{Duration, Instant, sleep}
+
+priv use gpu.{Backend, Device, FrameStatus, Surface, Texture}
+priv use window.{BackendKind, NativeEventLoop, NativeMetrics, WindowConfig, WindowEvent, WindowId}
+
+priv use app.{App, Program}
+priv use events.Input
+priv use platform_events.{DesktopAction, WindowInput}
+priv use render.Renderer
+priv use render_run.{Presentation, RenderMode}
+priv use retained.Tree
+
+priv struct NativePipeline {
+    surface: Surface,
+    target: Texture,
+    device: Device,
+}
+
+NativePipeline {
+    priv fn open(host: &NativeEventLoop, id: WindowId, metrics: NativeMetrics): Result<NativePipeline> {
+        let device = Device.open(Backend.Auto)?
+        let raw = host.raw_window_handle(id)?
+        let w = metrics.size.width
+        let h = metrics.size.height
+        // The NativeRunner owns the live host and clears pipeline before closing it.
+        let surface = unsafe { device.surface(&raw, w, h) }?
+        let target = device.render_target(w, h)?
+        Result.Ok(NativePipeline { surface, target, device })
+    }
+
+    priv fn draw<M>(&mut self, renderer: &mut Renderer, tree: &Tree<M>, metrics: NativeMetrics): Result<FrameStatus> {
+        let w = metrics.size.width
+        let h = metrics.size.height
+        if self.target.width() != w || self.target.height() != h {
+            self.surface.resize(&mut self.device, w, h)?
+            self.target = self.device.render_target(w, h)?
+        }
+        renderer.draw_gpu(tree, w as i32, h as i32, metrics.scale, &mut self.device, &self.target)?
+        Result.Ok(self.surface.try_present(&mut self.device, &self.target)?)
+    }
+}
+
+/// Opt-in single-window Radish loop on a real OS backend, without SDL.
+/// This staged API does not replace Runner, WindowSet, or their desktop services.
+/// Gpu requires a direct surface; Auto falls back to native software presentation.
+///
+/// ```
+/// use radish.{App, NativeRunner, Program, RenderMode}
+/// use window.BackendKind
+/// fn launch<A: App<M>, M: Clone>(program: Program<A, M>): Result<()> {
+///     let mut native = NativeRunner<A, M>.open(program, "Radish", BackendKind.X11, RenderMode.Auto)?
+///     native.run()
+/// }
+/// ```
+struct NativeRunner<A: App<M>, M: Clone> {
+    program: Program<A, M>,
+    renderer: Renderer,
+    presentation: Option<Presentation>,
+    fallback_reason: Option<String>,
+    priv pipeline: List<NativePipeline>,
+    priv host: NativeEventLoop,
+    priv window: WindowId,
+    priv mode: RenderMode,
+    priv metrics: NativeMetrics,
+    priv adapter: WindowInput,
+    priv started: Instant,
+    priv elapsed_ms: u64,
+    priv retry_after: u64,
+    priv backoff: u64,
+    priv started_presenting: bool,
+    priv dirty: bool,
+    priv closed: bool,
+    priv services: Option<Fn(DesktopAction): Option<M>>,
+}
+
+NativeRunner<A, M> : Drop {
+    fn drop(&mut self) {
+        self.renderer.release_gpu()
+        self.pipeline.clear()
+    }
+}
+
+NativeRunner<A, M>
+where
+    A: App<M>,
+    M: Clone,
+{
+    /// Open using the program's layout dimensions. No implicit OS backend fallback.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner, Program}
+    /// use window.BackendKind
+    /// fn open<A: App<M>, M: Clone>(program: Program<A, M>): Result<NativeRunner<A, M>> {
+    ///     NativeRunner<A, M>.open(program, "Native", BackendKind.X11)
+    /// }
+    /// ```
+    fn open(program: Program<A, M>, title: str, backend: BackendKind, mode: RenderMode = RenderMode.Auto): Result<
+        NativeRunner<A, M>,
+    > {
+        let mut host = NativeEventLoop.open(backend)?
+        let mut app = program
+        let width = app.tree.width.clamp(1.0, 16384.0)
+        let height = app.tree.height.clamp(1.0, 16384.0)
+        let id = host.create_window(WindowConfig.new(title, width, height))?
+        let metrics = host.metrics(id)?
+        app.tree.use_system_fonts(true)
+        app.tree.set_scale(metrics.scale)
+        app.tree.resize((metrics.size.width as f64) / metrics.scale, (metrics.size.height as f64) / metrics.scale)
+        Result.Ok(NativeRunner<A, M> {
+            program: app,
+            renderer: Renderer.new(),
+            presentation: Option.None,
+            fallback_reason: Option.None,
+            pipeline: List<NativePipeline>.new(),
+            host,
+            window: id,
+            mode,
+            metrics,
+            adapter: WindowInput.new(metrics.scale),
+            started: Instant.now(),
+            elapsed_ms: 0,
+            retry_after: 0,
+            backoff: 16,
+            started_presenting: backend != BackendKind.Wayland,
+            dirty: true,
+            closed: false,
+            services: Option.None,
+        })
+    }
+
+    /// Install a callback for native file-drop actions supported by the host.
+    ///
+    /// ```
+    /// use radish.{App, DesktopAction, NativeRunner}
+    /// fn skip_native_drops<A: App<M>, M: Clone>(runner: &mut NativeRunner<A, M>) {
+    ///     runner.on_service(|_action: DesktopAction| {
+    ///         let none: Option<M> = Option.None
+    ///         none
+    ///     })
+    /// }
+    /// ```
+    fn on_service(&mut self, handler: Fn(DesktopAction): Option<M>) {
+        self.services = Option.Some(handler)
+    }
+
+    priv fn finish(&mut self, destroyed: bool): Result<()> {
+        self.renderer.release_gpu()
+        self.pipeline.clear()
+        self.closed = true
+        if !destroyed {
+            self.host.close_window(self.window)?
+        }
+        Result.Ok(())
+    }
+
+    priv fn update_metrics(&mut self): Result<()> {
+        let metrics = self.host.metrics(self.window)?
+        self.metrics = metrics
+        self.program.tree.set_scale(metrics.scale)
+        self.program.tree.resize(
+            (metrics.size.width as f64) / metrics.scale,
+            (metrics.size.height as f64) / metrics.scale,
+        )
+        self.dirty = true
+        self.retry_after = 0
+        self.backoff = 16
+        Result.Ok(())
+    }
+
+    priv fn handle(&mut self, event: &WindowEvent): Result<()> {
+        if let WindowEvent.Destroyed = *event {
+            return self.finish(true)
+        }
+        if let Option.Some(action) = self.adapter.translate(event) {
+            match action {
+                DesktopAction.Close | DesktopAction.Quit => return self.finish(false),
+                DesktopAction.Resize | DesktopAction.Moved => { self.update_metrics()? }
+                DesktopAction.Redraw => {
+                    self.started_presenting = true
+                    self.update_metrics()?
+                }
+                DesktopAction.Focused(focused) => {
+                    if !focused {
+                        let _ = self.program.dispatch(Input.Blur)
+                    }
+                }
+                DesktopAction.Input(input) => {
+                    if !self.renderer.inspect_input(&mut self.program.tree, &input) {
+                        let _ = self.program.dispatch(input)
+                    }
+                }
+                DesktopAction.Files(_) => {
+                    if let Option.Some(handler) = self.services {
+                        if let Option.Some(message) = handler(action) {
+                            self.program.send(message)
+                        }
+                    }
+                }
+                _ => (),
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn gpu_frame(&mut self): Result<FrameStatus> {
+        if self.pipeline.is_empty() {
+            self.pipeline.push(NativePipeline.open(&self.host, self.window, self.metrics)?)
+        }
+        let metrics = self.metrics
+        let pipelines = &mut self.pipeline
+        let renderer = &mut self.renderer
+        let tree = &self.program.tree
+        pipelines[0].draw(renderer, tree, metrics)
+    }
+
+    priv fn present(&mut self, now: u64): Result<()> {
+        if self.mode != RenderMode.Software && self.fallback_reason.is_none() {
+            match self.gpu_frame() {
+                Result.Ok(FrameStatus.Presented) => {
+                    self.presentation = Option.Some(Presentation.GpuSurface)
+                    self.backoff = 16
+                    return Result.Ok(())
+                }
+                Result.Ok(FrameStatus.TimedOut) => {
+                    self.retry_after = now.saturating_add(self.backoff)
+                    self.backoff = (self.backoff * 2).min(250)
+                    self.dirty = true
+                    return Result.Ok(())
+                }
+                Result.Ok(_) => return Result.Ok(()),
+                Result.Err(err) => {
+                    if self.mode == RenderMode.Gpu {
+                        return Result.Err(err)
+                    }
+                    self.renderer.release_gpu()
+                    self.pipeline.clear()
+                    self.fallback_reason = Option.Some(format("{}", err))
+                }
+            }
+        }
+        let m = self.metrics
+        self.renderer.paint(&self.program.tree, m.size.width as i32, m.size.height as i32, m.scale)
+        self.host.present_rgba(self.window, m.size, self.renderer.bytes())?
+        self.presentation = Option.Some(Presentation.Software)
+        Result.Ok(())
+    }
+
+    /// Poll input and draw at most one frame. False means this window is closed.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// fn tick<A: App<M>, M: Clone>(runner: &mut NativeRunner<A, M>): Result<bool> {
+    ///     runner.step()
+    /// }
+    /// ```
+    fn step(&mut self): Result<bool> {
+        if self.closed {
+            return Result.Ok(false)
+        }
+        let events = self.host.poll_events()?
+        for e in events.iter() {
+            if e.window_id == self.window {
+                self.handle(&e.event)?
+                if self.closed {
+                    return Result.Ok(false)
+                }
+            }
+        }
+        let now = self.started.elapsed().as_millis()
+        self.program.advance(now.saturating_sub(self.elapsed_ms))
+        self.elapsed_ms = now
+        if self.program.frame() {
+            self.dirty = true
+        }
+        if self.started_presenting
+            && self.dirty
+            && now >= self.retry_after
+            && self.metrics.size.width > 0
+            && self.metrics.size.height > 0 {
+            self.dirty = false
+            self.present(now)?
+        }
+        Result.Ok(true)
+    }
+
+    /// Drive the experimental runner until it is closed. Keep it on the process main thread.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// fn drive<A: App<M>, M: Clone>(runner: &mut NativeRunner<A, M>): Result<()> {
+    ///     runner.run()
+    /// }
+    /// ```
+    fn run(&mut self): Result<()> {
+        while self.step()? {
+            sleep(Duration.from_millis(self.program.next_delay_ms(16).max(1)))
+        }
+        Result.Ok(())
+    }
+}
