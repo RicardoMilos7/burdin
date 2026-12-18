@@ -926,6 +926,7 @@ Tree<M> {
         )
         let viewport = Rect.new(0.0, 0.0, self.width, self.height)
         place(self, 0, rect, viewport)
+        self.animations.set_viewport(viewport)
         self.animations.sync(&mut self.nodes, &self.changes, self.reduced_motion)
         self.position_panels(sync_scope)
     }

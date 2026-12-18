@@ -828,6 +828,13 @@ starts from the currently displayed pose; a recipe change without a new
 target does not restart an in-flight transition. Switching to no motion
 snaps to the existing target rather than resuming it later.
 
+When a container moves, its ordinary descendants move with it. Their
+clips, pointer hit targets, and accessibility rectangles follow the
+sampled position. A child can also animate in its own local coordinates.
+This does not reflow a subtree at each intermediate size during a
+resize transition. Anchored popovers still compute their placement from
+the current anchor and viewport.
+
 Tokens are opt-in. They do not automatically add animation to existing
 widgets or override raw animation values elsewhere in the app.
 
