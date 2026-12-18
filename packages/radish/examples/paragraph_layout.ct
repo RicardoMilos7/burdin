@@ -31,7 +31,7 @@ fn palette(): Theme {
 }
 
 fn card(title: str, width: f64, options: ParagraphOptions): Element<i32> {
-    let copy = "Sow carrots in loose soil. Keep rows damp until the leaves appear, then thin plants gently."
+    let copy = "Sow in loose soil. Keep rows damp until seedlings emerge."
     column([
         text<i32>(title).styled(Style.new().font_size(13.0)).height(20.0),
         paragraph<i32>(copy, options).styled(Style.new().font_size(14.0)).key(title),
@@ -53,7 +53,7 @@ Reader : App<i32> {
                 card("Narrow column", 145.0, options),
                 card("Two-line preview", 253.0, capped),
             ]).align_children(Align.Start).spacing(10.0),
-            text<i32>("Resize the window to reflow ordinary labels.").styled(Style.new().font_size(11.0)).height(16.0),
+            text<i32>("Resize the window to reflow the text.").styled(Style.new().font_size(11.0)).height(16.0),
         ]).padding(14.0).spacing(8.0)
     }
 }

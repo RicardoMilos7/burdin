@@ -779,6 +779,8 @@ Use `.styled(Style.new().font_size(...))` to change the default 16-pixel
 type size. This element is plain text; mixed fonts, in-line links, and
 selectable rich paragraphs are not part of this API.
 
+![Radish screenshot comparing a narrow wrapped paragraph with a two-line ellipsized preview](/radish/wrapped-paragraphs.png)
+
 ```shell
 carrot run packages/radish/examples/paragraph_layout.ct
 carrot run packages/radish/examples/paragraph_layout.ct -- --capture paragraphs.png

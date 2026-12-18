@@ -264,3 +264,51 @@ test "paragraph fills assigned flex width and keeps mandatory separators" {
     assert_eq(layout.get().lines[1].start, 7)?
     assert_eq(scene.nodes[index].bounds.width, 120.0)?
 }
+
+priv use std.env
+
+priv use gpu.{Backend, Device}
+priv use graphics.{ColorType, Image, compare_images}
+
+#[
+    pass_env("CARROT_UI_REQUIRE_GPU"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("LP_NUM_THREADS"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "paragraph CPU and GPU draws agree after reflow and a DPI change" {
+    let mut device = match Device.open(Backend.GL) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if env.get("CARROT_UI_REQUIRE_GPU").is_some() {
+                panic(format("Paragraph GPU parity requires OpenGL: {reason}").as_str())
+            }
+            skip("OpenGL adapter unavailable")
+        }
+    }
+    if env.get("LIBGL_ALWAYS_SOFTWARE").is_some() {
+        assert(device.info().software)?
+    }
+    let mut scene = Tree<i32>.new(190.0, 100.0)
+    let mut options = ParagraphOptions.new()
+    options.align = ParagraphAlign.End
+    options.max_lines = 2
+    options.overflow = ParagraphOverflow.Ellipsis
+    let label = "Here is a mixed-direction line: שלום world, with café and a long tail."
+    scene.rebuild(column([paragraph<i32>(label, options).padding(5.0)]).align_children(Align.Stretch))
+    let mut renderer = Renderer.new()
+    for (width, scale) in [(190.0, 1.0), (111.0, 1.5)] {
+        scene.resize(width, 100.0)
+        scene.set_scale(scale)
+        let w = (width * scale).ceil() as i32
+        let h = (100.0 * scale).ceil() as i32
+        let target = device.render_target(w as u32, h as u32)?
+        renderer.paint(&scene, w, h, scale)
+        renderer.draw_gpu(&scene, w, h, scale, &mut device, &target)?
+        let actual = Image.from_raw(w as u32, h as u32, ColorType.Rgba8, device.read_rgba(&target)?)?
+        assert(compare_images(&actual, &renderer.image().unwrap(), 2).matches())?
+    }
+}
