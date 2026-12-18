@@ -174,7 +174,9 @@ Tests: `check_doc.py` (no page loads an address on another server; the assets ar
 
 **DC18. Search.** Each entry is an object with a short name (`n`), the path a reader knows it by (`p`), a kind (`k`),
 the URL inside the site (`u`), and the summary text (`d`). The index lists every module, item, field, variant, method,
-operator, extension method, and the interface methods an impl block provides. The browser ranks an exact name, then a
+operator, extension method, and the interface methods an impl block provides. Public package-root re-exports, including
+aliases, are indexed under their import names and link to their documented definitions. A re-export already present
+under the same package path is not duplicated. The browser ranks an exact name, then a
 prefix, then a name that contains the query, then a path that contains it, and shows at most 50.
 Tests: `check_doc.py` (the index parses, names the items, their members, and the modules, and every entry has the same
 fields), `tests/doc/expect/geometry/search-index.js`.

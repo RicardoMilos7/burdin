@@ -319,6 +319,36 @@ fn helper() {}
 }
 
 #[test]
+fn search_indexes_public_root_reexports_and_aliases() {
+    let source = "use widgets.Choice as ComboChoice\nuse widgets.{text_input, Effect, Driver}\nuse widgets.Badge as StatusBadge\n\
+                  use widgets as controls\npriv use widgets.private_helper as HiddenAlias\n";
+    let widgets = "/// Choose one.\nstruct Choice {}\nfn text_input() {}\nenum Effect { Idle }\n\
+                   struct Driver {}\nstruct Badge {}\nfn private_helper() {}\n";
+    for public_only in [false, true] {
+        let marker = if public_only { "//! <!-- carrot-doc: public-reexports -->\n" } else { "" };
+        let lib = format!("{marker}{source}");
+        let fixture = Fixture::new(&[("lib", &lib), ("widgets", widgets)]);
+        let (api, _) = fixture.api(false);
+        let pages = html::render(&api);
+        let index = &pages.iter().find(|page| page.path == html::INDEX_PATH).unwrap().text;
+        for (name, kind, url) in [
+            ("ComboChoice", "struct", "widgets/struct.Choice.html"),
+            ("text_input", "function", "widgets/fn.text_input.html"),
+            ("Effect", "enum", "widgets/enum.Effect.html"),
+            ("Driver", "struct", "widgets/struct.Driver.html"),
+            ("StatusBadge", "struct", "widgets/struct.Badge.html"),
+            ("controls", "module", "widgets/index.html"),
+        ] {
+            let entry = format!(r#""n":"{name}","p":"pkg.{name}","k":"{kind}","u":"{url}""#);
+            assert_eq!(index.matches(&entry).count(), 1, "{entry} in {index}");
+            assert!(pages.iter().any(|page| page.path == url), "{url}");
+        }
+        assert!(!index.contains("HiddenAlias"));
+        assert!(index.contains("Choose one."));
+    }
+}
+
+#[test]
 fn extension_methods_say_where_they_come_from() {
     let text = "fn String.shout(self): String { self }\n";
     let main = "struct Name {}\nfn Name.twice(self): Name { self }\n";

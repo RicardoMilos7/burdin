@@ -1023,6 +1023,16 @@ impl Site<'_> {
     }
 }
 
+fn search_prefix(module: &Module, package: &str) -> String {
+    if !module.listed {
+        format!("{package}.")
+    } else if module.path.is_empty() {
+        String::new()
+    } else {
+        format!("{}.", module.display(package))
+    }
+}
+
 /// The search index: a script that sets one global, so the site works from `file://` (a `fetch` of a JSON file would
 /// be blocked there).
 fn search_index(api: &Api) -> String {
@@ -1043,13 +1053,7 @@ fn search_index(api: &Api) -> String {
             let last = m.path.last().map_or("", String::as_str);
             push(&mut entries, last, &mname, "module", &module_page(&m.path), &summary_plain(&m.docs));
         }
-        let prefix = if !m.listed {
-            format!("{}.", api.package)
-        } else if m.path.is_empty() {
-            String::new()
-        } else {
-            format!("{mname}.")
-        };
+        let prefix = search_prefix(m, &api.package);
         for e in &m.extensions {
             let url = format!("{}#{}", module_page(&m.path), anchor(e.kind, &e.name));
             push(
@@ -1083,6 +1087,30 @@ fn search_index(api: &Api) -> String {
                     &summary_plain(&mem.docs),
                 );
             }
+        }
+    }
+    for root in api.modules.iter().filter(|module| module.is_root) {
+        for reexport in &root.reexports {
+            let path = format!("{}.{}", api.package, reexport.name);
+            let Some(url) = target_url(api, &reexport.target) else { continue };
+            let (kind, docs) = match &reexport.target {
+                Resolution::Module(target) => {
+                    let Some(module) = api.module(target) else { continue };
+                    if module.listed && module.display(&api.package) == path {
+                        continue;
+                    }
+                    ("module", &module.docs)
+                }
+                Resolution::Item { module, name, member: None } => {
+                    let (Some(owner), Some(item)) = (api.module(module), api.item(module, name)) else { continue };
+                    if format!("{}{name}", search_prefix(owner, &api.package)) == path {
+                        continue;
+                    }
+                    (item.kind.label(), &item.docs)
+                }
+                _ => continue,
+            };
+            push(&mut entries, &reexport.name, &path, kind, &url, &summary_plain(docs));
         }
     }
     for e in &api.examples {

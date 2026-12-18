@@ -50,6 +50,17 @@ function verifyRadishReference(dir) {
 			throw new Error(`broken Radish re-export link: ${href}`);
 		}
 	}
+
+	const search = readFileSync(join(dir, 'search-index.js'), 'utf8');
+	const assignment = search.match(/^window\.CARROT_DOC_INDEX = (\[[\s\S]*\]);\s*$/);
+	if (!assignment) throw new Error('the Radish API search index is missing its data array');
+	const entries = JSON.parse(assignment[1]);
+	for (const name of ['ComboChoice', 'text_input', 'Effect', 'Driver', 'button']) {
+		const matches = entries.filter((entry) => entry.n === name && entry.p === `radish.${name}`);
+		if (matches.length !== 1 || !existsSync(join(dir, matches[0].u.split('#')[0]))) {
+			throw new Error(`missing or duplicate Radish import in API search: radish.${name}`);
+		}
+	}
 }
 
 let failures = 0;
