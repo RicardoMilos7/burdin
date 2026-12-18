@@ -368,6 +368,42 @@ static void check_touch(const CwBackend *backend, void *loop, void *a, void *b) 
     assert(latest.a == 3);
 }
 
+static void check_gamepad(const CwBackend *backend, void *state, void *window) {
+    CwWin32Loop *loop = state;
+    CwWin32Pad *pad = &loop->gamepads[0];
+    drain(backend, loop);
+    double axis[2];
+    cw_win32_stick(10, -14, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, axis);
+    assert(axis[0] == 0.0 && axis[1] == 0.0);
+    cw_win32_stick(-32768, 0, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, axis);
+    assert(fabs(axis[0] + 1.0) < 1e-12 && axis[1] == 0.0);
+    cw_win32_stick(32767, 32767, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, axis);
+    assert(fabs(axis[0] * axis[0] + axis[1] * axis[1] - 1.0) < 1e-12);
+    assert(cw_win32_trigger(XINPUT_GAMEPAD_TRIGGER_THRESHOLD) == 0.0 && cw_win32_trigger(255) == 1.0);
+
+    XINPUT_STATE sample = {.dwPacketNumber = 1, .Gamepad = {.wButtons = XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_UP,
+        .bLeftTrigger = 255, .sThumbLY = 32767}};
+    cw_win32_pad_sample(window, 0, pad, &sample);
+    CwEvent event = take(backend, loop, 10, CW_GAMEPAD);
+    assert(event.a == 0 && event.code == 0 && event.length > 0);
+    int south = 0, up = 0, left_trigger = 0, y_axis = 0, left_trigger_axis = 0;
+    while (backend->poll(loop, &event) == 1) {
+        assert(event.window == 10 && event.kind == CW_GAMEPAD && event.code == 0);
+        if (event.a == 2 && event.scan == 0) south = event.b && event.x == 1.0;
+        if (event.a == 2 && event.scan == 6) left_trigger = event.b && event.x == 1.0;
+        if (event.a == 2 && event.scan == 13) up = event.b && event.x == 1.0;
+        if (event.a == 3 && event.scan == 1) y_axis = fabs(event.x - 1.0) < 1e-12;
+        if (event.a == 3 && event.scan == 4) left_trigger_axis = event.x == 1.0;
+    }
+    assert(south && up && left_trigger && y_axis && left_trigger_axis);
+    cw_win32_pad_sample(window, 0, pad, &sample);
+    assert(backend->poll(loop, &event) == 0);
+    loop->gamepad_owner = window;
+    cw_win32_gamepad_leave(window, 1);
+    event = take(backend, loop, 10, CW_GAMEPAD);
+    assert(event.a == 1 && event.code == 0 && !loop->gamepad_owner && !pad->connected);
+}
+
 int main(int argc, char **argv) {
     check_clipboard_encoding();
     check_ime_encoding();
@@ -381,6 +417,7 @@ int main(int argc, char **argv) {
     assert(backend->capabilities & CW_CAP_CURSOR);
     assert(backend->capabilities & CW_CAP_MANAGE);
     assert(backend->capabilities & CW_CAP_TOUCH);
+    assert(backend->capabilities & CW_CAP_GAMEPAD);
     // A second independent loop tests class reuse and message isolation.
     void *loop = backend->open(), *other = backend->open();
     assert(loop && other);
@@ -490,6 +527,7 @@ int main(int argc, char **argv) {
     drain(backend, loop);
     check_drops(backend, loop, a, b);
     check_touch(backend, loop, first, second);
+    check_gamepad(backend, loop, first);
     check_dialog_transport(backend, loop, first);
     // Destroying a window while its batch is being streamed retires the
     // active and still-queued batches and sends the lifecycle event.

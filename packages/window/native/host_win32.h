@@ -21,6 +21,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <xinput.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +90,14 @@ typedef UINT (WINAPI *CwWin32WindowDpi)(HWND);
 typedef UINT (WINAPI *CwWin32SystemDpi)(void);
 typedef BOOL (WINAPI *CwWin32AdjustDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
 typedef BOOL (WINAPI *CwWin32TouchInfo)(UINT32, POINTER_TOUCH_INFO *);
+typedef DWORD (WINAPI *CwWin32GamepadGet)(DWORD, XINPUT_STATE *);
+typedef struct CwWin32Pad {
+    DWORD packet;
+    uint32_t buttons;
+    double axes[6];
+    ULONGLONG next_probe;
+    int connected;
+} CwWin32Pad;
 
 struct CwWin32Loop {
     HINSTANCE instance;
@@ -101,6 +110,11 @@ struct CwWin32Loop {
     DPI_AWARENESS_CONTEXT context;
     CwWin32TouchInfo touch_info;
     uint32_t next_touch;
+    CwWin32GamepadGet gamepad_get;
+    HMODULE gamepad_library;
+    CwWin32Window *gamepad_owner;
+    CwWin32Pad gamepads[XUSER_MAX_COUNT];
+    ULONGLONG gamepad_sample_at;
     CwWin32Queued events[CW_WIN32_QUEUE_CAPACITY];
     size_t event_head, event_count;
     CwWin32Drop *active_drop;
@@ -481,6 +495,7 @@ static void cw_win32_track_limits(CwWin32Window *window, MINMAXINFO *limits) {
 #include "win32_cursor.h"
 #include "win32_manage.h"
 #include "win32_touch.h"
+#include "win32_gamepad.h"
 #include "win32_dialog.h"
 
 static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -509,10 +524,12 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             cw_win32_receive_drop(window, (HDROP)wparam);
             return 0;
         case WM_DESTROY:
+            cw_win32_gamepad_leave(window, !window->destroying);
             cw_win32_touch_cancel(window);
             cw_win32_retire_modality(window);
             break;
         case WM_NCDESTROY:
+            cw_win32_gamepad_leave(window, !window->destroying);
             cw_win32_touch_cancel(window);
             cw_win32_retire_modality(window);
             cw_win32_unclip(window);
@@ -529,6 +546,7 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             return 0;
         case WM_SIZE: {
             if (wparam == SIZE_MINIMIZED) {
+                cw_win32_gamepad_leave(window, 1);
                 cw_win32_touch_cancel(window);
                 cw_win32_unclip(window);
             } else cw_win32_update_clip(window);
@@ -577,14 +595,20 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             else cw_win32_update_clip(window);
             break;
         case WM_SHOWWINDOW:
-            if (!wparam) cw_win32_touch_cancel(window);
+            if (!wparam) {
+                cw_win32_gamepad_leave(window, 1);
+                cw_win32_touch_cancel(window);
+            }
             cw_win32_modal_state(window, wparam != 0);
             if (!wparam) cw_win32_unclip(window);
             else cw_win32_update_clip(window);
             break;
         case WM_ACTIVATEAPP:
         case WM_ENABLE:
-            if (!wparam) cw_win32_unclip(window);
+            if (!wparam) {
+                cw_win32_gamepad_leave(window, 1);
+                cw_win32_unclip(window);
+            }
             else cw_win32_update_clip(window);
             break;
         case WM_ENTERSIZEMOVE:
@@ -613,6 +637,7 @@ static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LP
             cw_win32_queue(window, (CwEvent){.kind = CW_FOCUS, .a = 1});
             return 0;
         case WM_KILLFOCUS:
+            cw_win32_gamepad_leave(window, 1);
             cw_win32_touch_cancel(window);
             cw_win32_unclip(window);
             window->high_surrogate = 0;
@@ -759,6 +784,7 @@ static void *cw_win32_open(void) {
         if (old) loop->context = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
         cw_win32_leave_dpi(loop, old);
     }
+    cw_win32_load_gamepads(loop);
     return loop;
 }
 
@@ -832,6 +858,7 @@ static void *cw_win32_create(void *state, const CwConfig *config) {
 static int cw_win32_dispose(CwWin32Loop *loop, CwWin32Window *window) {
     if (!cw_win32_owner(loop) || !window || window->loop != loop) return 0;
     window->destroying = 1;
+    cw_win32_gamepad_leave(window, 0);
     cw_win32_unclip(window);
     cw_win32_cancel_dialogs(loop, window->token);
     cw_win32_stop_drops(window);
@@ -860,6 +887,7 @@ static void cw_win32_close(void *state) {
     if (!cw_win32_owner(loop)) return;
     while (loop->windows) if (!cw_win32_dispose(loop, loop->windows)) return;
     cw_win32_cancel_dialogs(loop, 0);
+    if (loop->gamepad_library) FreeLibrary(loop->gamepad_library);
     free(loop);
 }
 
@@ -991,6 +1019,7 @@ static int cw_win32_poll(void *state, CwEvent *out) {
     if (!out) { cw_fail("Missing Win32 event output"); return -1; }
     if (loop->active_drop) { cw_win32_drop_next(loop, out); return 1; }
     if (cw_win32_dialog_poll(loop, out)) return 1;
+    cw_win32_poll_gamepads(loop);
     for (size_t i = 0; !loop->event_count && !loop->overflowed && i < CW_WIN32_PUMP_BUDGET; ++i)
         if (!cw_win32_pump(loop)) break;
     if (loop->event_count) {
@@ -1013,7 +1042,7 @@ static int cw_win32_poll(void *state, CwEvent *out) {
 static const CwBackend *cw_win32_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
-            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH,
+            CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH | CW_CAP_GAMEPAD,
         .open = cw_win32_open,
         .close = cw_win32_close,
         .create = cw_win32_create,
