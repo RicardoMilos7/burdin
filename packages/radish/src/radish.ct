@@ -54,6 +54,8 @@ use platform_commands.{AppCommand, CommandError, CommandEvent, CommandPalette}
 use platform_control.{
     WindowControl,
     WindowGeometry,
+    WindowHitRegion,
+    WindowHitRole,
     WindowPlacement,
     WindowPosition,
     control_runner_window,

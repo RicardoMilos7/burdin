@@ -18,6 +18,14 @@
 } while (0)
 #ifdef CARROT_CHECK_SDL_ABI
 #include <SDL3/SDL.h>
+_Static_assert((int)UI_ENTER == (int)SDL_EVENT_WINDOW_MOUSE_ENTER, "mouse enter event ABI");
+_Static_assert((int)UI_ENTER_FULLSCREEN == (int)SDL_EVENT_WINDOW_ENTER_FULLSCREEN, "enter fullscreen event ABI");
+_Static_assert((int)UI_LEAVE_FULLSCREEN == (int)SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, "leave fullscreen event ABI");
+_Static_assert(UI_BORDERLESS == SDL_WINDOW_BORDERLESS && UI_ALWAYS_ON_TOP == SDL_WINDOW_ALWAYS_ON_TOP, "window flags ABI");
+_Static_assert(sizeof(HitPoint) == sizeof(SDL_Point) && offsetof(HitPoint, y) == offsetof(SDL_Point, y), "hit point ABI");
+_Static_assert(sizeof(int) == sizeof(SDL_HitTestResult) && (int)UI_HIT_NORMAL == (int)SDL_HITTEST_NORMAL &&
+               (int)UI_HIT_DRAG == (int)SDL_HITTEST_DRAGGABLE && (int)UI_HIT_RESIZE_LAST == (int)SDL_HITTEST_RESIZE_LEFT,
+               "hit result ABI");
 #define MATCH(field, real) _Static_assert(offsetof(HostEvent, field) == offsetof(SDL_Event, real), #field)
 MATCH(window.id, window.windowID);
 MATCH(key.scan, key.scancode);

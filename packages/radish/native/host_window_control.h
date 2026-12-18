@@ -39,8 +39,12 @@ static int window_control_host(uint32_t id, Host **out) {
     return 1;
 }
 
+static const char *window_driver(void) {
+    return sdl.GetCurrentVideoDriver ? sdl.GetCurrentVideoDriver() : NULL;
+}
+
 static bool window_global_position(void) {
-    const char *driver = sdl.GetCurrentVideoDriver ? sdl.GetCurrentVideoDriver() : NULL;
+    const char *driver = window_driver();
     // Wayland intentionally does not expose global window coordinates. SDL
     // can still report a zero/default rectangle; never represent it as real.
     return driver && (!strcmp(driver, "x11") || !strcmp(driver, "windows") || !strcmp(driver, "cocoa"));
@@ -221,6 +225,114 @@ int carrot_ui_window_geometry(uint32_t id, int *out) {
     out[2] = x;
     out[3] = y;
     out[4] = flags;
+    return 1;
+}
+// SDL keeps a converted copy from SetWindowIcon; the source surface is a
+// temporary view over app pixels and does not outlive this call. Requiring a
+// square image gives Wayland and the other hosts one portable contract.
+int carrot_ui_window_icon(uint32_t id, int size, const uint8_t *rgba, size_t length) {
+    Host *h;
+    int result = window_control_host(id, &h);
+    if (result != 1) return result;
+    if (size < 1 || size > 512 || !rgba || length != (size_t)size * (size_t)size * 4)
+        return fail("A window icon must be square RGBA8, 1 to 512 pixels per side");
+    if (!sdl.SetWindowIcon) return window_unsupported("This SDL host does not provide window icons");
+    Surface *surface = sdl.CreateSurfaceFrom(size, size, UI_RGBA32, (void *)rgba, size * 4);
+    if (!surface) return window_control_result(false);
+    if (sdl.SetWindowIcon(h->window, surface)) {
+        result = 1;
+    } else {
+        const char *error = sdl.GetError();
+        if (error && !strcmp(error, "wayland: cannot set icon; required xdg_toplevel_icon_v1 protocol not supported"))
+            result = window_unsupported("The Wayland compositor does not provide toplevel icons");
+        else
+            result = window_control_result(false);
+    }
+    sdl.DestroySurface(surface);
+    return result;
+}
+
+enum { UI_WINDOW_HIT_LIMIT = 16, UI_HIT_NORMAL = 0, UI_HIT_DRAG = 1, UI_HIT_RESIZE_LAST = 9 };
+typedef struct { SRect area; int result; } WindowHitZone;
+struct WindowHitMap {
+    size_t count;
+    WindowHitZone zones[];
+};
+
+// A platform hit test may run during event dispatch or an SDL call. It reads
+// only this host's C-owned immutable snapshot, without issuing SDL calls or
+// retaining a pointer into an application frame/layout.
+static int window_hit_test(Window *w, const HitPoint *point, void *data) {
+    const Host *h = data;
+    if (h->window != w || h->retired || h->children || !point || !h->window_hits) return UI_HIT_NORMAL;
+    const WindowHitMap *map = h->window_hits;
+    for (size_t i = 0; i < map->count; ++i) {
+        const WindowHitZone *z = &map->zones[i];
+        if (point->x >= z->area.x && point->x < z->area.x + z->area.w &&
+            point->y >= z->area.y && point->y < z->area.y + z->area.h) return z->result;
+    }
+    return UI_HIT_NORMAL;
+}
+
+static void window_hit_clear(Host *h) {
+    WindowHitMap *previous = h->window_hits;
+    h->window_hits = NULL;
+    free(previous);
+}
+
+static void window_hit_close(Host *h) {
+    window_hit_clear(h);
+    // SDL can record the callback data before its driver reports failure.
+    // Always detach an attempted callback while the Host allocation is alive.
+    if (h->hit_test_attempted && h->window && sdl.GetWindowFromID(h->id) == h->window)
+        (void)sdl.SetWindowHitTest(h->window, NULL, NULL);
+    h->hit_test_attempted = h->hit_test_installed = false;
+}
+
+// Regions are packed `[x, y, width, height, result]` in window units. The
+// first match wins, including client zones that keep interactive controls
+// out of a larger draggable region. An empty list clears without allocation.
+int carrot_ui_window_hit_regions(uint32_t id, const int *fields, size_t count) {
+    Host *h;
+    int result = window_control_host(id, &h);
+    if (result != 1) return result;
+    if (count > UI_WINDOW_HIT_LIMIT || (count && !fields)) return fail("Window hit tests accept at most 16 regions");
+    if (!count) {
+        window_hit_clear(h);
+        return 1;
+    }
+    if (!sdl.SetWindowHitTest) return window_unsupported("This SDL host does not provide native window hit testing");
+    WindowHitZone zones[UI_WINDOW_HIT_LIMIT];
+    const char *driver = window_driver();
+    bool cocoa = driver && !strcmp(driver, "cocoa");
+    for (size_t i = 0; i < count; ++i) {
+        const int *r = fields + i * 5;
+        if (r[0] < 0 || r[1] < 0 || !valid_window_axis(r[2], false) || !valid_window_axis(r[3], false) ||
+            r[0] > 32768 - r[2] || r[1] > 32768 - r[3] || r[4] < UI_HIT_NORMAL || r[4] > UI_HIT_RESIZE_LAST)
+            return fail("Invalid window hit region rectangle or role");
+        if (cocoa && r[4] > UI_HIT_DRAG)
+            return window_unsupported("The SDL Cocoa host does not provide custom native resize regions");
+        zones[i] = (WindowHitZone){{r[0], r[1], r[2], r[3]}, r[4]};
+    }
+    WindowHitMap *map = malloc(sizeof(*map) + count * sizeof(*zones));
+    if (!map) return fail("Cannot allocate native window hit regions");
+    map->count = count;
+    memcpy(map->zones, zones, count * sizeof(*zones));
+    if (!h->hit_test_installed) {
+        // Install once; subsequent updates and clears swap only the map. A
+        // driver may observe the callback during installation, so publish
+        // nothing until native installation succeeds.
+        h->hit_test_attempted = true;
+        result = window_control_result(sdl.SetWindowHitTest(h->window, window_hit_test, h));
+        if (result != 1) {
+            free(map);
+            return result;
+        }
+        h->hit_test_installed = true;
+    }
+    WindowHitMap *previous = h->window_hits;
+    h->window_hits = map;
+    free(previous);
     return 1;
 }
 #endif

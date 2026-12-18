@@ -84,6 +84,7 @@ typedef struct Access Access;
 typedef struct MenuItem MenuItem;
 typedef struct NativeMenu NativeMenu;
 typedef struct DropBatch DropBatch;
+typedef struct WindowHitMap WindowHitMap;
 typedef enum { DROP_IDLE, DROP_ACTIVE, DROP_REJECTED } DropStage;
 
 typedef struct Host {
@@ -108,6 +109,8 @@ typedef struct Host {
     DropStage drop_stage;
     bool drop_preview, preview_hidden, preview_minimized;
     Cursor *window_cursor;
+    WindowHitMap *window_hits;
+    bool hit_test_installed, hit_test_attempted;
 } Host;
 
 static Host *hosts;
@@ -197,6 +200,7 @@ void carrot_ui_close(uint32_t id) {
         h->notifying = false;
     }
     window_cursor_leave(h, true);
+    window_hit_close(h);
     clear_drop(h);
     carrot_ui_release_metal(id);
     clear_menu(h);
@@ -381,8 +385,9 @@ uint32_t carrot_ui_next(int wait_ms, double *out) {
         // Keep the generation and ancillary resources until the presenter
         // releases its GPU surface, but reject all further window operations.
         window_cursor_leave(h, true);
-        clear_drop(h);
         h->window = NULL;
+        window_hit_close(h);
+        clear_drop(h);
         return type;
     }
     if (type == UI_SHOWN_EVENT || type == UI_HIDDEN_EVENT) {

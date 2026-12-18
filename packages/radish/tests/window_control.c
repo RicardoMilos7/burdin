@@ -11,10 +11,14 @@ struct SDL_Window {
     SRect rect;
     int min_w, min_h, max_w, max_h;
     uint64_t flags;
-    int raises;
+    int raises, icon_size;
+    uint8_t icon[16];
+    WindowHitTest hit;
+    void *hit_data;
     bool closed;
 };
 struct SDL_Cursor { int kind; };
+struct SDL_Surface { int size; const uint8_t *pixels; };
 
 static Window a = {.rect = {-400, 30, 800, 640}}, b = {.rect = {30, 40, 200, 150}};
 static Window *mouse;
@@ -22,7 +26,9 @@ static Cursor cursor_pool[20], external_cursor;
 static Cursor *current = &cursor_pool[0];
 static int created, destroyed, quits;
 static const char *driver = "x11", *last_sdl_error = "";
-static bool main_thread = true, backend_position = true;
+static bool main_thread = true, backend_position = true, icon_allowed = true, hit_allowed = true;
+static int created_surfaces, destroyed_surfaces, installed_hits, cleared_hits;
+static Surface icon_surface;
 static HostEvent next_event;
 
 static Window *by_id(uint32_t id) {
@@ -30,7 +36,7 @@ static Window *by_id(uint32_t id) {
     if (id == 2 && !b.closed) return &b;
     return NULL;
 }
-static void close_native(Window *w) { w->closed = true; }
+static void close_native(Window *w) { assert(!w->hit); w->closed = true; }
 static void quit_video(uint32_t flags) { assert(flags == UI_VIDEO); ++quits; }
 static void mock_lock(Mutex *mutex) { (void)mutex; }
 static bool poll_event(HostEvent *event) {
@@ -66,6 +72,44 @@ static bool set_cursor(Cursor *c) { current = c; return true; }
 static Window *mouse_focus(void) { return mouse; }
 static void destroy_cursor(Cursor *c) { assert(c != current); ++destroyed; }
 
+static Surface *create_surface(int width, int height, uint32_t format, void *pixels, int pitch) {
+    assert(width == height && format == UI_RGBA32 && pitch == width * 4);
+    ++created_surfaces;
+    icon_surface = (Surface){width, pixels};
+    return &icon_surface;
+}
+static void destroy_surface(Surface *surface) {
+    assert(surface == &icon_surface);
+    ++destroyed_surfaces;
+    icon_surface.pixels = NULL;
+}
+static bool set_icon(Window *w, Surface *surface) {
+    assert(surface == &icon_surface);
+    if (!icon_allowed) {
+        last_sdl_error = "wayland: cannot set icon; required xdg_toplevel_icon_v1 protocol not supported";
+        return false;
+    }
+    assert(surface->size <= 2);
+    w->icon_size = surface->size;
+    memcpy(w->icon, surface->pixels, (size_t)surface->size * (size_t)surface->size * 4);
+    return true;
+}
+static bool set_hit_test(Window *w, WindowHitTest hit, void *data) {
+    // SDL installs its callback pointer before the driver can reject it.
+    w->hit = hit;
+    w->hit_data = data;
+    if (!hit) { ++cleared_hits; return true; }
+    ++installed_hits;
+    HitPoint probe = {10, 10};
+    assert(hit(w, &probe, data) == UI_HIT_NORMAL);
+    if (!hit_allowed) last_sdl_error = "That operation is not supported";
+    return hit_allowed;
+}
+static int hit_at(Window *w, int x, int y) {
+    const HitPoint at = {x, y};
+    return w->hit ? w->hit(w, &at, w->hit_data) : UI_HIT_NORMAL;
+}
+
 static void dispatch(uint32_t id, uint32_t type, uint32_t expected) {
     double fields[8] = {0};
     next_event.window.type = type;
@@ -83,6 +127,8 @@ int main(void) {
         .SetWindowMaximumSize = maximum, .SetWindowFullscreen = fullscreen, .MaximizeWindow = maximize,
         .MinimizeWindow = minimize, .RestoreWindow = restore, .RaiseWindow = raise_window,
         .SetWindowAlwaysOnTop = topmost, .SetWindowBordered = decorated,
+        .CreateSurfaceFrom = create_surface, .DestroySurface = destroy_surface, .SetWindowIcon = set_icon,
+        .SetWindowHitTest = set_hit_test,
         .CreateSystemCursor = create_cursor, .GetDefaultCursor = normal_cursor, .GetCursor = get_cursor,
         .GetMouseFocus = mouse_focus, .SetCursor = set_cursor, .DestroyCursor = destroy_cursor,
         .DestroyWindow = close_native, .QuitSubSystem = quit_video, .PollEvent = poll_event,
@@ -150,9 +196,50 @@ int main(void) {
     assert(carrot_ui_window_control(1, UI_CONTROL_RAISE, 0, 0) == 0 && a.raises == 0);
     main_thread = true;
     assert(carrot_ui_window_control(42, UI_CONTROL_RAISE, 0, 0) == UI_WINDOW_INVALID);
+    uint8_t rgba[] = {41, 12, 73, 128};
+    assert(carrot_ui_window_icon(1, 0, rgba, sizeof(rgba)) == 0);
+    assert(carrot_ui_window_icon(1, 1, rgba, sizeof(rgba) - 1) == 0);
+    assert(carrot_ui_window_icon(1, 513, rgba, sizeof(rgba)) == 0);
+    assert(carrot_ui_window_icon(1, 1, NULL, sizeof(rgba)) == 0);
+    assert(created_surfaces == 0);
+    assert(carrot_ui_window_icon(1, 1, rgba, sizeof(rgba)) == 1);
+    rgba[0] = 0;
+    assert(a.icon_size == 1 && a.icon[0] == 41 && a.icon[3] == 128 && b.icon_size == 0);
+    assert(created_surfaces == 1 && destroyed_surfaces == 1 && !icon_surface.pixels);
+    icon_allowed = false;
+    assert(carrot_ui_window_icon(2, 1, rgba, sizeof(rgba)) == UI_WINDOW_UNSUPPORTED);
+    assert(b.icon_size == 0 && created_surfaces == 2 && destroyed_surfaces == 2);
+    sdl.SetWindowIcon = NULL;
+    assert(carrot_ui_window_icon(2, 1, rgba, sizeof(rgba)) == UI_WINDOW_UNSUPPORTED);
+    assert(created_surfaces == 2);
+
+    int zones[] = {
+        0, 0, 20, 20, UI_HIT_NORMAL, // Keep a button clickable inside the title bar.
+        0, 0, 400, 40, UI_HIT_DRAG,
+        0, 40, 4, 500, UI_HIT_RESIZE_LAST,
+    };
+    assert(carrot_ui_window_hit_regions(1, zones, 17) == 0 && !a.hit);
+    assert(carrot_ui_window_hit_regions(1, zones, 3) == 1 && a.hit && installed_hits == 1);
+    zones[9] = UI_HIT_NORMAL; // The C callback owns the accepted snapshot.
+    assert(hit_at(&a, 19, 19) == UI_HIT_NORMAL && hit_at(&a, 20, 19) == UI_HIT_DRAG);
+    assert(hit_at(&a, 2, 39) == UI_HIT_DRAG && hit_at(&a, 2, 40) == UI_HIT_RESIZE_LAST);
+    assert(hit_at(&a, 400, 0) == UI_HIT_NORMAL && hit_at(&b, 30, 20) == UI_HIT_NORMAL);
+    int bad[] = {INT_MAX, 0, 8, 8, UI_HIT_DRAG};
+    assert(carrot_ui_window_hit_regions(1, bad, 1) == 0 && hit_at(&a, 20, 19) == UI_HIT_DRAG);
+    driver = "cocoa";
+    assert(carrot_ui_window_hit_regions(1, zones, 3) == UI_WINDOW_UNSUPPORTED && hit_at(&a, 20, 19) == UI_HIT_DRAG);
+    driver = "x11";
+    assert(carrot_ui_window_hit_regions(1, NULL, 0) == 1 && hit_at(&a, 20, 19) == UI_HIT_NORMAL);
+    zones[9] = UI_HIT_DRAG;
+    assert(carrot_ui_window_hit_regions(1, zones, 3) == 1 && hit_at(&a, 20, 19) == UI_HIT_DRAG && installed_hits == 1);
+    hit_allowed = false;
+    assert(carrot_ui_window_hit_regions(2, zones, 3) == UI_WINDOW_UNSUPPORTED);
+    assert(b.hit && hit_at(&b, 40, 10) == UI_HIT_NORMAL && installed_hits == 2);
+
     first->children = 1;
     second->parent = first;
     assert(carrot_ui_window_control(1, UI_CONTROL_RAISE, 0, 0) == 0);
+    assert(hit_at(&a, 30, 10) == UI_HIT_NORMAL);
     assert(carrot_ui_window_control(1, UI_CONTROL_FULLSCREEN, 1, 0) == 0);
     assert(carrot_ui_window_control(2, UI_CONTROL_MINIMIZE, 0, 0) == 0);
     assert(carrot_ui_window_control(2, UI_CONTROL_RAISE, 0, 0) == 1 && b.raises == 1);
@@ -179,10 +266,10 @@ int main(void) {
     // Retirement of a blocked modal parent immediately invalidates controls,
     // but only the last child's close destroys both native windows.
     carrot_ui_close(1);
-    assert(!a.closed && !b.closed && !quits && current == normal_cursor());
+    assert(!a.closed && !b.closed && !quits && current == normal_cursor() && !a.hit && cleared_hits == 1);
     assert(carrot_ui_window_geometry(1, geometry) == UI_WINDOW_INVALID);
     carrot_ui_close(2);
-    assert(a.closed && b.closed && quits == 1 && destroyed == 2 && !hosts);
+    assert(a.closed && b.closed && quits == 1 && destroyed == 2 && !hosts && !b.hit && cleared_hits == 2);
     assert(carrot_ui_window_geometry(2, geometry) == UI_WINDOW_INVALID);
     puts("SDL window-control fixture passed");
     return 0;

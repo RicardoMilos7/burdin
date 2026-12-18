@@ -44,6 +44,46 @@ enum WindowControl : Clone, Copy, Eq, Debug {
     Decorations(bool),
 }
 
+/// Native behavior for one custom frame rectangle. Client keeps ordinary UI input.
+enum WindowHitRole : Clone, Copy, Eq, Debug {
+    Client,
+    Drag,
+    ResizeNW,
+    ResizeN,
+    ResizeNE,
+    ResizeE,
+    ResizeSE,
+    ResizeS,
+    ResizeSW,
+    ResizeW,
+}
+
+/// Half-open rectangle in nonnegative SDL client window units, not framebuffer pixels.
+/// Earlier regions take precedence over later ones.
+struct WindowHitRegion : Clone, Copy, Eq, Debug {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    role: WindowHitRole,
+}
+
+// The explicitly mapped results are the SDL 3.2 SDL_HitTestResult ABI.
+fn hit_role_code(role: WindowHitRole): i32 {
+    match role {
+        WindowHitRole.Client => 0,
+        WindowHitRole.Drag => 1,
+        WindowHitRole.ResizeNW => 2,
+        WindowHitRole.ResizeN => 3,
+        WindowHitRole.ResizeNE => 4,
+        WindowHitRole.ResizeE => 5,
+        WindowHitRole.ResizeSE => 6,
+        WindowHitRole.ResizeS => 7,
+        WindowHitRole.ResizeSW => 8,
+        WindowHitRole.ResizeW => 9,
+    }
+}
+
 /// App-owned preferences. The persistent rectangle still uses WindowState's
 /// v1 semantics. This v2 record adds a fullscreen request, never minimization.
 struct WindowPlacement : Clone, Copy, Eq, Debug {

@@ -66,6 +66,7 @@ fn main(): Result<()> {
     host.set_cursor(CursorIcon.Default)?
     let geometry = host.geometry()?
     print("Window units: {geometry.width} × {geometry.height}")
+    Result.Ok(())
 }
 ```
 
@@ -97,6 +98,39 @@ key returns `InvalidHandle`. You don't need these APIs for ordinary `radish.run`
   `Desktop.restore_placement`. This reads both existing v1 records and new v2
   records. It uses safe on-screen placement when a saved monitor has gone away,
   never restores minimized state, and never saves anything automatically.
+
+### App icon and custom frame
+
+`set_icon(size, rgba)` accepts a square 1–512 pixel straight RGBA8 image from
+app-owned assets. Window icons are separate from bundle and launcher icons;
+not every host provides per-window icons, and Wayland needs compositor support.
+
+For an app-owned title bar, set hit regions before hiding native decorations.
+Put `Client` regions for buttons or menus before a larger `Drag` region. Earlier
+rectangles win, and a point outside every rectangle keeps ordinary UI input.
+Edges and corners can be assigned native resize roles; SDL Cocoa does not expose
+custom resize regions here, so keep its native resize frame or use drag zones only.
+
+```carrot no-run
+use radish.{Desktop, WindowHitRegion, WindowHitRole}
+
+fn install_title_bar(host: &Desktop): Result<()> {
+    let regions = [
+        WindowHitRegion {x: 0, y: 0, width: 48, height: 36, role: WindowHitRole.Client},
+        WindowHitRegion {x: 0, y: 0, width: 420, height: 36, role: WindowHitRole.Drag},
+    ]
+    host.set_hit_regions(regions[0..2])?
+    host.set_decorations(false)?
+    Result.Ok(())
+}
+```
+
+The host copies up to 16 rectangles; it never calls into your view during an OS
+hit test. Rectangles use client window units, not framebuffer pixels. Recompute
+regions if layout or DPI changes and clear them with an empty slice. Native
+move/resize consumes its own pointer input; keep interactive areas explicitly
+client-owned. Check system title bar, resizing, icon, DPI and focus on the actual
+desktops you ship. The headless fixture only verifies the bridge contract.
 
 ## Install or bundle the window runtime
 

@@ -72,6 +72,13 @@ always-on-top role there. Requests cannot activate a blocked modal parent. No ex
 mode is selected. Cursor resources are shared only within the SDL video session and selected by
 mouse focus; SDL's process-global cursor doesn't leak from one Radish window to another.
 
+The optional square RGBA8 icon is copied by SDL before the temporary surface is destroyed. Native
+custom frame hit regions are half-open client-space rectangles, first match wins, and an empty
+list clears them. The 16-region bound and C-owned snapshot keep OS hit tests free of application
+callbacks or borrowed frame data. Named `Client` regions preserve interactive input inside a
+larger `Drag` rectangle. Unsupported icon/hit capabilities are not silently emulated; Cocoa resize
+zones are unsupported and Wayland icon support depends on its toplevel icon protocol.
+
 `packages/radish/tests/window_control.c` uses the real C bridge and a deterministic SDL function
 table. The fixture tests API and lifetime contracts, not actual platform window manager policies.
 

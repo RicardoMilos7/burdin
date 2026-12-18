@@ -24,6 +24,8 @@ typedef struct SDL_Tray Tray;
 typedef struct SDL_TrayMenu TrayMenu;
 typedef struct SDL_TrayEntry TrayEntry;
 typedef struct { int x, y, w, h; } SRect;
+typedef struct { int x, y; } HitPoint;
+typedef int (*WindowHitTest)(Window *, const HitPoint *, void *);
 typedef struct { uint32_t type, reserved; uint64_t time; uint32_t id; } EventPrefix;
 // Spell out the common prefix: nesting EventPrefix would add tail padding.
 #define UI_EVENT_PREFIX uint32_t type, reserved; uint64_t time; uint32_t id
@@ -139,6 +141,8 @@ typedef void (*TrayCallback)(void *, TrayEntry *);
     F(bool, RaiseWindow, (Window *)) \
     F(bool, SetWindowAlwaysOnTop, (Window *, bool)) \
     F(bool, SetWindowBordered, (Window *, bool)) \
+    F(bool, SetWindowIcon, (Window *, Surface *)) \
+    F(bool, SetWindowHitTest, (Window *, WindowHitTest, void *)) \
     F(Cursor *, CreateSystemCursor, (int)) \
     F(Cursor *, GetDefaultCursor, (void)) \
     F(Cursor *, GetCursor, (void)) \

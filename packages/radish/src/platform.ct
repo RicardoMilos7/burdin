@@ -6,7 +6,16 @@ priv use std.io.IoError
 priv use window.{RawWindowHandle, WindowError, WindowId}
 priv use window.CursorIcon
 
-priv use platform_control.{WindowControl, WindowGeometry, WindowPlacement, WindowPosition, control_args}
+priv use platform_control.{
+    WindowControl,
+    WindowGeometry,
+    WindowHitRegion,
+    WindowPlacement,
+    WindowPosition,
+    control_args,
+    hit_role_code,
+}
+priv use platform_control.WindowHitRole
 priv use tree.Rect
 
 extern "C" {
@@ -23,6 +32,8 @@ extern "C" {
     priv fn carrot_ui_dark(): i32
     priv fn carrot_ui_window_control(id: u32, action: i32, a: i32, b: i32): i32
     priv fn carrot_ui_window_geometry(id: u32, fields: CPtr<i32>): i32
+    priv fn carrot_ui_window_icon(id: u32, size: i32, rgba: CPtr<u8>, length: usize): i32
+    priv fn carrot_ui_window_hit_regions(id: u32, regions: CPtr<i32>, count: usize): i32
 }
 
 fn last_error(): String {
@@ -340,6 +351,45 @@ Desktop {
         self.control(WindowControl.Decorations(enabled))
     }
 
+    /// Set a square straight RGBA8 window icon, 1 to 512 pixels per side.
+    /// A platform without per-window icons returns UnsupportedPlatform.
+    fn set_icon(&self, size: i32, rgba: [u8]): Result<(), WindowError> {
+        if self.number() == 0 {
+            return Result.Err(WindowError.InvalidHandle)
+        }
+        if size < 1 || size > 512 || rgba.len() != ((size as usize) * (size as usize) * 4) {
+            return Result.Err(
+                WindowError.BackendError("A window icon must be square RGBA8, 1 to 512 pixels per side".to_string()),
+            )
+        }
+        let result = unsafe { carrot_ui_window_icon(self.number(), size, (&rgba[0]) as CPtr<u8>, rgba.len()) }
+        control_result(result)
+    }
+
+    /// Replace up to 16 native custom frame regions, or clear with an empty
+    /// slice. The first matching region wins. An unsupported request leaves
+    /// the previous map intact; the host never stores borrowed layout data.
+    fn set_hit_regions(&self, regions: [WindowHitRegion]): Result<(), WindowError> {
+        if self.number() == 0 {
+            return Result.Err(WindowError.InvalidHandle)
+        }
+        if regions.len() > 16 {
+            return Result.Err(WindowError.BackendError("Window hit tests accept at most 16 regions".to_string()))
+        }
+        let mut fields: [i32; 80] = [0; 80]
+        for i in 0..regions.len() {
+            let region = regions[i]
+            let offset = i * 5
+            fields[offset] = region.x
+            fields[offset + 1] = region.y
+            fields[offset + 2] = region.width
+            fields[offset + 3] = region.height
+            fields[offset + 4] = hit_role_code(region.role)
+        }
+        let result = unsafe { carrot_ui_window_hit_regions(self.number(), (&fields[0]) as CPtr<i32>, regions.len()) }
+        control_result(result)
+    }
+
     /// Whether the system has requested a dark theme.
     fn dark(&self): bool {
         unsafe { carrot_ui_dark() != 0 }
@@ -430,4 +480,13 @@ test "desktop placement file loading is bounded and rejects bad bytes" {
     }
     fs.write(path, bytes.as_slice()).unwrap()
     assert(WindowState.load(path).is_none())?
+}
+
+test "window control rejects icons and hit regions for a retired host" {
+    let host = Desktop { native_id: WindowId.new(0) }
+    let rgba: [u8; 4] = [255, 0, 0, 255]
+    let hit = WindowHitRegion { x: 0, y: 0, width: 100, height: 24, role: WindowHitRole.Drag }
+    let regions: [WindowHitRegion; 1] = [hit]
+    assert_eq(host.set_icon(1, rgba[0..4]), Result.Err(WindowError.InvalidHandle))?
+    assert_eq(host.set_hit_regions(regions[0..1]), Result.Err(WindowError.InvalidHandle))?
 }
