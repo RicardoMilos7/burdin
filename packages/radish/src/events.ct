@@ -759,8 +759,19 @@ Tree<M> where M: Clone {
         }
         let modal = self.modal()
         let focused = self.index_of(self.focus_id)
+        let mut editor_key = false
         if let Option.Some(i) = focused {
             if !self.nodes[i].editing.is_empty() {
+                editor_key =
+                    !self.nodes[i].editing[0].readonly
+                    && self.enabled_at(i)
+                    && !mods.ctrl
+                    && !mods.alt
+                    && !mods.meta
+                    && match key {
+                        Key.Letter(_) | Key.Space | Key.Enter => true,
+                        _ => false,
+                    }
                 // Commit/candidate keys belong to the platform IME, not an app shortcut or popup.
                 if !self.nodes[i].editing[0].preedit.is_empty() {
                     if key == Key.Escape {
@@ -787,10 +798,15 @@ Tree<M> where M: Clone {
             // event inside the active modal scope and let its focused child
             // (for example a nested date field or combo box) handle it.
         }
-        for i in modal..self.nodes[modal].end {
-            if let Option.Some((target, required)) = self.nodes[i].element.accelerator {
-                if key == target && mods == required && self.enabled_at(i) {
-                    return self.activate(self.nodes[i].id)
+        // Printable keys and Enter belong to the focused editable control,
+        // not sibling accelerators. Shift remains a text modifier; explicit
+        // Ctrl/Alt/Command app shortcuts keep their existing priority.
+        if !editor_key {
+            for i in modal..self.nodes[modal].end {
+                if let Option.Some((target, required)) = self.nodes[i].element.accelerator {
+                    if key == target && mods == required && self.enabled_at(i) {
+                        return self.activate(self.nodes[i].id)
+                    }
                 }
             }
         }

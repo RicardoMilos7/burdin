@@ -89,7 +89,7 @@ priv use app.{App, Program}
 priv use editor_widget.{text_area, text_input}
 priv use events.Input
 priv use retained.Tree
-priv use tree.{Element, Rect, button, column, text}
+priv use tree.{Element, Rect, button, column, stack, text}
 
 priv enum Edit : Clone {
     Replace(String),
@@ -340,4 +340,79 @@ test "root shortcuts work before focus and respect editor chords and IME composi
     assert_eq(scene.dispatch(Input.KeyDown(Key.Escape, bare)), Option.None)?
     assert(scene.nodes[1].editor().unwrap().preedit.is_empty())?
     assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, bare)), Option.Some(8))?
+}
+
+priv use widgets.dialog
+
+test "focused text editors keep printable and Enter keys ahead of sibling plain shortcuts" {
+    for (multiline, secret) in [(false, false), (false, true), (true, false)] {
+        let mut scene = Tree<i32>.new(300.0, 500.0)
+        let bare = Modifiers.none()
+        let mut control = bare
+        control.ctrl = true
+        let field = if multiline { text_area<i32>("") } else { text_input<i32>("") }
+        scene.rebuild(column([
+                field.key("field").named("Draft").password(secret).on_input(|_| 10),
+                button("Plain S").on_press(1).shortcut(Key.Letter('s'), bare),
+                button("Plain Space").on_press(2).shortcut(Key.Space, bare),
+                button("Plain Enter").on_press(3).shortcut(Key.Enter, bare),
+                button("Ctrl Enter").on_press(4).shortcut(Key.Enter, control),
+                button("Ctrl S").on_press(5).shortcut(Key.Letter('s'), control),
+                button("Ctrl K").on_press(6).shortcut(Key.Letter('k'), control),
+                button("Other").on_press(7).key("other"),
+            ]))
+        let field = scene.find_key("field").unwrap()
+        let id = scene.nodes[field].id
+        assert(scene.focus(id))?
+        assert(scene.dispatch(Input.KeyDown(Key.Letter('s'), bare)).is_none())?
+        assert_eq(scene.dispatch(Input.Text("s".to_string())), Option.Some(10))?
+        assert(scene.dispatch(Input.KeyDown(Key.Space, bare)).is_none())?
+        assert_eq(scene.dispatch(Input.Text(" ".to_string())), Option.Some(10))?
+        let entered = scene.dispatch(Input.KeyDown(Key.Enter, bare))
+        assert_eq(entered, if multiline { Option.Some(10) } else { Option.None })?
+        assert_eq(scene.nodes[field].editor().unwrap().text.as_str(), if multiline { "s \n" } else { "s " })?
+        assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, control)), Option.Some(4))?
+        assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('s'), control)), Option.Some(5))?
+        assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('k'), control)), Option.Some(6))?
+        let other = scene.nodes[scene.find_key("other").unwrap()].id
+        assert(scene.focus(other))?
+        assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('s'), bare)), Option.Some(1))?
+        assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, bare)), Option.Some(3))?
+    }
+}
+
+test "text shortcut suppression stays modal scoped and ignores disabled or read-only editors" {
+    let bare = Modifiers.none()
+    let mut control = bare
+    control.ctrl = true
+    for disabled in [false, true] {
+        let mut scene = Tree<i32>.new(320.0, 300.0)
+        let content = column([
+            text_input<i32>("").key("field").named("Draft").disabled(disabled).on_input(|_| 10),
+            button("Inside S").on_press(2).shortcut(Key.Letter('s'), bare).key("inside"),
+            button("Inside Ctrl S").on_press(3).shortcut(Key.Letter('s'), control),
+        ])
+        scene.rebuild(stack([
+                button("Outside S").on_press(1).shortcut(Key.Letter('s'), bare),
+                dialog("Edit", content, 0),
+            ]))
+        let field = scene.nodes[scene.find_key("field").unwrap()].id
+        assert_eq(scene.focus(field), !disabled)?
+        assert_eq(
+            scene.dispatch(Input.KeyDown(Key.Letter('s'), bare)),
+            if disabled { Option.Some(2) } else { Option.None },
+        )?
+        assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('s'), control)), Option.Some(3))?
+        let inside = scene.nodes[scene.find_key("inside").unwrap()].id
+        assert(scene.focus(inside))?
+        assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('s'), bare)), Option.Some(2))?
+    }
+    let mut scene = Tree<i32>.new(300.0, 120.0)
+    scene.rebuild(column([
+            text<i32>("Copyable").allow_selection().key("readonly"),
+            button("Plain S").on_press(1).shortcut(Key.Letter('s'), bare),
+        ]))
+    let label = scene.nodes[scene.find_key("readonly").unwrap()].id
+    assert(scene.focus(label))?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Letter('s'), bare)), Option.Some(1))?
 }
