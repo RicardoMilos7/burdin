@@ -27,6 +27,7 @@ use close_prompt.ClosePrompt
 use color_picker.{ColorEvent, ColorPicker, ColorPickerError, ColorPreset}
 use data_combo.{ComboBox, ComboEvent}
 use data_combo.Choice as ComboChoice
+use data_grid.VirtualGrid
 use data_list.{RowWindow, VirtualList}
 use data_table.{
     DataTable,

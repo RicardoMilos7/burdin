@@ -1,0 +1,77 @@
+priv use data_grid.VirtualGrid
+priv use events.{Input, Key}
+priv use platform_access.{Role, accessibility}
+priv use retained.Tree
+priv use tree.{Element, button, text}
+
+priv fn card(i: usize): Element<f64> {
+    button("Cell {i}").on_press(i as f64).key("card-{i}")
+}
+
+test "virtual grid bounds the mounted tree and keeps overscan controls inactive" {
+    let mut gallery = VirtualGrid.auto_fit(100000, 30.0, 20.0, 120.0, 60.0)
+    assert_eq(gallery.columns(), 4)?
+    assert(gallery.scroll_to(350000.0))?
+    let mut tree = Tree<f64>.new(120.0, 60.0)
+    tree.rebuild(gallery.view(card, |delta| delta))
+    assert_eq(tree.nodes.len(), 21)?
+    let semantics = accessibility(&tree)
+    let clipped = semantics.get(tree.nodes[1].id).unwrap()
+    assert(!clipped.enabled)?
+    assert(!clipped.can_activate)?
+    let first = semantics.get(tree.nodes[5].id).unwrap()
+    assert(first.enabled && first.can_activate)?
+    assert_eq(first.role, Role.Button)?
+    assert_eq(first.name.as_str(), "Cell 70000")?
+    assert_eq(tree.dispatch(Input.Scroll(45.0, 45.0, 0.0, 6.5)), Option.Some(6.5))?
+    assert(gallery.scroll_by(6.5))?
+    gallery.resize(60.0, 60.0)
+    assert_eq(gallery.columns(), 2)?
+    assert_eq(gallery.offset(), 700006.5)?
+    assert_eq(gallery.cell_at(40.0, 0.0), Option.Some(70001))?
+    gallery.set_count(1)
+    assert_eq(gallery.offset(), 0.0)?
+}
+
+test "virtual grid preserves a keyed cell across reflow and mirrors only physical columns" {
+    let mut gallery = VirtualGrid.auto_fit(11, 30.0, 20.0, 120.0, 60.0)
+    let mut tree = Tree<f64>.new(120.0, 60.0)
+    tree.rebuild(gallery.view(card, |delta| delta))
+    let original = tree.nodes[3].id
+    assert_eq(tree.nodes[3].bounds.x, 60.0)?
+    gallery.resize(60.0, 60.0)
+    gallery.set_rtl(true)
+    tree.rebuild(gallery.view(card, |delta| delta))
+    assert_eq(tree.nodes[3].id, original)?
+    assert_eq((tree.nodes[3].bounds.x, tree.nodes[3].bounds.y), (30.0, 20.0))?
+    let view = gallery.view(|i: usize| text<f64>("Item {i}"), |dy| dy)
+    tree.rebuild(view)
+    assert_eq(accessibility(&tree).get(tree.nodes[1].id).unwrap().role, Role.ListItem)?
+}
+
+test "virtual grid navigation mirrors columns and clamps its final partial row" {
+    let mut gallery = VirtualGrid.fixed(11, 4, 20.0, 120.0, 40.0)
+    assert_eq(gallery.navigate(Option.Some(7), Key.Down), Option.Some(10))?
+    assert_eq(gallery.navigate(Option.Some(7), Key.Right), Option.Some(7))?
+    assert_eq(gallery.navigate(Option.Some(2), Key.PageDown), Option.Some(10))?
+    assert_eq(gallery.navigate(Option.Some(7), Key.Home), Option.Some(0))?
+    assert_eq(gallery.navigate(Option.Some(7), Key.End), Option.Some(10))?
+    gallery.set_rtl(true)
+    assert_eq(gallery.navigate(Option.Some(6), Key.Left), Option.Some(7))?
+    assert_eq(gallery.navigate(Option.Some(6), Key.Right), Option.Some(5))?
+    assert(gallery.reveal(10))?
+    assert_eq(gallery.cell_at(0.0, 21.0), Option.None)?
+    assert_eq(gallery.cell_at(31.0, 21.0), Option.Some(10))?
+    gallery.set_count(0)
+    assert_eq(gallery.navigate(Option.None, Key.Down), Option.None)?
+}
+
+bench "virtual_grid_scroll_100000_cells_60_frames" {
+    let mut gallery = VirtualGrid.auto_fit(100000, 112.0, 40.0, 480.0, 240.0)
+    let mut tree = Tree<f64>.new(480.0, 240.0)
+    for _frame in 0..60 {
+        let _ = gallery.scroll_by(18.5)
+        tree.rebuild(gallery.view(card, |delta| delta))
+    }
+    assert(tree.nodes.len() <= 37)?
+}

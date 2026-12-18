@@ -651,3 +651,32 @@ One optimized Linux x86-64 development VM run measured **4.52 µs median /
 6.09 µs p95** per turn for the ASCII late match and **451 µs median /
 754 µs p95** for the Unicode no-match. These are per-turn timings for the
 two probe datasets, not end-to-end search latency or display performance.
+
+## Build large galleries
+
+Store a `VirtualGrid` in your model when a gallery has equal-height cards.
+Use `fixed` for an explicit column count or `auto_fit` for equal-width
+columns based on the viewport. Update it with `resize` and `set_count`;
+feed the scroll callback back to `scroll_by`. Give each cell an app-owned
+key so a move between rows preserves identity while the cell stays mounted.
+Resolve an ID to its new index before calling `reveal` after filtering.
+
+For a keyboard picker, attach arrow, Page, Home and End key handlers to
+its focusable cards. Use `navigate` and `reveal` in the update function
+and request focus on the newly selected card. `set_rtl` mirrors columns
+and arrow movement, not reading direction. The view keeps each card's
+semantics and disables fully clipped overscan controls. This layout
+virtualizes vertically; variable cell sizes and horizontal virtualization
+are not included.
+
+```shell
+carrot run packages/radish/examples/virtual_gallery.ct
+```
+
+Save the example's headless screenshot or benchmark 60 scrolling layout
+turns without GPU or window presentation:
+
+```shell
+carrot run packages/radish/examples/virtual_gallery.ct -- --capture gallery.png
+carrot bench packages/radish virtual_grid_scroll --release
+```

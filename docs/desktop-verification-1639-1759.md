@@ -284,3 +284,12 @@ frame. For a test with a runner you control, repeat after resize: call
 `step` to commit the new metrics before capturing, and check a zero-size
 frame returns `CaptureError.Empty`. Capture intentionally repaints in
 software; it is not evidence of native presentation or GPU readback.
+
+### #1759: Fixed-cell virtual gallery
+
+`carrot run packages/radish/examples/virtual_gallery.ct` opens a 100,000-item
+gallery. Use End then Up to jump to the last row and move back without
+rebuilding preceding rows. Exercise PageUp/PageDown, Tab, wheel/trackpad
+scrolling, and activation via a native screen reader. Fully clipped
+overscan cells should be inactive; the app, not the gallery, owns selection
+and stable keys. Native screen reader and desktop scrolling remain unverified.

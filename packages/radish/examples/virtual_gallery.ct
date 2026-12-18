@@ -1,0 +1,110 @@
+//! A keyboard-navigable fixed-cell gallery over 100,000 logical items.
+use std.env
+
+use images
+
+use radish.{App, Driver, Element, Input, Key, Modifiers, Semantic, Style, VirtualGrid, button, column, run, text}
+
+enum Message : Clone {
+    Scroll(f64),
+    Choose(usize),
+    Move(usize, Key),
+}
+
+struct Gallery {
+    grid: VirtualGrid,
+    selected: usize,
+    focus_selection: bool,
+}
+
+fn gallery(): Gallery {
+    Gallery { grid: VirtualGrid.auto_fit(100000, 112.0, 40.0, 480.0, 240.0), selected: 0, focus_selection: true }
+}
+
+Gallery : App<Message> {
+    fn view(&self): Element<Message> {
+        let chosen = self.selected
+        let focus_selection = self.focus_selection
+        let tiles = self.grid.view(
+            |i: usize|: Element<Message> {
+                let name = if i == chosen { format("Selected {}", i + 1) } else { format("Item {}", i + 1) }
+                button(name.as_str())
+                    .on_press(Message.Choose(i))
+                    .key("tile-{i}")
+                    .semantic(Semantic.ListItem(i == chosen))
+                    .autofocus(i == chosen && focus_selection)
+                    .styled(if i == chosen { Style.new().background(0xf7e4f0ff) } else { Style.new() })
+                    .on_event(|input: Input|: Option<Message> match input {
+                        Input.KeyDown(key, mods) => {
+                            if mods == Modifiers.none() {
+                                match key {
+                                    Key.Left
+                                        | Key.Right
+                                        | Key.Up
+                                        | Key.Down
+                                        | Key.Home
+                                        | Key.End
+                                        | Key.PageUp
+                                        | Key.PageDown => Option.Some(Message.Move(i, key)),
+                                    _ => Option.None,
+                                }
+                            } else {
+                                Option.None
+                            }
+                        }
+                        _ => Option.None,
+                    })
+            },
+            Message.Scroll,
+        )
+        column([
+            text<Message>("Gallery / 100,000 items"),
+            text<Message>("Arrows and Page keys move; Home and End jump."),
+            tiles,
+        ]).padding(20.0).spacing(10.0)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Scroll(delta) => {
+                self.focus_selection = false
+                let _ = self.grid.scroll_by(delta)
+            }
+            Message.Choose(i) => {
+                self.focus_selection = true
+                self.selected = i
+                let _ = self.grid.reveal(i)
+            }
+            Message.Move(i, key) => {
+                if let Option.Some(next) = self.grid.navigate(Option.Some(i), key) {
+                    self.focus_selection = true
+                    self.selected = next
+                    let _ = self.grid.reveal(next)
+                }
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 3 && args[1].as_str() == "--capture" {
+        let mut driver = Driver<Gallery, Message>.new(gallery(), 520.0, 360.0)
+        images.save(&driver.screenshot().unwrap(), args[2].as_str())?
+        return Result.Ok(())
+    }
+    run<Gallery, Message>(gallery(), "Radish virtual gallery", 520, 360)
+}
+
+test "virtual gallery moves actual focus and selection across unmounted rows" {
+    let mut driver = Driver<Gallery, Message>.new(gallery(), 520.0, 360.0)
+    assert(driver.focus("tile-0"))?
+    let _ = driver.press(Key.End, Modifiers.none())
+    assert_eq(driver.program.model.selected, 99999)?
+    let end = driver.find_key("tile-99999").unwrap()
+    assert_eq(driver.program.tree.focus_id, end)?
+    assert(driver.find_key("tile-0").is_none())?
+    let _ = driver.press(Key.Up, Modifiers.none())
+    assert_eq(driver.program.model.selected, 99995)?
+    assert_eq(driver.program.tree.focus_id, driver.find_key("tile-99995").unwrap())?
+}
