@@ -7,6 +7,7 @@ Usage: python packages/radish/tools/stage.py app.json NEW_DIRECTORY
        python packages/radish/tools/stage.py --verify DIRECTORY [--sha256 DIGEST]
        python packages/radish/tools/stage.py --archive DIRECTORY OUTPUT_DIRECTORY [--sha256 DIGEST]
        python packages/radish/tools/stage.py --deb DIRECTORY OUTPUT_DIRECTORY --maintainer 'Name <email>'
+       python packages/radish/tools/stage.py --macos-pkg DIRECTORY OUTPUT_DIRECTORY [--sha256 DIGEST]
 Project TOML mode needs Python 3.11+. Building is explicit, offline, and for trusted projects only.
 See spec/ui-platform.md for the manifest, supported targets and limitations.
 """
@@ -281,6 +282,16 @@ def validate_title(value):
     return title
 
 
+def _macos_info_plist(name, identifier, version, title=None):
+    info = {
+        "CFBundleName": name, "CFBundleExecutable": "run", "CFBundleIdentifier": identifier,
+        "CFBundlePackageType": "APPL", "CFBundleVersion": version, "CFBundleShortVersionString": version,
+    }
+    if title is not None:
+        info["CFBundleDisplayName"] = title
+    return plistlib.dumps(info)
+
+
 def plan(manifest):
     """Legacy JSON continues to use the same local-only staging plan."""
     manifest = manifest.resolve(strict=True)
@@ -302,13 +313,7 @@ def plan_data(data, base, *, has_executable=True):
 
     title = validate_title(data["title"]) if "title" in data else None
     if system == "macos":
-        info = {
-            "CFBundleName": name, "CFBundleExecutable": "run", "CFBundleIdentifier": data["identifier"],
-            "CFBundlePackageType": "APPL", "CFBundleVersion": data["version"], "CFBundleShortVersionString": data["version"],
-        }
-        if title is not None:
-            info["CFBundleDisplayName"] = title
-        add(f"{name}.app/Contents/Info.plist", plistlib.dumps(info))
+        add(f"{name}.app/Contents/Info.plist", _macos_info_plist(name, data["identifier"], data["version"], title))
     if has_executable:
         exe = local_file(base, data["executable"], "executable")
         check_binary(exe, system, arch, False)
@@ -684,7 +689,7 @@ def archive(root, output_directory, expected_sha256=None):
 # Debian binary package v2 (deb(5)). Bounds apply only to installer artifacts.
 _DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 _DEB_LIMITS = (32768, 4 * 1024**3, 8 * 1024**2)
-_DEB_ID = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+"
+_INSTALLER_ID = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+"
 _DEB_DEPENDENCY = r"[a-z0-9][a-z0-9+.-]+(?: \((?:<<|<=|=|>=|>>) (?:[0-9]+:)?[0-9][A-Za-z0-9.+~-]*\))?"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _DEB_ICON_LIMIT = 2 * 1024**2
@@ -815,7 +820,7 @@ def deb(root, output_directory, expected_sha256=None, *, maintainer, depends=())
     require(system == "linux", "Debian packages require a Linux stage")
     arch = _DEB_ARCH[arch]
     package = report["identifier"]
-    require(len(package) <= 128 and re.fullmatch(_DEB_ID, package),
+    require(len(package) <= 128 and re.fullmatch(_INSTALLER_ID, package),
             "Debian packages need a lowercase reverse-DNS bundle identifier")
     version = report["version"]
     require(len(version) <= 64, "Debian package version is too long")
@@ -868,12 +873,120 @@ def deb(root, output_directory, expected_sha256=None, *, maintainer, depends=())
     return output, digest, manifest_sha256
 
 
+# pkgbuild consumes a local payload directory. Preserve the full outer
+# stage: moving only the .app loses the launcher's sibling bundle.json.
+_MACOS_PKGBUILD = Path("/usr/bin/pkgbuild")
+_MACOS_PKG_LIMITS = (32768, 4 * 1024**3, 1024**2)
+_MACOS_PKG_VERSION = r"(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}"
+
+
+def _require_pkgbuild():
+    require(sys.platform == "darwin", "--macos-pkg requires macOS with preinstalled /usr/bin/pkgbuild")
+    try:
+        info = _MACOS_PKGBUILD.lstat()
+    except OSError as error:
+        raise ValueError("missing trusted /usr/bin/pkgbuild; use a Mac with Apple's packaging tool") from error
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not (info.st_mode & 0o022)
+            and os.access(_MACOS_PKGBUILD, os.X_OK), "expected Apple's executable /usr/bin/pkgbuild")
+
+
+def _copy_pkg_payload(payload, files, directories, raw, digests, executables):
+    remaining = _MACOS_PKG_LIMITS[1] - len(raw)
+    payload.mkdir()
+    payload.chmod(0o755)
+    for relative in sorted(directories):
+        directory = payload / relative
+        directory.mkdir()
+        directory.chmod(0o755)
+    for relative, path in sorted(files.items()):
+        target = payload / relative
+        with open(path, "rb", opener=_archive_open) as source, target.open("xb") as out:
+            info = os.fstat(source.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, f"not an owned file: {relative}")
+            require(info.st_size <= remaining, "staged files exceed the macOS package size limit")
+            remaining -= info.st_size
+            checked = _ArchiveReader(source, info.st_size)
+            shutil.copyfileobj(checked, out, length=1024 * 1024)
+            checked.verify(digests[relative], relative)
+        target.chmod(0o755 if relative in executables else 0o644)
+    manifest = payload / "bundle.json"
+    manifest.write_bytes(raw)
+    manifest.chmod(0o644)
+
+
+def macos_pkg(root, output_directory, expected_sha256=None, *, runner=None):
+    """Create an unsigned macOS component package from a trusted immutable stage.
+
+    The injected runner is for fixture tests only. CLI execution always uses
+    Apple's preinstalled absolute tool, never a PATH lookup or installer.
+    """
+    _require_pkgbuild()
+    report, raw, files, directories = _verified_tree(root, expected_sha256, limits=_MACOS_PKG_LIMITS)
+    system, _, binary, _, _, entry = layout(report)
+    require(system == "macos", "macOS packages require a macOS stage")
+    name, identifier, version = (report[key] for key in ("name", "identifier", "version"))
+    require(len(identifier) <= 128 and re.fullmatch(_INSTALLER_ID, identifier),
+            "macOS packages need a lowercase reverse-DNS bundle identifier")
+    require(re.fullmatch(_MACOS_PKG_VERSION, version), "macOS packages need a three-part numeric version (e.g. 1.2.3)")
+    app = f"{name}.app"
+    filename = f"{name}-{version}-{report['target']}.pkg"
+    portable(filename)
+    output = _artifact_path(root, output_directory, filename)
+    digests = {relative: digest.lower() for relative, digest in report["files"].items()}
+    expected_launcher = hashlib.sha256(launcher(system, name, report["providers"])).hexdigest()
+    expected_plist = hashlib.sha256(_macos_info_plist(name, identifier, version, report.get("title"))).hexdigest()
+    require(digests[entry] == expected_launcher and digests[f"{app}/Contents/Info.plist"] == expected_plist,
+            "macOS packaging requires Radish's generated launcher and Info.plist; stage the app again")
+    run = subprocess.run if runner is None else runner
+    manifest_digest = hashlib.sha256(raw).hexdigest()
+    with tempfile.TemporaryDirectory(prefix=".radish-pkg-", dir=output.parent) as work_dir:
+        work = Path(work_dir)
+        payload = work / "payload"
+        _copy_pkg_payload(payload, files, directories, raw, digests, (binary, entry))
+        components = work / "components.plist"
+        # A relocated app could otherwise lose its sibling manifest while an
+        # existing installation is updated. Do not supply any script keys.
+        components.write_bytes(plistlib.dumps([{
+            "RootRelativeBundlePath": app,
+            "BundleIsRelocatable": False,
+            "BundleHasStrictIdentifier": True,
+            "BundleOverwriteAction": "upgrade",
+        }]))
+        temporary = work / filename
+        argv = [
+            str(_MACOS_PKGBUILD), "--root", str(payload), "--component-plist", str(components),
+            "--identifier", f"{identifier}.pkg", "--version", version,
+            "--install-location", f"/Applications/{identifier}",
+            # Override pkgbuild's implicit exclusions without filtering any
+            # portable staged path. An actual .. component cannot reach here.
+            "--filter", r"(^|/)\.\.(/|$)",
+            str(temporary),
+        ]
+        environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(work), "TMPDIR": str(work),
+                       "LC_ALL": "en_US.UTF-8"}
+        try:
+            run(argv, check=True, cwd=work, env=environment, stdin=subprocess.DEVNULL, timeout=600)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f"Apple pkgbuild failed (exit {error.returncode}); no artifact published") from error
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("Apple pkgbuild timed out; no artifact published") from error
+        require(os.path.lexists(temporary), "Apple pkgbuild produced no package")
+        with open(temporary, "rb", opener=_archive_open) as package:
+            info = os.fstat(package.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and 28 <= info.st_size <= _MACOS_PKG_LIMITS[1] + 64 * 1024**2
+                    and package.read(4) == b"xar!", "Apple pkgbuild did not produce a bounded flat package")
+        checksum = _publish_artifact(temporary, output)
+    return output, checksum, manifest_digest
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--verify", action="store_true", help="check a staged directory without running it")
     mode.add_argument("--archive", action="store_true", help="package a verified stage into a new portable archive")
     mode.add_argument("--deb", action="store_true", help="package a verified Linux stage into an unsigned .deb")
+    mode.add_argument("--macos-pkg", action="store_true", help="build an unsigned .pkg from a verified macOS stage")
     parser.add_argument("--sha256", help="trusted digest of bundle.json for verification or packaging")
     parser.add_argument("--maintainer", help="Debian control contact, Name <email> (required for --deb)")
     parser.add_argument("--depends", action="append", default=[], help="a literal Debian dependency for --deb (repeatable)")
@@ -888,10 +1001,19 @@ if __name__ == "__main__":
         parser.error("--verify takes one directory" if args.verify else
                      "--archive expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.archive else
                      "--deb expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.deb else
+                     "--macos-pkg expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.macos_pkg else
                      "expected MANIFEST NEW_DIRECTORY")
     try:
         require(args.deb or (args.maintainer is None and not args.depends), "--maintainer and --depends are for --deb")
-        if args.deb:
+        if args.macos_pkg:
+            require(args.output is not None, "--macos-pkg expects STAGED_DIRECTORY OUTPUT_DIRECTORY")
+            require(not (args.target or args.build or args.executable or args.carrot), "--macos-pkg does not take build options")
+            artifact, checksum, manifest_checksum = macos_pkg(args.source, args.output, args.sha256)
+            print(f"Packaged: {artifact}")
+            print(f"macOS package SHA-256: {checksum}")
+            print(f"bundle.json SHA-256: {manifest_checksum}")
+            sys.exit(0)
+        elif args.deb:
             require(args.output is not None, "--deb expects STAGED_DIRECTORY OUTPUT_DIRECTORY")
             require(not (args.target or args.build or args.executable or args.carrot), "--deb does not take build options")
             require(args.maintainer is not None, "--deb requires --maintainer 'Name <email>'")

@@ -844,7 +844,7 @@ a rewritten manifest can agree. Verify before signing, not after.
 | --- | --- |
 | **Other targets** | Choose `linux`, `windows` or `macos` followed by `-x86_64` or `-aarch64`. Supply matching native files. Use `run.cmd` on Windows or `Greeting.app/Contents/MacOS/run` on macOS. This tool stages thin binaries, not universal macOS builds. |
 | **Extra runtimes** | Add `wgpu` (version `29.0.1.1`) or `accesskit` (version `0.24.0`) under `providers`, each with its own `file`, `version` and `license`. For other shared dependencies use a top-level `libraries` object keyed by loader filename with the same three fields. Omitted providers may still be available through system lookup. |
-| **Before shipping** | Inspect `bundle.json` for files, SHA-256 digests and declared versions. Include any extra licenses through `notices`, a destination-to-source map like `assets`. Test each target with a clean environment. Staging checks binary headers, not provider authenticity, ABI compatibility or transitive dependencies. The result is unsigned. [Package it for Debian](#prepare-a-debian-package) or use a portable archive; signing and store submission are separate steps. |
+| **Before shipping** | Inspect `bundle.json` for files, SHA-256 digests and declared versions. Include any extra licenses through `notices`, a destination-to-source map like `assets`. Test each target with a clean environment. Staging checks binary headers, not provider authenticity, ABI compatibility or transitive dependencies. The result is unsigned. Use a portable archive, [Debian package](#prepare-a-debian-package), or [macOS package](#prepare-a-macos-package); signing and store submission are separate steps. |
 
 ## Package a portable archive
 
@@ -913,7 +913,7 @@ or fetch them. Packaging runs no app, installer, package manager or
 maintainer script. It refuses an existing output name and prints both
 SHA-256 digests; `--sha256` can pin a separately saved `bundle.json` digest.
 The artifact is unsigned. There is no signing, rollback, or automatic update
-support, and this does not produce Windows or macOS installers.
+support, and this command only creates Debian packages.
 
 To inspect trusted output without installing it, use `dpkg-deb` if available.
 The example below assumes ID `org.example.field-notes`, version `0.1.0`, and
@@ -934,10 +934,63 @@ Passing this check does not prove the application will run against a clean
 distribution's installed libraries. Verify your real desktop and intended
 Linux distribution separately before shipping.
 
+## Prepare a macOS package
+
+On a Mac with Apple's preinstalled `/usr/bin/pkgbuild`, package an already
+staged `macos-x86_64` or `macos-aarch64` app:
+
+```shell
+python3 packages/radish/tools/stage.py --macos-pkg dist/field_notes dist
+```
+
+Use a lowercase reverse-DNS bundle ID and a three-part version such as
+`1.2.3`. A stage named `Field` at that version becomes
+`Field-1.2.3-macos-aarch64.pkg` when built for Arm. The package's
+installation location is `/Applications/IDENTIFIER`. Keep the `.app` and
+the adjacent `bundle.json` together there so the launcher can find its
+runtime metadata. Assets, bundled providers, and licenses remain in the
+same locations relative to the app. Artwork is preserved, not converted
+to a Finder icon. Bundle relocation during install is disabled.
+
+Use only your own trusted stages and locally vetted providers; the
+manifest is not proof of the origin or runtime safety of any binary.
+Packaged bytes are copied into a private snapshot and checked against
+that manifest before calling the Apple tool. Use `--sha256 DIGEST` to pin
+a manifest digest saved independently. The command won't replace an
+existing artifact; the output directory must be outside the stage on a
+volume that supports hard links. The command prints installer and stage
+SHA-256 values. Artifact names are repeatable, but Apple's tool can produce different
+package bytes on repeat builds.
+
+This creates a local, unsigned payload-only component installer; it
+does not run the app, an installer, or an install hook. It does not fetch
+tools or providers, sign, notarize, upload, combine architectures, or
+handle app upgrades or rollback. macOS may reject unsigned packages under
+its normal policy. See [Apple's packaging guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+for release distribution requirements.
+
+Inspect your own package without installing it, on the Mac. In the
+verification command substitute the stage digest reported when packaging:
+
+```shell
+package=dist/Field-1.2.3-macos-aarch64.pkg
+shasum -a 256 "$package"
+inspect=$(mktemp -d)
+/usr/sbin/pkgutil --expand-full "$package" "$inspect/expanded"
+python3 packages/radish/tools/stage.py --verify "$inspect/expanded/Payload" --sha256 DIGEST
+```
+
+Confirm the expected package ID, version and installation location in
+`PackageInfo`, no `Scripts` member, and the full checked payload. Real
+installation and launch checks belong on a clean Mac of each supported
+architecture. Test only a package you trust, using the host's normal
+security policy.
+
 ## Verify a signed release manifest offline
 
 Use the finished portable archive or Debian package, not the staging
-directory. The tool records the app ID, exact numeric version, channel,
+directory. The unsigned macOS package workflow above does not yet feed
+this tool. The tool records the app ID, exact numeric version, channel,
 target, safe filename, bytes and SHA-256. It does not interpret the
 artifact's contents.
 

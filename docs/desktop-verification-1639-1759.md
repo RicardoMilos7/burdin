@@ -608,6 +608,25 @@ The fake-provider tests check lifecycle, callback ordering and PCM bounds.
 They have not established microphone indicators, permissions, timing, or
 live capture on any desktop.
 
+## #1742: verify a macOS package on a clean test Mac
+
+Follow [Prepare a macOS package](../website/src/content/docs/radish/docs/desktop.md#prepare-a-macos-package)
+to package a trusted thin stage and expand the resulting artifact without
+installing. Compare both SHA-256 values, check `PackageInfo` for
+`/Applications/IDENTIFIER`, and verify that the expanded payload contains
+the same plist, executable launcher, assets, providers, and licenses.
+No installer script should be present.
+
+On an appropriate clean Mac or VM, install only the artifact you built
+and trust, using the normal Installer policy. If the unsigned artifact
+is refused, record that result without disabling checks. If installation
+is allowed, confirm the namespaced folder contains both the `.app` and its
+`bundle.json`, that Finder launches the app, and that it can see runtime
+metadata, providers, and an asset from a different working directory.
+Repeat with each Mac architecture you intend to ship. Test upgrades or
+public signed distribution separately; the fixture runner in cloud tests
+does not execute Apple's packaging tool or verify macOS behavior.
+
 ## #1742: verify a Linux installer on a clean test desktop
 
 Follow [Prepare a Debian package](../website/src/content/docs/radish/docs/desktop.md#prepare-a-debian-package)

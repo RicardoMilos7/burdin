@@ -403,6 +403,146 @@ class Staging(unittest.TestCase):
         self.assertIn("usr/share/applications/org.example.field.desktop", listing.stdout)
         self.assertNotIn("usr/share/pixmaps", listing.stdout)
 
+    def test_macos_package_copies_verified_private_payload_with_metadata_on_both_targets(self):
+        for arm in (False, True):
+            with self.subTest(arm=arm):
+                self.fixture("macos", arm)
+                self.data["title"] = "Field & Notes"
+                self.data["icon"] = "icons/greeting.txt"
+                staged = self.root / self.data["target"]
+                report = self.build(staged)
+                manifest = (staged / "bundle.json").read_bytes()
+                expected = hashlib.sha256(manifest).hexdigest()
+                data = b"xar!" + bytes(28)  # runner fixture token, not a real package
+
+                def fake(argv, *, check, cwd, env, stdin, timeout):
+                    self.assertEqual(argv[0], "/usr/bin/pkgbuild")
+                    self.assertTrue(check)
+                    self.assertEqual(stdin, subprocess.DEVNULL)
+                    self.assertEqual(timeout, 600)
+                    self.assertEqual(set(env), {"PATH", "HOME", "TMPDIR", "LC_ALL"})
+                    self.assertEqual(env["HOME"], str(cwd))
+                    self.assertEqual(cwd.parent, self.root)
+                    payload = Path(argv[argv.index("--root") + 1])
+                    self.assertEqual(payload.parent, cwd)
+                    self.assertNotEqual(payload, staged)
+                    self.assertEqual(stage.verify(payload, expected), report)
+                    self.assertEqual((payload / "bundle.json").read_bytes(), manifest)
+                    self.assertEqual((payload / report["icon"]).read_bytes(), b"hello")
+                    sdl = report["providers"]["sdl3"]
+                    self.assertEqual((payload / sdl["license"]).read_bytes(), b"sdl3 terms")
+                    self.assertEqual((payload / sdl["file"]).read_bytes(), (staged / sdl["file"]).read_bytes())
+                    self.assertEqual((payload / report["resources"] / "licenses/art.txt").read_bytes(), b"art license")
+                    if os.name != "nt":
+                        self.assertEqual(stat.S_IMODE((payload / report["entrypoint"]).stat().st_mode), 0o755)
+                    info = plistlib.loads((payload / "Field.app/Contents/Info.plist").read_bytes())
+                    self.assertEqual(info["CFBundleDisplayName"], "Field & Notes")
+                    self.assertEqual(info["CFBundleIdentifier"], "org.example.field")
+                    self.assertEqual(info["CFBundleVersion"], "1.2.3")
+                    component = Path(argv[argv.index("--component-plist") + 1])
+                    self.assertEqual(component.parent, cwd)
+                    self.assertEqual(plistlib.loads(component.read_bytes()), [{
+                        "RootRelativeBundlePath": "Field.app",
+                        "BundleIsRelocatable": False,
+                        "BundleHasStrictIdentifier": True,
+                        "BundleOverwriteAction": "upgrade",
+                    }])
+                    self.assertEqual(argv[argv.index("--identifier") + 1], "org.example.field.pkg")
+                    self.assertEqual(argv[argv.index("--version") + 1], "1.2.3")
+                    self.assertEqual(argv[argv.index("--install-location") + 1], "/Applications/org.example.field")
+                    for flag in ("--sign", "--scripts", "--timestamp", "--keychain"):
+                        self.assertNotIn(flag, argv)
+                    Path(argv[-1]).write_bytes(data)
+
+                with mock.patch.object(stage, "_require_pkgbuild"):
+                    artifact, checksum, source_sha = stage.macos_pkg(staged, self.root, expected, runner=fake)
+                self.assertEqual(artifact.name, f"Field-1.2.3-{self.data['target']}.pkg")
+                self.assertEqual(artifact.read_bytes(), data)
+                self.assertEqual(checksum, hashlib.sha256(data).hexdigest())
+                self.assertEqual(source_sha, expected)
+                self.assertEqual(stage.verify(staged, expected), report)
+                self.assertEqual(list(self.root.glob(".radish-pkg-*")), [])
+
+    def test_macos_package_requires_trusted_tool_and_verified_stage_metadata(self):
+        self.fixture("macos")
+        report = self.build()
+        runner = mock.Mock()
+        with mock.patch.object(stage.sys, "platform", "linux"):
+            with self.assertRaisesRegex(ValueError, "requires macOS"):
+                stage.macos_pkg(self.out, self.root, runner=runner)
+        with mock.patch.object(stage.sys, "platform", "darwin"), \
+                mock.patch.object(stage, "_MACOS_PKGBUILD", self.root / "not-installed"):
+            with self.assertRaisesRegex(ValueError, "missing trusted /usr/bin/pkgbuild"):
+                stage.macos_pkg(self.out, self.root, runner=runner)
+        linux = self.root / "linux-input"
+        self.fixture("linux")
+        self.build(linux)
+        manifest = self.out / "bundle.json"
+        with mock.patch.object(stage, "_require_pkgbuild"):
+            with self.assertRaisesRegex(ValueError, "requires? a macOS stage"):
+                stage.macos_pkg(linux, self.root, runner=runner)
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                stage.macos_pkg(self.out, self.root, "0" * 64, runner=runner)
+            with self.assertRaisesRegex(ValueError, "outside the staged bundle"):
+                stage.macos_pkg(self.out, self.out, runner=runner)
+            for relative in ("Field.app/Contents/Info.plist", report["entrypoint"]):
+                with self.subTest(relative=relative):
+                    path = self.out / relative
+                    original, raw = path.read_bytes(), manifest.read_bytes()
+                    changed = original + b"\n"
+                    path.write_bytes(changed)
+                    updated = json.loads(raw)
+                    updated["files"][relative] = hashlib.sha256(changed).hexdigest()
+                    manifest.write_text(json.dumps(updated), encoding="utf-8")
+                    try:
+                        with self.assertRaisesRegex(ValueError, "generated launcher and Info.plist"):
+                            stage.macos_pkg(self.out, self.root, runner=runner)
+                    finally:
+                        path.write_bytes(original)
+                        manifest.write_bytes(raw)
+        runner.assert_not_called()
+        self.assertEqual(list(self.root.glob(".radish-pkg-*")), [])
+
+    def test_macos_package_never_publishes_partial_or_replaces_existing_artifact(self):
+        self.fixture("macos")
+        self.build()
+        expected = self.root / "Field-1.2.3-macos-x86_64.pkg"
+
+        def interrupted(argv, **_):
+            Path(argv[-1]).write_bytes(b"incomplete")
+            raise subprocess.CalledProcessError(3, argv)
+
+        def invalid(argv, **_):
+            Path(argv[-1]).write_bytes(b"not a flat package")
+
+        def output_race(argv, **_):
+            Path(argv[-1]).write_bytes(b"xar!" + bytes(28))
+            expected.write_bytes(b"keep the existing file")
+
+        with mock.patch.object(stage, "_require_pkgbuild"):
+            for runner, message in ((interrupted, "failed"), (invalid, "bounded flat package"),
+                                    (mock.Mock(), "produced no package")):
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    stage.macos_pkg(self.out, self.root, runner=runner)
+                self.assertFalse(expected.exists())
+            with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+                stage.macos_pkg(self.out, self.root, runner=output_race)
+            self.assertEqual(expected.read_bytes(), b"keep the existing file")
+            called = mock.Mock()
+            with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+                stage.macos_pkg(self.out, self.root, runner=called)
+            called.assert_not_called()
+        self.assertEqual(list(self.root.glob(".radish-pkg-*")), [])
+
+    def test_macos_package_cli_does_not_accept_build_options(self):
+        self.fixture("macos")
+        self.build()
+        command = [sys.executable, str(Path(stage.__file__).resolve()), "--macos-pkg", str(self.out), str(self.root)]
+        result = subprocess.run([*command, "--build"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--macos-pkg does not take build options", result.stderr)
+        self.assertEqual(list(self.root.glob("*.pkg")), [])
+
     def test_font_providers_in_all_six_layouts_and_launchers(self):
         for system in ("linux", "macos", "windows"):
             for arm in (False, True):
