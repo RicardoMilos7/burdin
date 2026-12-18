@@ -60,6 +60,45 @@ slices of `clip.samples()` in whole frames. The clip itself can exceed the
 playback queue. Keep the pending slice until `push_pcm16` accepts it.
 Decoding never starts playback.
 
+## Seek and loop an owned PCM source
+
+`PcmCursor.new(spec, samples)` takes ownership of an interleaved PCM16 list
+without copying it. A decoded `WavePcm16` can instead move its buffer into
+`into_cursor()`. The cursor is a source reader only, with no file I/O, audio
+provider, clock or device. Positions and loop endpoints are frame indices,
+not sample offsets. Source storage is limited to 16 MiB.
+
+```carrot
+use audio.{PcmCursor, PcmSpec}
+
+fn main(): Result<()> {
+    let spec = PcmSpec.new(48000, 1)?
+    let mut source = PcmCursor.new(spec, List<i16>.from([10, 20, 30, 40]))?
+    source.set_loop(1, 3)?
+    assert_eq(source.peek_frames(8).to_list(), List<i16>.from([20, 30]))
+    source.advance(2)?
+    assert_eq(source.position(), 1)
+    source.clear_loop()
+    source.seek(3)?
+    assert_eq(source.peek_frames(8).to_list(), List<i16>.from([40]))
+    Result.Ok(())
+}
+```
+
+A loop is half-open. Setting it retains an in-range position; otherwise it
+moves to the loop's first frame. A seek outside the active loop fails, so turn
+the loop off before seeking elsewhere. Without a loop, seeking to the exact
+end is valid and peeking returns an empty slice. Invalid seeks and loop edits
+leave the current position and range intact.
+
+A peek borrows up to 16,384 complete frames, ending before the loop edge or
+EOF. Consume the block only when the downstream reader accepts it: for
+example, after a successful `Playback.push_pcm16`, call `advance` with the
+frame count; on backpressure, leave the cursor where it is. Reaching a loop
+end wraps the next peek to the loop start. Seeking this source does not clear
+samples already queued to an output, and it cannot move audio already sent
+to hardware. There is no crossfade at the loop point.
+
 ## Queue existing samples
 
 Use `Playback.open_default(spec, queue_frames: 4096)` on the process main
@@ -200,6 +239,6 @@ An absent or incompatible provider, failing device, and wrong-thread open
 return errors rather than a silent fallback. SDL's video and Radish's window
 stay independent. PCM playback and explicit default-input recording are
 for standalone desktop executables. Hardware format/capability queries,
-cold input discovery, portable permission state, seeking, looping,
+cold input discovery, portable permission state, device/stream seeking,
 compressed formats, built-in mixer buses and live device-change notifications are
 not provided yet. Offline tests do not measure sound or latency.

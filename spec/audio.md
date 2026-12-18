@@ -38,7 +38,7 @@ of #1751, not a complete media, game audio, or recording stack. Import `audio` w
   other targets report unavailable. Treat DLL/plugin hosts separately.
 - **AU5, scope and verification.** Playback uses no microphone or permission
   prompt. Explicit input selection, portable permission state, hardware format and
-  capability queries, compressed codecs, seek/loop, music and SFX buses, output clock and device-change
+  capability queries, compressed codecs, device seeking, music and SFX buses, output clock and device-change
   notifications are not implemented in this slice. Carrot unit/doc examples
   cover format validation, signal conversion, mixing, clipping and preflight
   limits. The C mock covers copied input, paused startup, bounded queue,
@@ -110,6 +110,18 @@ of #1751, not a complete media, game audio, or recording stack. Import `audio` w
   Startup rollback and teardown order are exercised by the fake provider;
   OS permission, microphone indicators, routing and live driver behavior
   are desktop checks, not established by the mock.
+
+- **AU11, owned PCM source navigation.** A `PcmCursor` owns complete
+  interleaved PCM16 frames, including any reserved sample storage, with a
+  16 MiB limit. Decoded WAVE buffers can move into it without copying.
+  A seek addresses the next source frame (unlooped EOF is a valid position).
+  An optional loop is a nonempty half-open source range. Setting it moves
+  to its start only if the current frame lies outside it; invalid seeks and
+  loop edits are atomic. `peek_frames` borrows a contiguous block of up to
+  16384 frames, ending at EOF or the loop boundary. The caller advances
+  only after accepting the block; consuming the loop boundary wraps to
+  its start. No device clock, queue changes, decoding during traversal,
+  allocation, I/O, provider calls, or crossfade are involved.
 
 The container and classic format layouts follow Microsoft's
 [RIFF description](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-)

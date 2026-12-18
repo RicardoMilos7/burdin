@@ -1,0 +1,148 @@
+//! Frame-indexed navigation of already-owned PCM. No I/O, audio provider or clock.
+priv use audio.{MAX_BLOCK_FRAMES, PcmSpec}
+
+priv const MAX_CURSOR_SAMPLES: usize = 16 * 1024 * 1024 / 2
+
+/// Invalid input or operation for an owned PCM16 cursor.
+error enum PcmCursorError : Clone, Eq, Debug {
+    /// Source storage may not reserve more than 16 MiB of samples.
+    SizeLimit "PCM cursor source exceeds the 16 MiB limit",
+    /// Source data ends partway through an interleaved frame.
+    PartialFrame "PCM cursor source must contain whole frames",
+    /// The frame does not belong to the current seek range.
+    SeekRange "PCM seek frame is outside the active range",
+    /// A loop must be nonempty and contained in the source.
+    LoopRange "PCM loop must be a nonempty half-open source range",
+    /// One advance may not exceed the next contiguous block.
+    AdvanceRange "PCM advance exceeds the next bounded block",
+}
+
+/// An owned, provider-free PCM16 source with a frame playhead. It does not
+/// open, seek, pause or loop a device. Its position is the next source frame,
+/// not a hardware timestamp.
+///
+/// ```
+/// use audio.{PcmCursor, PcmSpec}
+/// let mono = PcmSpec.new(48000, 1).unwrap()
+/// let mut clip = PcmCursor.new(mono, List<i16>.from([10, 20, 30, 40])).unwrap()
+/// clip.set_loop(1, 3).unwrap()
+/// assert_eq(clip.peek_frames(16).to_list(), List<i16>.from([20, 30]))
+/// clip.advance(2).unwrap()
+/// assert_eq(clip.position(), 1)
+/// ```
+struct PcmCursor {
+    priv pcm: PcmSpec,
+    priv samples: List<i16>,
+    priv frame: usize,
+    priv loop_frames: Option<(usize, usize)>,
+}
+
+PcmCursor {
+    /// Take ownership of existing interleaved samples without copying. Both
+    /// length and reserved storage are limited to 16 MiB of samples. An empty
+    /// clip is valid and starts at EOF.
+    fn new(pcm: PcmSpec, samples: List<i16>): Result<PcmCursor, PcmCursorError> {
+        cursor_spec_ok(pcm, samples.len(), samples.capacity())?
+        Result.Ok(PcmCursor.from_valid_pcm(pcm, samples))
+    }
+
+    // The WAVE decoder already enforces the same aligned, bounded storage.
+    priv fn from_valid_pcm(pcm: PcmSpec, samples: List<i16>): PcmCursor {
+        PcmCursor { pcm: pcm, samples: samples, frame: 0, loop_frames: Option.None }
+    }
+
+    fn spec(&self): PcmSpec {
+        self.pcm
+    }
+
+    fn frame_count(&self): usize {
+        self.samples.len() / self.pcm.channels() as usize
+    }
+
+    /// Next source frame, or frame_count at unlooped EOF.
+    fn position(&self): usize {
+        self.frame
+    }
+
+    /// Active loop's half-open source range, if set.
+    fn loop_range(&self): Option<(usize, usize)> {
+        self.loop_frames
+    }
+
+    /// Change the source frame. Without a loop, the exact end is a valid EOF
+    /// position. With a loop, only frames inside the active interval are
+    /// accepted. An error leaves the cursor untouched.
+    fn seek(&mut self, frame: usize): Result<(), PcmCursorError> {
+        if let Option.Some((start, end)) = self.loop_frames {
+            if frame < start || frame >= end {
+                return Result.Err(PcmCursorError.SeekRange)
+            }
+        } else if frame > self.frame_count() {
+            return Result.Err(PcmCursorError.SeekRange)
+        }
+        self.frame = frame
+        Result.Ok(())
+    }
+
+    /// Loop [start, end) in source frames. This keeps the current position
+    /// if it is inside the range; otherwise it starts at start. An invalid
+    /// range changes neither the current loop nor the frame position.
+    fn set_loop(&mut self, start: usize, end: usize): Result<(), PcmCursorError> {
+        if start >= end || end > self.frame_count() {
+            return Result.Err(PcmCursorError.LoopRange)
+        }
+        self.loop_frames = Option.Some((start, end))
+        if self.frame < start || self.frame >= end {
+            self.frame = start
+        }
+        Result.Ok(())
+    }
+
+    /// Return to ordinary source traversal without changing position.
+    fn clear_loop(&mut self) {
+        self.loop_frames = Option.None
+    }
+
+    priv fn block_frames(&self): usize {
+        let end = if let Option.Some((_, end)) = self.loop_frames { end } else { self.frame_count() }
+        (end - self.frame).min(MAX_BLOCK_FRAMES)
+    }
+
+    /// Borrow complete interleaved samples without copying or advancing.
+    /// Returns up to max_frames, capped at 16384 and at the next EOF or
+    /// loop edge. A loop does not join its end and start in one borrowed
+    /// slice. Zero frames or unlooped EOF gives an empty slice.
+    fn peek_frames(&self, max_frames: usize): [i16] {
+        let channels = self.pcm.channels() as usize
+        let first = self.frame * channels
+        let last = first + self.block_frames().min(max_frames) * channels
+        self.samples.as_slice()[first..last]
+    }
+
+    /// Consume whole source frames after a downstream reader accepts them.
+    /// This can advance only within the same contiguous bounded block a
+    /// peek could offer. On reaching a loop end, move to its start. An
+    /// invalid amount changes nothing, and a zero advance is a no-op.
+    fn advance(&mut self, frames: usize): Result<(), PcmCursorError> {
+        if frames > self.block_frames() {
+            return Result.Err(PcmCursorError.AdvanceRange)
+        }
+        self.frame += frames
+        if let Option.Some((start, end)) = self.loop_frames {
+            if self.frame == end {
+                self.frame = start
+            }
+        }
+        Result.Ok(())
+    }
+}
+
+priv fn cursor_spec_ok(pcm: PcmSpec, count: usize, capacity: usize): Result<(), PcmCursorError> {
+    if count > MAX_CURSOR_SAMPLES || capacity > MAX_CURSOR_SAMPLES {
+        return Result.Err(PcmCursorError.SizeLimit)
+    }
+    if count % pcm.channels() as usize != 0 {
+        return Result.Err(PcmCursorError.PartialFrame)
+    }
+    Result.Ok(())
+}

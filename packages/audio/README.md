@@ -8,6 +8,10 @@ classic little-endian PCM16 WAV bytes and interleaved samples in `PcmSpec`.
 They allow up to 16 MiB total and 4096 input chunks, discard metadata and do
 not support extensible, compressed, big-endian, or RF64 WAVE files. These
 operations do not open devices or load a provider.
+`PcmCursor` adds provider-free source seeking and half-open loops over an
+owned PCM16 buffer, including a moved WAVE decode. Borrow a bounded block and
+advance only after your consumer accepts it. This does not seek playback
+hardware or flush queued audio.
 
 `Playback.open_default` opens the default output on the process main thread
 using an existing SDL 3.2+ runtime. It starts paused. Push complete frames,
@@ -61,5 +65,5 @@ existing local headers directory for the optional SDL ABI check, or `CARROT`
 to another driver built from this checkout.
 
 Hardware format/capability queries, compressed media decoding and
-seeking, cold input discovery, portable permission state, integrated
+stream seeking, cold input discovery, portable permission state, integrated
 realtime mixing and device loss notifications are outside this checkpoint.

@@ -1,5 +1,6 @@
 //! In-memory classic little-endian RIFF/WAVE PCM16 only. No I/O or native provider.
 priv use audio.PcmSpec
+priv use cursor.PcmCursor
 
 priv const WAVE_BYTE_LIMIT: usize = 16 * 1024 * 1024
 priv const WAVE_CHUNK_LIMIT: usize = 4096
@@ -94,6 +95,12 @@ WavePcm16 {
     /// ```
     fn frame_count(&self): usize {
         self.values.len() / self.pcm.channels() as usize
+    }
+
+    /// Move this decoded buffer into a provider-free seek and loop cursor.
+    /// No samples are copied. The cursor starts at frame zero.
+    fn into_cursor(self): PcmCursor {
+        PcmCursor.from_valid_pcm(self.pcm, self.values)
     }
 }
 
