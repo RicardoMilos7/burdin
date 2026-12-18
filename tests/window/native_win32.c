@@ -1,0 +1,189 @@
+// Win32 private transport smoke test. Run on a Windows desktop session:
+//   cl /nologo /std:c11 /W4 tests\window\native_win32.c user32.lib gdi32.lib
+//   native_win32.exe
+// A MinGW cross-link verifies imports/layout, not native runtime behavior.
+#include "../../packages/window/native/host_win32.h"
+#include <assert.h>
+#include <stdio.h>
+
+_Static_assert(sizeof(void *) == 8, "supported Win32 package targets are 64-bit");
+_Static_assert(sizeof(HWND) == 8 && sizeof(HINSTANCE) == 8, "raw handles fit the u64 transport");
+_Static_assert(offsetof(CwEvent, x) == 32 && offsetof(CwEvent, text) == 56 && sizeof(CwEvent) == 1080,
+    "native event ABI has the fixed 64-bit layout");
+
+static char error[512];
+static int cw_fail(const char *message) {
+    snprintf(error, sizeof(error), "%s", message);
+    return 0;
+}
+
+static void drain(const CwBackend *backend, void *loop) {
+    CwEvent event;
+    int result = 0;
+    for (unsigned i = 0; i < 2048; ++i) {
+        result = backend->poll(loop, &event);
+        if (result != 1) break;
+    }
+    assert(result == 0);
+}
+
+static CwEvent take(const CwBackend *backend, void *loop, uint64_t window, int kind) {
+    CwEvent event;
+    for (unsigned i = 0; i < 2048 && backend->poll(loop, &event) == 1; ++i)
+        if (event.window == window && event.kind == kind) return event;
+    fprintf(stderr, "missing Win32 event %d on token %llu: %s\n", kind, (unsigned long long)window, error);
+    abort();
+}
+
+static HWND hwnd_for(const CwBackend *backend, void *loop, void *window) {
+    uint64_t handles[4] = {UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    assert(backend->native(loop, window, handles));
+    HWND hwnd = (HWND)(uintptr_t)handles[0];
+    assert(IsWindow(hwnd));
+    assert((HINSTANCE)(uintptr_t)handles[1] == GetModuleHandleW(NULL));
+    assert(handles[2] == 0 && handles[3] == 0);
+    return hwnd;
+}
+
+static void check_blit(const CwBackend *backend, void *loop, void *window) {
+    uint8_t rgba[] = {255, 0, 0, 7, 0, 255, 0, 8, 0, 0, 255, 9, 255, 255, 0, 10};
+    const uint8_t bgrx[] = {0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 255, 255, 0};
+    assert(!backend->present(loop, window, 0, 2, rgba, sizeof(rgba)));
+    assert(!backend->present(loop, window, 2, 2, rgba, sizeof(rgba) - 1));
+    assert(!backend->present(loop, window, 32768, 32768, rgba, (size_t)32768 * 32768 * 4));
+    assert(backend->present(loop, window, 2, 2, rgba, sizeof(rgba)));
+    memset(rgba, 0, sizeof(rgba));
+    assert(!memcmp(((CwWin32Window *)window)->frame, bgrx, sizeof(bgrx)));
+    // Use the same GDI blitter against an in-memory top-down DIB so color
+    // and row orientation are independent of compositor/window occlusion.
+    BITMAPINFO bitmap = {0};
+    bitmap.bmiHeader.biSize = sizeof(bitmap.bmiHeader);
+    bitmap.bmiHeader.biWidth = 2;
+    bitmap.bmiHeader.biHeight = -2;
+    bitmap.bmiHeader.biPlanes = 1;
+    bitmap.bmiHeader.biBitCount = 32;
+    bitmap.bmiHeader.biCompression = BI_RGB;
+    HDC dc = CreateCompatibleDC(NULL);
+    assert(dc);
+    void *pixels = NULL;
+    HBITMAP image = CreateDIBSection(dc, &bitmap, DIB_RGB_COLORS, &pixels, NULL, 0);
+    assert(image && pixels);
+    HGDIOBJ old = SelectObject(dc, image);
+    assert(old && old != HGDI_ERROR);
+    assert(cw_win32_blit(window, dc, 2, 2));
+    GdiFlush();
+    for (size_t row = 0; row < 2; ++row)
+        for (size_t col = 0; col < 2; ++col) {
+            size_t i = (row * 2 + col) * 4;
+            assert(!memcmp((const uint8_t *)pixels + i, bgrx + i, 3));
+        }
+    SelectObject(dc, old);
+    DeleteObject(image);
+    DeleteDC(dc);
+}
+
+int main(void) {
+    const CwBackend *backend = cw_win32_backend();
+    assert((backend->capabilities & (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE)) ==
+        (CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE));
+    assert(!(backend->capabilities & (CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DIALOGS | CW_CAP_DROP)));
+    // A second independent loop tests class reuse and message isolation.
+    void *loop = backend->open(), *other = backend->open();
+    assert(loop && other);
+    CwConfig config = {.token = 10, .title = "Radish \xf0\x9f\x8c\xb1", .width = 400, .height = 300,
+        .min_width = 300, .min_height = 200, .max_width = 640, .max_height = 480, .flags = 2u | 4u};
+    assert(!backend->create(loop, &(CwConfig){.token = 9, .title = "invalid", .width = 0, .height = 200}));
+    void *first = backend->create(loop, &config);
+    config.token = 20;
+    void *second = backend->create(loop, &config);
+    config.token = 30;
+    void *foreign = backend->create(other, &config);
+    assert(first && second && foreign);
+    HWND a = hwnd_for(backend, loop, first), b = hwnd_for(backend, loop, second), c = hwnd_for(backend, other, foreign);
+    assert(a != b && b != c && a != c);
+    uint64_t handles[4];
+    assert(!backend->native(loop, foreign, handles));
+    CwMetrics metrics;
+    assert(backend->metrics(loop, first, &metrics));
+    double scale = metrics.scale;
+    assert(scale > 0.0 && !metrics.visible);
+    assert(metrics.width == (int)(400 * scale + 0.5) && metrics.height == (int)(300 * scale + 0.5));
+    assert(backend->size(loop, first, 20, 20));
+    assert(backend->metrics(loop, first, &metrics));
+    assert(metrics.width == (int)(300 * scale + 0.5) && metrics.height == (int)(200 * scale + 0.5));
+    assert(backend->size(loop, first, 32768, 32768));
+    assert(backend->metrics(loop, first, &metrics));
+    assert(metrics.width == (int)(640 * scale + 0.5) && metrics.height == (int)(480 * scale + 0.5));
+    assert(backend->title(loop, first, "Harvest \xe2\x98\x80"));
+    assert(!backend->title(loop, first, "\xc0\x80"));
+    wchar_t text[64];
+    assert(GetWindowTextW(a, text, (int)(sizeof(text) / sizeof(*text))));
+    assert(!wcscmp(text, L"Harvest \u2600"));
+    drain(backend, loop);
+    drain(backend, other);
+
+    // Posted messages traverse the native pump. Closing is advisory and does
+    // not auto-destroy the HWND. The other loop's queue is not consumed here.
+    assert(PostMessageW(c, WM_CLOSE, 0, 0));
+    assert(PostMessageW(b, WM_CLOSE, 0, 0));
+    take(backend, loop, 20, CW_CLOSE);
+    assert(IsWindow(b));
+    drain(backend, loop);
+    take(backend, other, 30, CW_CLOSE);
+    assert(IsWindow(c));
+
+    assert(PostMessageW(a, WM_KEYDOWN, VK_CONTROL, (LPARAM)(1u | (0x1du << 16) | (1u << 24) | (1u << 30))));
+    CwEvent key = take(backend, loop, 10, CW_KEY);
+    assert(key.a && key.b && key.code == VK_RCONTROL && key.scan == 0xe01d);
+
+    // UTF-16 state is per HWND. Interleaving another window's text between
+    // the two halves must not combine the wrong scalar or corrupt routing.
+    SendMessageW(a, WM_CHAR, 0xd83c, 1);
+    SendMessageW(b, WM_CHAR, 'B', 1);
+    SendMessageW(a, WM_CHAR, 0xdf31, 1);
+    CwEvent second_text = take(backend, loop, 20, CW_TEXT);
+    CwEvent first_text = take(backend, loop, 10, CW_TEXT);
+    assert(second_text.length == 1 && second_text.text[0] == 'B');
+    assert(first_text.length == 4 && !memcmp(first_text.text, "\xf0\x9f\x8c\xb1", 4));
+    SendMessageW(a, WM_CHAR, 0xdc00, 1);
+    first_text = take(backend, loop, 10, CW_TEXT);
+    assert(first_text.length == 3 && !memcmp(first_text.text, "\xef\xbf\xbd", 3));
+    assert(SendMessageW(a, WM_UNICHAR, UNICODE_NOCHAR, 0));
+    SendMessageW(a, WM_CHAR, '\t', 1);
+
+    SendMessageW(b, WM_MOUSEMOVE, 0, MAKELPARAM((WORD)(SHORT)-13, 20));
+    CwEvent motion = take(backend, loop, 20, CW_MOTION);
+    assert(motion.x == -13.0 && motion.y == 20.0);
+    SendMessageW(b, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)(SHORT)-60), 0);
+    CwEvent wheel = take(backend, loop, 20, CW_WHEEL);
+    assert(wheel.a == 0 && wheel.x == 0.0 && wheel.y == -0.5);
+    SendMessageW(a, WM_MOUSEHWHEEL, MAKEWPARAM(0, 120), 0);
+    wheel = take(backend, loop, 10, CW_WHEEL);
+    assert(wheel.x == 1.0 && wheel.y == 0.0);
+
+    check_blit(backend, loop, first);
+    drain(backend, loop);
+
+    // A pathological burst is bounded. Polled events stay FIFO; the loss
+    // of the extra event is explicitly reported instead of hidden.
+    for (unsigned i = 0; i <= CW_WIN32_QUEUE_CAPACITY; ++i)
+        SendMessageW(a, WM_KEYUP, VK_F1 + (i % 12), 1);
+    CwEvent queued;
+    for (unsigned i = 0; i < CW_WIN32_QUEUE_CAPACITY; ++i) {
+        assert(backend->poll(loop, &queued) == 1);
+        assert(queued.window == 10 && queued.kind == CW_KEY && queued.code == VK_F1 + (i % 12));
+    }
+    assert(backend->poll(loop, &queued) == -1 && strstr(error, "overflowed"));
+    drain(backend, loop);
+    assert(DestroyWindow(b));
+    take(backend, loop, 20, CW_DESTROYED);
+    assert(!backend->native(loop, second, handles));
+    backend->destroy(loop, second); // wrapper remains valid after OS destroys HWND
+    backend->destroy(loop, first);
+    assert(!IsWindow(a) && IsWindow(c));
+    backend->close(loop);
+    backend->close(other);
+    assert(!IsWindow(c));
+    puts("Win32 window lifecycle, event routing, and GDI smoke passed");
+    return 0;
+}

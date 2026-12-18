@@ -1,0 +1,713 @@
+// Win32 implementation of the private native-window vtable. Included only
+// on Windows by carrot_window.c; uses Windows system libraries only.
+#ifndef CARROT_WINDOW_HOST_WIN32_H
+#define CARROT_WINDOW_HOST_WIN32_H
+
+#include "window_host.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <windowsx.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CW_WIN32_STANDARD_DPI 96u
+#define CW_WIN32_MAX_EXTENT 32768
+#define CW_WIN32_QUEUE_CAPACITY 256u
+#define CW_WIN32_PUMP_BUDGET 64u
+static const wchar_t cw_win32_class[] = L"Carrot.NativeWindow.1";
+
+typedef struct CwWin32Loop CwWin32Loop;
+typedef struct CwWin32Window {
+    struct CwWin32Window *next;
+    CwWin32Loop *loop;
+    uint64_t token;
+    HWND hwnd;
+    UINT dpi;
+    int min_width, min_height, max_width, max_height;
+    int pointer_x, pointer_y;
+    unsigned buttons;
+    uint16_t high_surrogate;
+    int tracking, ready, destroying;
+    uint8_t *frame;
+    size_t frame_capacity;
+    int frame_width, frame_height;
+} CwWin32Window;
+
+// Resolve these optionally: linking the symbols by name makes the whole
+// executable fail to start on systems without the newer User32 DPI APIs.
+typedef DPI_AWARENESS_CONTEXT (WINAPI *CwWin32SetDpiContext)(DPI_AWARENESS_CONTEXT);
+typedef UINT (WINAPI *CwWin32WindowDpi)(HWND);
+typedef UINT (WINAPI *CwWin32SystemDpi)(void);
+typedef BOOL (WINAPI *CwWin32AdjustDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
+
+struct CwWin32Loop {
+    HINSTANCE instance;
+    DWORD owner;
+    CwWin32Window *windows, *poll_from;
+    CwWin32SetDpiContext set_context;
+    CwWin32WindowDpi window_dpi;
+    CwWin32SystemDpi system_dpi;
+    CwWin32AdjustDpi adjust_dpi;
+    DPI_AWARENESS_CONTEXT context;
+    CwEvent events[CW_WIN32_QUEUE_CAPACITY];
+    size_t event_head, event_count;
+    int overflowed;
+};
+
+static int cw_win32_owner(const CwWin32Loop *loop) {
+    if (!loop || loop->owner != GetCurrentThreadId())
+        return cw_fail("Win32 window operation requires the event loop's owner thread");
+    return 1;
+}
+
+static CwWin32Window *cw_win32_live(CwWin32Loop *loop, CwWin32Window *window) {
+    if (!cw_win32_owner(loop)) return NULL;
+    if (!window || window->loop != loop || !window->hwnd || window->destroying) {
+        cw_fail("Win32 window is closed or belongs to another event loop");
+        return NULL;
+    }
+    return window;
+}
+
+static DPI_AWARENESS_CONTEXT cw_win32_enter_dpi(CwWin32Loop *loop) {
+    return loop->context ? loop->set_context(loop->context) : NULL;
+}
+
+static void cw_win32_leave_dpi(CwWin32Loop *loop, DPI_AWARENESS_CONTEXT previous) {
+    if (previous) loop->set_context(previous);
+}
+
+static UINT cw_win32_dpi(CwWin32Window *window) {
+    UINT dpi = window->loop->window_dpi ? window->loop->window_dpi(window->hwnd) : 0;
+    return dpi ? dpi : window->dpi;
+}
+
+static int cw_win32_adjust(CwWin32Window *window, RECT *rect, DWORD style, DWORD ex_style) {
+    CwWin32Loop *loop = window->loop;
+    if (loop->adjust_dpi && loop->adjust_dpi(rect, style, FALSE, ex_style, window->dpi)) return 1;
+    return AdjustWindowRectEx(rect, style, FALSE, ex_style) != 0;
+}
+
+static int cw_win32_extent(int width, int height) {
+    return width > 0 && width <= CW_WIN32_MAX_EXTENT && height > 0 && height <= CW_WIN32_MAX_EXTENT;
+}
+
+// Config sizes and constraints are logical; the live size and software
+// framebuffer APIs take physical pixels. Keep their common extent bound.
+static int cw_win32_pixels(int logical, UINT dpi) {
+    if (logical <= 0) return 0;
+    int64_t pixels = ((int64_t)logical * dpi + CW_WIN32_STANDARD_DPI / 2) / CW_WIN32_STANDARD_DPI;
+    if (pixels < 1) return 1;
+    return pixels > CW_WIN32_MAX_EXTENT ? CW_WIN32_MAX_EXTENT : (int)pixels;
+}
+
+static void cw_win32_clamp(CwWin32Window *window, int *width, int *height) {
+    int min_width = cw_win32_pixels(window->min_width, window->dpi);
+    int min_height = cw_win32_pixels(window->min_height, window->dpi);
+    int max_width = cw_win32_pixels(window->max_width, window->dpi);
+    int max_height = cw_win32_pixels(window->max_height, window->dpi);
+    if (*width < min_width) *width = min_width;
+    if (*height < min_height) *height = min_height;
+    if (max_width && *width > max_width) *width = max_width;
+    if (max_height && *height > max_height) *height = max_height;
+}
+
+static int cw_win32_outer_size(CwWin32Window *window, int width, int height,
+                               DWORD style, DWORD ex_style, int *out_width, int *out_height) {
+    RECT rect = {0, 0, width, height};
+    if (!cw_win32_adjust(window, &rect, style, ex_style)) return 0;
+    int64_t outer_width = (int64_t)rect.right - rect.left;
+    int64_t outer_height = (int64_t)rect.bottom - rect.top;
+    if (outer_width <= 0 || outer_width > INT_MAX || outer_height <= 0 || outer_height > INT_MAX) return 0;
+    *out_width = (int)outer_width;
+    *out_height = (int)outer_height;
+    return 1;
+}
+
+static int cw_win32_client(CwWin32Window *window, int *width, int *height) {
+    RECT rect;
+    if (!GetClientRect(window->hwnd, &rect)) return 0;
+    // GetClientRect returns a rect with origin (0, 0), in client pixels.
+    *width = rect.right;
+    *height = rect.bottom;
+    return 1;
+}
+
+static wchar_t *cw_win32_title_text(const char *text) {
+    int length = text ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, NULL, 0) : 0;
+    if (length <= 0 || length > 32768) {
+        cw_fail("Win32 window title must be valid UTF-8 and at most 32767 UTF-16 units");
+        return NULL;
+    }
+    wchar_t *wide = malloc((size_t)length * sizeof(*wide));
+    if (!wide) { cw_fail("Cannot allocate Win32 window title"); return NULL; }
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, wide, length)) {
+        free(wide);
+        cw_fail("Cannot convert Win32 window title to UTF-16");
+        return NULL;
+    }
+    return wide;
+}
+
+static void cw_win32_queue(CwWin32Window *window, CwEvent event) {
+    if (!window->ready || window->destroying) return;
+    CwWin32Loop *loop = window->loop;
+    event.window = window->token;
+    if (loop->event_count && (event.kind == CW_REDRAW || event.kind == CW_MOTION ||
+                              event.kind == CW_RESIZED || event.kind == CW_MOVED)) {
+        size_t tail = (loop->event_head + loop->event_count - 1) % CW_WIN32_QUEUE_CAPACITY;
+        if (loop->events[tail].window == event.window && loop->events[tail].kind == event.kind) {
+            loop->events[tail] = event;
+            return;
+        }
+    }
+    // Synchronous/native-modal messages can arrive even outside poll. Bound
+    // memory, but report overflow after draining; never silently drop keys.
+    if (loop->event_count == CW_WIN32_QUEUE_CAPACITY) { loop->overflowed = 1; return; }
+    loop->events[(loop->event_head + loop->event_count++) % CW_WIN32_QUEUE_CAPACITY] = event;
+}
+
+static void cw_win32_forget_events(CwWin32Loop *loop, uint64_t token) {
+    size_t kept = 0;
+    for (size_t i = 0; i < loop->event_count; ++i) {
+        size_t from = (loop->event_head + i) % CW_WIN32_QUEUE_CAPACITY;
+        if (loop->events[from].window != token)
+            loop->events[(loop->event_head + kept++) % CW_WIN32_QUEUE_CAPACITY] = loop->events[from];
+    }
+    loop->event_count = kept;
+}
+
+static uint32_t cw_win32_modifiers(void) {
+    return (GetKeyState(VK_SHIFT) < 0 ? 1u : 0u) |
+           (GetKeyState(VK_CONTROL) < 0 ? 2u : 0u) |
+           (GetKeyState(VK_MENU) < 0 ? 4u : 0u) |
+           (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0 ? 8u : 0u) |
+           (GetKeyState(VK_CAPITAL) & 1 ? 16u : 0u) |
+           (GetKeyState(VK_NUMLOCK) & 1 ? 32u : 0u);
+}
+
+static void cw_win32_key(CwWin32Window *window, int down, WPARAM wparam, LPARAM lparam) {
+    uint32_t bits = (uint32_t)lparam;
+    uint32_t code = (uint32_t)wparam;
+    uint32_t scan = (bits >> 16) & 0xffu;
+    int extended = (bits & (1u << 24)) != 0;
+    if (code == VK_SHIFT) code = scan == 0x36 ? VK_RSHIFT : VK_LSHIFT;
+    if (code == VK_CONTROL) code = extended ? VK_RCONTROL : VK_LCONTROL;
+    if (code == VK_MENU) code = extended ? VK_RMENU : VK_LMENU;
+    cw_win32_queue(window, (CwEvent){.kind = CW_KEY, .a = down, .b = down && (bits & (1u << 30)),
+        .modifiers = cw_win32_modifiers(), .code = code, .scan = scan | (extended ? 0xe000u : 0u)});
+}
+
+static void cw_win32_scalar(CwWin32Window *window, uint32_t scalar) {
+    // Control keys are already sent as keyboard events, not inserted as text.
+    if (scalar < 0x20 || (scalar >= 0x7f && scalar < 0xa0)) return;
+    if (scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) scalar = 0xfffd;
+    CwEvent event = {.kind = CW_TEXT};
+    if (scalar <= 0x7f) {
+        event.text[0] = (char)scalar;
+        event.length = 1;
+    } else if (scalar <= 0x7ff) {
+        event.text[0] = (char)(0xc0 | (scalar >> 6));
+        event.text[1] = (char)(0x80 | (scalar & 0x3f));
+        event.length = 2;
+    } else if (scalar <= 0xffff) {
+        event.text[0] = (char)(0xe0 | (scalar >> 12));
+        event.text[1] = (char)(0x80 | ((scalar >> 6) & 0x3f));
+        event.text[2] = (char)(0x80 | (scalar & 0x3f));
+        event.length = 3;
+    } else {
+        event.text[0] = (char)(0xf0 | (scalar >> 18));
+        event.text[1] = (char)(0x80 | ((scalar >> 12) & 0x3f));
+        event.text[2] = (char)(0x80 | ((scalar >> 6) & 0x3f));
+        event.text[3] = (char)(0x80 | (scalar & 0x3f));
+        event.length = 4;
+    }
+    cw_win32_queue(window, event);
+}
+
+static void cw_win32_utf16(CwWin32Window *window, uint16_t unit) {
+    uint32_t high = window->high_surrogate;
+    window->high_surrogate = 0;
+    if (unit >= 0xdc00 && unit <= 0xdfff && high) {
+        cw_win32_scalar(window, 0x10000 + ((high - 0xd800) << 10) + (unit - 0xdc00));
+        return;
+    }
+    if (high) cw_win32_scalar(window, 0xfffd);
+    if (unit >= 0xd800 && unit <= 0xdbff) window->high_surrogate = unit;
+    else cw_win32_scalar(window, unit);
+}
+
+static void cw_win32_button(CwWin32Window *window, int button, int down, LPARAM position) {
+    int x = GET_X_LPARAM(position), y = GET_Y_LPARAM(position);
+    window->pointer_x = x;
+    window->pointer_y = y;
+    unsigned mask = 1u << (button - 1);
+    if (down) {
+        if (!window->buttons) SetCapture(window->hwnd);
+        window->buttons |= mask;
+    } else {
+        window->buttons &= ~mask;
+        if (!window->buttons && GetCapture() == window->hwnd) ReleaseCapture();
+    }
+    cw_win32_queue(window, (CwEvent){.kind = CW_BUTTON, .a = button, .b = down,
+        .modifiers = cw_win32_modifiers(), .x = x, .y = y});
+}
+
+static void cw_win32_cancel_buttons(CwWin32Window *window) {
+    unsigned buttons = window->buttons;
+    window->buttons = 0;
+    for (int i = 0; i < 5; ++i) if (buttons & (1u << i))
+        cw_win32_queue(window, (CwEvent){.kind = CW_BUTTON, .a = i + 1,
+            .modifiers = cw_win32_modifiers(), .x = window->pointer_x, .y = window->pointer_y});
+}
+
+static int cw_win32_blit(CwWin32Window *window, HDC dc, int width, int height) {
+    if (width <= 0 || height <= 0) return 1;
+    BITMAPINFO bitmap = {0};
+    bitmap.bmiHeader.biSize = sizeof(bitmap.bmiHeader);
+    bitmap.bmiHeader.biWidth = window->frame_width;
+    bitmap.bmiHeader.biHeight = -window->frame_height; // top-down, like RGBA input
+    bitmap.bmiHeader.biPlanes = 1;
+    bitmap.bmiHeader.biBitCount = 32;
+    bitmap.bmiHeader.biCompression = BI_RGB;
+    int lines = StretchDIBits(dc, 0, 0, width, height, 0, 0, window->frame_width, window->frame_height,
+                              window->frame, &bitmap, DIB_RGB_COLORS, SRCCOPY);
+    return lines != 0 && lines != (int)GDI_ERROR;
+}
+
+static void cw_win32_track_limits(CwWin32Window *window, MINMAXINFO *limits) {
+    DWORD style = (DWORD)GetWindowLongPtrW(window->hwnd, GWL_STYLE);
+    DWORD ex_style = (DWORD)GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE);
+    int min_width = cw_win32_pixels(window->min_width, window->dpi);
+    int min_height = cw_win32_pixels(window->min_height, window->dpi);
+    int max_width = cw_win32_pixels(window->max_width, window->dpi);
+    int max_height = cw_win32_pixels(window->max_height, window->dpi);
+    int width, height;
+    if ((min_width || min_height) && cw_win32_outer_size(window, min_width ? min_width : 1,
+            min_height ? min_height : 1, style, ex_style, &width, &height)) {
+        if (min_width && width > limits->ptMinTrackSize.x) limits->ptMinTrackSize.x = width;
+        if (min_height && height > limits->ptMinTrackSize.y) limits->ptMinTrackSize.y = height;
+    }
+    if ((max_width || max_height) && cw_win32_outer_size(window, max_width ? max_width : 1,
+            max_height ? max_height : 1, style, ex_style, &width, &height)) {
+        if (max_width)
+            limits->ptMaxTrackSize.x = width > limits->ptMinTrackSize.x ? width : limits->ptMinTrackSize.x;
+        if (max_height)
+            limits->ptMaxTrackSize.y = height > limits->ptMinTrackSize.y ? height : limits->ptMinTrackSize.y;
+    }
+}
+
+static LRESULT CALLBACK cw_win32_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_NCCREATE) {
+        if (!lparam) return FALSE;
+        CwWin32Window *window = ((const CREATESTRUCTW *)lparam)->lpCreateParams;
+        if (!window) return FALSE;
+        SetLastError(ERROR_SUCCESS);
+        if (!SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)window) && GetLastError() != ERROR_SUCCESS)
+            return FALSE;
+        window->hwnd = hwnd;
+    }
+    CwWin32Window *window = (CwWin32Window *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (!window) return DefWindowProcW(hwnd, message, wparam, lparam);
+    switch (message) {
+        case WM_CLOSE:
+            cw_win32_queue(window, (CwEvent){.kind = CW_CLOSE});
+            return 0; // the application decides when to destroy the HWND
+        case WM_NCDESTROY:
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            window->hwnd = NULL;
+            cw_win32_queue(window, (CwEvent){.kind = CW_DESTROYED});
+            break;
+        case WM_GETMINMAXINFO:
+            if (lparam) cw_win32_track_limits(window, (MINMAXINFO *)lparam);
+            return 0;
+        case WM_SIZE: {
+            int width = 0, height = 0;
+            if (wparam == SIZE_MINIMIZED || cw_win32_client(window, &width, &height))
+                cw_win32_queue(window, (CwEvent){.kind = CW_RESIZED, .a = width, .b = height});
+            return 0;
+        }
+        case WM_MOVE: {
+            RECT rect;
+            if (GetWindowRect(hwnd, &rect))
+                cw_win32_queue(window, (CwEvent){.kind = CW_MOVED, .a = rect.left, .b = rect.top,
+                    .x = rect.left, .y = rect.top});
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            UINT dpi = LOWORD(wparam);
+            if (!dpi || dpi == window->dpi) return 0;
+            window->dpi = dpi;
+            const RECT *rect = (const RECT *)lparam;
+            if (rect) {
+                int64_t width = (int64_t)rect->right - rect->left, height = (int64_t)rect->bottom - rect->top;
+                if (width > 0 && width <= INT_MAX && height > 0 && height <= INT_MAX)
+                    SetWindowPos(hwnd, NULL, rect->left, rect->top, (int)width, (int)height, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            int width = 0, height = 0;
+            cw_win32_client(window, &width, &height);
+            cw_win32_queue(window, (CwEvent){.kind = CW_SCALE, .a = width, .b = height,
+                .x = (double)dpi / CW_WIN32_STANDARD_DPI});
+            return 0;
+        }
+        case WM_SETFOCUS:
+            cw_win32_queue(window, (CwEvent){.kind = CW_FOCUS, .a = 1});
+            return 0;
+        case WM_KILLFOCUS:
+            window->high_surrogate = 0;
+            cw_win32_cancel_buttons(window);
+            if (GetCapture() == hwnd) ReleaseCapture();
+            cw_win32_queue(window, (CwEvent){.kind = CW_FOCUS});
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT paint = {0};
+            HDC dc = BeginPaint(hwnd, &paint);
+            if (dc) {
+                int width, height;
+                if (!window->frame || !cw_win32_client(window, &width, &height) || !cw_win32_blit(window, dc, width, height))
+                    FillRect(dc, &paint.rcPaint, GetSysColorBrush(COLOR_WINDOW));
+            }
+            EndPaint(hwnd, &paint);
+            cw_win32_queue(window, (CwEvent){.kind = CW_REDRAW});
+            return 0;
+        }
+        case WM_ERASEBKGND: return 1; // WM_PAINT draws the invalid region
+        case WM_KEYDOWN: case WM_KEYUP:
+            cw_win32_key(window, message == WM_KEYDOWN, wparam, lparam);
+            return 0;
+        case WM_SYSKEYDOWN: case WM_SYSKEYUP:
+            cw_win32_key(window, message == WM_SYSKEYDOWN, wparam, lparam);
+            break; // keep default system commands such as Alt+F4
+        case WM_CHAR: cw_win32_utf16(window, (uint16_t)wparam); return 0;
+        case WM_UNICHAR:
+            if (wparam == UNICODE_NOCHAR) return TRUE;
+            window->high_surrogate = 0;
+            cw_win32_scalar(window, (uint32_t)wparam);
+            return 0;
+        case WM_MOUSEMOVE:
+            if (!window->tracking) {
+                TRACKMOUSEEVENT track = {.cbSize = sizeof(track), .dwFlags = TME_LEAVE, .hwndTrack = hwnd};
+                if (TrackMouseEvent(&track)) {
+                    window->tracking = 1;
+                    cw_win32_queue(window, (CwEvent){.kind = CW_ENTER});
+                }
+            }
+            window->pointer_x = GET_X_LPARAM(lparam);
+            window->pointer_y = GET_Y_LPARAM(lparam);
+            cw_win32_queue(window, (CwEvent){.kind = CW_MOTION, .x = window->pointer_x, .y = window->pointer_y});
+            return 0;
+        case WM_MOUSELEAVE:
+            window->tracking = 0;
+            cw_win32_queue(window, (CwEvent){.kind = CW_LEAVE});
+            return 0;
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP:
+            cw_win32_button(window, 1, message == WM_LBUTTONDOWN, lparam); return 0;
+        case WM_MBUTTONDOWN: case WM_MBUTTONUP:
+            cw_win32_button(window, 2, message == WM_MBUTTONDOWN, lparam); return 0;
+        case WM_RBUTTONDOWN: case WM_RBUTTONUP:
+            cw_win32_button(window, 3, message == WM_RBUTTONDOWN, lparam); return 0;
+        case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+            cw_win32_button(window, GET_XBUTTON_WPARAM(wparam) == XBUTTON1 ? 4 : 5, message == WM_XBUTTONDOWN, lparam);
+            return TRUE;
+        case WM_CAPTURECHANGED: cw_win32_cancel_buttons(window); break;
+        case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
+            double lines = (double)GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
+            cw_win32_queue(window, (CwEvent){.kind = CW_WHEEL, .modifiers = cw_win32_modifiers(),
+                .x = message == WM_MOUSEHWHEEL ? lines : 0.0, .y = message == WM_MOUSEWHEEL ? lines : 0.0});
+            return 0;
+        }
+        default: break;
+    }
+    return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+static int cw_win32_register(HINSTANCE instance) {
+    WNDCLASSEXW cls = {.cbSize = sizeof(cls), .style = CS_HREDRAW | CS_VREDRAW,
+        .lpfnWndProc = cw_win32_proc, .hInstance = instance,
+        .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)), .lpszClassName = cw_win32_class};
+    if (RegisterClassExW(&cls)) return 1;
+    if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return cw_fail("RegisterClassExW failed for native Carrot windows");
+    // Never use another WndProc on the strength of the class name alone.
+    WNDCLASSEXW registered = {.cbSize = sizeof(registered)};
+    if (!GetClassInfoExW(instance, cw_win32_class, &registered) || registered.lpfnWndProc != cw_win32_proc)
+        return cw_fail("Native Carrot window class name is already in use");
+    return 1;
+}
+
+static void *cw_win32_open(void) {
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    if (!instance) { cw_fail("Cannot borrow the Win32 process HINSTANCE"); return NULL; }
+    if (!cw_win32_register(instance)) return NULL;
+    CwWin32Loop *loop = calloc(1, sizeof(*loop));
+    if (!loop) { cw_fail("Cannot allocate Win32 event loop"); return NULL; }
+    loop->instance = instance;
+    loop->owner = GetCurrentThreadId();
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32) {
+#define CW_WIN32_SYMBOL(field, name) do { \
+        FARPROC address = GetProcAddress(user32, name); \
+        _Static_assert(sizeof(loop->field) == sizeof(address), "Win32 function pointer size"); \
+        memcpy(&loop->field, &address, sizeof(address)); \
+    } while (0)
+        CW_WIN32_SYMBOL(set_context, "SetThreadDpiAwarenessContext");
+        CW_WIN32_SYMBOL(window_dpi, "GetDpiForWindow");
+        CW_WIN32_SYMBOL(system_dpi, "GetDpiForSystem");
+        CW_WIN32_SYMBOL(adjust_dpi, "AdjustWindowRectExForDpi");
+#undef CW_WIN32_SYMBOL
+    }
+    if (loop->set_context && loop->window_dpi && loop->adjust_dpi) {
+        // Opt these windows into per-monitor DPI without changing the app's
+        // process or the rest of the caller's UI thread.
+        DPI_AWARENESS_CONTEXT old = loop->set_context(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if (old) loop->context = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
+        cw_win32_leave_dpi(loop, old);
+    }
+    return loop;
+}
+
+static int cw_win32_resize_window(CwWin32Window *window, int width, int height) {
+    cw_win32_clamp(window, &width, &height);
+    DWORD style = (DWORD)GetWindowLongPtrW(window->hwnd, GWL_STYLE);
+    DWORD ex_style = (DWORD)GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE);
+    int outer_width, outer_height;
+    return cw_win32_outer_size(window, width, height, style, ex_style, &outer_width, &outer_height) &&
+        SetWindowPos(window->hwnd, NULL, 0, 0, outer_width, outer_height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void *cw_win32_create(void *state, const CwConfig *config) {
+    CwWin32Loop *loop = state;
+    if (!cw_win32_owner(loop)) return NULL;
+    if (!config || !cw_win32_extent(config->width, config->height)) {
+        cw_fail("Invalid Win32 client dimensions"); return NULL;
+    }
+    wchar_t *title = cw_win32_title_text(config->title);
+    if (!title) return NULL;
+    CwWin32Window *window = calloc(1, sizeof(*window));
+    if (!window) { free(title); cw_fail("Cannot allocate Win32 window"); return NULL; }
+    window->loop = loop;
+    window->token = config->token;
+    window->min_width = config->min_width;
+    window->min_height = config->min_height;
+    window->max_width = config->max_width;
+    window->max_height = config->max_height;
+    DPI_AWARENESS_CONTEXT previous = cw_win32_enter_dpi(loop);
+    window->dpi = loop->system_dpi ? loop->system_dpi() : 0;
+    if (!window->dpi) window->dpi = CW_WIN32_STANDARD_DPI;
+    int decorated = (config->flags & 4u) != 0;
+    DWORD style = decorated ? WS_OVERLAPPEDWINDOW : WS_POPUP;
+    if (!(config->flags & 2u)) style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    // Absolute position is in virtual-desktop coordinates; scaling it by
+    // a single monitor's DPI could move a window to another monitor.
+    int x = config->flags & 8u ? config->x : (decorated ? CW_USEDEFAULT : 0);
+    int y = config->flags & 8u ? config->y : (decorated ? CW_USEDEFAULT : 0);
+    int width, height;
+    HWND hwnd = NULL;
+    int client_width = cw_win32_pixels(config->width, window->dpi);
+    int client_height = cw_win32_pixels(config->height, window->dpi);
+    cw_win32_clamp(window, &client_width, &client_height);
+    if (cw_win32_outer_size(window, client_width, client_height, style, 0, &width, &height))
+        hwnd = CreateWindowExW(0, cw_win32_class, title, style, x, y, width, height, NULL, NULL, loop->instance, window);
+    free(title);
+    if (!hwnd) {
+        cw_win32_leave_dpi(loop, previous);
+        free(window);
+        cw_fail("Cannot create a Win32 desktop window");
+        return NULL;
+    }
+    window->dpi = cw_win32_dpi(window);
+    // The target monitor is known only after creation. Correct the initial
+    // non-client extents for its DPI before making the window visible.
+    client_width = cw_win32_pixels(config->width, window->dpi);
+    client_height = cw_win32_pixels(config->height, window->dpi);
+    cw_win32_clamp(window, &client_width, &client_height);
+    if (cw_win32_client(window, &width, &height) && (width != client_width || height != client_height))
+        cw_win32_resize_window(window, client_width, client_height);
+    window->next = loop->windows;
+    loop->windows = window;
+    window->ready = 1;
+    if (config->flags & 1u) ShowWindow(hwnd, SW_SHOW);
+    cw_win32_leave_dpi(loop, previous);
+    return window;
+}
+
+static int cw_win32_dispose(CwWin32Loop *loop, CwWin32Window *window) {
+    if (!cw_win32_owner(loop) || !window || window->loop != loop) return 0;
+    window->destroying = 1;
+    if (window->hwnd && !DestroyWindow(window->hwnd) && window->hwnd) {
+        // Do not free memory still attached to a live HWND's WndProc.
+        window->destroying = 0;
+        return cw_fail("Cannot destroy Win32 window");
+    }
+    CwWin32Window **link = &loop->windows;
+    while (*link && *link != window) link = &(*link)->next;
+    if (!*link) return cw_fail("Win32 window is not owned by its event loop");
+    *link = window->next;
+    if (loop->poll_from == window) loop->poll_from = window->next ? window->next : loop->windows;
+    cw_win32_forget_events(loop, window->token);
+    free(window->frame);
+    free(window);
+    return 1;
+}
+
+static void cw_win32_destroy(void *state, void *window) { cw_win32_dispose(state, window); }
+
+static void cw_win32_close(void *state) {
+    CwWin32Loop *loop = state;
+    if (!cw_win32_owner(loop)) return;
+    while (loop->windows) if (!cw_win32_dispose(loop, loop->windows)) return;
+    free(loop);
+}
+
+static int cw_win32_metrics(void *state, void *opaque, CwMetrics *out) {
+    CwWin32Loop *loop = state;
+    CwWin32Window *window = cw_win32_live(loop, opaque);
+    if (!window || !out) return 0;
+    DPI_AWARENESS_CONTEXT previous = cw_win32_enter_dpi(loop);
+    RECT rect;
+    int width, height;
+    int ok = cw_win32_client(window, &width, &height) && GetWindowRect(window->hwnd, &rect);
+    if (ok) *out = (CwMetrics){width, height, rect.left, rect.top,
+        (double)cw_win32_dpi(window) / CW_WIN32_STANDARD_DPI,
+        IsWindowVisible(window->hwnd) != 0, IsZoomed(window->hwnd) != 0};
+    cw_win32_leave_dpi(loop, previous);
+    return ok ? 1 : cw_fail("Cannot query Win32 client geometry");
+}
+
+static int cw_win32_handles(void *state, void *opaque, uint64_t out[4]) {
+    CwWin32Loop *loop = state;
+    CwWin32Window *window = cw_win32_live(loop, opaque);
+    if (!window || !out) return 0;
+    out[0] = (uint64_t)(uintptr_t)window->hwnd;
+    out[1] = (uint64_t)(uintptr_t)loop->instance;
+    out[2] = out[3] = 0;
+    return 1;
+}
+
+static int cw_win32_title(void *state, void *opaque, const char *text) {
+    CwWin32Window *window = cw_win32_live(state, opaque);
+    if (!window) return 0;
+    wchar_t *title = cw_win32_title_text(text);
+    if (!title) return 0;
+    int ok = SetWindowTextW(window->hwnd, title) != 0;
+    free(title);
+    return ok ? 1 : cw_fail("Cannot set Win32 window title");
+}
+
+static int cw_win32_size(void *state, void *opaque, int width, int height) {
+    CwWin32Loop *loop = state;
+    CwWin32Window *window = cw_win32_live(loop, opaque);
+    if (!window) return 0;
+    if (!cw_win32_extent(width, height)) return cw_fail("Invalid Win32 client dimensions");
+    DPI_AWARENESS_CONTEXT previous = cw_win32_enter_dpi(loop);
+    window->dpi = cw_win32_dpi(window);
+    int ok = cw_win32_resize_window(window, width, height);
+    cw_win32_leave_dpi(loop, previous);
+    return ok ? 1 : cw_fail("Cannot resize Win32 window");
+}
+
+static int cw_win32_visible(void *state, void *opaque, int visible) {
+    CwWin32Window *window = cw_win32_live(state, opaque);
+    if (!window) return 0;
+    // ShowWindow returns the *previous* visibility, not success.
+    ShowWindow(window->hwnd, visible ? SW_SHOW : SW_HIDE);
+    return 1;
+}
+
+static int cw_win32_present(void *state, void *opaque, int width, int height,
+                            const uint8_t *rgba, size_t length) {
+    CwWin32Loop *loop = state;
+    CwWin32Window *window = cw_win32_live(loop, opaque);
+    if (!window) return 0;
+    if (!cw_win32_extent(width, height) || !rgba || (size_t)width > SIZE_MAX / 4 / (size_t)height ||
+        length != (size_t)width * (size_t)height * 4 || length > (size_t)256 * 1024 * 1024)
+        return cw_fail("Invalid Win32 RGBA framebuffer dimensions or length");
+    if (length > window->frame_capacity) {
+        uint8_t *grown = realloc(window->frame, length);
+        if (!grown) return cw_fail("Cannot allocate Win32 software framebuffer");
+        window->frame = grown;
+        window->frame_capacity = length;
+    }
+    // Retain a copy for WM_PAINT after occlusion. 32-bit BI_RGB consumes
+    // BGRX; top-level opaque windows intentionally do not use input alpha.
+    for (size_t i = 0; i < length; i += 4) {
+        window->frame[i] = rgba[i + 2];
+        window->frame[i + 1] = rgba[i + 1];
+        window->frame[i + 2] = rgba[i];
+        window->frame[i + 3] = 0;
+    }
+    window->frame_width = width;
+    window->frame_height = height;
+    if (!IsWindowVisible(window->hwnd) || IsIconic(window->hwnd)) return 1;
+    DPI_AWARENESS_CONTEXT previous = cw_win32_enter_dpi(loop);
+    int client_width, client_height;
+    int ok = cw_win32_client(window, &client_width, &client_height);
+    if (ok && client_width && client_height) {
+        // Present immediately without invalidating the window: a synthetic
+        // redraw notification after present could cause a repaint loop.
+        HDC dc = GetDC(window->hwnd);
+        ok = dc && cw_win32_blit(window, dc, client_width, client_height);
+        if (dc) ReleaseDC(window->hwnd, dc);
+    }
+    cw_win32_leave_dpi(loop, previous);
+    return ok ? 1 : cw_fail("Win32 GDI software presentation failed");
+}
+
+static int cw_win32_pump(CwWin32Loop *loop) {
+    CwWin32Window *first = loop->poll_from ? loop->poll_from : loop->windows;
+    if (!first) return 0;
+    CwWin32Window *window = first;
+    do {
+        CwWin32Window *next = window->next ? window->next : loop->windows;
+        MSG message;
+        if (window->hwnd && PeekMessageW(&message, window->hwnd, 0, 0, PM_REMOVE)) {
+            loop->poll_from = next;
+            if (message.message == WM_QUIT) {
+                // PeekMessage retrieves WM_QUIT regardless of the HWND filter.
+                // Don't steal another owner of this thread's quit notification.
+                PostQuitMessage((int)message.wParam);
+                return 0;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+            return 1;
+        }
+        if (loop->event_count) return 1; // PeekMessage may dispatch sent messages synchronously
+        window = next;
+    } while (window != first);
+    return 0;
+}
+
+static int cw_win32_poll(void *state, CwEvent *out) {
+    CwWin32Loop *loop = state;
+    if (!cw_win32_owner(loop)) return -1;
+    if (!out) { cw_fail("Missing Win32 event output"); return -1; }
+    for (size_t i = 0; !loop->event_count && !loop->overflowed && i < CW_WIN32_PUMP_BUDGET; ++i)
+        if (!cw_win32_pump(loop)) break;
+    if (loop->event_count) {
+        *out = loop->events[loop->event_head];
+        loop->event_head = (loop->event_head + 1) % CW_WIN32_QUEUE_CAPACITY;
+        --loop->event_count;
+        return 1;
+    }
+    if (loop->overflowed) {
+        loop->overflowed = 0;
+        cw_fail("Win32 event queue overflowed; input may have been lost");
+        return -1;
+    }
+    return 0;
+}
+
+static const CwBackend *cw_win32_backend(void) {
+    static const CwBackend backend = {
+        CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT,
+        cw_win32_open, cw_win32_close, cw_win32_create, cw_win32_destroy, cw_win32_metrics, cw_win32_handles,
+        cw_win32_title, cw_win32_size, cw_win32_visible, cw_win32_present, cw_win32_poll,
+    };
+    return &backend;
+}
+
+#endif
