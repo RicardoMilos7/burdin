@@ -1651,6 +1651,113 @@ DataTable {
         true
     }
 
+    // Derive both axes before touching the model. In particular, do not
+    // use choose(): rebasing must not commit an editor that still owns input.
+    priv fn extend_range_from(
+        &mut self,
+        range: &mut Option<TableRange>,
+        focus: TableCell,
+        previous: Option<(usize, usize)>,
+        key: Key,
+    ): bool {
+        if self.editing() || focus.column >= self.columns.len() {
+            return false
+        }
+        let focused_row = self.range_row_position(focus.source) orelse return false
+        let selection = self.selection()
+        // The first step can land on the old model selection when Tab
+        // began on its neighbor. A following key from the same anchor
+        // must continue, even though selection again equals previous.
+        let from_anchor = match *range {
+            Option.Some(active) =>
+                active.anchor == focus
+                && active.head != focus
+                && selection == Option.Some((active.head.source, active.head.column)),
+            Option.None => false,
+        }
+        let (start, row) = if selection == previous && !from_anchor {
+            (focus, focused_row)
+        } else {
+            // Like stock navigation, repeated keys from one presented
+            // handler continue from the latest head. Don't rebase back
+            // to its old focused cell after every queued key.
+            let (id, column) = selection orelse return false
+            let current_row = self.range_row_position(id) orelse return false
+            (TableCell.new(id, column), current_row)
+        }
+        let next_row = self.viewport.navigate(Option.Some(row), key) orelse return false
+        let next_column = match key {
+            Key.Left => start.column.saturating_sub(1),
+            Key.Right => (start.column + 1).min(self.columns.len() - 1),
+            _ => start.column,
+        }
+        let head = TableCell.new(self.ids.slots[self.display_source(next_row)], next_column)
+        let anchor = match *range {
+            Option.Some(active) if active.head == start && self.range_bounds(active).is_ok() => active.anchor,
+            _ => start,
+        }
+        let next = Option.Some(TableRange.new(anchor, head))
+        let changed = *range != next || selection != Option.Some((head.source, head.column))
+        self.selected = Option.Some(head.source)
+        self.cursor = Option.Some(next_row)
+        self.column = head.column
+        *range = next
+        self.viewport.reveal(next_row) || changed
+    }
+
+    /// Opt in to keyboard range selection without storing the range in the
+    /// table. Start with `Option.None`; show `view_with_range` when Some
+    /// and the ordinary view otherwise. Forward its TableEvents unchanged.
+    ///
+    /// From a focused data cell, Shift+arrows extends in displayed row and
+    /// configured column order. Shift+Home/End or PageUp/PageDown use the
+    /// same vertical movement as unmodified table navigation. The first
+    /// key anchors at the focus; repeated keys keep the anchor and reveal
+    /// only the new head. An invalid existing anchor starts a fresh range.
+    ///
+    /// A successful ordinary click/edit or unmodified cell move clears the
+    /// rectangle. Sort, scroll, resize and unrelated messages don't clear
+    /// it. Drafts (including hidden drafts) keep their own input; Ctrl,
+    /// Alt or Command chords take the stock path. No clipboard or global
+    /// shortcut behavior is installed.
+    ///
+    /// ```
+    /// use radish.{DataTable, Input, Key, Modifiers, TableColumn, TableEvent, TableRange, TableRow, Tree}
+    /// let columns = List<TableColumn>.from([TableColumn.new("Crop", 90.0), TableColumn.new("Kind", 90.0)])
+    /// let mut table = DataTable.new(columns, 28.0)
+    /// assert(table.push(TableRow.new("a", ["Radish", "Root"])))
+    /// let source = table.source_id("a").unwrap()
+    /// let mut tree = Tree<TableEvent>.new(180.0, 58.0)
+    /// tree.rebuild(table.view(|event: TableEvent| event))
+    /// let cell = tree.nodes[tree.find_key("cell:{source}:0").unwrap()].id
+    /// assert(tree.focus(cell))
+    /// let mut shift = Modifiers.none()
+    /// shift.shift = true
+    /// let event = tree.dispatch(Input.KeyDown(Key.Right, shift)).unwrap()
+    /// let mut range: Option<TableRange> = Option.None
+    /// assert(table.update_with_range(event, &mut range))
+    /// assert_eq(range.unwrap().shape(&table).unwrap(), (1 as usize, 2 as usize))
+    /// ```
+    fn update_with_range(&mut self, event: TableEvent, range: &mut Option<TableRange>): bool {
+        let collapse = match event {
+            TableEvent.KeyDownFrom(row, column, previous, key, mods) => {
+                let movement = range_move_key(key)
+                if movement && mods.shift && !mods.ctrl && !mods.alt && !mods.meta {
+                    return self.extend_range_from(range, TableCell.new(row, column), previous, key)
+                }
+                mods == Modifiers.none() && (movement || key == Key.Enter)
+            }
+            TableEvent.KeyDown(key, mods) => mods == Modifiers.none() && (range_move_key(key) || key == Key.Enter),
+            TableEvent.Select(_, _) | TableEvent.Edit(_, _) => true,
+            _ => false,
+        }
+        let changed = self.update(event)
+        if changed && collapse {
+            *range = Option.None
+        }
+        changed
+    }
+
     /// Interpret a table message. Returns false for a retired source ID, an
     /// expired draft session, an invalid column or a no-op scroll/resize.
     /// Manually sending Input, Commit, Cancel or KeyDown acts on the current
@@ -1713,6 +1820,13 @@ priv fn interactive_limits(column: &TableColumn): (f64, f64) {
 priv fn send<M>(route: &Shared<Fn(TableEvent): M>, event: TableEvent): M {
     let dispatch = route.get()
     dispatch(event)
+}
+
+priv fn range_move_key(key: Key): bool {
+    match key {
+        Key.Up | Key.Down | Key.Left | Key.Right | Key.Home | Key.End | Key.PageUp | Key.PageDown => true,
+        _ => false,
+    }
 }
 
 priv fn table_key(key: Key): bool {
@@ -2078,8 +2192,9 @@ DataTable {
     /// owns normal focus and editing. Invalid endpoints fall back to the
     /// stock single-cell view. The optional viewport width pans as in view_in.
     ///
-    /// This does not extend a range on input, act on the clipboard, or
-    /// replace the current draft editor. Keep the rectangle in your model.
+    /// This view is presentation only. Keep the rectangle in your model;
+    /// opt in to keyboard extension with update_with_range. The view
+    /// neither acts on the clipboard nor replaces the current draft editor.
     fn view_with_range<M>(
         &self,
         range: TableRange,

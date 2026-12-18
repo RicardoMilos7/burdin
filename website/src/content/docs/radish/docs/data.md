@@ -577,8 +577,30 @@ viewport width if needed.
 the range never selects the check column. The range views resolve the corners
 once, mount the same viewport as the stock table, and leave clipped or
 passive controls at their existing interactivity. These are presentation
-APIs. They do not extend ranges on keyboard input, modify drafts, emit
-selection commands, or operate the clipboard.
+APIs. They do not interpret keyboard input, modify drafts, or operate the
+clipboard.
+
+### Extend a rectangle with the keyboard
+
+Keep a separate `Option<TableRange>` per table in your model, starting at
+`Option.None`. In your view, use the stock view while it is None and
+`view_with_range` for Some. If you have row checks or custom cell content,
+use their matching stock and range views. Keep the surrounding viewport
+key and layout stable when switching.
+
+In your update function, forward the emitted `TableEvent` to
+`table.update_with_range(event, &mut range)` instead of `update`. Focus a
+data cell first (by clicking, Tab or an accessibility action). Hold Shift
+with an arrow to extend or shrink the rectangle. Shift+Home/End and
+Shift+PageUp/PageDown move vertically just like the unmodified keys.
+The head is revealed, the anchor may move out of the viewport, and its
+row still participates in the range without mounting it.
+
+An ordinary cell click or unmodified move returns to single-cell selection.
+Rows follow the current sort and filter; the next extension starts a new
+range if the old anchor was hidden or removed. Editing and row checks
+remain independent. This does not install a global shortcut or take over
+an editor's Shift keys, nor does it read or write the clipboard.
 
 ### Copy a cell rectangle as text
 
