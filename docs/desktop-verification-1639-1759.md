@@ -517,6 +517,40 @@ The fake watchdog/provider tests do not use Windows or controller hardware.
 Rumble on other native backends, SDL/Radish integration, and touch gestures
 are outside this checkpoint.
 
+## #1751: default audio playback on a real desktop
+
+Build the branch's driver to embed the `carrot_audio` shim. For playback,
+provide an already-installed, trusted SDL 3.2 or newer library (major 3)
+of the executable's architecture. This example installs nothing and does not
+open a microphone. A help run needs no device or SDL runtime.
+
+```sh
+cargo build --locked --profile ci -p carrot_driver --bin carrot
+target/ci/carrot run packages/audio/examples/tone.ct -- --help
+# Deliberate sound test only:
+target/ci/carrot run packages/audio/examples/tone.ct -- --play
+```
+
+```powershell
+cargo build --locked --profile ci -p carrot_driver --bin carrot
+.\target\ci\carrot.exe build packages/audio/examples/tone.ct -o target/audio-tone.exe
+.\target\audio-tone.exe --help
+# When you have a trusted SDL3.dll beside the exe or in an approved DLL directory:
+.\target\audio-tone.exe --play
+```
+
+- [ ] With your desktop output at a comfortable level, hear a short quiet
+  440 Hz tone and confirm it stops. Run twice to check close/reopen.
+- [ ] Open the app without the provider in its library search path and
+  request playback. Expect a local actionable error, not success or a crash.
+- [ ] Repeat on Windows, macOS and Linux. Record which device/driver was
+  actually used, any silence, crackle, device shutdown delay or errors.
+- [ ] In an app using both bridges on the main thread, close a playback
+  stream without closing the Radish window. The window should stay responsive.
+
+Offline PCM and fake-queue checks are not sound, driver, timing, or
+device-loss tests. No persistent system setting changes are needed.
+
 ## #1742: verify a Linux installer on a clean test desktop
 
 Follow [Prepare a Debian package](../website/src/content/docs/radish/docs/desktop.md#prepare-a-debian-package)

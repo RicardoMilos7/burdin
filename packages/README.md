@@ -64,6 +64,8 @@ Official packages today:
   and image-pattern paints, an anti-aliased scanline rasterizer with Porter-Duff blending, SVG path data parsing and
   a minimal SVG renderer, and tolerance-based image comparison, in pure Carrot on `images`, `math`, and `xml`
   (issue #619; `packages/graphics/README.md`, `spec/graphics.md`).
+- [`audio`](audio/README.md) — bounded PCM16 output with an existing SDL3 provider and offline sample mixing
+  (playback slice of issue #1751; `spec/audio.md`).
 - [`radish`](../docs/packages/radish-design.md) — Radish, a desktop UI framework under development: typed declarative elements,
   themes, display lists, and developer inspection helpers (issue #271; `spec/ui.md`).
 - [`unicode`](unicode/README.md) — grapheme boundaries, cluster-aware cursor navigation, width, and paragraph direction

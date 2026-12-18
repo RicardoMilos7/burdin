@@ -1,0 +1,111 @@
+priv use audio.{AudioError, MAX_BLOCK_FRAMES}
+
+/// Signed 16-bit interleaved PCM frames, independent of any audio device.
+///
+/// ```
+/// use audio.PcmSpec
+/// let pcm = PcmSpec.new(48000, 2).unwrap()
+/// assert_eq(pcm.sample_rate(), 48000)
+/// assert_eq(pcm.channels(), 2)
+/// ```
+struct PcmSpec : Copy, Eq, Debug {
+    priv rate: u32,
+    priv channel_count: u32,
+}
+
+PcmSpec {
+    /// Select the application sample rate and mono (one) or stereo (two).
+    ///
+    /// ```
+    /// use audio.PcmSpec
+    /// assert(PcmSpec.new(44100, 1).is_ok())
+    /// assert(PcmSpec.new(0, 1).is_err())
+    /// ```
+    fn new(sample_rate: u32, channels: u32): Result<PcmSpec, AudioError> {
+        if sample_rate < 8000 || sample_rate > 192000 || (channels != 1 && channels != 2) {
+            return Result.Err(AudioError.InvalidFormat)
+        }
+        Result.Ok(PcmSpec { rate: sample_rate, channel_count: channels })
+    }
+
+    /// Frames per second of application PCM, not the device's hardware rate.
+    ///
+    /// ```
+    /// use audio.PcmSpec
+    /// assert_eq(PcmSpec.new(44100, 1).unwrap().sample_rate(), 44100)
+    /// ```
+    fn sample_rate(&self): u32 {
+        self.rate
+    }
+
+    /// Samples per frame; stereo is left, right.
+    ///
+    /// ```
+    /// use audio.PcmSpec
+    /// assert_eq(PcmSpec.new(48000, 2).unwrap().channels(), 2)
+    /// ```
+    fn channels(&self): u32 {
+        self.channel_count
+    }
+
+    /// Mix two same-length blocks in this format, clipping each sum once.
+    /// Does not change channel order, resample, or access an audio device.
+    ///
+    /// ```
+    /// use audio.PcmSpec
+    /// let pcm = PcmSpec.new(48000, 2).unwrap()
+    /// let left = List<i16>.from([30000, -30000])
+    /// let right = List<i16>.from([10000, -10000])
+    /// let mixed = pcm.mix_pcm16(left.as_slice(), right.as_slice()).unwrap()
+    /// assert_eq(mixed, List<i16>.from([i16.MAX, i16.MIN]))
+    /// ```
+    fn mix_pcm16(&self, left: [i16], right: [i16]): Result<List<i16>, AudioError> {
+        if left.len() != right.len() {
+            return Result.Err(AudioError.UnequalBlocks)
+        }
+        let channels = self.channel_count as usize
+        if left.len() % channels != 0 {
+            return Result.Err(AudioError.PartialFrame)
+        }
+        if left.len() / channels > MAX_BLOCK_FRAMES {
+            return Result.Err(AudioError.BlockTooLarge)
+        }
+        let mut out = List<i16>.with_capacity(left.len())
+        for index in 0..left.len() {
+            out.push(clamp_sample(left[index] as i32 + right[index] as i32))
+        }
+        Result.Ok(out)
+    }
+}
+
+/// Convert a normalized float sample to signed PCM16. Clamp infinities and
+/// out-of-range values, truncate toward zero after scaling, and silence NaN.
+///
+/// ```
+/// use audio.pcm16
+/// assert_eq(pcm16(0.5), 16384)
+/// assert_eq(pcm16(-1.0), i16.MIN)
+/// assert_eq(pcm16(2.0), i16.MAX)
+/// ```
+fn pcm16(sample: f64): i16 {
+    if sample.is_nan() {
+        return 0
+    }
+    if sample >= 1.0 {
+        return i16.MAX
+    }
+    if sample <= -1.0 {
+        return i16.MIN
+    }
+    clamp_sample((sample * 32768.0) as i32)
+}
+
+priv fn clamp_sample(value: i32): i16 {
+    if value > i16.MAX as i32 {
+        return i16.MAX
+    }
+    if value < i16.MIN as i32 {
+        return i16.MIN
+    }
+    value as i16
+}

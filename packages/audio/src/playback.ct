@@ -1,0 +1,193 @@
+priv use audio.{AudioError, MAX_BLOCK_FRAMES, PcmSpec}
+
+extern "C" {
+    priv fn carrot_audio_error(): CPtr<CChar>
+    priv fn carrot_audio_open(rate: i32, channels: i32, capacity_frames: i32, status: CPtr<i32>): CPtr<CVoid>
+    priv fn carrot_audio_close(out: CPtr<CVoid>)
+    priv fn carrot_audio_queued(out: CPtr<CVoid>): i32
+    priv fn carrot_audio_push(out: CPtr<CVoid>, samples: CPtr<i16>, count: usize): i32
+    priv fn carrot_audio_control(out: CPtr<CVoid>, action: i32, gain: f32): i32
+}
+
+priv fn native_error(status: i32): AudioError {
+    if status == -3 {
+        return AudioError.WrongThread
+    }
+    let message = unsafe { CStr.to_string(carrot_audio_error()) }
+    if status == -2 {
+        return AudioError.Unavailable(message)
+    }
+    AudioError.Backend(message)
+}
+
+/// Exclusive, main-thread-owned playback stream. Opening starts paused.
+/// Dropping closes its logical device and discards any remaining queue.
+///
+/// ```
+/// use audio.{PcmSpec, Playback}
+/// // Invalid capacity is rejected offline, before consulting any provider.
+/// assert(Playback.open_default(PcmSpec.new(48000, 2).unwrap(), queue_frames: 0).is_err())
+/// ```
+struct Playback {
+    priv out: CPtr<CVoid>,
+    priv pcm: PcmSpec,
+    priv capacity_frames: usize,
+}
+
+Playback {
+    /// Open the system's default output through an existing SDL 3.2+ provider.
+    /// Call at process startup or at an explicit main-thread setup step.
+    /// The queue holds at most two seconds of the caller's PCM format.
+    ///
+    /// ```
+    /// use audio.{PcmSpec, Playback}
+    /// let stereo = PcmSpec.new(48000, 2).unwrap()
+    /// assert(Playback.open_default(stereo, queue_frames: 96001).is_err())
+    /// ```
+    fn open_default(pcm: PcmSpec, queue_frames: usize = 4096): Result<Playback, AudioError> {
+        if queue_frames == 0 || queue_frames > 2 * pcm.sample_rate() as usize {
+            return Result.Err(AudioError.InvalidQueue)
+        }
+        let mut status: i32 = 0
+        let out = unsafe {
+            carrot_audio_open(
+                pcm.sample_rate() as i32,
+                pcm.channels() as i32,
+                queue_frames as i32,
+                &mut status as CPtr<i32>,
+            )
+        }
+        if unsafe { out.is_null() } {
+            return Result.Err(native_error(status))
+        }
+        unsafe { Result.Ok(Playback { out: out, pcm: pcm, capacity_frames: queue_frames }) }
+    }
+
+    /// Copy one interleaved block to the provider. A true result accepts the
+    /// block; false means insufficient queue space and no submission.
+    /// No wait for sound to play. Empty input succeeds without submission.
+    ///
+    /// ```
+    /// use audio.{AudioError, Playback}
+    /// fn enqueue_stereo(out: &mut Playback): Result<bool, AudioError> {
+    ///     let samples = List<i16>.from([4000, -4000, 0, 0])
+    ///     out.push_pcm16(samples.as_slice())
+    /// }
+    /// ```
+    fn push_pcm16(&mut self, samples: [i16]): Result<bool, AudioError> {
+        let channels = self.pcm.channels() as usize
+        if samples.len() % channels != 0 {
+            return Result.Err(AudioError.PartialFrame)
+        }
+        let frames = samples.len() / channels
+        if frames > self.capacity_frames || frames > MAX_BLOCK_FRAMES {
+            return Result.Err(AudioError.BlockTooLarge)
+        }
+        if frames == 0 {
+            return Result.Ok(true)
+        }
+        let status = unsafe { carrot_audio_push(self.out, &samples[0] as CPtr<i16>, samples.len()) }
+        if status < 0 {
+            return Result.Err(native_error(status))
+        }
+        Result.Ok(status != 0)
+    }
+
+    /// Snapshot of queued *input* frames, not output latency or a playback clock.
+    ///
+    /// ```
+    /// use audio.{AudioError, Playback}
+    /// fn can_refill(out: &Playback): Result<bool, AudioError> {
+    ///     Result.Ok(out.queued_frames()? < 512)
+    /// }
+    /// ```
+    fn queued_frames(&self): Result<usize, AudioError> {
+        let frames = unsafe { carrot_audio_queued(self.out) }
+        if frames < 0 {
+            return Result.Err(native_error(frames))
+        }
+        Result.Ok(frames as usize)
+    }
+
+    /// Start or resume this stream's logical device.
+    ///
+    /// ```
+    /// use audio.{AudioError, Playback}
+    /// fn start(out: &mut Playback): Result<(), AudioError> {
+    ///     out.resume()
+    /// }
+    /// ```
+    fn resume(&mut self): Result<(), AudioError> {
+        self.control(0, 0.0)
+    }
+
+    /// Pause this logical device, leaving submitted source data queued.
+    ///
+    /// ```
+    /// use audio.{AudioError, Playback}
+    /// fn stop_for_now(out: &mut Playback): Result<(), AudioError> {
+    ///     out.pause()
+    /// }
+    /// ```
+    fn pause(&mut self): Result<(), AudioError> {
+        self.control(1, 0.0)
+    }
+
+    /// Drop pending source samples. Does not rewind already-buffered hardware output.
+    ///
+    /// ```
+    /// use audio.{AudioError, Playback}
+    /// fn discard(out: &mut Playback): Result<(), AudioError> {
+    ///     out.clear()
+    /// }
+    /// ```
+    fn clear(&mut self): Result<(), AudioError> {
+        self.control(2, 0.0)
+    }
+
+    /// After the last block, make the remaining resampler tail playable.
+    /// This does not wait until the queue or a physical device has drained.
+    ///
+    /// ```
+    /// use audio.{AudioError, Playback}
+    /// fn last_block(out: &mut Playback): Result<(), AudioError> {
+    ///     let tail = List<i16>.from([0, 0])
+    ///     if out.push_pcm16(tail.as_slice())? {
+    ///         out.finish_input()?
+    ///     }
+    ///     Result.Ok(())
+    /// }
+    /// ```
+    fn finish_input(&mut self): Result<(), AudioError> {
+        self.control(3, 0.0)
+    }
+
+    /// Set linear output gain between 0 (mute) and 1 (unchanged).
+    ///
+    /// ```
+    /// use audio.{AudioError, Playback}
+    /// fn quiet(out: &mut Playback): Result<(), AudioError> {
+    ///     out.set_volume(0.125)
+    /// }
+    /// ```
+    fn set_volume(&mut self, gain: f32): Result<(), AudioError> {
+        if !(gain >= 0.0 && gain <= 1.0) {
+            return Result.Err(AudioError.InvalidVolume)
+        }
+        self.control(4, gain)
+    }
+
+    priv fn control(&mut self, action: i32, gain: f32): Result<(), AudioError> {
+        let status = unsafe { carrot_audio_control(self.out, action, gain) }
+        if status < 0 {
+            return Result.Err(native_error(status))
+        }
+        Result.Ok(())
+    }
+}
+
+Playback : Drop {
+    fn drop(&mut self) {
+        unsafe { carrot_audio_close(self.out) }
+    }
+}

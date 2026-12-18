@@ -1,0 +1,36 @@
+# audio
+
+A first playback slice of #1751, loaded with `use audio`. `PcmSpec` describes
+interleaved mono or stereo signed 16-bit samples at 8–192 kHz. Use `pcm16`
+for normalized floats and `PcmSpec.mix_pcm16` for a bounded offline two-input
+mix. These operations do not open devices or load a provider.
+
+`Playback.open_default` opens the default output on the process main thread
+using an existing SDL 3.2+ runtime. It starts paused. Push complete frames,
+set volume, and resume explicitly. The stream owns one queue and one logical
+device, and drop discards pending data and closes the device. This does not
+take ownership of Radish's SDL video subsystem.
+
+See the [audio guide](../../website/src/content/docs/guide/audio.md) for use
+and [the desktop checklist](../../docs/desktop-verification-1639-1759.md#1751-default-audio-playback-on-a-real-desktop)
+for deliberate playback. Compile with a Carrot driver built from the same
+checkout; overriding the packages path alone does not add its native shim.
+
+Hardware-free checks, from this checkout with its pinned Rust toolchain, LLVM 23 and cached Cargo dependencies:
+
+```sh
+cargo build --offline --locked --profile ci -p carrot_driver --bin carrot
+bash tests/check_audio_offline.sh
+```
+
+The script tests a scratch package copy in debug and release (including doc
+examples), runs the example's help path, and runs a C mock that only uses
+in-memory PCM data. It uses the checkout's bundled sources at link time and
+needs neither SDL nor an audio device. On Windows, run it in Bash with the
+MSVC developer environment active. You may set `SDL3_INCLUDE_DIR` to an
+existing local headers directory for the optional SDL ABI check, or `CARROT`
+to another driver built from this checkout.
+
+Device enumeration, hardware format/capability queries, media decoding and
+seeking, recording permissions and microphone capture, integrated realtime
+mixing and device loss notifications are outside this checkpoint.

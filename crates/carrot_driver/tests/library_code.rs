@@ -672,6 +672,7 @@ fn native_objects_belong_to_resolved_official_packages() {
 fn native_doc_tests_keep_the_tested_entry_identity() {
     let dir = TempDir::new("native-doc-entry");
     let fixtures = [
+        ("audio", "carrot_audio_close(handle: CPtr<CVoid>)", "carrot_audio_close(CPtr.null())"),
         ("fonts", "carrot_fonts_close(handle: CPtr<CVoid>)", "carrot_fonts_close(CPtr.null())"),
         ("gpu", "cgp_release(handle: CPtr<CVoid>)", "cgp_release(CPtr.null())"),
         ("radish", "carrot_ui_close(id: u32)", "carrot_ui_close(0)"),

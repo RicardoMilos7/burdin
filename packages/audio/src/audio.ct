@@ -1,0 +1,33 @@
+//! Bounded PCM16 output and offline sample helpers (spec/audio.md).
+use pcm.{PcmSpec, pcm16}
+use playback.Playback
+
+/// Input validation or a local playback-provider failure.
+///
+/// ```
+/// use audio.AudioError
+/// let problem = AudioError.PartialFrame
+/// assert_eq(format("{}", problem).as_str(), "PCM data must contain whole frames")
+/// ```
+error enum AudioError : Clone, Eq, Debug {
+    /// The rate or channel count is outside the PCM16 subset.
+    InvalidFormat "PCM16 expects 8000 to 192000 Hz and one or two channels",
+    /// Queue capacity is zero or more than two seconds at the selected rate.
+    InvalidQueue "audio queue capacity must be between one frame and two seconds",
+    /// Interleaved input does not end on a whole frame.
+    PartialFrame "PCM data must contain whole frames",
+    /// A submission will never fit the configured capacity or the per-block limit.
+    BlockTooLarge "PCM block exceeds the queue capacity or the 16384-frame block limit",
+    /// Offline mixing requires two identically shaped PCM blocks.
+    UnequalBlocks "PCM blocks must have the same number of samples",
+    /// Stream gain is not a finite number from zero to one.
+    InvalidVolume "audio volume must be finite and between 0 and 1",
+    /// No suitable SDL audio provider for this executable or session.
+    Unavailable(String) "audio unavailable: {0}",
+    /// Playback initialization is not on the process/SDL main thread.
+    WrongThread "open playback on the process main thread",
+    /// The backend failed an operation; details are for local display.
+    Backend(String) "audio backend: {0}",
+}
+
+priv const MAX_BLOCK_FRAMES: usize = 16384

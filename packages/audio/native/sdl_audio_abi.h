@@ -1,0 +1,65 @@
+// SDL 3.2 audio-only ABI. Ordinary Carrot builds need no SDL headers or library.
+// An offline C fixture can check these declarations with an already-installed SDL SDK.
+#ifndef CARROT_SDL_AUDIO_ABI_H
+#define CARROT_SDL_AUDIO_ABI_H
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef CARROT_CHECK_SDL_AUDIO_ABI
+#include <SDL3/SDL_audio.h>
+#include <SDL3/SDL_init.h>
+#ifndef SDL_MAIN_HANDLED
+#define SDL_MAIN_HANDLED
+#endif
+#include <SDL3/SDL_main.h>
+typedef SDL_AudioStream CaStream;
+typedef SDL_AudioSpec CaSpec;
+typedef SDL_AudioStreamCallback CaCallback;
+#else
+typedef struct SDL_AudioStream CaStream;
+typedef struct {
+    uint32_t format;
+    int channels, freq;
+} CaSpec;
+typedef void (*CaCallback)(void *, CaStream *, int, int);
+#endif
+
+#define CA_OUTPUT_DEFAULT UINT32_C(0xffffffff)
+enum { CA_S16LE = 0x8010, CA_S16BE = 0x9010, CA_INIT_AUDIO = 0x10 };
+
+#define CA_AUDIO_API(F) \
+    F(int, GetVersion, (void)) \
+    F(const char *, GetError, (void)) \
+    F(bool, IsMainThread, (void)) \
+    F(void, SetMainReady, (void)) \
+    F(bool, InitSubSystem, (uint32_t)) \
+    F(void, QuitSubSystem, (uint32_t)) \
+    F(CaStream *, OpenAudioDeviceStream, (uint32_t, const CaSpec *, CaCallback, void *)) \
+    F(void, DestroyAudioStream, (CaStream *)) \
+    F(int, GetAudioStreamQueued, (CaStream *)) \
+    F(bool, PutAudioStreamData, (CaStream *, const void *, int)) \
+    F(bool, PauseAudioStreamDevice, (CaStream *)) \
+    F(bool, ResumeAudioStreamDevice, (CaStream *)) \
+    F(bool, ClearAudioStream, (CaStream *)) \
+    F(bool, FlushAudioStream, (CaStream *)) \
+    F(bool, SetAudioStreamGain, (CaStream *, float))
+
+#define CA_DECL(ret, name, args) ret (*name) args;
+typedef struct { CA_AUDIO_API(CA_DECL) } CaApi;
+#undef CA_DECL
+
+_Static_assert(sizeof(CaSpec) == 12, "SDL audio spec size");
+_Static_assert(sizeof(int16_t) == 2, "PCM16 sample size");
+#ifdef CARROT_CHECK_SDL_AUDIO_ABI
+#include <stddef.h>
+_Static_assert(offsetof(CaSpec, format) == 0 && offsetof(CaSpec, channels) == 4 &&
+    offsetof(CaSpec, freq) == 8, "SDL audio spec offsets");
+_Static_assert(CA_OUTPUT_DEFAULT == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK &&
+    CA_INIT_AUDIO == SDL_INIT_AUDIO && CA_S16LE == (int)SDL_AUDIO_S16LE &&
+    CA_S16BE == (int)SDL_AUDIO_S16BE, "SDL audio constants");
+#define CA_CHECK(ret, name, args) \
+    _Static_assert(_Generic(&SDL_##name, ret (*) args: 1, default: 0), "SDL " #name " ABI");
+CA_AUDIO_API(CA_CHECK)
+#undef CA_CHECK
+#endif
+#endif

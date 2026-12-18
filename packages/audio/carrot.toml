@@ -1,0 +1,8 @@
+[package]
+name = "audio"
+version = "0.1.0"
+edition = "2027"
+
+# The app loads an existing SDL3 provider on the first explicit playback open.
+[target.'cfg(target_os = "linux")'.link]
+libs = ["dl"]

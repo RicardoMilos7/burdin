@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Only deterministic PCM tests, an injected C mock, and the help-only example.
+# This deliberately does not load a provider or play/record real audio.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+repo="$PWD"
+if [[ "$(uname -s)" == MSYS* || "$(uname -s)" == MINGW* ]]; then
+    carrot=${CARROT:-target/ci/carrot.exe}
+else
+    carrot=${CARROT:-target/ci/carrot}
+fi
+if ! command -v "$carrot" >/dev/null; then
+    echo "Build the checkout's driver first: cargo build --offline --locked --profile ci -p carrot_driver --bin carrot" >&2
+    exit 1
+fi
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/carrot-audio-offline.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+cp -R packages/audio "$scratch/audio"
+export CARROT_PACKAGES="$repo/packages"
+export CARROT_HOME="$scratch/home"
+"$carrot" fmt --check "$scratch/audio"
+"$carrot" lint "$scratch/audio"
+"$carrot" test "$scratch/audio"
+"$carrot" test "$scratch/audio" --release
+"$carrot" test "$scratch/audio" --doc
+help=$("$carrot" run "$scratch/audio/examples/tone.ct" -- --help)
+[[ "$help" == tone\ --play\ * ]]
+
+# SDL3_INCLUDE_DIR is optional and must point to an existing local SDL3
+# include directory. Even the ABI-specific fixture never loads the library.
+(
+    cd "$scratch"
+    args=()
+    case "$(uname -s)" in
+        MSYS*|MINGW*)
+            if [[ -n "${SDL3_INCLUDE_DIR:-}" ]]; then
+                args=("/DCARROT_CHECK_SDL_AUDIO_ABI" "/I$(cygpath -w "$SDL3_INCLUDE_DIR")")
+            fi
+            MSYS2_ARG_CONV_EXCL='*' cl /nologo /std:c11 /O2 /Fe:audio-mock.exe "${args[@]}" audio/tests/playback_mock.c
+            ./audio-mock.exe
+            ;;
+        Linux|Darwin)
+            if [[ -n "${SDL3_INCLUDE_DIR:-}" ]]; then
+                args=(-DCARROT_CHECK_SDL_AUDIO_ABI "-I$SDL3_INCLUDE_DIR")
+            fi
+            libs=()
+            if [[ "$(uname -s)" == Linux ]]; then
+                libs=(-ldl -pthread)
+            fi
+            "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${args[@]}" audio/tests/playback_mock.c "${libs[@]}" -o audio-mock
+            ./audio-mock
+            ;;
+        *)
+            echo "Run the native playback mock on Linux, macOS or Windows/MSVC." >&2
+            exit 1
+            ;;
+    esac
+)
