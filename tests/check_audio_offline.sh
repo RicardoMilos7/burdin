@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only deterministic PCM tests, an injected C mock, and the help-only example.
+# Only deterministic PCM tests, an injected C mock, and non-audio example paths.
 # This deliberately does not load a provider or play/record real audio.
 set -euo pipefail
 
@@ -27,6 +27,8 @@ export CARROT_HOME="$scratch/home"
 "$carrot" test "$scratch/audio" --doc
 help=$("$carrot" run "$scratch/audio/examples/tone.ct" -- --help)
 [[ "$help" == tone\ --play\ * ]]
+unattended=$("$carrot" run "$scratch/audio/examples/tone.ct" -- --choose-output < /dev/null)
+[[ "$unattended" == "Choosing an audio output requires an interactive terminal. No audio was opened." ]]
 
 # SDL3_INCLUDE_DIR is optional and must point to an existing local SDL3
 # include directory. Even the ABI-specific fixture never loads the library.

@@ -1,7 +1,8 @@
-// No audio setup without an explicit --play or --list-outputs. This is a desktop
-// command-line smoke example, not a UI-thread wait loop.
+// Audio setup requires an explicit playback, listing, or interactive selection command.
+// This desktop smoke example does not run on a UI thread.
 
 use audio.{AudioError, OutputCatalog, PcmSpec, Playback, pcm16}
+use console.select
 
 fn main(): Result<()> {
     let args = env.args()
@@ -14,13 +15,40 @@ fn main(): Result<()> {
         }
         return Result.Ok(())
     }
-    if args.len() != 2 || args[1].as_str() != "--play" {
+    let choose_output = args.len() == 2 && args[1].as_str() == "--choose-output"
+    if !choose_output && (args.len() != 2 || args[1].as_str() != "--play") {
         println("tone --play    Play one quiet 440 Hz tone through the default output.")
         println("tone --list-outputs    List playback devices without starting sound.")
+        println("tone --choose-output    Choose a live playback output, or cancel.")
+        return Result.Ok(())
+    }
+    if choose_output && (!stdin().is_terminal() || !stdout().is_terminal()) {
+        println("Choosing an audio output requires an interactive terminal. No audio was opened.")
         return Result.Ok(())
     }
     let frames: usize = 12000
     let spec = PcmSpec.new(48000, 1)?
+    let mut out = if choose_output {
+        let catalog = OutputCatalog.scan()?
+        let devices = catalog.devices()
+        let mut rows = List<String>.from(["Cancel".to_string(), "System default (automatic)".to_string()])
+        for i in 0..devices.len() {
+            rows.push(devices[i].name().to_string())
+        }
+        let choice = select("Play one quiet 440 Hz tone on which output?", &rows)?
+        if choice == 0 {
+            return Result.Ok(())
+        }
+        if choice == 1 {
+            Playback.open_default(spec, queue_frames: frames)?
+        } else {
+            // Keep the catalog alive from the menu through the open. A removed
+            // device fails instead of silently playing on a different output.
+            catalog.open_device(devices[choice - 2].id(), spec, queue_frames: frames)?
+        }
+    } else {
+        Playback.open_default(spec, queue_frames: frames)?
+    }
     let mut samples = List<i16>.with_capacity(frames)
     for frame in 0..frames {
         let edge = if frame < frames / 2 { frame } else { frames - frame - 1 }
@@ -28,7 +56,6 @@ fn main(): Result<()> {
         let phase = 6.283185307179586 * 440.0 * frame as f64 / 48000.0
         samples.push(pcm16(phase.sin() * 0.2 * taper))
     }
-    let mut out = Playback.open_default(spec, queue_frames: frames)?
     out.set_volume(0.45)?
     if !out.push_pcm16(samples.as_slice())? {
         return Result.Err(AudioError.Backend("new stream unexpectedly has no queue space".to_string()))

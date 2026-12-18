@@ -106,7 +106,7 @@ does not expose discovery, default playback is still available where
 supported. Device IDs are local to a catalog and should not be saved to
 disk or reused after refresh.
 
-## Try the default output
+## Try desktop playback
 
 Build the driver from the same checkout; old drivers do not have the embedded
 audio shim. The desktop executable expects an already installed, trusted SDL
@@ -117,12 +117,15 @@ No provider is downloaded or installed by Carrot.
 
 The example prints help without touching audio. Use `--list-outputs` to
 list playback devices without starting sound, or `--play` to hear a quiet,
-brief 440 Hz tone on the default output:
+brief 440 Hz tone on the default output. In a terminal, `--choose-output`
+lists the live choices and plays nothing until you choose an output. Select
+**Cancel** to leave without sound:
 
 ```sh
 carrot run packages/audio/examples/tone.ct -- --help
 carrot run packages/audio/examples/tone.ct -- --list-outputs
 carrot run packages/audio/examples/tone.ct -- --play
+carrot run packages/audio/examples/tone.ct -- --choose-output
 ```
 
 On Windows, the explicit executable path also makes the DLL placement clear:
@@ -132,6 +135,7 @@ carrot build packages/audio/examples/tone.ct -o target/audio-tone.exe
 .\target\audio-tone.exe --help
 .\target\audio-tone.exe --list-outputs
 .\target\audio-tone.exe --play
+.\target\audio-tone.exe --choose-output
 ```
 
 For a hardware-free check, build this checkout's compiler and run

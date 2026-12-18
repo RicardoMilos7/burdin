@@ -522,7 +522,7 @@ The fake watchdog/provider tests do not use Windows or controller hardware.
 Rumble on other native backends, SDL/Radish integration, and touch gestures
 are outside this checkpoint.
 
-## #1751: default audio playback on a real desktop
+## #1751: audio playback on a real desktop
 
 Build the branch's driver to embed the `carrot_audio` shim. For playback,
 provide an already-installed, trusted SDL 3.2 or newer library (major 3)
@@ -535,6 +535,7 @@ target/ci/carrot run packages/audio/examples/tone.ct -- --help
 target/ci/carrot run packages/audio/examples/tone.ct -- --list-outputs
 # Deliberate sound test only:
 target/ci/carrot run packages/audio/examples/tone.ct -- --play
+target/ci/carrot run packages/audio/examples/tone.ct -- --choose-output
 ```
 
 ```powershell
@@ -544,6 +545,7 @@ cargo build --locked --profile ci -p carrot_driver --bin carrot
 # When you have a trusted SDL3.dll beside the exe or in an approved DLL directory:
 .\target\audio-tone.exe --list-outputs
 .\target\audio-tone.exe --play
+.\target\audio-tone.exe --choose-output
 ```
 
 - [ ] With your desktop output at a comfortable level, hear a short quiet
@@ -558,10 +560,11 @@ cargo build --locked --profile ci -p carrot_driver --bin carrot
 - [ ] `--list-outputs` pairs a separate System default line with the
   discoverable physical playback devices. It must not start a tone or open
   recording. Repeat after plugging in or removing a device.
-- [ ] In an app picker, select a non-default output by an ID from the live
-  `OutputCatalog`. Check that sound follows the selected device, not the
-  first row or System default. Disconnect before opening a stored choice:
-  opening should fail, with a refresh or an explicit default choice available.
+- [ ] In an interactive terminal, run `--choose-output` and select **Cancel**
+  first. No sound should start. Then select a non-default output and check
+  that the audio comes from that device, not from System default. Disconnect
+  the selected device after the menu appears but before submitting the choice:
+  opening should fail, not play on another output.
 
 Offline PCM and fake-queue checks are not sound, driver, timing, or
 device-loss tests. No persistent system setting changes are needed.

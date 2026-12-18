@@ -20,10 +20,11 @@ A catalog owns copied labels and snapshot-local IDs, not SDL device pointers.
 Use `catalog.open_device(id, spec)` for an explicitly selected output, or
 `Playback.open_default` for the system-following choice. Scanning does not
 open a playback stream. Names may repeat, and IDs are not persisted across
-scans. Do not infer the default from device order.
+scans. Do not infer the default from device order. The `tone.ct --choose-output`
+example holds one catalog through the interactive choice and accepts Cancel.
 
 See the [audio guide](../../website/src/content/docs/guide/audio.md) for use
-and [the desktop checklist](../../docs/desktop-verification-1639-1759.md#1751-default-audio-playback-on-a-real-desktop)
+and [the desktop checklist](../../docs/desktop-verification-1639-1759.md#1751-audio-playback-on-a-real-desktop)
 for deliberate playback. Compile with a Carrot driver built from the same
 checkout; overriding the packages path alone does not add its native shim.
 
@@ -35,7 +36,7 @@ bash tests/check_audio_offline.sh
 ```
 
 The script tests a scratch package copy in debug and release (including doc
-examples), runs the example's help path, and runs a C mock that only uses
+examples), checks help and non-interactive refusal, and runs a C mock that only uses
 in-memory PCM data. It uses the checkout's bundled sources at link time and
 needs neither SDL nor an audio device. On Windows, run it in Bash with the
 MSVC developer environment active. You may set `SDL3_INCLUDE_DIR` to an
