@@ -441,6 +441,12 @@ The remounted editor starts a new widget session, not a saved caret or IME
 composition. The header and its sort/resize actions remain when no records match. This is
 a display filter, not an authorization boundary for model values.
 
+<img src="../../filtered-table.png" width="900" height="532" loading="lazy" alt="Radish seed inventory showing three of five crops after selecting the Root crops filter" />
+
+```sh
+carrot run packages/radish/examples/filtered_table.ct -- --capture filtered-table.png
+```
+
 ### Copy a cell rectangle as text
 
 For an app-owned Copy command, pass two `TableCell` corners to
