@@ -544,6 +544,10 @@ where
         self.source_cursor = 0
     }
 
+    priv fn has_window_request(&self): bool {
+        self.window_request.is_some()
+    }
+
     /// Consume the next coalesced window request without closing any host.
     fn take_window_request(&mut self): Option<WindowRequest> {
         self.window_request.take()

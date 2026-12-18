@@ -187,7 +187,15 @@ use retained.{Change, Node, Phase, Tree}
 use slider_range.{SliderRange, SliderRangeError}
 use spin_box.{SpinBox, SpinError, SpinEvent}
 use startup_font.AppFont
-use startup_options.{RunOptions, StartupError, StartupSize, run_with, run_with_diagnostics}
+use startup_options.{
+    LaunchActivation,
+    LaunchActivationError,
+    RunOptions,
+    StartupError,
+    StartupSize,
+    run_with,
+    run_with_diagnostics,
+}
 use tab_pages.{TabHeader, TabKeyError, keyed_tabs}
 use time_picker.{TimeEvent, TimePicker, TimePickerError}
 use tree.{

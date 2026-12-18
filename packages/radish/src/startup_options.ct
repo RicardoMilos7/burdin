@@ -18,6 +18,79 @@ priv use render_style.Theme
 priv use startup_font.StartupFace
 
 priv const STARTUP_SIDE_LIMIT: i32 = 16384
+priv const LAUNCH_ITEM_LIMIT: usize = 4096
+priv const LAUNCH_TOTAL_LIMIT: usize = 32 * 1024
+priv const LAUNCH_COUNT_LIMIT: usize = 64
+
+/// Explicit inert startup data supplied by the application, not an OS event.
+/// The caller decides the variant and validates meaning. No argument, path or
+/// URL is read, classified, resolved, opened or logged by this API.
+enum LaunchActivation : Clone, Eq, Debug {
+    /// Ordered arguments. An empty list or an empty argument is valid.
+    Arguments(List<String>),
+    /// Ordered, nonempty file labels supplied by the app. No existence check.
+    Files(List<String>),
+    /// Nonempty URL text supplied by the app. Its scheme isn't validated.
+    Url(String),
+}
+
+error enum LaunchActivationError : Copy, Clone, Eq, Debug {
+    TooLarge "startup activation exceeds the item count or UTF-8 byte limit",
+    InvalidItem "startup activation has a NUL byte, an empty file list, or an empty file or URL",
+}
+
+priv fn launch_item(value: str, allow_empty: bool, remaining: usize): Result<(), LaunchActivationError> {
+    if value.len() > LAUNCH_ITEM_LIMIT || value.len() > remaining {
+        return Result.Err(LaunchActivationError.TooLarge)
+    }
+    if (!allow_empty && value.is_empty()) || value.contains("\0") {
+        return Result.Err(LaunchActivationError.InvalidItem)
+    }
+    Result.Ok(())
+}
+
+priv fn launch_items(values: [String], allow_empty: bool): Result<(), LaunchActivationError> {
+    if values.len() > LAUNCH_COUNT_LIMIT {
+        return Result.Err(LaunchActivationError.TooLarge)
+    }
+    if !allow_empty && values.is_empty() {
+        return Result.Err(LaunchActivationError.InvalidItem)
+    }
+    let mut remaining = LAUNCH_TOTAL_LIMIT
+    for value in values {
+        launch_item(value.as_str(), allow_empty, remaining)?
+        remaining -= value.len()
+    }
+    Result.Ok(())
+}
+
+LaunchActivation {
+    priv fn validate(&self): Result<(), LaunchActivationError> {
+        match *self {
+            LaunchActivation.Arguments(items) => launch_items(items.as_slice(), true),
+            LaunchActivation.Files(items) => launch_items(items.as_slice(), false),
+            LaunchActivation.Url(value) => launch_item(value.as_str(), false, LAUNCH_TOTAL_LIMIT),
+        }
+    }
+}
+
+priv struct LaunchSetup<M> {
+    value: LaunchActivation,
+    wrap: FnOnce(LaunchActivation): Option<M>,
+}
+
+priv fn submit_launch<A: App<M>, M: Clone>(setup: Option<LaunchSetup<M>>, program: &mut Program<A, M>) {
+    if let Option.Some(setup) = setup {
+        // Preserve a pending close/quit for the owning host or headless
+        // caller. Do not run the mapper against a startup already closing.
+        if !program.has_window_request() {
+            let wrap = setup.wrap
+            if let Option.Some(message) = wrap(setup.value) {
+                program.send(message)
+            }
+        }
+    }
+}
 
 /// How a configured startup size is interpreted. The desktop compositor may
 /// round or defer the actual size; headless physical dimensions are explicit.
@@ -61,6 +134,7 @@ struct RunOptions<A, M> {
     priv services: Option<Fn(DesktopAction): Option<M>>,
     priv preview: Option<Fn(DropPreview): Option<M>>,
     priv initial: Option<Effect<M>>,
+    priv launch: Option<LaunchSetup<M>>,
 }
 
 priv fn valid_axis(value: i32): bool {
@@ -92,6 +166,7 @@ where
             services: Option.None,
             preview: Option.None,
             initial: Option.None,
+            launch: Option.None,
         }
     }
 
@@ -213,6 +288,22 @@ where
         out
     }
 
+    /// Set app-supplied data for one startup. The consuming mapper runs
+    /// after successful setup and initial work submission, before the first
+    /// frame. An already-pending close/quit skips it; None sends no message.
+    /// A later call replaces the setup. This accepts at most 64 items,
+    /// 4096 UTF-8 bytes per item and 32 KiB total, without partial delivery.
+    fn launch_activation(
+        self,
+        value: LaunchActivation,
+        wrap: FnOnce(LaunchActivation): Option<M>,
+    ): Result<RunOptions<A, M>, LaunchActivationError> {
+        value.validate()?
+        let mut out = self
+        out.launch = Option.Some(LaunchSetup<M> { value, wrap })
+        Result.Ok(out)
+    }
+
     /// Validate dimensions, placement conflicts, title and icon before opening.
     fn validate(&self): Result<(), StartupError> {
         if self.title.contains("\0") {
@@ -312,6 +403,7 @@ where
         if let Option.Some(effect) = self.initial {
             runner.program.submit(effect)
         }
+        submit_launch(self.launch, &mut runner.program)
         Result.Ok(runner)
     }
 
@@ -361,6 +453,7 @@ where
         if let Option.Some(effect) = self.initial {
             driver.program.submit(effect)
         }
+        submit_launch(self.launch, &mut driver.program)
         let _ = driver.program.frame()
         Result.Ok(driver)
     }
@@ -392,9 +485,99 @@ fn run_with_diagnostics<A: App<M>, M: Clone>(
 priv use images.Rgba
 
 // The same builder accepts pure/headless verification without opening SDL.
+priv use app.WindowRequest
 priv use close_guard.ClosePhase
 priv use platform.WindowState
 priv use tree.{Element, column, image}
+
+priv struct LaunchTest {
+    seen: List<LaunchActivation>,
+}
+
+LaunchTest : App<LaunchActivation> {
+    fn view(&self): Element<LaunchActivation> {
+        tree.text<LaunchActivation>(if self.seen.is_empty() { "Ready" } else { "Launch received" })
+    }
+
+    fn update(&mut self, value: LaunchActivation) {
+        self.seen.push(value)
+    }
+}
+
+priv fn launch_model(): LaunchTest {
+    LaunchTest { seen: List<LaunchActivation>.new() }
+}
+
+priv fn launch_message(value: LaunchActivation): Option<LaunchActivation> {
+    Option.Some(value)
+}
+
+priv fn unexpected_launch(_value: LaunchActivation): Option<LaunchActivation> {
+    panic("unexpected startup launch callback")
+}
+
+test "startup delivers explicitly typed launch data once before the first headless frame" {
+    let cases = List<LaunchActivation>.from([
+        LaunchActivation.Arguments(List<String>.from(["radish://notes/a%20b".to_string(), String.new()])),
+        LaunchActivation.Files(List<String>.from(["Not opened 🥕.txt".to_string(), "./local draft.md".to_string()])),
+        LaunchActivation.Url("radish://notes/a%20b".to_string()),
+    ])
+    for value in cases.into_iter() {
+        let expected = value.clone()
+        let mut driver = RunOptions<LaunchTest, LaunchActivation>
+            .new("Typed launch")
+            .launch_activation(value, launch_message)
+            .unwrap()
+            .headless(launch_model())?
+        assert_eq(driver.program.frames, 1)?
+        assert(driver.find_text("Launch received").is_some())?
+        assert_eq(driver.program.model.seen.len(), 1)?
+        assert_eq(driver.program.model.seen[0], expected)?
+        driver.advance(10)
+        assert_eq(driver.program.model.seen.len(), 1)?
+    }
+    let default_driver = RunOptions<LaunchTest, LaunchActivation>.new("Ordinary startup").headless(launch_model())?
+    assert(default_driver.program.model.seen.is_empty())?
+}
+
+test "startup launch mapper is skipped on setup failure and an earlier close" {
+    let value = LaunchActivation.Url("radish://notes/recent".to_string())
+    let failed = RunOptions<LaunchTest, LaunchActivation>
+        .new("Setup failure")
+        .configure_renderer(|_renderer: &mut Renderer|: Result<()> { Result.Err(StartupError.InvalidIcon) })
+        .launch_activation(value.clone(), unexpected_launch)
+        .unwrap()
+        .headless(launch_model())
+    assert(failed.is_err())?
+    let mut closing = RunOptions<LaunchTest, LaunchActivation>
+        .new("Closing")
+        .initial_effect(Effect<LaunchActivation>.close_window())
+        .launch_activation(value, unexpected_launch)
+        .unwrap()
+        .headless(launch_model())?
+    assert(closing.program.model.seen.is_empty())?
+    assert_eq(closing.take_window_request(), Option.Some(WindowRequest.Close))?
+}
+
+test "startup launch validation rejects incomplete and oversized payloads without invoking the mapper" {
+    let empty = LaunchActivation.Files(List<String>.new())
+    assert_eq(empty.validate(), Result.Err(LaunchActivationError.InvalidItem))?
+    let nul = LaunchActivation.Url("radish://notes/\0".to_string())
+    assert_eq(nul.validate(), Result.Err(LaunchActivationError.InvalidItem))?
+    let large = LaunchActivation.Url("x".repeat(LAUNCH_ITEM_LIMIT + 1))
+    let invalid = RunOptions<LaunchTest, LaunchActivation>.new("Invalid").launch_activation(large, unexpected_launch)
+    assert_eq(invalid.err(), Option.Some(LaunchActivationError.TooLarge))?
+    let mut parts = List<String>.new()
+    for _ in 0..9 {
+        parts.push("x".repeat(LAUNCH_ITEM_LIMIT))
+    }
+    assert_eq(LaunchActivation.Arguments(parts).validate(), Result.Err(LaunchActivationError.TooLarge))?
+    let mut too_many = List<String>.new()
+    for _ in 0..(LAUNCH_COUNT_LIMIT + 1) {
+        too_many.push(String.new())
+    }
+    assert_eq(LaunchActivation.Arguments(too_many).validate(), Result.Err(LaunchActivationError.TooLarge))?
+}
 
 priv struct SetupTest {
     sum: i32,

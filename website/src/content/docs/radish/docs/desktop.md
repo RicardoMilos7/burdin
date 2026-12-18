@@ -1479,6 +1479,18 @@ verification separate, and never use this API for an authorization decision.
 Single-instance activation, OS deep-link/file-open delivery and update
 installation remain separate work; reading the identity enables none of them.
 
+### Pass startup data to your app
+
+If your launcher or app has already decided what to pass, configure
+`RunOptions.launch_activation(value, wrap)` with `LaunchActivation.Arguments`,
+`Files` or `Url`. The mapper sends one normal app message before the first
+frame, after successful setup. The headless startup path uses the same
+mapper. A previously requested close or quit takes priority.
+
+Values are inert strings. Radish neither reads nor classifies process
+arguments, interprets a URL or path, opens anything, nor installs OS
+associations. Validate meaning in the app before acting on a value.
+
 ## Experimental native window runner
 
 `NativeRunner` opts a single-window Elm program into the Carrot `window`

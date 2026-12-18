@@ -78,6 +78,23 @@ as an authorization decision. `stage.py --verify` remains a separate bundle
 verification operation. Single-instance IPC and OS deep-link/file-open
 delivery are not implemented by this metadata slice.
 
+### App-supplied startup data (#1689)
+
+`RunOptions.launch_activation` accepts explicit `LaunchActivation.Arguments`,
+`Files` or `Url` data from the app, and a one-shot mapper into its ordinary
+message type. Values stay ordered and are not reclassified, decoded or
+resolved. Startup accepts at most 64 entries, 4096 UTF-8 bytes per item and
+32 KiB overall. It rejects NULs, empty file lists, empty file entries and
+empty URL text. Empty arguments are valid.
+
+The SDL startup builder and its headless facade invoke the mapper only
+after successful setup and initial work submission and before the first
+frame, not before `App.init_effect` or initial view construction. An earlier
+close or quit request is preserved and prevents the mapper from running.
+This opt-in does not read process arguments, open links/files, log data,
+register associations, forward launches, select a window or activate it.
+OS delivery and single-instance IPC are separate work.
+
 ## SDL window-management contract (#1658)
 
 `Desktop.control` and its typed convenience methods address only its own live main-thread
