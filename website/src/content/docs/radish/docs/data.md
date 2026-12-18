@@ -43,18 +43,17 @@ model, version, labels or redo stack on rejection.
 ```carrot
 use radish.History
 
-fn main(): Result<()> {
+fn main() {
     let mut volume = History<i32>.new(25, 4)
     let drag = volume.begin_group()
-    assert(volume.apply_in_group(&drag, 30, 4, "Change volume"))?
-    assert(volume.apply_in_group(&drag, 45, 4, "Change volume"))?
-    assert(volume.end_group_for(&drag))?
-    assert(!volume.apply_in_group(&drag, 50, 4, "Late drag event"))?
-    assert(volume.undo())?
-    assert_eq(*volume.current(), 25)?
-    assert(volume.redo())?
-    assert_eq(*volume.current(), 45)?
-    Result.Ok(())
+    assert(volume.apply_in_group(&drag, 30, 4, "Change volume"))
+    assert(volume.apply_in_group(&drag, 45, 4, "Change volume"))
+    assert(volume.end_group_for(&drag))
+    assert(!volume.apply_in_group(&drag, 50, 4, "Late drag event"))
+    assert(volume.undo())
+    assert_eq(*volume.current(), 25)
+    assert(volume.redo())
+    assert_eq(*volume.current(), 45)
 }
 ```
 
