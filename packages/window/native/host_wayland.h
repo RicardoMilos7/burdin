@@ -5,6 +5,7 @@
 
 #include "window_host.h"
 #include "native_file_uri.h"
+#include "host_linux_gamepad.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -159,6 +160,7 @@ struct CwwLoop {
     char *drop_bytes;
     size_t drop_size, drop_path, drop_offset;
     CwUriBatch drop_batch;
+    CwGamepads gamepads;
     struct CwwProxy *clipboard_source;
     uint64_t clipboard_serial_token;
     uint32_t clipboard_serial;
@@ -432,6 +434,7 @@ static void cww_clear_window(CwwLoop *loop, CwwWindow *w) {
 }
 static void cww_close(void *ctx) {
     CwwLoop *loop = ctx;
+    cw_pad_close(&loop->gamepads);
     while (loop->windows) {
         CwwWindow *w = loop->windows;
         loop->windows = w->next;
@@ -828,14 +831,18 @@ static int cww_poll(void *ctx, CwEvent *out) {
             }
         }
     }
-    return 0;
+    uint64_t focus = 0;
+    for (const CwwWindow *w = loop->windows; w; w = w->next) {
+        if (w->visible && w->focused) { focus = w->token; break; }
+    }
+    return cw_pad_next(&loop->gamepads, cww_monotonic_ns(), focus, out);
 }
 
 static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
                         CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_PREEDIT | CW_CAP_DROP | CW_CAP_CLIPBOARD |
-                        CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH,
+                        CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_TOUCH | CW_CAP_GAMEPAD,
         .open = cww_open, .close = cww_close,
         .create = cww_create, .destroy = cww_destroy,
         .metrics = cww_metrics, .native = cww_native, .title = cww_title,
