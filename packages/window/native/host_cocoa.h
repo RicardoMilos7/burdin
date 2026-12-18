@@ -29,7 +29,9 @@ typedef struct { unsigned long location, length; } CwCocoaRange;
 #define CW_COCOA_TEXT_LIMIT (1024u * 1024u)
 
 typedef struct CwCocoaRuntime {
-    void *objc, *appkit, *quartz;
+    void *objc, *appkit, *quartz, *stack_block;
+    void *(*block_copy)(const void *);
+    void (*block_release)(const void *);
     CwCocoaId (*get_class)(const char *);
     CwCocoaSel (*selector)(const char *);
     void (*send)(void);
@@ -49,9 +51,11 @@ typedef struct CwCocoaRuntime {
 static CwCocoaRuntime cw_cocoa_runtime;
 
 typedef struct CwCocoaWindow CwCocoaWindow;
+typedef struct CwCocoaDialog CwCocoaDialog;
 typedef struct CwCocoaLoop {
     CwCocoaId app;
     CwCocoaWindow *windows;
+    CwCocoaDialog *dialogs;
     CwEvent *events;
     size_t read, count, capacity;
     int failed, closing;
@@ -71,6 +75,7 @@ struct CwCocoaWindow {
     unsigned char keys[128];
 };
 static CwCocoaLoop *cw_cocoa_active;
+static void cw_cocoa_cancel_dialogs(CwCocoaLoop *loop, uint64_t owner);
 
 // objc_msgSend is always cast to the exact method ABI, including floating-point
 // and struct arguments. NSRect returns use stret on x86_64, never on arm64.
@@ -716,11 +721,12 @@ static void cw_cocoa_destroy(void *opaque, void *value) {
     CwCocoaWindow **entry = &loop->windows;
     while (*entry && *entry != host) entry = &(*entry)->next;
     if (*entry != host) return;
+    CwCocoaId pool = cw_cocoa_pool();
     *entry = host->next;
+    cw_cocoa_cancel_dialogs(loop, host->token);
     CwEvent event = {0}; event.kind = CW_DESTROYED;
     cw_cocoa_queue(host, event);
     host->live = 0; // Native callbacks must never dereference freed application state.
-    CwCocoaId pool = cw_cocoa_pool();
     cw_cocoa_void(host->view, "unregisterDraggedTypes");
     cw_cocoa_runtime.set_ivar(host->view, "_carrotHost", NULL);
     cw_cocoa_runtime.set_ivar(host->delegate, "_carrotHost", NULL);
@@ -739,6 +745,9 @@ static void cw_cocoa_close(void *opaque) {
     if (!loop || !cw_cocoa_main()) return;
     loop->closing = 1;
     while (loop->windows) cw_cocoa_destroy(loop, loop->windows);
+    CwCocoaId pool = cw_cocoa_pool();
+    cw_cocoa_cancel_dialogs(loop, 0);
+    cw_cocoa_void(pool, "drain");
     free(loop->events);
     if (cw_cocoa_active == loop) cw_cocoa_active = NULL;
     free(loop);
@@ -806,15 +815,17 @@ static void *cw_cocoa_create(void *opaque, const CwConfig *config) {
 static int cw_cocoa_metrics(void *opaque, void *value, CwMetrics *out) {
     CwCocoaWindow *host = value;
     if (!host || !host->live || host->loop != opaque || !out || !cw_cocoa_main()) return cw_fail("Invalid AppKit window metrics request");
+    CwCocoaId pool = cw_cocoa_pool();
     CwCocoaRect bounds = cw_cocoa_rect(host->view, "bounds");
     CwCocoaRect frame = cw_cocoa_rect(host->window, "frame");
     CwCocoaRect backing = cw_cocoa_convert_rect(host->view, "convertRectToBacking:", bounds);
     out->width = cw_cocoa_extent(backing.size.width); out->height = cw_cocoa_extent(backing.size.height);
     out->x = cw_cocoa_position(frame.origin.x); out->y = cw_cocoa_position(cw_cocoa_screen_top() - frame.origin.y - frame.size.height);
     out->scale = cw_cocoa_double(host->window, "backingScaleFactor");
-    if (!isfinite(out->scale) || out->scale <= 0.0) return cw_fail("AppKit reported an invalid backing scale");
+    if (!isfinite(out->scale) || out->scale <= 0.0) { cw_cocoa_void(pool, "drain"); return cw_fail("AppKit reported an invalid backing scale"); }
     out->visible = cw_cocoa_boolean(host->window, "isVisible") && !cw_cocoa_boolean(host->window, "isMiniaturized");
     out->maximized = cw_cocoa_boolean(host->window, "isZoomed");
+    cw_cocoa_void(pool, "drain");
     return 1;
 }
 static int cw_cocoa_native(void *opaque, void *value, uint64_t out[4]) {
@@ -838,18 +849,22 @@ static int cw_cocoa_title(void *opaque, void *value, const char *text) {
 static int cw_cocoa_size(void *opaque, void *value, int width, int height) {
     CwCocoaWindow *host = value;
     if (!host || !host->live || host->loop != opaque || width <= 0 || height <= 0 || !cw_cocoa_main()) return cw_fail("Invalid AppKit size request");
+    CwCocoaId pool = cw_cocoa_pool();
     double scale = cw_cocoa_double(host->window, "backingScaleFactor");
-    if (!isfinite(scale) || scale <= 0.0) return cw_fail("AppKit reported an invalid backing scale");
+    if (!isfinite(scale) || scale <= 0.0) { cw_cocoa_void(pool, "drain"); return cw_fail("AppKit reported an invalid backing scale"); }
     CwCocoaSize size = {
         fmin(fmax((double)width / scale, host->minimum.width), host->maximum.width),
         fmin(fmax((double)height / scale, host->minimum.height), host->maximum.height)};
     CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, CwCocoaSize))(host->window, cw_cocoa_sel("setContentSize:"), size);
+    cw_cocoa_void(pool, "drain");
     return 1;
 }
 static int cw_cocoa_visible(void *opaque, void *value, int visible) {
     CwCocoaWindow *host = value;
     if (!host || !host->live || host->loop != opaque || !cw_cocoa_main()) return cw_fail("Invalid AppKit visibility request");
+    CwCocoaId pool = cw_cocoa_pool();
     cw_cocoa_object(host->window, visible ? "makeKeyAndOrderFront:" : "orderOut:", NULL);
+    cw_cocoa_void(pool, "drain");
     return 1;
 }
 static int cw_cocoa_present(void *opaque, void *value, int width, int height, const uint8_t *rgba, size_t length) {
@@ -893,16 +908,17 @@ static int cw_cocoa_poll(void *opaque, CwEvent *out) {
     return 0;
 }
 #include "host_cocoa_services.h"
+#include "host_cocoa_dialogs.h"
 static const CwBackend *cw_cocoa_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE
-            | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT,
+            | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT | CW_CAP_DIALOGS,
         .open = cw_cocoa_open, .close = cw_cocoa_close, .create = cw_cocoa_create,
         .destroy = cw_cocoa_destroy, .metrics = cw_cocoa_metrics, .native = cw_cocoa_native,
         .title = cw_cocoa_title, .size = cw_cocoa_size, .visible = cw_cocoa_visible,
         .present = cw_cocoa_present, .poll = cw_cocoa_poll,
         .clipboard_get = cw_cocoa_clipboard_get, .clipboard_set = cw_cocoa_clipboard_set,
-        .edit = cw_cocoa_edit, .metal = cw_cocoa_metal,
+        .edit = cw_cocoa_edit, .metal = cw_cocoa_metal, .dialog = cw_cocoa_dialog,
     };
     // PREEDIT covers native composition/caret placement. Surrounding-document
     // reconversion is not supplied by this transport; see the readiness notes.

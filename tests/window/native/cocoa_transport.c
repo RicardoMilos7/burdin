@@ -117,6 +117,43 @@ int main(void) {
     assert(!cw_cocoa_clipboard_copy("abcdef",6,clip,6,&written));
     assert(cw_cocoa_clipboard_copy("",0,clip,sizeof(clip),&written)&&written==0&&clip[0]==0);
     assert(cw_cocoa_backend()->metal&&cw_cocoa_backend()->edit&&cw_cocoa_backend()->clipboard_get&&cw_cocoa_backend()->clipboard_set);
-    assert(!(cw_cocoa_backend()->capabilities & (CW_CAP_DIALOGS)));
+    assert(cw_cocoa_backend()->dialog);
+    int any=0;
+    const char filters[]="Sources\0ct;rs\0Archives\0tar.gz;zip\0";
+    assert(cw_cocoa_filters_valid(filters,sizeof(filters)-1,&any)&&!any);
+    const char wildcard[]="Any\0*\0";
+    assert(cw_cocoa_filters_valid(wildcard,sizeof(wildcard)-1,&any)&&any);
+    assert(!cw_cocoa_filters_valid("Name\0ct",7,&any));
+    assert(!cw_cocoa_filters_valid("Name\0*.ct\0",10,&any));
+    loop=(CwCocoaLoop){0};first.loop=&loop;first.live=1;
+    assert(cw_cocoa_dialog_result(&first,7,0,NULL,0));
+    assert(loop.events[0].kind==CW_DIALOG&&loop.events[0].code==7&&loop.events[0].a==0&&loop.events[0].b==0);
+    assert(cw_cocoa_dialog_result(&first,8,1,"/tmp/é 🌱.ct",strlen("/tmp/é 🌱.ct")));
+    assert(loop.events[1].a==1&&loop.events[1].code==8);
+    assert(cw_cocoa_dialog_result(&first,9,1,"a\0b",3));assert(loop.events[2].a==-1);
+    free(loop.events);
+    loop=(CwCocoaLoop){0};first.loop=&loop;first.live=1;
+    char *result=malloc(2050);assert(result);result[0]='/';
+    for(size_t i=0;i<512;i++)memcpy(result+1+i*4,"🌱",4);
+    result[2049]=0;
+    assert(cw_cocoa_dialog_result(&first,42,1,result,2049));assert(loop.count==3);
+    offset=0;
+    for(size_t i=0;i<3;i++){assert(loop.events[i].code==42&&loop.events[i].a==1&&loop.events[i].b==(i<2));assert(memcmp(loop.events[i].text,result+offset,loop.events[i].length)==0);offset+=loop.events[i].length;}
+    assert(offset==2049);free(result);free(loop.events);
+    CwCocoaDialog *dialog=calloc(1,sizeof(*dialog));assert(dialog);atomic_init(&dialog->references,1);
+    CwCocoaDialogBlock source={.dialog=dialog},copy={0};
+    cw_cocoa_block_copy(&copy,&source);assert(atomic_load(&dialog->references)==2);
+    cw_cocoa_dialog_unref(dialog); // Simulate owner/loop gone while the native completion is pending.
+    cw_cocoa_dialog_complete(&copy,1); // No loop, panel or host access; no delivery to a replacement window.
+    assert(dialog->completed&&atomic_load(&dialog->references)==1);
+    cw_cocoa_dialog_complete(&copy,1);assert(atomic_load(&dialog->references)==1);
+    cw_cocoa_block_dispose(&copy);
+    loop=(CwCocoaLoop){0};
+    dialog=calloc(1,sizeof(*dialog));assert(dialog);atomic_init(&dialog->references,1);
+    dialog->loop=&loop;dialog->owner=12;dialog->listed=1;loop.dialogs=dialog;
+    source=(CwCocoaDialogBlock){.dialog=dialog};cw_cocoa_block_copy(&copy,&source);
+    cw_cocoa_cancel_dialogs(&loop,99);assert(loop.dialogs==dialog);
+    cw_cocoa_cancel_dialogs(&loop,12);assert(!loop.dialogs&&!dialog->loop&&atomic_load(&dialog->references)==1);
+    cw_cocoa_dialog_complete(&copy,0);cw_cocoa_block_dispose(&copy);
     puts("Cocoa pure transport tests passed (no AppKit runtime)");
 }

@@ -46,10 +46,10 @@ static int cw_cocoa_edit(void *opaque, void *owner, int active, double x, double
     CwCocoaWindow *host = owner;
     if (!host || !host->live || host->loop != opaque || !isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height)
         || width < 0.0 || height < 0.0 || !cw_cocoa_main()) return cw_fail("Invalid AppKit input-method caret rectangle");
+    CwCocoaId pool = cw_cocoa_pool();
     CwCocoaRect physical = {{x, y}, {width, height}};
     host->caret = cw_cocoa_convert_rect(host->view, "convertRectFromBacking:", physical);
     host->editing = active != 0;
-    CwCocoaId pool = cw_cocoa_pool();
     CwCocoaId context = cw_cocoa_id(host->view, "inputContext");
     if (active) {
         CW_COCOA_SEND(unsigned char (*)(CwCocoaId, CwCocoaSel, CwCocoaId))(host->window, cw_cocoa_sel("makeFirstResponder:"), host->view);

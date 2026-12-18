@@ -33,9 +33,8 @@ loaded. The common frontend owns dispatch and the public Carrot API.
 ## Deliberate remaining work
 
 This is **not** a production-readiness or SDL-replacement claim. The capability
-mask excludes native dialogs. Composition/caret events and native clipboard
-text are now implemented, but this is not a claim that every IME or VoiceOver
-workflow has been verified. The text
+mask now includes the implemented transport services, but this is not a claim
+that every IME, chooser, drag-and-drop or VoiceOver workflow has been verified. The text
 client accepts composition callbacks and converts the app's physical caret
 rectangle to AppKit screen coordinates. Surrounding-document reconversion and
 replacement outside the retained composition are not provided by this
@@ -52,9 +51,24 @@ Clipboard reads return an owned bounded UTF-8 snapshot, including a distinct
 empty-string success; missing text format differs from read failure. Invalid
 UTF-8/NUL/oversized writes are rejected before clearing the pasteboard. No native
 clipboard is accessed by the pure C tests. Fullscreen, cursor/grab modes, parent/modal relationships,
-touch/gamepads and dialogs still need their shared
-transport methods and implementation. AccessKit integration is owned by the
+and touch/gamepads still need their shared transport methods and implementation. AccessKit integration is owned by the
 frontend; these NSViews have not been tested with VoiceOver.
+
+## Asynchronous native panels
+
+Open, save and folder selection use `NSOpenPanel`/`NSSavePanel` completion handlers,
+never `runModal`. Visible owners receive sheets; hidden/minimized owners receive
+modeless panels. One panel may be pending per owner. The common API's filter
+extensions are combined as native type hints; labels do not create an accessory
+filter selector. Starting directories and save filenames are passed to AppKit.
+Selections, cancellation and failure have distinct tagged results; long paths
+are copied in UTF-8 scalar-safe continuation fragments.
+
+The C11 bridge uses Apple's block layout with copy/dispose helpers and reference-
+counted C state. Closing a window/loop detaches and cancels its panels before
+freeing the host. A late completion retains only a tombstone with no loop/window
+pointer and cannot deliver a result to a new window. Native callback scheduling
+and panel UI remain unverified until the Mac-only tests run.
 
 ## Checks
 
@@ -75,4 +89,6 @@ The runtime calls follow Apple's documented interfaces:
 [view backing conversion](https://developer.apple.com/documentation/appkit/nsview/converttobacking(_:)-3zors),
 [bitmap format](https://developer.apple.com/documentation/appkit/nsbitmapimagerep/format),
 [flipped image drawing](https://developer.apple.com/documentation/appkit/nsimagerep/draw(in:from:operation:fraction:respectflipped:hints:)),
+[asynchronous panels](https://developer.apple.com/documentation/appkit/nssavepanel/beginsheetmodal(for:completionhandler:)),
+[Apple block ABI](https://clang.llvm.org/docs/Block-ABI-Apple.html),
 and [text input clients](https://developer.apple.com/documentation/appkit/nstextinputclient).
