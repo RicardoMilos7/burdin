@@ -11,6 +11,7 @@ priv use window.{
     NativeMetrics,
     NativePresent,
     WindowConfig,
+    WindowError,
     WindowEvent,
     WindowId,
 }
@@ -27,6 +28,14 @@ priv use render_fonts.system_font_warning
 priv use render_list.Scissor
 priv use render_run.{Presentation, RenderMode}
 priv use retained.Tree
+
+// Keep the window hidden until the adapter has attached, regardless of
+// the eventual visibility. Preserve every other backend configuration field.
+priv fn native_startup(config: WindowConfig): (WindowConfig, String, bool) {
+    let title = config.title.clone()
+    let visible = config.visible
+    (config.with_visible(false), title, visible)
+}
 
 priv const NATIVE_PREEDIT: u32 = 64
 priv const NATIVE_CLIPBOARD: u32 = 256
@@ -142,19 +151,33 @@ where
     fn open(program: Program<A, M>, title: str, backend: BackendKind, mode: RenderMode = RenderMode.Auto): Result<
         NativeRunner<A, M>,
     > {
+        let width = program.tree.width.clamp(1.0, 16384.0)
+        let height = program.tree.height.clamp(1.0, 16384.0)
+        NativeRunner<A, M>.open_configured(program, WindowConfig.new(title, width, height), backend, mode)
+    }
+
+    /// Open with explicit native startup geometry, limits, and supported
+    /// window flags. The effective native metrics determine the layout.
+    /// Windows are created hidden so AccessKit attaches before first show.
+    /// A caller-supplied hidden window remains hidden until set_visible.
+    fn open_configured(
+        program: Program<A, M>,
+        config: WindowConfig,
+        backend: BackendKind,
+        mode: RenderMode = RenderMode.Auto,
+    ): Result<NativeRunner<A, M>> {
+        let (hidden, title, visible) = native_startup(config)
         let mut host = NativeEventLoop.open(backend)?
         let mut app = program
-        let width = app.tree.width.clamp(1.0, 16384.0)
-        let height = app.tree.height.clamp(1.0, 16384.0)
-        // AccessKit's host subclasses must be in place before the first
-        // visible HWND/content view can be discovered by assistive software.
-        let id = host.create_window(WindowConfig.new(title, width, height).with_visible(false))?
-        let mut access = NativeAccess.open(&host, id, title)
-        let show = host.set_visible(id, true)
-        if show.is_err() {
-            access.close()
+        let id = host.create_window(hidden)?
+        let mut access = NativeAccess.open(&host, id, title.as_str())
+        if visible {
+            let show = host.set_visible(id, true)
+            if show.is_err() {
+                access.close()
+            }
+            show?
         }
-        show?
         let metrics = host.metrics(id)?
         let capabilities = host.capabilities()
         access.window(false, metrics)
@@ -183,7 +206,7 @@ where
             elapsed_ms: 0,
             retry_after: 0,
             backoff: 16,
-            started_presenting: backend != BackendKind.Wayland,
+            started_presenting: visible && backend != BackendKind.Wayland,
             dirty: true,
             closed: false,
             services: Option.None,
@@ -191,6 +214,28 @@ where
             close_message: Option.None,
             close_serial: 0,
         })
+    }
+
+    /// Last metrics observed by the runner, in native coordinates.
+    fn window_metrics(&self): NativeMetrics {
+        self.metrics
+    }
+
+    /// Hide or show the existing native window without rebuilding the app.
+    /// Hidden windows still step their model but skip native presentation.
+    fn set_visible(&mut self, visible: bool): Result<()> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        let was_visible = self.metrics.visible
+        self.host.set_visible(self.window, visible)?
+        if !visible {
+            self.handle(&WindowEvent.Focused(false))?
+        }
+        if was_visible != visible {
+            self.started_presenting = visible && self.host.backend() != BackendKind.Wayland
+        }
+        self.update_metrics()
     }
 
     /// Repaint the committed native-runner scene in software without
@@ -399,13 +444,16 @@ where
                     self.update_metrics()?
                 }
                 DesktopAction.Focused(focused) => {
-                    self.focused = focused
-                    self.access.window(focused, self.metrics)
-                    if !focused {
+                    self.focused = focused && self.metrics.visible
+                    self.access.window(self.focused, self.metrics)
+                    if !self.focused {
                         let _ = self.program.dispatch(Input.Blur)
                     }
                 }
                 DesktopAction.Input(input) => {
+                    if !self.metrics.visible {
+                        return Result.Ok(())
+                    }
                     if self.renderer.inspect_input(&mut self.program.tree, &input) {
                         return Result.Ok(())
                     }
@@ -447,10 +495,12 @@ where
         for _ in 0..64 {
             match self.access.next_action() {
                 Result.Ok(Option.Some((id, action))) => {
-                    if let Option.Some(message) = access_action(&mut self.program.tree, id, action) {
-                        self.program.send(message)
+                    if self.metrics.visible {
+                        if let Option.Some(message) = access_action(&mut self.program.tree, id, action) {
+                            self.program.send(message)
+                        }
+                        changed = true
                     }
-                    changed = true
                 }
                 Result.Ok(Option.None) => break,
                 Result.Err(err) => {
@@ -584,6 +634,7 @@ where
             }
         }
         if self.started_presenting
+            && self.metrics.visible
             && self.dirty
             && now >= self.retry_after
             && self.metrics.size.width > 0
@@ -608,4 +659,24 @@ where
         }
         Result.Ok(())
     }
+}
+
+test "native startup keeps window options while separating requested visibility" {
+    let request = WindowConfig
+        .new("Configured", 640.0, 420.0)
+        .with_min_size(320.0, 210.0)
+        .with_max_size(1200.0, 800.0)
+        .with_maximized(true)
+        .with_position(-75.0, 20.0)
+        .with_decorations(false)
+    let (hidden, title, requested_show) = native_startup(request)
+    assert(requested_show && !hidden.visible && hidden.maximized && !hidden.decorations)?
+    assert_eq(title.as_str(), "Configured")?
+    assert_eq(hidden.title.as_str(), "Configured")?
+    assert_eq(hidden.size.width, 640.0)?
+    assert_eq(hidden.min_size.unwrap().height, 210.0)?
+    assert_eq(hidden.max_size.unwrap().width, 1200.0)?
+    assert_eq(hidden.position.unwrap().x, -75.0)?
+    let (still_hidden, _, show) = native_startup(WindowConfig.new("Hidden", 400.0, 200.0).with_visible(false))
+    assert(!show && !still_hidden.visible)?
 }

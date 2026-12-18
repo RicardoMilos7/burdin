@@ -308,3 +308,20 @@ instances and check each only counts clicks from its own notifications.
 on the owning SDL-backed Radish window. This does not claim Linux/macOS
 notification actions, native-runner support, or direct tray-icon clicks.
 The shell may suppress notifications; no click is synthesized.
+
+### #1639: Radish configured native startup
+
+Run the following on each desktop session, substituting `wayland`,
+`win32` or `cocoa` for `x11`:
+
+```sh
+carrot run packages/radish/examples/native_counter.ct -- x11 software --configured
+```
+
+The counter creates its host hidden, attaches native accessibility, and
+steps once before showing. The console should say `visible=false` and
+`presentation=None` before first show. Once shown it requests maximization;
+the window manager may decline. Verify that the minimum size applies after
+restoring, accessibility can find the increment button, and the counter
+responds normally. Repeat with `auto` or `gpu` only if separately testing
+native GPU presentation. These remain manual checks, not cloud results.

@@ -1,6 +1,6 @@
 use std.env
 
-use window.BackendKind
+use window.{BackendKind, WindowConfig}
 
 use radish.{App, Element, NativeRunner, Program, RenderMode, button, column, text}
 
@@ -24,7 +24,7 @@ Counter : App<i32> {
 fn main(): Result<()> {
     let args = env.args()
     if args.len() < 2 || args[1].as_str() == "--help" {
-        println("Usage: native_counter x11|wayland|win32|cocoa [auto|software|gpu]")
+        println("Usage: native_counter x11|wayland|win32|cocoa [auto|software|gpu] [--configured]")
         return Result.Ok(())
     }
     let backend = match args[1].as_str() {
@@ -50,6 +50,19 @@ fn main(): Result<()> {
         }
     }
     let program = Program<Counter, i32>.new(Counter { count: 0 }, 400.0, 250.0)
+    if args.len() == 4 && args[3].as_str() == "--configured" {
+        let config = WindowConfig
+            .new("Radish configured native counter", 460.0, 270.0)
+            .with_min_size(320.0, 220.0)
+            .with_maximized(true)
+            .with_visible(false)
+        let mut runner = NativeRunner<Counter, i32>.open_configured(program, config, backend, mode)?
+        let _ = runner.step()?
+        let during_setup = runner.window_metrics()
+        println("Before first show: visible={}, presentation={:?}", during_setup.visible, runner.presentation)
+        runner.set_visible(true)?
+        return runner.run()
+    }
     let mut runner = NativeRunner<Counter, i32>.open(program, "Radish native counter", backend, mode)?
     runner.run()
 }
