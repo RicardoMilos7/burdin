@@ -1,6 +1,15 @@
 priv use std.env
 
-priv use drawing.{Sampler, SamplerAddress, SamplerConfig, SamplerFilter, Texture, TextureFormat, TextureUsage}
+priv use drawing.{
+    QuadBatch,
+    Sampler,
+    SamplerAddress,
+    SamplerConfig,
+    SamplerFilter,
+    Texture,
+    TextureFormat,
+    TextureUsage,
+}
 priv use gpu.{Backend, Device, GpuError}
 priv use pipelines.{BindGroup, Binding, BindingType, ShaderStage}
 priv use render.{Compare, RenderConfig, RenderPipeline}
@@ -262,4 +271,91 @@ test "sampler mip interpolation and LOD clamps read public uploaded mip levels" 
     device.update_rgba_mip(&src, 1, updated.as_slice())?
     assert_eq(sample_bound(&device, &pipeline, &group)?, solid_mip(3, [0, 255, 0, 255]))?
     assert(device.command_encoder()?.begin_render(&src).is_err())?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "quad bilinear filtering preserves atlas caching, clipping and painter order" {
+    let mut device = sampler_device()
+    let red_blue: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 255]
+    let atlas = device.rgba_texture(2, 1, red_blue[0..8])?
+    let target = device.render_target(4, 1)?
+    let mut batch = QuadBatch.new()
+    batch.image(0.0, 0.0, 4.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    device.draw_batch(&target, &batch, &atlas, 0)?
+    let nearest = device.read_rgba(&target)?
+    assert_eq(nearest[4], 255)?
+    assert_eq(nearest[6], 0)?
+    batch.set_filter(SamplerFilter.Linear)
+    device.draw_batch(&target, &batch, &atlas, 0)?
+    let linear = device.read_rgba(&target)?
+    assert_eq(linear[0], 255)?
+    assert_eq(linear[14], 255)?
+    assert((linear[4] as i32 - 191).abs() <= 1)?
+    assert((linear[6] as i32 - 64).abs() <= 1)?
+    assert((linear[8] as i32 - 64).abs() <= 1)?
+    assert((linear[10] as i32 - 191).abs() <= 1)?
+    batch.set_filter(SamplerFilter.Nearest)
+    device.draw_batch(&target, &batch, &atlas, 0)?
+    assert_eq(device.read_rgba(&target)?, nearest)?
+
+    // Color outside the damage remains unchanged. Clipping can't rescale UVs.
+    let empty = QuadBatch.new()
+    device.draw_batch(&target, &empty, &atlas, 0xffff00ff)?
+    let green: [u8; 4] = [0, 255, 0, 255]
+    let sources = [atlas, device.rgba_texture(1, 1, green[0..4])?]
+    batch.set_filter(SamplerFilter.Linear)
+    batch.clear()
+    batch.image(0.0, 0.0, 4.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.bind(1)
+    batch.image(2.0, 0.0, 2.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    assert_eq(batch.draw_count(), 2)?
+    device.draw_region(&target, &batch, sources[0..2], 0, 1, 0, 2, 1)?
+    let region = device.read_rgba(&target)?
+    assert_eq(region[0], 255)?
+    assert_eq(region[1], 255)?
+    assert_eq(region[4], linear[4])?
+    assert_eq(region[6], linear[6])?
+    assert_eq(region[8], 0)?
+    assert_eq(region[9], 255)?
+    assert_eq(region[12], 255)?
+    assert_eq(region[13], 255)?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "quad bilinear sampling preserves straight and premultiplied alpha contracts" {
+    let mut device = sampler_device()
+    let pixels: [u8; 4] = [255, 0, 0, 128]
+    let straight = device.rgba_texture(1, 1, pixels[0..4])?
+    let premultiplied = device.render_target(1, 1)?
+    let mut batch = QuadBatch.new()
+    device.draw_batch(&premultiplied, &batch, &straight, 0xff000080)?
+    let target = device.render_target(1, 1)?
+    batch.set_filter(SamplerFilter.Linear)
+    batch.image(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffff80)
+    device.draw_batch(&target, &batch, &straight, 0)?
+    let first = device.read_rgba_raw(&target)?
+    device.draw_batch(&target, &batch, &premultiplied, 0)?
+    let second = device.read_rgba_raw(&target)?
+    assert((first[0] as i32 - 64).abs() <= 1)?
+    assert((second[0] as i32 - 64).abs() <= 1)?
+    assert((first[3] as i32 - 64).abs() <= 1)?
+    assert((second[3] as i32 - 64).abs() <= 1)?
 }

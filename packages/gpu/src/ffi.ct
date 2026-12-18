@@ -60,6 +60,31 @@ extern "C" {
         background: u32,
         clear: i32,
     ): i32
+    priv fn cgp_draw_filtered(
+        device: CPtr<CVoid>,
+        target: CPtr<CVoid>,
+        atlas: CPtr<CVoid>,
+        instances: CPtr<CVoid>,
+        count: usize,
+        background: u32,
+        clear: i32,
+        filter: u32,
+    ): i32
+    priv fn cgp_paint_regions_filtered(
+        device: CPtr<CVoid>,
+        target: CPtr<CVoid>,
+        atlases: CPtr<CPtr<CVoid>>,
+        atlas_count: usize,
+        runs: CPtr<CVoid>,
+        run_count: usize,
+        instances: CPtr<CVoid>,
+        count: usize,
+        background: u32,
+        clear: i32,
+        regions: CPtr<CVoid>,
+        region_count: usize,
+        filter: u32,
+    ): i32
     priv fn cgp_paint_regions(
         device: CPtr<CVoid>,
         target: CPtr<CVoid>,

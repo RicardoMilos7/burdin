@@ -782,6 +782,7 @@ struct QuadBatch {
     priv runs: List<AtlasRun>,
     priv selected: usize,
     priv clip_bounds: [f32; 4],
+    priv filter: u32,
 }
 
 priv fn unclipped(): [f32; 4] {
@@ -802,6 +803,18 @@ QuadBatch {
             runs: List<AtlasRun>.new(),
             selected: 0,
             clip_bounds: unclipped(),
+            filter: 0,
+        }
+    }
+
+    /// Select nearest or bilinear sampling for all images in the batch.
+    /// The default is nearest. This setting persists when clear() is called.
+    /// Bilinear atlas tiles should have padded borders to avoid sampling
+    /// adjacent tiles. Alpha encoding and painter order do not change.
+    fn set_filter(&mut self, filter: SamplerFilter) {
+        self.filter = match filter {
+            SamplerFilter.Nearest => 0,
+            SamplerFilter.Linear => 1,
         }
     }
 
@@ -949,7 +962,7 @@ Device {
         }
         let status = unsafe {
             let ptr: CPtr<CVoid> = if batch.len() == 0 { CPtr.null() } else { &batch.items[0] as CPtr<CVoid> }
-            ffi.cgp_draw(
+            ffi.cgp_draw_filtered(
                 self.handle.ptr,
                 target.handle.ptr,
                 atlas.handle.ptr,
@@ -957,6 +970,7 @@ Device {
                 batch.len(),
                 background,
                 if clear { 1 } else { 0 },
+                batch.filter,
             )
         }
         checked(status, operation)
@@ -1083,7 +1097,7 @@ Device {
             let runs: CPtr<CVoid> = if batch.runs.is_empty() { CPtr.null() } else { &batch.runs[0] as CPtr<CVoid> }
             let items: CPtr<CVoid> = if batch.items.is_empty() { CPtr.null() } else { &batch.items[0] as CPtr<CVoid> }
             let areas: CPtr<CVoid> = if partial { &regions[0] as CPtr<CVoid> } else { CPtr.null() }
-            ffi.cgp_paint_regions(
+            ffi.cgp_paint_regions_filtered(
                 self.handle.ptr,
                 target.handle.ptr,
                 &self.atlas_table[0] as CPtr<CPtr<CVoid>>,
@@ -1096,6 +1110,7 @@ Device {
                 if clear { 1 } else { 0 },
                 areas,
                 regions.len(),
+                batch.filter,
             )
         }
         self.atlas_table.clear()

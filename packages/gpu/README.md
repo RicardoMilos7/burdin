@@ -56,6 +56,14 @@ The GPU switches bindings in painter's order without another upload or
 submission. Adjacent images from one atlas and intervening solid fills
 share a draw. Slots are checked before the target is cleared.
 
+To smooth scaled images, call `batch.set_filter(SamplerFilter.Linear)`.
+It applies bilinear sampling at mip level zero to every image in that
+batch, including damage draws, and survives `clear()`. Nearest remains
+the default. Pad the edges of atlas tiles to keep bilinear samples from
+bleeding into neighbors. For translucent textures, use a premultiplied
+source when you need interpolation across transparent colors; straight
+sources are filtered as straight RGBA and then premultiplied as before.
+
 For partial redraw, `device.draw_region(&target, &batch, textures.as_slice(), background, x, y, w, h)?`
 replaces just that rectangle, even for a transparent background. It also
 clips the entire batch to the rectangle, preserving everything outside it.
