@@ -56,6 +56,35 @@ The test fonts are not bundled in applications. Reproduce the TrueType subsets a
 For a warm-cache CPU microbenchmark run `carrot run --release packages/fonts/benchmarks/cache.ct`. It compares
 the same positioned line with and without a per-font `GlyphCache`; it does not measure text layout or GPU uploads.
 
+### Collection faces and primary metrics
+
+`Font.open_index(path, size, face_index)` and `Font.from_bytes_index(bytes, size, face_index)` select a
+zero-based TTC/OTC face in both HarfBuzz and FreeType. `font.add_fallback_index(bytes, face_index)` selects
+an explicit fallback too. Existing open/from_bytes/add_fallback signatures still mean face zero. Indices above
+65535 or outside the collection return `InvalidFaceIndex`, never a different face; malformed fonts still fail.
+Named variable instances/axes and installed family/weight/style matching are not provided by these APIs.
+
+`font.info()` owns the primary family/style names and collection count/index. Names are descriptive, not
+localized matching keys or unique cache identifiers. They may be empty; at most 511 provider bytes are copied
+before UTF-8 replacement, which can expand the resulting string.
+`font.ascent()`/`descent()` and `metrics()` expose primary baseline values, native line gap and optional
+unhinted underline center/thickness in physical pixels. The center is positive below the baseline and follows
+the actual 26.6-rounded native size. The embedded face reports Carrot Mono/Regular and no underline metrics.
+`line_height()` deliberately remains ascent+descent; a mixed run may be taller than these primary values.
+
+Reproduce the deterministic two-face TTC from only the existing licensed subsets with
+`python3 tests/s3_fonts/vectors/generate_collection.py` (FontTools 4.61.1). Test with a compiler rebuilt from
+this checkout using the vectors command above, or run the safe native C probe from the repository root:
+
+```sh
+mkdir -p target
+cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror packages/fonts/tests/collection.c -ldl -o target/fonts-collection
+target/fonts-collection
+```
+
+This slice of #1730 does not supply synthetic bold/italic, cap-height/x-height/strikeout metrics, renderer font
+injection, outline/shadow text effects or public atlas packing hooks.
+
 ### Native grayscale hinting
 
 Native faces now default to `Hinting.Light`, FreeType's light grayscale target. Use

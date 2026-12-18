@@ -24,12 +24,67 @@ error enum FontError : Clone, Eq, Debug {
     Read "unable to read font file",
     /// Data is malformed, exceeds the per-face limit, or uses an unsupported font format.
     InvalidFont "invalid or unsupported font data",
+    /// A zero-based collection face index is unavailable or exceeds 65535.
+    InvalidFaceIndex "font collection face index is unavailable or exceeds 65535",
     /// More than 15 additional faces or 256 MiB in one font family.
     FallbackLimit "font fallback family is full",
     /// Coverage gamma/contrast must be finite and inside their supported ranges.
     InvalidRasterOptions "font coverage gamma must be in [0.1,10] and contrast in [0,4]",
     /// Both HarfBuzz and FreeType are required to open explicit files.
     BackendUnavailable "font backend unavailable: install HarfBuzz and FreeType",
+}
+
+/// Owned descriptive metadata for the selected primary face, not a family matcher
+/// or unique font/cache identifier. Copy at most 511 native bytes per name before
+/// UTF-8 replacement (the resulting String may be longer);
+/// absent names are empty. They remain valid after the originating font is dropped.
+///
+/// ```
+/// use fonts.Font
+/// let info = Font.fallback(16.0).info()
+/// assert_eq(info.family_name.as_str(), "Carrot Mono")
+/// assert_eq(info.face_index, 0)
+/// assert_eq(info.face_count, 1)
+/// assert(!info.native)
+/// ```
+struct FontInfo : Clone, Eq, Debug {
+    /// Primary face's descriptive family name, not an installed-family selection key.
+    family_name: String,
+    /// Primary face's descriptive style name; no synthetic styling is implied.
+    style_name: String,
+    /// Zero-based face within a font collection, excluding named-instance bits.
+    face_index: u32,
+    /// Number of collection faces reported by the provider (one for a single face).
+    face_count: u32,
+    /// Whether this is provider metadata rather than the embedded face.
+    native: bool,
+}
+
+/// Primary-face, unhinted physical-pixel metrics. Mixed runs may have larger
+/// ascent/descent after fallback; use GlyphRun for that run's actual metrics.
+/// The signed native line gap is additional information: Font.line_height keeps
+/// its compatible ascent+descent behavior. Decoration metrics are optional.
+///
+/// ```
+/// use fonts.Font
+/// let font = Font.fallback(24.0)
+/// let metrics = font.metrics()
+/// assert_eq(metrics.ascent, font.ascent())
+/// assert_eq(metrics.descent, font.descent())
+/// assert_eq(metrics.ascent + metrics.descent, font.line_height())
+/// assert(metrics.underline_position.is_none())
+/// ```
+struct FontMetrics : Copy, Clone, Debug {
+    /// Positive distance above the baseline.
+    ascent: f64,
+    /// Positive distance below the baseline.
+    descent: f64,
+    /// Signed extra line gap from the native shaper, zero for the embedded face.
+    line_gap: f64,
+    /// Signed unhinted underline center, positive below the y-down baseline; None if unavailable.
+    underline_position: Option<f64>,
+    /// Unhinted positive underline thickness, not rounded to device pixels.
+    underline_thickness: Option<f64>,
 }
 
 /// A positioned glyph. The id belongs to the originating font, not to Unicode.
@@ -363,8 +418,26 @@ Font {
     /// assert(Font.open("", 16.0).is_err())
     /// ```
     fn open(path: str, size: f64): Result<Font, FontError> {
+        Font.open_index(path, size, 0)
+    }
+
+    /// Open one zero-based TTC/OTC collection face. Ordinary font files have only
+    /// index zero. Named variable instances/axes are not selected by this API.
+    /// Invalid indices return InvalidFaceIndex; no other face is substituted.
+    ///
+    /// ```
+    /// use fonts.{Font, FontError}
+    /// match Font.open_index("unused.ttf", 16.0, 65536) {
+    ///     Result.Err(reason) => assert_eq(reason, FontError.InvalidFaceIndex),
+    ///     Result.Ok(_) => panic("named-instance bits are not collection indices"),
+    /// }
+    /// ```
+    fn open_index(path: str, size: f64, face_index: u32): Result<Font, FontError> {
         if size != checked_size(size) {
             return Result.Err(FontError.InvalidSize)
+        }
+        if face_index > 65535 {
+            return Result.Err(FontError.InvalidFaceIndex)
         }
         if path.is_empty() || path.contains("\u{0}") {
             return Result.Err(FontError.Read)
@@ -380,7 +453,7 @@ Font {
             Result.Ok(data) => data,
             Result.Err(_) => return Result.Err(FontError.Read),
         }
-        Font.from_bytes(bytes.as_slice(), size)
+        Font.from_bytes_index(bytes.as_slice(), size, face_index)
     }
 
     /// Load the first face in an OpenType/TrueType buffer. The font owns a copy of the input.
@@ -390,10 +463,28 @@ Font {
     /// assert(Font.from_bytes("not a font".as_bytes(), 16.0).is_err())
     /// ```
     fn from_bytes(bytes: [u8], size: f64): Result<Font, FontError> {
+        Font.from_bytes_index(bytes, size, 0)
+    }
+
+    /// Load one zero-based TTC/OTC face while owning an independent copy of the
+    /// buffer. The exact same index is used for HarfBuzz and FreeType. A valid
+    /// index is at most 65535; unsupported/malformed data is still InvalidFont.
+    ///
+    /// ```
+    /// use fonts.{Font, FontError}
+    /// match Font.from_bytes_index("not a font".as_bytes(), 16.0, 65536) {
+    ///     Result.Err(reason) => assert_eq(reason, FontError.InvalidFaceIndex),
+    ///     Result.Ok(_) => panic("invalid face index"),
+    /// }
+    /// ```
+    fn from_bytes_index(bytes: [u8], size: f64, face_index: u32): Result<Font, FontError> {
         if size != checked_size(size) {
             return Result.Err(FontError.InvalidSize)
         }
-        let face = Face.load(bytes, size)?
+        if face_index > 65535 {
+            return Result.Err(FontError.InvalidFaceIndex)
+        }
+        let face = Face.load_index(bytes, size, face_index)?
         Result.Ok(Font { size: size, face: face, coverage: Option.None })
     }
 
@@ -406,7 +497,20 @@ Font {
     /// assert(font.add_fallback("not a font".as_bytes()).is_err())
     /// ```
     fn add_fallback(&mut self, bytes: [u8]): Result<(), FontError> {
-        self.face.add_fallback(bytes)
+        self.face.add_fallback_index(bytes, 0)
+    }
+
+    /// Append one zero-based collection face as a fallback. Existing glyph ids,
+    /// the root hinting choice and the family's memory/face limits are preserved.
+    /// This does not perform installed-family matching or synthetic styling.
+    ///
+    /// ```
+    /// use fonts.{Font, FontError}
+    /// let mut font = Font.fallback(16.0)
+    /// assert_eq(font.add_fallback_index("".as_bytes(), 65536), Result.Err(FontError.InvalidFaceIndex))
+    /// ```
+    fn add_fallback_index(&mut self, bytes: [u8], face_index: u32): Result<(), FontError> {
+        self.face.add_fallback_index(bytes, face_index)
     }
 
     /// Whether this font is a native OpenType face rather than the embedded fallback.
@@ -440,6 +544,54 @@ Font {
     /// ```
     fn pixel_size(&self): f64 {
         self.size
+    }
+
+    /// Descriptive metadata for the primary face. Strings are owned and remain
+    /// usable after dropping this font; this does not select families/styles.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let info = Font.fallback(16.0).info()
+    /// assert_eq(info.style_name.as_str(), "Regular")
+    /// ```
+    fn info(&self): FontInfo {
+        self.face.info()
+    }
+
+    /// The primary face's positive distance above the baseline, in physical pixels.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let font = Font.fallback(24.0)
+    /// assert_eq(font.ascent(), font.shape("A").ascent)
+    /// ```
+    fn ascent(&self): f64 {
+        self.face.ascent
+    }
+
+    /// The primary face's positive distance below the baseline, in physical pixels.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let font = Font.fallback(24.0)
+    /// assert_eq(font.descent(), font.shape("A").descent)
+    /// ```
+    fn descent(&self): f64 {
+        self.face.descent
+    }
+
+    /// Query primary-face metrics without shaping/rasterizing a glyph. Underline
+    /// values are unhinted design metrics when available, not mask bounds.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let font = Font.fallback(16.0)
+    /// let metrics = font.metrics()
+    /// assert_eq(metrics.ascent + metrics.descent, font.line_height())
+    /// assert_eq(metrics.line_gap, 0.0)
+    /// ```
+    fn metrics(&self): FontMetrics {
+        self.face.metrics(self.size)
     }
 
     /// The primary line height. A mixed run may have larger ascent or descent for fallback faces.

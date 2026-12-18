@@ -16,6 +16,12 @@ and [coordinate conventions](../../spec/fonts.md).
 | `Font.system_checked(size: f64): Result<Font, FontError>` | Native system face or an explicit size/backend/discovery error; never bitmap fallback |
 | `Font.open(path: str, size: f64): Result<Font, FontError>` | First face from a file |
 | `Font.from_bytes(data: [u8], size: f64): Result<Font, FontError>` | First face from owned or embedded data |
+| `Font.open_index(path: str, size: f64, face_index: u32): Result<Font, FontError>` | Explicit zero-based TTC/OTC face, no silent replacement |
+| `Font.from_bytes_index(data: [u8], size: f64, face_index: u32): Result<Font, FontError>` | Indexed native face, owning its bytes |
+| `font.add_fallback_index(data: [u8], face_index: u32): Result<(), FontError>` | Append an indexed fallback, preserving root hinting and stable slots |
+| `font.info(): FontInfo` | Owned descriptive family/style labels and collection index/count |
+| `font.ascent(): f64`, `font.descent(): f64` | Primary face baseline metrics in physical pixels |
+| `font.metrics(): FontMetrics` | Primary ascent/descent, signed extra line gap and optional unhinted underline metrics |
 | `font.is_native(): bool` | Whether the font uses the HarfBuzz and FreeType bridge |
 | `font.with_hinting(mode: Hinting): Font` | Configure an owned font/family before cache ownership; `None`, `Light` (default), or `Default` normal grayscale hinting |
 | `font.hinting(): Hinting` | Requested immutable raster policy; shaping/caret metrics remain independent |

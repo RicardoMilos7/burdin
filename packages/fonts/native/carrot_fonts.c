@@ -283,12 +283,16 @@ static int32_t cf_raster_flags(const cf_font *f) {
     return flags;                              /* otherwise FT_LOAD_TARGET_NORMAL */
 }
 
-static cf_font *cf_open(const unsigned char *bytes, size_t len, int32_t scale, uint32_t scalar, int32_t *status) {
+static cf_font *cf_open(const unsigned char *bytes, size_t len, int32_t scale, uint32_t scalar,
+                        uint32_t requested_index, int32_t *status) {
+    *status = 4;
+    /* Upper bits select named variable instances in FT/HB, not collection faces. */
+    if (requested_index > 65535 || (!bytes && requested_index)) return NULL;
     *status = 1;
     if (scale < 64 || scale > 512 * 64 || len > CF_MAX_FILE) return NULL;
     cf_font *f = (cf_font *)calloc(1, sizeof *f);
     if (!f) return NULL;
-    int index = 0;
+    int index = (int)requested_index;
     if (!cf_bind(f)) goto fail;
     f->scale = scale;
     f->hinting = 1; /* Light grayscale hinting by default. */
@@ -302,9 +306,27 @@ static cf_font *cf_open(const unsigned char *bytes, size_t len, int32_t scale, u
     } else if (!cf_system(f, &index, scalar)) goto fail;
     f->discover = bytes == NULL && !scalar;
     f->family_bytes = f->length;
-    if (f->api.FT_Init_FreeType(&f->library) ||
-        f->api.FT_New_Memory_Face(f->library, f->bytes, (long)f->length, index, &f->face) ||
-        f->api.FT_Set_Char_Size(f->face, 0, scale, 72, 72)) goto fail;
+    if (f->api.FT_Init_FreeType(&f->library)) goto fail;
+    if (f->api.FT_New_Memory_Face(f->library, f->bytes, (long)f->length, index, &f->face)) {
+        /* Classify only an actual out-of-range face, not malformed font bytes.
+         * This extra format/count probe is confined to the nonzero-index error path. */
+        if (bytes && requested_index) {
+            void *probe = NULL;
+            if (!f->api.FT_New_Memory_Face(f->library, f->bytes, (long)f->length, -1, &probe) && probe) {
+                long count = 0;
+                memcpy(&count, probe, sizeof count); /* only num_faces is defined for this probe */
+                if (count > 0 && (long)requested_index >= count) *status = 4;
+                f->api.FT_Done_Face(probe);
+            }
+        }
+        goto fail;
+    }
+    if (bytes) {
+        long count = 0;
+        memcpy(&count, f->face, sizeof count);
+        if (count <= 0 || (long)requested_index >= count) { *status = 4; goto fail; }
+    }
+    if (f->api.FT_Set_Char_Size(f->face, 0, scale, 72, 72)) goto fail;
     /* HB_MEMORY_MODE_READONLY. Both engines reference the same owned bytes. */
     void *blob = f->api.hb_blob_create((const char *)f->bytes, (unsigned)f->length, 1, NULL, NULL);
     void *face = f->api.hb_face_create(blob, (unsigned)index);
@@ -331,7 +353,51 @@ fail:
 }
 
 cf_font *carrot_fonts_open(const unsigned char *bytes, size_t len, int32_t scale, int32_t *status) {
-    return cf_open(bytes, len, scale, 0, status);
+    return cf_open(bytes, len, scale, 0, 0, status);
+}
+
+/* A collection index is always the same face in both shaping and rasterization. */
+cf_font *carrot_fonts_open_index(const unsigned char *bytes, size_t len, int32_t scale,
+                                uint32_t index, int32_t *status) {
+    return cf_open(bytes, len, scale, 0, index, status);
+}
+
+/* Fixed six-i32 record: face count/index, 26.6 line gap, units/em, underline
+ * position/thickness in design units. Names are copied through a separate bounded API. */
+void carrot_fonts_details(cf_font *f, int32_t *out) {
+    if (!out) return;
+    memset(out, 0, 6 * sizeof *out);
+    if (!f) return;
+    cf_face_prefix face;
+    memcpy(&face, f->face, sizeof face);
+    out[0] = face.face_count > 0 && face.face_count <= INT32_MAX ? (int32_t)face.face_count : 0;
+    out[1] = (int32_t)((uint32_t)face.face_index & 65535u);
+    cf_extents ext = {0};
+    if (f->api.hb_font_get_h_extents(f->font, &ext)) out[2] = ext.line_gap;
+    if (face.units) {
+        out[3] = face.units;
+        out[4] = face.underline;
+        out[5] = face.underline_thickness;
+    }
+}
+
+/* No borrowed library pointer escapes: capacity includes the trailing NUL.
+ * Names can be absent, non-UTF8 or truncated; the owned Carrot API decodes lossily. */
+size_t carrot_fonts_name(cf_font *f, int32_t style, unsigned char *out, size_t capacity) {
+    if (!out || !capacity) return 0;
+    out[0] = 0;
+    if (!f || (style != 0 && style != 1)) return 0;
+    cf_face_prefix face;
+    memcpy(&face, f->face, sizeof face);
+    const char *name = style ? face.style : face.family;
+    if (!name) return 0;
+    size_t count = 0;
+    while (count + 1 < capacity && name[count]) {
+        out[count] = (unsigned char)name[count];
+        ++count;
+    }
+    out[count] = 0;
+    return count;
 }
 
 cf_font *carrot_fonts_at(cf_font *f, uint32_t slot) {
@@ -358,13 +424,18 @@ static unsigned cf_add(cf_font *f, cf_font *candidate) {
     return f->count;
 }
 
-int32_t carrot_fonts_add(cf_font *f, const unsigned char *bytes, size_t len) {
-    if (!bytes || !len) return 2;
+int32_t carrot_fonts_add_index(cf_font *f, const unsigned char *bytes, size_t len, uint32_t index) {
+    if (index > 65535) return 4;
+    if (!f || !bytes || !len) return 2;
     if (f->count == CF_MAX_FALLBACKS || len > CF_MAX_FILE - f->family_bytes) return 3;
     int32_t status = 0;
-    cf_font *candidate = cf_open(bytes, len, f->scale, 0, &status);
+    cf_font *candidate = cf_open(bytes, len, f->scale, 0, index, &status);
     if (!candidate) return status;
     return cf_add(f, candidate) ? 0 : 3;
+}
+
+int32_t carrot_fonts_add(cf_font *f, const unsigned char *bytes, size_t len) {
+    return carrot_fonts_add_index(f, bytes, len, 0);
 }
 
 /* Joiners, variation selectors and directional controls have shaping semantics
@@ -387,7 +458,7 @@ static unsigned cf_select(cf_font *f, uint32_t scalar) {
         if (f->missing[i] == scalar) return 0;
     f->missing[f->attempts++] = scalar;
     int32_t status = 0;
-    cf_font *candidate = cf_open(NULL, 0, f->scale, scalar, &status);
+    cf_font *candidate = cf_open(NULL, 0, f->scale, scalar, 0, &status);
     if (!candidate) return 0;
     if (!cf_covers(candidate, scalar)) {
         carrot_fonts_close(candidate);

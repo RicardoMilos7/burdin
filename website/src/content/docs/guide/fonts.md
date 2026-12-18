@@ -86,6 +86,58 @@ To select an exact face, use `Font.open(path, size)` or `Font.from_bytes(data, s
 its own copy. A nominal character lookup with `font.has_glyph(ch)` can help select a face covering a script.
 Do not assume that each Unicode character produces exactly one glyph: a ligature may represent several.
 
+## Select a collection face and query its metrics
+
+`Font.open` and `from_bytes` still load face zero. Use `open_index(path, size, face_index)`
+or `from_bytes_index(data, size, face_index)` for a zero-based face in a TTC/OTC collection.
+Both shaping and rasterization use the same selected face. `add_fallback_index(data, face_index)`
+adds a selected supplementary face while preserving prior glyph slots and the root's hinting.
+An absent index, or one above 65535, returns `FontError.InvalidFaceIndex`; it never becomes face zero.
+Named variable instances/axes and automatic family/weight/style matching are separate capabilities.
+An exhaustive `FontError` match should include the new `InvalidFaceIndex` variant.
+
+```carrot
+use fonts.Font
+
+fn main() {
+    match Font.open_index("Example.ttc", 24.0, 1) {
+        Result.Ok(font) => {
+            let info = font.info()
+            println("{} / {}: face {} of {}", info.family_name, info.style_name, info.face_index, info.face_count)
+        }
+        Result.Err(reason) => println("Cannot open the selected face: {reason}"),
+    }
+}
+```
+
+Replace `Example.ttc` with your own trusted local collection. The snippet handles a missing file/provider;
+the repository's native conformance uses a committed two-face licensed fixture to verify actual selection.
+`info()` returns **owned** descriptive family/style strings, so they survive dropping the font. Native labels
+can be missing. At most 511 provider bytes are copied per name before UTF-8 replacement (which can expand the
+string). These are not localized family-matching keys or unique cache identifiers.
+
+```carrot
+use fonts.Font
+
+fn main() {
+    let font = Font.fallback(24.0)
+    let info = font.info()
+    let metrics = font.metrics()
+    assert_eq(info.family_name.as_str(), "Carrot Mono")
+    assert_eq(metrics.ascent, font.ascent())
+    assert_eq(metrics.descent, font.descent())
+    assert_eq(metrics.ascent + metrics.descent, font.line_height())
+    assert(metrics.underline_position.is_none())
+}
+```
+
+Metrics refer to the **primary** face in physical pixels, not the ink bounds of a glyph.
+A mixed fallback run may be taller, so use its `GlyphRun.ascent/descent` for actual line placement.
+The native line gap is additional signed information; `line_height()` stays ascent+descent for compatibility.
+Native underline center/thickness are optional, unhinted and scaled at the actual 26.6-rounded font size;
+positive center means below the y-down baseline. The embedded face reports gap zero and no authoritative
+underline metrics. No cap-height, x-height or strikeout measurements are supplied by this API yet.
+
 ## Choose native grayscale hinting
 
 Native faces default to FreeType's light grayscale hinting target. Select an

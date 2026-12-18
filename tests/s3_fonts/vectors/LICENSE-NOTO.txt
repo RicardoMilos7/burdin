@@ -1,3 +1,6 @@
+collection.ttc combines the committed Carrot Test Latin and Arabic subsets below.
+It contains no additional third-party font data and retains this same OFL notice.
+
 Carrot Test Latin: a subset of Noto Sans Regular 2.004.
 Copyright 2015 Google LLC. All Rights Reserved.
 

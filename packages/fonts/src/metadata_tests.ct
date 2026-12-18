@@ -1,0 +1,47 @@
+//! Primary metrics and metadata are independent of raster-cache policy.
+priv use fonts.{Font, FontError, FontInfo, Hinting}
+
+priv fn saved(): FontInfo {
+    let font = Font.fallback(24.0)
+    font.info()
+}
+
+test "embedded primary metadata owns its strings and has deterministic labels" {
+    let info = saved()
+    let copy = info.clone()
+    assert_eq(info, copy)?
+    assert_eq(info.family_name.as_str(), "Carrot Mono")?
+    assert_eq(info.style_name.as_str(), "Regular")?
+    assert_eq(info.face_count, 1)?
+    assert_eq(info.face_index, 0)?
+    assert(!info.native)?
+}
+
+test "primary metrics match embedded shaping and preserve old line height across hinting" {
+    for size in [13.0, 16.0, 24.0, 32.0] {
+        for mode in [Hinting.None, Hinting.Light, Hinting.Default] {
+            let font = Font.fallback(size).with_hinting(mode)
+            let metrics = font.metrics()
+            let run = font.shape("AV fi é")
+            assert_eq(metrics.ascent, font.ascent())?
+            assert_eq(metrics.descent, font.descent())?
+            assert_eq(metrics.ascent, run.ascent)?
+            assert_eq(metrics.descent, run.descent)?
+            assert_eq(metrics.ascent + metrics.descent, font.line_height())?
+            assert_eq(metrics.line_gap, 0.0)?
+            assert(metrics.underline_position.is_none() && metrics.underline_thickness.is_none())?
+        }
+    }
+}
+
+test "collection constructors reject named-instance bits before provider or file lookup" {
+    match Font.open_index("does-not-exist.ttf", 16.0, 65536) {
+        Result.Err(reason) => assert_eq(reason, FontError.InvalidFaceIndex)?,
+        Result.Ok(_) => panic("invalid face index"),
+    }
+    match Font.from_bytes_index("".as_bytes(), 16.0, 0xffffffff) {
+        Result.Err(reason) => assert_eq(reason, FontError.InvalidFaceIndex)?,
+        Result.Ok(_) => panic("invalid face index"),
+    }
+    assert_eq(Font.fallback(16.0).add_fallback_index("".as_bytes(), 65536), Result.Err(FontError.InvalidFaceIndex))?
+}

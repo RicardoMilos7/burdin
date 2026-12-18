@@ -40,6 +40,12 @@ The full matrix, with the test behind each row, is in
 
 ## Known limitations
 
+- **Native typography selection.** The [fonts guide](/guide/fonts/) supports explicit TTC/OTC face indices,
+  primary metadata and baseline/underline metrics. Installed family/weight/style matching, synthetic styles,
+  named variable instances/axes, cap-height/x-height/strikeout metrics, renderer font injection, text effects
+  and public atlas packing hooks remain outside that slice of #1730. Native HarfBuzz/FreeType providers are
+  still explicitly supplied by the app/platform, not downloaded or bundled automatically.
+
 - **Portable SIMD.** `simd` provides LLVM vector operations for 1–64 power-of-two
   lanes. Runtime CPU dispatch is outside its scope. Stores accept arrays or Lists;
   borrowed slice stores are not exposed. Use `value.lanes()` for the count and an

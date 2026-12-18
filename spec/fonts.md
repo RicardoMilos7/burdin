@@ -46,9 +46,27 @@ and `PATH` searches. An external absolute provider path does not add its directo
 Applications must supply trusted matching libraries, dependencies and notices themselves; the bridge does not fetch.
 
 `Font.open` and `Font.from_bytes` instead report a `FontError`. Input sizes must be in [1,512] pixels and font data
-at most 256 MiB. The first face in a supplied collection is used. Each native handle owns the font bytes, library
+at most 256 MiB. Their unchanged signatures select face zero. `Font.open_index(path,size,index)` and
+`Font.from_bytes_index(bytes,size,index)` select a zero-based TTC/OTC face consistently in both engines.
+`Font.add_fallback_index(bytes,index)` appends a selected face without changing prior slot ids or family limits;
+`add_fallback` remains face zero. An unavailable index (or one exceeding 65535) returns `InvalidFaceIndex`,
+not another face; unsupported/malformed data is still `InvalidFont`. High bits are reserved for named instances,
+which these constructors do not support. See [FreeType face indices](https://freetype.org/freetype2/docs/reference/ft2-face_creation.html#ft_open_face)
+and [HarfBuzz collection indices](https://harfbuzz.github.io/harfbuzz-hb-face.html#hb-face-create).
+Each native handle owns the font bytes, library
 handles, shape buffer and reusable mask storage; Carrot copies glyph positions and coverage before reusing them.
 Font data is processed by the installed libraries. Keep them up to date; do not treat the bridge as a sandbox.
+
+`Font.info(): FontInfo` copies the primary face's family/style labels and reports its collection index/count.
+Names are descriptive (not localized family matching), at most 511 native bytes, UTF-8 decoded with replacement;
+missing names are empty. Embedded identity is Carrot Mono/Regular, index 0 of 1, native=false. No native pointer escapes.
+`Font.ascent`, `descent`, and `metrics(): FontMetrics` expose the primary unhinted physical metrics, plus the
+signed native line gap and optional underline center/thickness. Underlines use FreeType design units at the actual
+26.6-rounded native size, center positive below the y-down baseline; missing/nonpositive thickness is unavailable.
+The embedded face has gap 0 and no authoritative underline metrics. `line_height` stays ascent+descent for compatibility;
+applications may choose to add line_gap. A mixed run can exceed primary ascent/descent, so use GlyphRun for that run.
+Family/weight/style matching, synthetic styles, custom renderer injection, text effects, cap/x/strikeout metrics
+and public atlas hooks remain outside this supported slice of #1730.
 
 For native shaping, the shaper reads the face's cmap, advances, kerning and OpenType substitutions/positioning.
 Positions are scaled to 1/64 pixel before converting to Carrot `f64`. A missing character may map to the face's
@@ -172,3 +190,10 @@ Hinting verification: `tests/s3_fonts/vectors/src/hinting.ct` checks all three m
 shaping/carets and fallback inheritance; the existing COLR conformance runs its exact pixels in every mode.
 `tests/s3_fonts/hinting_cached_immutable.ct` requires E0101 when attempting to consume a cache's shared font.
 `packages/fonts/benchmarks/hinting.c` is a reproducible native coverage probe, not a UI or GPU timing benchmark.
+
+Collection/metadata verification: `tests/s3_fonts/vectors/src/collection.ct` compares two indexed TTC faces
+to the original single-face shapes/masks, file replacement, owned labels, primary/decoration metrics and
+indexed fallback inheritance. `packages/fonts/src/metadata_tests.ct` covers deterministic embedded metadata,
+metric compatibility and index validation before provider access. The native `packages/fonts/tests/collection.c`
+probe independently checks both engines, bounded name copies and direct provider metrics; Windows object
+checks do not imply Windows execution. The TTC generator uses only committed, hash-checked licensed subsets.
