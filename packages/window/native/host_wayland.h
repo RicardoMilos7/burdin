@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -46,7 +47,23 @@ typedef struct CwwApi {
     struct CwwProxy *(*marshal)(struct CwwProxy *, uint32_t,
                                 const CwwInterface *, uint32_t, uint32_t, ...);
     const CwwInterface *registry, *compositor, *surface, *shm, *pool, *buffer;
+    const CwwInterface *seat, *pointer, *keyboard;
 } CwwApi;
+
+typedef struct CwwXkb {
+    void *lib;
+    void *(*context)(unsigned);
+    void (*context_unref)(void *);
+    void *(*keymap)(void *, const char *, size_t, unsigned, unsigned);
+    void (*keymap_unref)(void *);
+    void *(*state)(void *);
+    void (*state_unref)(void *);
+    unsigned (*mask)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+    uint32_t (*sym)(void *, uint32_t);
+    int (*utf8)(void *, uint32_t, char *, size_t);
+    int (*active)(void *, const char *, unsigned);
+} CwwXkb;
+#define CWW_INPUT_CAP 128u
 
 typedef struct CwwLoop CwwLoop;
 typedef struct CwwWindow CwwWindow;
@@ -64,6 +81,15 @@ struct CwwLoop {
     CwwMessage shell_methods[4], surface_methods[5], toplevel_methods[14];
     const CwwInterface *surface_constructor[2], *toplevel_constructor[1];
     CwwWindow *windows;
+    struct CwwProxy *seat, *pointer, *keyboard;
+    uint32_t seat_name;
+    uint64_t pointer_token, keyboard_token;
+    double pointer_x, pointer_y;
+    CwwXkb xkb;
+    void *xkb_state;
+    CwEvent input[CWW_INPUT_CAP];
+    size_t input_head, input_count;
+    int input_overflow;
 };
 
 struct CwwWindow {
@@ -114,6 +140,9 @@ static int cww_load(CwwApi *api) {
     CWW_IF(shm, "wl_shm_interface");
     CWW_IF(pool, "wl_shm_pool_interface");
     CWW_IF(buffer, "wl_buffer_interface");
+    CWW_IF(seat, "wl_seat_interface");
+    CWW_IF(pointer, "wl_pointer_interface");
+    CWW_IF(keyboard, "wl_keyboard_interface");
 #undef CWW_IF
     return 1;
 }
@@ -157,6 +186,8 @@ static void cww_dispose(CwwLoop *loop, struct CwwProxy *proxy, uint32_t opcode) 
     if (proxy) loop->api.marshal(proxy, opcode, NULL, loop->api.version(proxy), 1);
 }
 
+#include "host_wayland_input.h"
+
 static void cww_ping(void *data, struct CwwProxy *shell, uint32_t serial) {
     CwwLoop *loop = data;
     CWW_REQUEST(loop, shell, 3, serial);
@@ -183,6 +214,18 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
         type = &loop->shell_type;
         slot = &loop->shell;
     }
+    if (!slot && strcmp(interface, "wl_seat") == 0 && !loop->seat && version >= 1) {
+        uint32_t bind_version = version > 5 ? 5 : version;
+        const CwwInterface *seat = loop->api.seat;
+        loop->seat = loop->api.marshal(registry, 0, seat, bind_version, 0,
+                                         name, seat->name, bind_version, NULL);
+        if (loop->seat) {
+            loop->seat_name = name;
+            if (loop->api.listen(loop->seat, (void (**)(void))&cww_seat_listener, loop) < 0)
+                cww_clear_seat(loop);
+        }
+        return;
+    }
     if (!slot || *slot || version < 1) return;
     *slot = loop->api.marshal(registry, 0, type, 1, 0, name, type->name, 1u, NULL);
     if (!*slot) return;
@@ -197,7 +240,9 @@ static void cww_global(void *data, struct CwwProxy *registry, uint32_t name,
     }
 }
 static void cww_global_remove(void *data, struct CwwProxy *registry, uint32_t name) {
-    (void)data; (void)registry; (void)name;
+    (void)registry;
+    CwwLoop *loop = data;
+    if (loop->seat && loop->seat_name == name) cww_clear_seat(loop);
 }
 static const struct {
     void (*global)(void *, struct CwwProxy *, uint32_t, const char *, uint32_t);
@@ -224,12 +269,14 @@ static void cww_close(void *ctx) {
         cww_clear_window(loop, w);
     }
     if (loop->display) {
+        cww_clear_seat(loop);
         cww_dispose(loop, loop->shell, 0);
         if (loop->shm) loop->api.destroy(loop->shm);
         if (loop->compositor) loop->api.destroy(loop->compositor);
         if (loop->registry) loop->api.destroy(loop->registry);
         loop->api.disconnect(loop->display);
     }
+    if (loop->xkb.lib) dlclose(loop->xkb.lib);
     if (loop->api.lib) dlclose(loop->api.lib);
     free(loop);
 }
@@ -260,7 +307,6 @@ static void *cww_open(void) {
     return loop;
 }
 
-typedef struct CwwArray { size_t size, alloc; void *data; } CwwArray;
 static void cww_toplevel_configure(void *data, struct CwwProxy *toplevel,
                                    int32_t width, int32_t height, const CwwArray *states) {
     (void)toplevel;
@@ -353,6 +399,8 @@ static void cww_destroy(void *ctx, void *window) {
     if (!*link) return;
     CwwWindow *w = *link;
     *link = w->next;
+    if (loop->pointer_token == w->token) loop->pointer_token = 0;
+    if (loop->keyboard_token == w->token) loop->keyboard_token = 0;
     cww_clear_window(loop, w);
 }
 
@@ -552,12 +600,30 @@ static int cww_poll(void *ctx, CwEvent *out) {
         *out = event;
         return 1;
     }
+    if (loop->input_overflow) {
+        loop->input_head = loop->input_count = 0;
+        loop->input_overflow = 0;
+        cw_fail("Wayland input queue overflow");
+        return -1;
+    }
+    while (loop->input_count) {
+        CwEvent event = loop->input[loop->input_head];
+        loop->input_head = (loop->input_head + 1) % CWW_INPUT_CAP;
+        loop->input_count--;
+        for (const CwwWindow *w = loop->windows; w; w = w->next) {
+            if (w->token == event.window) {
+                *out = event;
+                return 1;
+            }
+        }
+    }
     return 0;
 }
 
 static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
-        .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE,
+        .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
+                        CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT,
         .open = cww_open, .close = cww_close,
         .create = cww_create, .destroy = cww_destroy,
         .metrics = cww_metrics, .native = cww_native, .title = cww_title,
@@ -568,4 +634,5 @@ static const CwBackend *cw_wayland_backend(void) {
 }
 #undef CWW_REQUEST
 #undef CWW_REQUEST0
+#undef CWW_INPUT_CAP
 #endif

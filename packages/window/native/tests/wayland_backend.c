@@ -37,7 +37,28 @@ int main(void) {
     assert(!backend->present(&loop, &window, INT_MAX, 8, &byte, 1));
     assert(strstr(last_error, "configured extent"));
 
+    struct CwwProxy *surface = (struct CwwProxy *)&window;
+    window.token = 41;
+    window.surface = surface;
+    loop.windows = &window;
+    cww_pointer_enter(&loop, NULL, 1, surface, 384, -640);
+    cww_pointer_motion(&loop, NULL, 2, 256, 512);
+    cww_pointer_motion(&loop, NULL, 3, 512, 768);
+    cww_pointer_button(&loop, NULL, 4, 5, 0x112, 1);
+    cww_pointer_axis(&loop, NULL, 6, 0, -256);
+    cww_keyboard_enter(&loop, NULL, 7, surface, NULL);
+    cww_keyboard_key(&loop, NULL, 8, 9, 30, 1);
+    cww_pointer_leave(&loop, NULL, 10, surface);
+    assert(loop.input_count == 6);
+    assert(loop.input[0].kind == CW_ENTER && loop.input[0].x == 1.5 && loop.input[0].y == -2.5);
+    assert(loop.input[1].kind == CW_MOTION && loop.input[1].x == 2.0 && loop.input[1].y == 3.0);
+    assert(loop.input[2].kind == CW_BUTTON && loop.input[2].a == 2 && loop.input[2].b == 1);
+    assert(loop.input[3].kind == CW_WHEEL && loop.input[3].a == 1 && loop.input[3].y == -1.0);
+    assert(loop.input[4].kind == CW_KEY && loop.input[4].scan == 30 && loop.input[4].a == 1);
+    assert(loop.input[5].kind == CW_LEAVE && loop.pointer_token == 0);
+    loop.windows = NULL;
+
     assert(!backend->open());
     assert(strstr(last_error, "could not connect"));
-    puts("Wayland client ABI, size limits and missing-display checks passed");
+    puts("Wayland client ABI, size limits, input routing and missing-display checks passed");
 }
