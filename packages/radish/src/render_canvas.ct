@@ -203,6 +203,7 @@ WidgetInfo {
 interface Widget<M> {
     fn measure(&self, limits: Limits): (f64, f64)
     fn layout(&self, available: Rect): Rect
+    /// Use frame.paint_theme() for the active palette and motion preference.
     fn paint(&self, frame: &mut DisplayList, area: Rect, state: WidgetState)
     fn event(&self, input: Input): Option<M> {
         Option.None
@@ -217,6 +218,7 @@ interface Widget<M> {
 
 /// Draw in local logical coordinates on every requested paint, including resizes.
 /// The closure may capture owned model values and use every DisplayList operation.
+/// Read frame.paint_theme() for the same colors and preferences as built-in widgets.
 ///
 /// ```
 /// # use radish
@@ -235,6 +237,8 @@ fn canvas<M>(width: f64, height: f64, draw: Fn(&mut DisplayList, Rect)): Element
 }
 
 /// Replay immutable vector and sprite commands, retaining their texture storage across frames.
+/// Static pictures keep the colors recorded in their list. Use canvas for
+/// drawing that responds to the current palette on each paint.
 /// The intrinsic size is the drawing's extent. Larger allocations do not stretch the commands.
 ///
 /// ```

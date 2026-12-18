@@ -192,3 +192,65 @@ test "memoized paths skip drawing until input, DPI, revision or mount identity c
     assert_eq(renderer.cache_hits, 0)?
     assert_eq(original.data, renderer.image().unwrap().data)?
 }
+
+priv use render_style.Theme
+priv use tree.button
+
+priv struct ThemeSwatch {}
+
+ThemeSwatch : Widget<i32> {
+    fn measure(&self, limits: Limits): (f64, f64) {
+        (limits.max_width, limits.max_height)
+    }
+    fn layout(&self, area: Rect): Rect {
+        area
+    }
+    fn paint(&self, frame: &mut DisplayList, area: Rect, _state: WidgetState) {
+        let theme = frame.paint_theme()
+        let shade: u32 = if theme.reduced_motion { 0x14b888ff } else { theme.accent }
+        frame.rect(0.0, 0.0, area.width, area.height, 0.0, shade)
+    }
+    fn accessibility(&self): WidgetInfo {
+        WidgetInfo.new("Motion preference swatch")
+    }
+}
+
+ThemeSwatch : App<i32> {
+    fn view(&self): Element<i32> {
+        let chart = canvas<i32>(12.0, 12.0, |frame, area| {
+            let theme = frame.paint_theme()
+            frame.rect(0.0, 0.0, area.width, area.height, 0.0, theme.accent)
+        }).key("chart").memo(1).at(0.0, 0.0)
+        let swatch = custom<ThemeSwatch, i32>(ThemeSwatch {}, Limits.new(12.0, 12.0, 12.0, 12.0))
+            .key("swatch")
+            .memo(1)
+            .at(16.0, 0.0)
+        stack([chart, swatch, button("").on_press(1).width(30.0).height(20.0).at(34.0, 0.0)])
+    }
+    fn update(&mut self, _message: i32) {}
+}
+
+test "custom paint follows the active theme without remounting memoized controls" {
+    let mut driver = Driver<ThemeSwatch, i32>.new(ThemeSwatch {}, 68.0, 24.0)
+    let light = driver.screenshot().unwrap()
+    assert_eq(light.get_pixel(5, 5).unwrap(), Rgba.rgb(36, 84, 202))?
+    assert_eq(light.get_pixel(21, 5).unwrap(), Rgba.rgb(36, 84, 202))?
+    let light_button = light.get_pixel(44, 10).unwrap()
+    let _ = driver.screenshot()
+    assert_eq(driver.renderer.cache_hits, 2 as usize)?
+    driver.set_theme(Theme.dark())
+    let dark = driver.screenshot().unwrap()
+    assert(driver.theme().is_dark)?
+    assert_eq(dark.get_pixel(5, 5).unwrap(), Rgba.rgb(157, 186, 255))?
+    assert_eq(dark.get_pixel(21, 5).unwrap(), Rgba.rgb(157, 186, 255))?
+    assert(dark.get_pixel(44, 10).unwrap() != light_button)?
+    assert_eq(driver.renderer.cache_hits, 0 as usize)?
+    driver.set_theme(Theme.preferences(true, true, true))
+    let contrast = driver.screenshot().unwrap()
+    assert(driver.theme().high_contrast && driver.program.tree.reduced_motion)?
+    assert_eq(contrast.get_pixel(5, 5).unwrap(), Rgba.rgb(255, 230, 65))?
+    assert_eq(contrast.get_pixel(21, 5).unwrap(), Rgba.rgb(20, 184, 136))?
+    assert_eq(driver.renderer.cache_hits, 0 as usize)?
+    let _ = driver.screenshot()
+    assert_eq(driver.renderer.cache_hits, 2 as usize)?
+}

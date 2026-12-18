@@ -73,6 +73,18 @@ where
     A: App<M>,
     M: Clone,
 {
+    /// The palette currently in use by this headless scene.
+    fn theme(&self): Theme {
+        self.renderer.theme
+    }
+
+    /// Apply a palette and motion preference without remounting the scene.
+    fn set_theme(&mut self, theme: Theme) {
+        self.renderer.theme = theme
+        self.program.tree.reduced_motion = theme.reduced_motion
+        self.program.tree.dirty = true
+    }
+
     /// Mount with deterministic defaults and consume its first frame.
     ///
     /// ```

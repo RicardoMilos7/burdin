@@ -48,13 +48,14 @@ priv struct CanvasState : Copy, Clone, Eq {
     clip: (f64, f64, f64, f64),
     scale: f64,
     interaction: (bool, bool, bool),
+    theme: Theme,
     fill: Option<u32>,
     radius: Option<f64>,
     border_width: f64,
     border_color: u32,
 }
 
-priv fn canvas_state<M>(node: &Node<M>, scale: f64): CanvasState {
+priv fn canvas_state<M>(node: &Node<M>, scale: f64, theme: Theme): CanvasState {
     let b = node.bounds
     let c = node.clip
     let el = &node.element
@@ -63,6 +64,7 @@ priv fn canvas_state<M>(node: &Node<M>, scale: f64): CanvasState {
         clip: (c.x, c.y, c.width, c.height),
         scale,
         interaction: (node.hovered, node.pressed, node.focused),
+        theme,
         fill: el.style.fill,
         radius: el.style.radius,
         border_width: el.border_width,
@@ -258,6 +260,12 @@ Renderer {
         frame.restore()
     }
 
+    priv fn effective_paint_theme<M>(&self, tree: &Tree<M>): Theme {
+        let mut result = self.theme
+        result.reduced_motion = result.reduced_motion || tree.reduced_motion
+        result
+    }
+
     priv fn paint_node<M>(&mut self, frame: &mut DisplayList, tree: &Tree<M>, index: usize) {
         let node = &tree.nodes[index]
         let clip = node.clip
@@ -282,6 +290,7 @@ Renderer {
                 let mut local = DisplayList.new(w, h, 0)
                 if local.valid_size() {
                     local.scale(dpi)
+                    local.inherit_paint_theme(self.effective_paint_theme(tree))
                     draw(&mut local, Rect.new(0.0, 0.0, r.width, r.height), node.hovered, node.pressed, node.focused)
                     frame.replay(&local, r.x, r.y, 1.0 / dpi)
                 }
@@ -377,7 +386,7 @@ Renderer {
         let mut canvas: Option<(Shared<u8>, CanvasState)> = Option.None
         if root.end == index + 1 && (root.element.kind == Kind.Canvas || root.element.kind == Kind.Custom) {
             if let Option.Some(token) = root.element.paint_token.clone() {
-                let key = canvas_state(root, scale)
+                let key = canvas_state(root, scale, self.effective_paint_theme(tree))
                 if let Option.Some(old) = previous.remove(&root.id) {
                     if let Option.Some((identity, state)) = old.canvas.clone() {
                         if Shared<u8>.ptr_eq(&identity, &token) && key == state {

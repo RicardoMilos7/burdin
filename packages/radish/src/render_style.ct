@@ -86,7 +86,7 @@ Style {
 /// theme.accent = 0xffca28ff
 /// assert(theme.is_dark)
 /// ```
-struct Theme : Copy, Clone, Debug {
+struct Theme : Copy, Clone, Eq, Debug {
     background: u32,
     surface: u32,
     text: u32,

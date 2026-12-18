@@ -496,6 +496,12 @@ where
         self.output.gpu_attempts
     }
 
+    /// Read the palette currently used for drawing, including system changes
+    /// if this runner follows them.
+    fn theme(&self): Theme {
+        self.renderer.theme
+    }
+
     /// Change the palette, stop following system theme changes and request a redraw.
     fn set_theme(&mut self, theme: Theme) {
         self.follow_system_theme = false

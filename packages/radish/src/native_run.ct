@@ -30,6 +30,7 @@ priv use render.{CaptureError, Renderer, SceneCapture}
 priv use render_fonts.system_font_warning
 priv use render_list.Scissor
 priv use render_run.{Presentation, RenderMode}
+priv use render_style.Theme
 priv use retained.Tree
 
 // Keep the window hidden until the adapter has attached, regardless of
@@ -388,6 +389,18 @@ where
         location: str = "",
     ): Result<()> {
         Result.Ok(self.host.choose_file(self.window, request, kind, filters, location)?)
+    }
+
+    /// Read the palette currently used for drawing.
+    fn theme(&self): Theme {
+        self.renderer.theme
+    }
+
+    /// Set the native runner's app-selected palette and request a redraw.
+    fn set_theme(&mut self, theme: Theme) {
+        self.renderer.theme = theme
+        self.program.tree.reduced_motion = theme.reduced_motion
+        self.program.tree.dirty = true
     }
 
     /// Open a native multi-file chooser and receive DesktopAction.FileSelection.

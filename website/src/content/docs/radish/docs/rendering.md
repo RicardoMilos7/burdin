@@ -16,6 +16,28 @@ or map, choose the smallest extension point that fits:
 > you. Colors are straight alpha in `0xRRGGBBAA` order, so `0xff000080` is
 > half-transparent red.
 
+## Use the active theme in custom drawing
+
+In a `canvas` callback or `Widget.paint`, `frame.paint_theme()`
+returns the window's current palette, including `is_dark`,
+`high_contrast`, and `reduced_motion`:
+
+```carrot
+use radish.canvas
+
+let swatch = canvas<i32>(100.0, 40.0, |frame, area| {
+    let theme = frame.paint_theme()
+    frame.rect(0.0, 0.0, area.width, area.height, theme.radius, theme.accent)
+})
+```
+
+Memoized canvas and custom drawing refresh when a palette or motion
+preference changes. `Runner.theme()`, `NativeRunner.theme()`, and
+`Driver.theme()` also expose the current palette to their callers.
+Use `set_theme` to apply an app-selected palette without rebuilding
+the model. An immutable `picture` still displays its recorded colors;
+use `canvas` for a drawing that should adapt at paint time.
+
 ## Know which font path is active
 
 `Renderer.new()` and `Driver.new()` use the deterministic embedded bitmap face;
