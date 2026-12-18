@@ -852,6 +852,8 @@ Existing `button(...)` and `.styled(...)` calls keep working. These recipes
 currently apply to buttons; other component parts and icon slots are
 not part of this API yet.
 
+![Radish screenshot of six button variants, a focus ring, three sizes and a disabled state](/radish/button-recipes.png)
+
 ```shell
 carrot run packages/radish/examples/button_recipes.ct -- --capture buttons.png
 carrot run packages/radish/examples/button_recipes.ct -- --capture buttons-dark.png --dark
