@@ -239,7 +239,7 @@ extern "C" {
         constant: i32,
         slope_scale: f32,
     ): CPtr<CVoid>
-    priv fn cgp_render_pipeline_multisampled(
+    priv fn cgp_render_pipeline_multisampled_options(
         device: CPtr<CVoid>,
         shader: CPtr<CVoid>,
         layout: CPtr<CVoid>,
@@ -250,6 +250,7 @@ extern "C" {
         options: CPtr<CVoid>,
         attributes: CPtr<CVoid>,
         count: usize,
+        alpha_to_coverage: u32,
     ): CPtr<CVoid>
     priv fn cgp_render_pipeline_streams(
         device: CPtr<CVoid>,

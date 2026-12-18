@@ -440,10 +440,20 @@ device.queue()?.submit(pass.end()?.finish()?)?
 The pass clears and discards the multisample source, preserving only the
 resolved destination. Use the ordinary `Texture` destination for subsequent
 sampling, presentation or readback, according to its usages. Existing passes
-and `RenderConfig` literals remain single-sampled. This path does not add
-multisampled depth, multiple color attachments, custom blend equations, or
-persistent multisample contents. It uses all four samples without custom
-coverage masks or alpha-to-coverage. No desktop or Radish renderer change is
+and `RenderConfig` literals remain unchanged. This path does not add
+multisampled depth, multiple color attachments, custom blend equations,
+custom sample masks, or persistent multisample contents.
+
+To use the fragment's alpha to select covered samples, replace the pipeline
+builder in the example with `device.render_pipeline_alpha_to_coverage(&shader, &config)?`.
+For explicitly shared resource layouts, use
+`render_pipeline_alpha_to_coverage_with_layout`. The fragment shader must
+output RGBA at `@location(0)` and must not output a sample mask. Alpha zero
+preserves the multisample attachment's existing samples; the resolve still
+writes the target. Alpha one adds no sampling restriction. Intermediate
+coverage varies by implementation. This is not
+alpha blending or automatic premultiplication. Regular four-sample pipelines
+still use all rasterized samples. No desktop or Radish renderer change is
 implied.
 
 ## Draw without a color attachment

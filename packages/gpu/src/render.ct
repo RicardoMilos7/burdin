@@ -594,6 +594,25 @@ RenderConfig {
     }
 }
 
+priv enum GraphicsSamples : Copy, Clone, Eq {
+    Single,
+    Four,
+    AlphaToCoverage,
+}
+
+#[track_caller]
+priv fn validate_alpha_to_coverage(config: &RenderConfig, operation: str): Result<(), GpuError> {
+    if config.fragment_entry.is_empty() {
+        return Result.Err(invalid(operation, "alpha-to-coverage requires a fragment entry point"))
+    }
+    if (config.color != TextureFormat.Rgba8Unorm && config.color != TextureFormat.Bgra8Unorm)
+        || config.depth.is_some()
+        || config.stencil != StencilMode.Off {
+        return Result.Err(invalid(operation, "alpha-to-coverage requires RGBA8 or BGRA8 with no depth/stencil"))
+    }
+    Result.Ok(())
+}
+
 Device {
     #[track_caller]
     priv unsafe fn graphics(
@@ -603,9 +622,16 @@ Device {
         layout: CPtr<CVoid>,
         color: CPtr<CVoid>,
         depth_only: bool = false,
-        multisample: bool = false,
+        sampling: GraphicsSamples = GraphicsSamples.Single,
     ): Result<RenderPipeline, GpuError> {
-        let operation = if multisample { "Device.render_pipeline_multisampled" } else { "Device.render_pipeline" }
+        let operation = match sampling {
+            GraphicsSamples.Single => "Device.render_pipeline",
+            GraphicsSamples.Four => "Device.render_pipeline_multisampled",
+            GraphicsSamples.AlphaToCoverage => "Device.render_pipeline_alpha_to_coverage",
+        }
+        if sampling == GraphicsSamples.AlphaToCoverage {
+            validate_alpha_to_coverage(config, operation)?
+        }
         let options = config.options(depth_only)?
         let vertex = config.vertex_entry.as_bytes()
         let fragment = config.fragment_entry.as_bytes()
@@ -627,8 +653,8 @@ Device {
                 CPtr.null(),
                 0,
             )
-        } else if multisample {
-            ffi.cgp_render_pipeline_multisampled(
+        } else if sampling != GraphicsSamples.Single {
+            ffi.cgp_render_pipeline_multisampled_options(
                 self.handle.ptr,
                 shader.handle.ptr,
                 layout,
@@ -639,6 +665,7 @@ Device {
                 &options as CPtr<CVoid>,
                 attributes,
                 config.attributes.len(),
+                if sampling == GraphicsSamples.AlphaToCoverage { 1 } else { 0 },
             )
         } else if color == CPtr.null() {
             ffi.cgp_render_pipeline(
@@ -972,7 +999,7 @@ Device {
         shader: &ShaderModule,
         config: &RenderConfig,
     ): Result<RenderPipeline, GpuError> {
-        unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null(), false, true) }
+        unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null(), false, GraphicsSamples.Four) }
     }
 
     /// Build a four-sample color pipeline with explicit resource group layouts.
@@ -984,7 +1011,33 @@ Device {
         config: &RenderConfig,
         layout: &PipelineLayout,
     ): Result<RenderPipeline, GpuError> {
-        unsafe { self.graphics(shader, config, layout.handle.ptr, CPtr.null(), false, true) }
+        unsafe { self.graphics(shader, config, layout.handle.ptr, CPtr.null(), false, GraphicsSamples.Four) }
+    }
+
+    /// Build a four-sample RGBA8/BGRA8 pipeline whose fragment alpha at
+    /// location zero controls sample coverage. The shader must output RGBA
+    /// there and not output its own sample mask. Use begin_render_resolve
+    /// without depth or stencil. Intermediate alpha coverage varies by
+    /// implementation. This does not change blend or color encoding.
+    #[track_caller]
+    fn render_pipeline_alpha_to_coverage(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null(), false, GraphicsSamples.AlphaToCoverage) }
+    }
+
+    /// Build a four-sample alpha-to-coverage pipeline with an explicit
+    /// resource group layout. The same shader and attachment rules apply.
+    #[track_caller]
+    fn render_pipeline_alpha_to_coverage_with_layout(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, layout.handle.ptr, CPtr.null(), false, GraphicsSamples.AlphaToCoverage) }
     }
 
     /// Use explicit shared group layouts instead of shader inference.
@@ -1451,6 +1504,25 @@ RenderPipeline {
     unsafe fn raw_handle(&self): CPtr<CVoid> {
         ffi.cgp_raw(self.handle.ptr)
     }
+}
+
+test "alpha-to-coverage preflights supported color-only fragment descriptors" {
+    let operation = "Device.render_pipeline_alpha_to_coverage"
+    let mut config = RenderConfig.new()
+    validate_alpha_to_coverage(&config, operation)?
+    config.color = TextureFormat.Bgra8Unorm
+    validate_alpha_to_coverage(&config, operation)?
+    config.color = TextureFormat.Depth24Plus
+    assert(validate_alpha_to_coverage(&config, operation).is_err())?
+    config.color = TextureFormat.Rgba8Unorm
+    config.depth = Option.Some(TextureFormat.Depth24Plus)
+    assert(validate_alpha_to_coverage(&config, operation).is_err())?
+    config.depth = Option.None
+    config.stencil = StencilMode.Write
+    assert(validate_alpha_to_coverage(&config, operation).is_err())?
+    config.stencil = StencilMode.Off
+    config.fragment_entry = String.new()
+    assert(validate_alpha_to_coverage(&config, operation).is_err())?
 }
 
 test "depth bias accepts finite triangle offsets without querying a device" {

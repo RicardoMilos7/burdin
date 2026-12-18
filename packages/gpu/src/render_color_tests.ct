@@ -2,6 +2,7 @@ priv use std.env
 
 priv use drawing.{TextureAlpha, TextureFormat, TextureUsage}
 priv use gpu.{Backend, Device}
+priv use pipelines.{BindGroupLayout, Binding}
 priv use render.{
     BlendComponent,
     BlendFactor,
@@ -320,7 +321,66 @@ test "four-sample color resolve averages covered samples and rejects mismatched 
     pixel(bytes[4..8], [128, 0, 32, 255])?
 }
 
-priv use pipelines.{BindGroupLayout, Binding}
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_COLOR_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "alpha-to-coverage resolves transparent and opaque endpoints without changing ordinary multisampling" {
+    let device = color_device()?
+    let shader = device.shader(
+        "
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let p = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+            return vec4f(p[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {{
+            if p.x < 1.0 {{ return vec4f(1, 0, 0, 0); }}
+            return vec4f(0, 1, 0, 1);
+        }}",
+    )?
+    let config = RenderConfig.new()
+    let ordinary = device.render_pipeline_multisampled(&shader, &config)?
+    let covered = device.render_pipeline_alpha_to_coverage(&shader, &config)?
+    let groups = List<BindGroupLayout>.new()
+    let layout = device.pipeline_layout(groups.as_slice())?
+    let explicit = device.render_pipeline_alpha_to_coverage_with_layout(&shader, &config, &layout)?
+    let source = device.multisampled_color(2, 1, TextureFormat.Rgba8Unorm, TextureAlpha.Straight)?
+    let target = device.texture_with_usage(
+        2,
+        1,
+        TextureFormat.Rgba8Unorm,
+        TextureUsage.render_attachment().combine(TextureUsage.copy_src()),
+        TextureAlpha.Straight,
+    )?
+    let queue = device.queue()?
+    for variant in 0..4 {
+        let mut pass = device.command_encoder()?.begin_render_resolve(&source, &target, 0x0000ffff)?
+        if variant == 1 {
+            pass.set_pipeline(&covered)?
+        } else if variant == 2 {
+            pass.set_pipeline(&explicit)?
+        } else {
+            pass.set_pipeline(&ordinary)?
+        }
+        pass.draw(3)?
+        queue.submit(pass.end()?.finish()?)?
+        let bytes = device.read_rgba_raw(&target)?
+        if variant == 1 || variant == 2 {
+            // Alpha zero writes no samples, leaving opaque blue.
+            pixel(bytes[0..4], [0, 0, 255, 255])?
+        } else {
+            // Without coverage, Replace preserves the straight transparent red.
+            pixel(bytes[0..4], [255, 0, 0, 0])?
+        }
+        pixel(bytes[4..8], [0, 255, 0, 255])?
+    }
+}
 
 #[
     pass_env("CARROT_WGPU_LIBRARY"),

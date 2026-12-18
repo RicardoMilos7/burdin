@@ -128,6 +128,10 @@ void *cgp_render_pipeline_bias(void *device, void *shader, const uint8_t *vertex
 void *cgp_render_pipeline_multisampled(void *device, void *shader, void *layout, const uint8_t *vertex,
                                       size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                                       const void *options, const void *attributes, size_t count);
+void *cgp_render_pipeline_multisampled_options(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                              size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                                              const void *options, const void *attributes, size_t count,
+                                              uint32_t alpha_to_coverage);
 void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, const uint8_t *vertex,
                                   size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                                   const void *options, const void *attributes, size_t count,

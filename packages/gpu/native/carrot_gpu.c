@@ -2913,13 +2913,24 @@ void *cgp_render_pipeline_bias(void *device, void *shader, const uint8_t *vertex
                                       options, attributes, count, NULL, 0, NULL, (int)depth_only, NULL, &bias);
 }
 
+void *cgp_render_pipeline_multisampled_options(void *device, void *shader, void *layout, const uint8_t *vertex,
+                                              size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
+                                              const void *options, const void *attributes, size_t count,
+                                              uint32_t alpha_to_coverage) {
+    if (alpha_to_coverage > 1 || (alpha_to_coverage && (!fragment || !fragment_len)))
+        return fail("alpha-to-coverage requires a boolean option and a fragment entry point");
+    WGPUMultisampleState samples = WGPU_MULTISAMPLE_STATE_INIT;
+    samples.count = COLOR_MSAA_SAMPLES;
+    samples.alphaToCoverageEnabled = alpha_to_coverage ? WGPU_TRUE : WGPU_FALSE;
+    return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
+                                      options, attributes, count, NULL, 0, NULL, 0, &samples, NULL);
+}
+
 void *cgp_render_pipeline_multisampled(void *device, void *shader, void *layout, const uint8_t *vertex,
                                       size_t vertex_len, const uint8_t *fragment, size_t fragment_len,
                                       const void *options, const void *attributes, size_t count) {
-    WGPUMultisampleState samples = WGPU_MULTISAMPLE_STATE_INIT;
-    samples.count = COLOR_MSAA_SAMPLES;
-    return render_pipeline_configured(device, shader, layout, vertex, vertex_len, fragment, fragment_len,
-                                      options, attributes, count, NULL, 0, NULL, 0, &samples, NULL);
+    return cgp_render_pipeline_multisampled_options(device, shader, layout, vertex, vertex_len, fragment,
+                                                   fragment_len, options, attributes, count, 0);
 }
 
 void *cgp_render_pipeline_streams(void *device, void *shader, void *layout, const uint8_t *vertex,
