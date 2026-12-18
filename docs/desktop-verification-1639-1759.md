@@ -15,10 +15,40 @@ otherwise hide an untested native path.
 
 ## #1639: native Radish windows
 
-**Status: planned / in implementation.** SDL3 remains the default until native
-parity is established. An offscreen render, cross-compile or synthetic input
-test does not verify a real desktop session. Build and launch commands belong
-here as each checkpoint lands.
+**Status: opt-in window smoke available for Linux X11, Linux Wayland, and
+Windows.** This is a staged transport, not a replacement for the default
+Radish SDL3 host. Cocoa source is in progress. An offscreen render,
+cross-compile, or synthetic input test does not verify a real desktop.
+
+From this branch, build the compiler with the repository's pinned toolchain:
+
+```sh
+cargo build --locked --profile ci -p carrot_driver --bin carrot
+target/ci/carrot run packages/window/examples/native.ct -- --help
+```
+
+Set `CARROT_PACKAGES` and `CARROT_STD` to this checkout if your shell already
+overrides either directory. Run **only** the command matching your desktop:
+
+```sh
+target/ci/carrot run packages/window/examples/native.ct -- x11
+target/ci/carrot run packages/window/examples/native.ct -- wayland
+```
+
+```powershell
+.\target\ci\carrot.exe run packages/window/examples/native.ct -- win32
+```
+
+Expected: the requested backend and a real surface handle appear in the
+terminal; a colored software-rendered window appears without SDL3. Resize it,
+then press Escape or use the window close button. The example also exits after
+30 seconds. On Wayland, wait for the compositor's initial configure before
+expecting a frame; on both Linux backends, report the actual session type.
+
+Cloud verification: a Linux x64 source build automatically linked the native
+shim; the example's `--help` and 27 window-package tests passed. The Win32
+transport cross-compiled for x64 and ARM64. None of these checks ran the
+example on a real desktop.
 
 | Environment | Native path to select | Presentation to verify |
 | --- | --- | --- |
