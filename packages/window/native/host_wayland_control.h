@@ -302,6 +302,7 @@ static int cww_cursor(void *ctx, void *owner, int icon, int visible, int grab) {
     return 0;
 }
 
+static void cww_limits(CwwWindow *w);
 static void cww_apply_fullscreen(CwwLoop *loop, CwwWindow *w) {
     if (w->fullscreen_request == 1) CWW_REQUEST(loop, w->toplevel, 11, NULL);
     else if (w->fullscreen_request == 2) CWW_REQUEST0(loop, w->toplevel, 12);
@@ -345,10 +346,36 @@ static int cww_manage(void *ctx, void *owner, int action, int a, int b) {
     } else if (action == 3) {
         if (a) CWW_REQUEST0(loop, w->toplevel, 9);
         else CWW_REQUEST0(loop, w->toplevel, 10);
+    } else if (action == CW_MANAGE_MIN_SIZE) {
+        w->min_width = a; w->min_height = b;
+        cww_limits(w);
+    } else if (action == CW_MANAGE_MAX_SIZE) {
+        w->max_width = a; w->max_height = b;
+        cww_limits(w);
+    } else if (action == CW_MANAGE_RESTORE) {
+        if (w->fullscreen_request == 1) {
+            w->fullscreen_request = 2;
+            if (w->visible) cww_apply_fullscreen(loop, w);
+        }
+        if (w->maximized) CWW_REQUEST0(loop, w->toplevel, 10);
     } else {
         return cw_fail("Requested global placement, focus or modality is unavailable on this Wayland host");
     }
     if (w->visible) CWW_REQUEST0(loop, w->surface, 6);
+    return 1;
+}
+
+static int cww_geometry(void *ctx, void *owner, int32_t out[5]) {
+    (void)ctx;
+    const CwwWindow *w = owner;
+    int32_t flags = 0;
+    if (w->maximized) flags |= CW_GEOM_MAXIMIZED;
+    if (w->fullscreen_request == 1) flags |= CW_GEOM_FULLSCREEN;
+    out[0] = 0;
+    out[1] = 0;
+    out[2] = w->width;
+    out[3] = w->height;
+    out[4] = flags;
     return 1;
 }
 #endif

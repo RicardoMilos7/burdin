@@ -1,6 +1,7 @@
-//! Opt-in real desktop transport for the native-host migration (#1639).
-//! Existing deterministic EventLoop and Radish SDL3 behavior are unchanged.
+//! Real OS desktop transport and headless fallback for the window package (#1639).
 priv use std.cstring.CString
+priv use std.env
+priv use std.target.{Os, os}
 
 priv use backend_cocoa.cocoa_keycode_to_keycode
 priv use backend_wayland.wayland_scancode_to_keycode
@@ -44,6 +45,7 @@ extern "C" {
     priv fn carrot_window_x11_text_locale(): i32
     priv fn carrot_window_supported(backend: i32): i32
     priv fn carrot_window_open(backend: i32): u64
+    priv fn carrot_window_open_headless(): u64
     priv fn carrot_window_close(token: u64)
     priv fn carrot_window_capabilities(token: u64): u32
     priv fn carrot_window_create(token: u64, title: CPtr<CChar>, values: CPtr<i32>, count: usize): u64
@@ -87,6 +89,11 @@ extern "C" {
     ): i32
     priv fn carrot_window_metal(token: u64, window: u64, acquire: i32, layer: CPtr<u64>): i32
     priv fn carrot_window_poll(token: u64, values: CPtr<i64>, coords: CPtr<f64>, text: CPtr<u8>, capacity: usize): i32
+    priv fn carrot_window_dark(token: u64): i32
+    priv fn carrot_window_geometry(token: u64, window: u64, fields: CPtr<i32>): i32
+    priv fn carrot_window_set_icon(token: u64, window: u64, size: i32, rgba: CPtr<u8>, length: usize): i32
+    priv fn carrot_window_hit_regions(token: u64, window: u64, regions: CPtr<i32>, count: usize): i32
+    priv fn carrot_window_wait(token: u64, timeout_ms: i32): i32
 }
 
 priv fn native_error(): WindowError {
@@ -497,6 +504,249 @@ NativeEventLoop {
                 selections: List<NativeFileSelectionAnswer>.new(),
             },
         )
+    }
+
+    /// Open a deterministic in-memory headless transport for tests and CI.
+    ///
+    /// ```
+    /// use window.{BackendKind, NativeEventLoop}
+    /// let host = NativeEventLoop.open_headless().unwrap()
+    /// assert_eq(host.backend(), BackendKind.Headless)
+    /// ```
+    fn open_headless(): Result<NativeEventLoop, WindowError> {
+        let token = unsafe { carrot_window_open_headless() }
+        if token == 0 {
+            return Result.Err(native_error())
+        }
+        Result.Ok(
+            NativeEventLoop {
+                token: token,
+                thread_affine: unsafe { 0 as CPtr<u8> },
+                kind: BackendKind.Headless,
+                drops: List<NativeDrop>.new(),
+                text_fragments: List<NativeTextFragment>.new(),
+                text_bytes: 0,
+                dialogs: List<NativePendingDialog>.new(),
+                answers: List<NativeDialogAnswer>.new(),
+                selections: List<NativeFileSelectionAnswer>.new(),
+            },
+        )
+    }
+
+    /// Detect the preferred native desktop backend for the current session.
+    /// Honors `CARROT_WINDOW_BACKEND` (`wayland`, `x11`, `win32`, `cocoa`, `headless`).
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// let _ = NativeEventLoop.detect_backend()
+    /// ```
+    fn detect_backend(): BackendKind {
+        if let Option.Some(override_val) = env.get("CARROT_WINDOW_BACKEND") {
+            match override_val.as_str() {
+                "wayland" => return BackendKind.Wayland,
+                "x11" => return BackendKind.X11,
+                "win32" | "windows" => return BackendKind.Win32,
+                "cocoa" | "macos" => return BackendKind.Cocoa,
+                "headless" | "dummy" => return BackendKind.Headless,
+                _ => (),
+            }
+        }
+        if os == Os.Windows {
+            return BackendKind.Win32
+        }
+        if os == Os.MacOs {
+            return BackendKind.Cocoa
+        }
+        if os == Os.Linux {
+            if let Option.Some(wl) = env.get("WAYLAND_DISPLAY") {
+                if !wl.is_empty() {
+                    return BackendKind.Wayland
+                }
+            }
+            if let Option.Some(x11) = env.get("DISPLAY") {
+                if !x11.is_empty() {
+                    return BackendKind.X11
+                }
+            }
+        }
+        BackendKind.Headless
+    }
+
+    /// Open the detected desktop backend, falling back from Wayland to X11 on Linux
+    /// when `DISPLAY` is available and no explicit override was set. Opens headless
+    /// when `CARROT_WINDOW_BACKEND=headless` is set.
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// fn launch(): Result<NativeEventLoop, window.WindowError> {
+    ///     NativeEventLoop.open_auto()
+    /// }
+    /// ```
+    fn open_auto(): Result<NativeEventLoop, WindowError> {
+        let detected = NativeEventLoop.detect_backend()
+        if detected == BackendKind.Headless {
+            if let Option.Some(override_val) = env.get("CARROT_WINDOW_BACKEND") {
+                if override_val.as_str() == "headless" || override_val.as_str() == "dummy" {
+                    return NativeEventLoop.open_headless()
+                }
+            }
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "No desktop display found (set WAYLAND_DISPLAY, DISPLAY, or CARROT_WINDOW_BACKEND=headless)".to_string(),
+                ),
+            )
+        }
+        match NativeEventLoop.open(detected) {
+            Result.Ok(host) => Result.Ok(host),
+            Result.Err(err) => {
+                if detected == BackendKind.Wayland && env.get("CARROT_WINDOW_BACKEND").is_none() {
+                    if let Option.Some(x11) = env.get("DISPLAY") {
+                        if !x11.is_empty() {
+                            return NativeEventLoop.open(BackendKind.X11)
+                        }
+                    }
+                }
+                Result.Err(err)
+            }
+        }
+    }
+
+    /// Query whether the OS desktop prefers a dark color scheme.
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// let host = NativeEventLoop.open_headless().unwrap()
+    /// assert(!host.dark_mode())
+    /// ```
+    fn dark_mode(&self): bool {
+        unsafe { carrot_window_dark(self.token) == 1 }
+    }
+
+    /// Query observed geometry `(x, y, width, height, flags)` for a live window.
+    /// Flags use `1=position, 2=minimized, 4=maximized, 8=fullscreen, 16=topmost, 32=decorated`.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Geo", 320.0, 240.0)).unwrap()
+    /// let (_, _, w, h, _) = host.geometry(id).unwrap()
+    /// assert_eq(w, 320)
+    /// assert_eq(h, 240)
+    /// ```
+    fn geometry(&self, window: WindowId): Result<(i32, i32, i32, i32, u32), WindowError> {
+        let mut fields: [i32; 5] = [0; 5]
+        native_checked(unsafe { carrot_window_geometry(self.token, window.as_u64(), &mut fields[0] as CPtr<i32>) })?
+        Result.Ok((fields[0], fields[1], fields[2], fields[3], fields[4] as u32))
+    }
+
+    /// Set a runtime minimum client size in logical pixels (`0, 0` clears).
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Min", 320.0, 240.0)).unwrap()
+    /// host.set_min_size(id, 200, 150).unwrap()
+    /// ```
+    fn set_min_size(&mut self, window: WindowId, width: i32, height: i32): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, window.as_u64(), 8, width, height) })
+    }
+
+    /// Set a runtime maximum client size in logical pixels (`0, 0` clears).
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Max", 320.0, 240.0)).unwrap()
+    /// host.set_max_size(id, 1280, 960).unwrap()
+    /// ```
+    fn set_max_size(&mut self, window: WindowId, width: i32, height: i32): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, window.as_u64(), 9, width, height) })
+    }
+
+    /// Request restoration from minimized, maximized, or fullscreen state.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Restore", 320.0, 240.0)).unwrap()
+    /// host.restore_window(id).unwrap()
+    /// ```
+    fn restore_window(&mut self, window: WindowId): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, window.as_u64(), 10, 0, 0) })
+    }
+
+    /// Toggle native window decorations at runtime where supported.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Deco", 320.0, 240.0)).unwrap()
+    /// host.set_decorations(id, false).unwrap()
+    /// ```
+    fn set_decorations(&mut self, window: WindowId, decorated: bool): Result<(), WindowError> {
+        let flag: i32 = if decorated { 1 } else { 0 }
+        native_checked(unsafe { carrot_window_manage(self.token, window.as_u64(), 11, flag, 0) })
+    }
+
+    /// Set a square RGBA window icon where supported by the desktop.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Icon", 320.0, 240.0)).unwrap()
+    /// let px: [u8; 4] = [255, 128, 0, 255]
+    /// host.set_icon(id, 1, px[0..4]).unwrap()
+    /// ```
+    fn set_icon(&mut self, window: WindowId, size: i32, rgba: [u8]): Result<(), WindowError> {
+        if rgba.is_empty() {
+            return Result.Err(WindowError.BackendError("Window icon RGBA buffer cannot be empty".to_string()))
+        }
+        let res = unsafe { carrot_window_set_icon(self.token, window.as_u64(), size, &rgba[0] as CPtr<u8>, rgba.len()) }
+        if res == -1 {
+            return Result.Err(
+                WindowError.UnsupportedPlatform("Window icon is not supported on this backend".to_string()),
+            )
+        }
+        native_checked(res)
+    }
+
+    /// Configure frameless hit-test regions (`[x, y, w, h, role, ...]`) where supported.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Hit", 320.0, 240.0)).unwrap()
+    /// let regions: [i32; 5] = [0, 0, 320, 32, 1]
+    /// host.set_hit_regions(id, regions[0..5]).unwrap()
+    /// ```
+    fn set_hit_regions(&mut self, window: WindowId, regions: [i32]): Result<(), WindowError> {
+        if regions.len() % 5 != 0 {
+            return Result.Err(WindowError.BackendError("Hit regions must be multiples of 5 i32 values".to_string()))
+        }
+        let count = regions.len() / 5
+        let res = unsafe {
+            let ptr = if count == 0 { 0 as CPtr<i32> } else { &regions[0] as CPtr<i32> }
+            carrot_window_hit_regions(self.token, window.as_u64(), ptr, count)
+        }
+        if res == -1 {
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "Custom hit-test regions are not supported on this backend".to_string(),
+                ),
+            )
+        }
+        native_checked(res)
+    }
+
+    /// Wait up to `timeout_ms` milliseconds for OS events to arrive before polling.
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let _ = host.wait_events(0)
+    /// ```
+    fn wait_events(&mut self, timeout_ms: i32): bool {
+        unsafe { carrot_window_wait(self.token, timeout_ms) > 0 }
     }
 
     /// The explicitly selected backend.
@@ -1118,6 +1368,29 @@ priv fn native_gamepad(values: &[i64; 8], coords: &[f64; 2], text: String): Opti
     )
 }
 
+/// Decode a raw native OS key event `(code, scan)` into a portable `KeyCode`
+/// using the specified backend's translation table.
+///
+/// ```
+/// use window.{BackendKind, KeyCode, decode_native_key}
+/// assert_eq(decode_native_key(BackendKind.X11, 0xFF1B, 0), KeyCode.Escape)
+/// ```
+fn decode_native_key(backend: BackendKind, code: u32, scan: u32): KeyCode {
+    match backend {
+        BackendKind.Win32 => win32_key_to_keycode(code, scan),
+        BackendKind.Cocoa => cocoa_keycode_to_keycode(code as u16),
+        BackendKind.Wayland => if code == 0xFF67 {
+            // XKB names the standard context menu key even for
+            // devices which report it as the evdev Compose key.
+            KeyCode.ContextMenu
+        } else {
+            wayland_scancode_to_keycode(scan)
+        }
+        BackendKind.X11 => x11_keysym_to_keycode(code),
+        BackendKind.Headless => KeyCode.Unknown(code),
+    }
+}
+
 priv fn native_event(backend: BackendKind, values: &[i64; 8], coords: &[f64; 2], text: String): Option<WindowEvent> {
     let flags = values[4] as u32
     let modifiers = Modifiers {
@@ -1138,19 +1411,7 @@ priv fn native_event(backend: BackendKind, values: &[i64; 8], coords: &[f64; 2],
             5 => WindowEvent.Focused(values[2] != 0),
             6 => WindowEvent.RedrawRequested,
             7 => {
-                let code = match backend {
-                    BackendKind.Win32 => win32_key_to_keycode(values[5] as u32, values[6] as u32),
-                    BackendKind.Cocoa => cocoa_keycode_to_keycode(values[5] as u16),
-                    BackendKind.Wayland => if values[5] == 0xFF67 {
-                        // XKB names the standard context menu key even for
-                        // devices which report it as the evdev Compose key.
-                        KeyCode.ContextMenu
-                    } else {
-                        wayland_scancode_to_keycode(values[6] as u32)
-                    }
-                    BackendKind.X11 => x11_keysym_to_keycode(values[5] as u32),
-                    BackendKind.Headless => KeyCode.Unknown(values[5] as u32),
-                }
+                let code = decode_native_key(backend, values[5] as u32, values[6] as u32)
                 WindowEvent.Keyboard(
                     KeyEvent {
                         code: code,

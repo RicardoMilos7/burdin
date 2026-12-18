@@ -95,8 +95,10 @@ A problem with a program, a message, or a missing feature is worth reporting in 
 
 ### Native desktop migration
 
-The [SDL-free native window transport](/guide/native-windows/) is opt-in and in
-active development (#1639). It does not replace Radish's SDL3 host yet. Real
-window/GPU/accessibility behavior on each desktop remains separate from the
+The [SDL-free native window transport](/guide/native-windows/) is now the
+default Radish host (#1639) and runs directly on `packages/window`'s native OS
+backends (Wayland, X11, Win32, Cocoa, plus Headless for CI/tests) with zero SDL3
+dependency; set `CARROT_WINDOW_BACKEND=wayland|x11|win32|cocoa|headless` to
+select one. Real desktop behavior on each platform remains separate from the
 headless unit tests and cross-compilation checks. Missing services must not be
 reported as fully implemented or production-verified.

@@ -149,7 +149,7 @@ static int cwx_state_request(CwxLoop *loop, CwxHost *host, const char *name, con
 }
 static int cwx_manage(void *state, void *owner, int action, int a, int b) {
     CwxLoop *loop = state; CwxHost *host = owner;
-    if (!host->window || action < 1 || action > CW_MANAGE_MINIMIZE) return cw_fail("Invalid X11 window management request");
+    if (!host->window || action < 1 || action > CW_MANAGE_DECORATIONS) return cw_fail("Invalid X11 window management request");
     if (action == CW_MANAGE_MINIMIZE &&
         (a || b || !host->visible || !host->ever_mapped || host->modal_parent || !cwx_accepts_input(loop, host)))
         return cw_fail("Minimize requires a visible, unblocked X11 toplevel");
@@ -181,6 +181,28 @@ static int cwx_manage(void *state, void *owner, int action, int a, int b) {
         event.client.format = 32; event.client.data.l[0] = 3; // IconicState
         if (!(ok = event.client.message_type && loop->api.SendEvent(loop->display, loop->root, 0,
                    (1L << 20) | (1L << 19), &event))) cw_fail("Cannot dispatch X11 minimize request");
+    } else if (action == CW_MANAGE_MIN_SIZE || action == CW_MANAGE_MAX_SIZE) {
+        // Store and update WM_NORMAL_HINTS on X11.
+        if (action == CW_MANAGE_MIN_SIZE) { host->min_width = a; host->min_height = b; }
+        else { host->max_width = a; host->max_height = b; }
+        long hints[18] = {0};
+        if (host->min_width > 0 && host->min_height > 0) {
+            hints[0] |= 16L; hints[5] = host->min_width; hints[6] = host->min_height;
+        }
+        if (host->max_width > 0 && host->max_height > 0) {
+            hints[0] |= 32L; hints[7] = host->max_width; hints[8] = host->max_height;
+        }
+        loop->api.ChangeProperty(loop->display, host->window, 40, 41, 32, 0, (const unsigned char *)hints, 18);
+        ok = 1;
+    } else if (action == CW_MANAGE_RESTORE) {
+        ok = cwx_state_request(loop, host, "_NET_WM_STATE_FULLSCREEN", NULL, 0);
+        if (ok) ok = cwx_state_request(loop, host, "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", 0);
+        if (ok && host->visible) loop->api.MapWindow(loop->display, host->window);
+    } else if (action == CW_MANAGE_DECORATIONS) {
+        CwxAtom motif = loop->api.InternAtom(loop->display, "_MOTIF_WM_HINTS", 0);
+        unsigned long mhints[5] = {2UL, 0UL, a ? 1UL : 0UL, 0UL, 0UL};
+        loop->api.ChangeProperty(loop->display, host->window, motif, motif, 32, 0, (const unsigned char *)mhints, 5);
+        ok = 1;
     } else {
         uint64_t parent = (uint32_t)a | ((uint64_t)(uint32_t)b << 32);
         CwxHost *ancestor = NULL;

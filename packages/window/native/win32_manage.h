@@ -177,10 +177,78 @@ static int cw_win32_manage(void *state, void *owner, int action, int a, int b) {
                 if (!ok) cw_fail("Windows did not minimize this window");
             }
             break;
+        case CW_MANAGE_MIN_SIZE:
+        case CW_MANAGE_MAX_SIZE:
+            if (a < 0 || b < 0 || a > CW_WIN32_MAX_EXTENT || b > CW_WIN32_MAX_EXTENT) {
+                cw_fail("Win32 window limits must be between 0 and 32768 per axis");
+            } else if (action == CW_MANAGE_MIN_SIZE) {
+                window->min_width = a;
+                window->min_height = b;
+                ok = 1;
+            } else {
+                window->max_width = a;
+                window->max_height = b;
+                ok = 1;
+            }
+            break;
+        case CW_MANAGE_RESTORE:
+            if (a || b) {
+                cw_fail("Invalid Win32 restore request");
+            } else if (window->fullscreen && !cw_win32_fullscreen(window, 0)) {
+                // Existing error describes why the saved placement could not return.
+            } else {
+                window->initial_maximize = 0;
+                ShowWindow(hwnd, SW_RESTORE);
+                ok = 1;
+            }
+            break;
+        case CW_MANAGE_DECORATIONS:
+            if (a != 0 && a != 1) {
+                cw_fail("Invalid Win32 decorations request");
+            } else {
+                LONG_PTR mask = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU;
+                LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                LONG_PTR updated = a ? (style | mask) : (style & ~mask);
+                if (!cw_win32_set_window_value(hwnd, GWL_STYLE, updated)) {
+                    cw_fail("Cannot update Win32 window decorations");
+                } else {
+                    if (window->fullscreen) {
+                        window->windowed_style = (DWORD)(a ? (window->windowed_style | (DWORD)mask)
+                            : (window->windowed_style & ~(DWORD)mask));
+                    }
+                    ok = cw_win32_refresh_frame(hwnd);
+                    if (!ok) cw_fail("Cannot refresh Win32 window decorations");
+                }
+            }
+            break;
         default: cw_fail("Unknown Win32 window management operation"); break;
     }
     cw_win32_leave_dpi(loop, previous);
     return ok;
+}
+
+static int cw_win32_geometry(void *state, void *owner, int32_t out[5]) {
+    CwWin32Loop *loop = state;
+    CwWin32Window *window = cw_win32_live(loop, owner);
+    if (!window || !out) return 0;
+    DPI_AWARENESS_CONTEXT previous = cw_win32_enter_dpi(loop);
+    RECT frame, client;
+    int ok = GetWindowRect(window->hwnd, &frame) && GetClientRect(window->hwnd, &client);
+    if (ok) {
+        int32_t flags = CW_GEOM_POSITION;
+        if (IsIconic(window->hwnd)) flags |= CW_GEOM_MINIMIZED;
+        if (IsZoomed(window->hwnd)) flags |= CW_GEOM_MAXIMIZED;
+        if (window->fullscreen) flags |= CW_GEOM_FULLSCREEN;
+        if (GetWindowLongPtrW(window->hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) flags |= CW_GEOM_TOPMOST;
+        if (GetWindowLongPtrW(window->hwnd, GWL_STYLE) & WS_CAPTION) flags |= CW_GEOM_DECORATED;
+        out[0] = (int32_t)frame.left;
+        out[1] = (int32_t)frame.top;
+        out[2] = (int32_t)(client.right - client.left);
+        out[3] = (int32_t)(client.bottom - client.top);
+        out[4] = flags;
+    }
+    cw_win32_leave_dpi(loop, previous);
+    return ok ? 1 : cw_fail("Cannot query Win32 window geometry");
 }
 
 #endif

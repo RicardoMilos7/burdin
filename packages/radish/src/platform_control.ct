@@ -1,4 +1,5 @@
-//! Observed window geometry and explicit window-management requests for SDL.
+//! Observed window geometry and explicit window-management requests for the
+//! native window host (packages/window).
 priv use std.io.IoError
 
 priv use window.{CursorIcon, WindowError}
@@ -10,7 +11,7 @@ priv use platform_windows.{WindowApp, WindowSet}
 priv use render_run.Runner
 priv use tree.{Element, text}
 
-/// Position in SDL desktop window units. Multi-monitor coordinates can be negative.
+/// Position in native desktop window units. Multi-monitor coordinates can be negative.
 struct WindowPosition : Clone, Copy, Eq, Debug {
     x: i32,
     y: i32,
@@ -29,7 +30,7 @@ struct WindowGeometry : Clone, Copy, Eq, Debug {
     decorated: bool,
 }
 
-/// A window-manager request. SDL and the compositor decide what they can honor.
+/// A window-manager request. The native window host and the compositor decide what they can honor.
 enum WindowControl : Clone, Copy, Eq, Debug {
     Resize(i32, i32),
     Move(i32, i32),
@@ -59,7 +60,7 @@ enum WindowHitRole : Clone, Copy, Eq, Debug {
     ResizeW,
 }
 
-/// Half-open rectangle in nonnegative SDL client window units, not framebuffer pixels.
+/// Half-open rectangle in nonnegative native client window units, not framebuffer pixels.
 /// Earlier regions take precedence over later ones.
 struct WindowHitRegion : Clone, Copy, Eq, Debug {
     x: i32,
@@ -69,7 +70,7 @@ struct WindowHitRegion : Clone, Copy, Eq, Debug {
     role: WindowHitRole,
 }
 
-// The explicitly mapped results are the SDL 3.2 SDL_HitTestResult ABI.
+// The explicitly mapped results are the native window host hit-test result ABI.
 fn hit_role_code(role: WindowHitRole): i32 {
     match role {
         WindowHitRole.Client => 0,

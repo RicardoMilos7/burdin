@@ -223,8 +223,7 @@ test "window async save effects resolve independent guarded close requests" {
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEO_DRIVER"),
-    pass_env("SDL_VIDEODRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]

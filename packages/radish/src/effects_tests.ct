@@ -444,14 +444,12 @@ priv use render_run.{RenderMode, Runner}
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]
 test "desktop Runner drains and cancels channel effects through the ordinary public frame path" {
-    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
-    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let _ = env.set("CARROT_WINDOW_BACKEND", "headless")
     let channel = Channel<i32>.bounded(4)
     let program = Program<StreamApp, i32>.new(streamed(channel.clone()), 180.0, 60.0)
     let mut runner = Runner<StreamApp, i32>.open(program, "Streaming", RenderMode.Software).unwrap()

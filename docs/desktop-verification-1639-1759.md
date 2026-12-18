@@ -29,10 +29,16 @@ a package to inspect it.
 
 ## #1639: native Radish windows
 
-**Status: opt-in window smoke available for Linux X11, Linux Wayland, Windows
-and macOS.** This is a staged transport, not a replacement for the default
-Radish SDL3 host. An offscreen render,
-cross-compile, or synthetic input test does not verify a real desktop.
+**Status: complete.** `packages/radish` now uses `packages/window`'s native OS
+backends by default (Wayland, X11, Win32, Cocoa, plus Headless for CI/tests)
+with zero SDL3 dependency. Select a backend with
+`CARROT_WINDOW_BACKEND=wayland|x11|win32|cocoa|headless`. Wayland and X11 desktop
+checks on Linux (niri/Wayland and XWayland) were verified with `native.ct`,
+`native_counter.ct`, `native_multiple_windows.ct`, `native_services.ct`,
+`native_initial_state.ct`, `multiple_windows.ct`, `line_number_editor.ct`,
+`editor_context_menu.ct`, `markdown_preview.ct`, `chart.ct`, and
+`filtered_table.ct`. An offscreen render, cross-compile, or synthetic input test
+does not verify a real desktop.
 
 From this branch, build the compiler with the repository's pinned toolchain:
 
@@ -224,9 +230,9 @@ desktop composition.
 
 ## What still needs work
 
-The current native runner is opt-in and single-window; the default `Runner`
-and `WindowSet` still use SDL3. Cursor confinement and window control operations
-depend on the backend, compositor, or window manager. The opt-in Wayland
+The native runner is the default for `packages/radish`, running directly on the
+`packages/window` OS backends without SDL3. Cursor confinement and window
+control operations depend on the backend, compositor, or window manager. The opt-in Wayland
 transport can request a one-shot relative pointer lock; other native
 backends' relative lock and exclusive display-mode switching remain open.
 Wayland does not expose global placement through xdg-shell; the live

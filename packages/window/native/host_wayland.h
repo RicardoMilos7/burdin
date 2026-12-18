@@ -903,6 +903,27 @@ static int cww_poll(void *ctx, CwEvent *out) {
     return cw_pad_next(&loop->gamepads, cww_monotonic_ns(), focus, out);
 }
 
+static int cww_dark_mode(void *ctx) {
+    (void)ctx;
+    return cw_linux_dark_mode();
+}
+
+static int cww_wait(void *ctx, int timeout_ms) {
+    CwwLoop *loop = ctx;
+    if (timeout_ms <= 0) return 0;
+    if (loop->input_count > 0) return 1;
+    for (const CwwWindow *w = loop->windows; w; w = w->next) {
+        if (w->close_requested || w->scale_changed || w->resize || w->focus || w->redraw) return 1;
+    }
+    if (!loop->api.fd) return 0;
+    int fd = loop->api.fd(loop->display);
+    if (fd < 0) return 0;
+    if (loop->api.flush) (void)loop->api.flush(loop->display);
+    struct pollfd pfd = {.fd = fd, .events = POLLIN};
+    int r = poll(&pfd, 1, timeout_ms);
+    return r > 0 ? 1 : 0;
+}
+
 static const CwBackend *cw_wayland_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE |
@@ -914,7 +935,8 @@ static const CwBackend *cw_wayland_backend(void) {
         .size = cww_size, .visible = cww_visible, .present = cww_present,
         .poll = cww_poll, .edit = cww_edit,
         .clipboard_get = cww_clipboard_get, .clipboard_set = cww_clipboard_set,
-        .cursor = cww_cursor, .manage = cww_manage, .dialog = cww_dialog
+        .cursor = cww_cursor, .manage = cww_manage, .dialog = cww_dialog,
+        .dark_mode = cww_dark_mode, .geometry = cww_geometry, .wait = cww_wait
     };
     return &backend;
 }

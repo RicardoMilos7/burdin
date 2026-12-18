@@ -259,7 +259,7 @@ static void access_window(Host *h) {
 #if defined(_WIN32)
     // The Windows subclassing adapter tracks native window focus itself.
 #else
-    bool focused = !!(sdl.GetWindowFlags(h->window) & UI_FOCUSED);
+    bool focused = h->focused != 0;
     Adapter *adapter = h->access->adapter;
 #if defined(ACCESSKIT_MACOS)
     accesskit_macos_queued_events *e = ak.macos_subclassing_adapter_update_view_focus_state(adapter, focused);
@@ -267,15 +267,12 @@ static void access_window(Host *h) {
 #else
     ak.unix_adapter_update_window_focus_state(adapter, focused);
     // Wayland deliberately has no global window coordinates.
-    uint32_t props = sdl.GetWindowProperties(h->window);
-    if (!sdl.GetPointerProperty(props, "SDL.window.x11.display", NULL)) return;
-    int x, y, w, height, t = 0, l = 0, b = 0, r = 0;
-    if (!sdl.GetWindowPosition(h->window, &x, &y) ||
-        !sdl.GetWindowSize(h->window, &w, &height)) return;
-    sdl.GetWindowBordersSize(h->window, &t, &l, &b, &r);
-    accesskit_rect inner = {x, y, (double)x + w, (double)y + height};
-    accesskit_rect outer = {inner.x0 - l, inner.y0 - t, inner.x1 + r, inner.y1 + b};
-    ak.unix_adapter_set_root_window_bounds(adapter, outer, inner);
+    if (!h->x11_display) return;
+    double m[8] = {0};
+    if (!carrot_ui_metrics(h->id, m)) return;
+    double x = m[3], y = m[4], w = m[5], height = m[6];
+    accesskit_rect inner = {x, y, x + w, y + height};
+    ak.unix_adapter_set_root_window_bounds(adapter, inner, inner);
 #endif
 #endif
 }
@@ -286,16 +283,11 @@ static void access_open(Host *h) {
     if (!a) return;
     void *token = (void *)(uintptr_t)h->token;
 #ifdef _WIN32
-    HWND hwnd = sdl.GetPointerProperty(sdl.GetWindowProperties(h->window), "SDL.window.win32.hwnd", NULL);
+    HWND hwnd = (HWND)h->hwnd;
     if (hwnd) a->adapter = ak.windows_subclassing_adapter_new(hwnd, activate_access, token, request_access, token);
 #elif defined(ACCESSKIT_MACOS)
-    void *window = sdl.GetPointerProperty(sdl.GetWindowProperties(h->window), "SDL.window.cocoa.window", NULL);
+    void *window = h->cocoa_window;
     if (window) {
-        static bool forwarded;
-        if (!forwarded) {
-            ak.macos_add_focus_forwarder_to_window_class("SDL3Window");
-            forwarded = true;
-        }
         a->adapter = ak.macos_subclassing_adapter_for_window(window, activate_access, token, request_access, token);
     }
 #else
@@ -352,7 +344,7 @@ static int access_begin_projection(Access *a, const char *title, size_t count, u
 
 int carrot_ui_access_begin(uint32_t id, size_t count, uint64_t focus) {
     Host *h = lookup(id);
-    return h && h->access && h->reading && access_begin_projection(h->access, sdl.GetWindowTitle(h->window), count, focus);
+    return h && h->access && h->reading && access_begin_projection(h->access, h->title, count, focus);
 }
 
 // Exact order of role_number in platform_bridge.ct. Avoid exposing the

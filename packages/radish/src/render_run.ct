@@ -930,8 +930,7 @@ test "stale SDL metrics defer presentation without reporting a GPU timeout" {
 
 #[only_if(env: "CARROT_UI_TEST_DESKTOP"), pass_env("LD_LIBRARY_PATH")]
 test "the dummy SDL presenter refreshes a stale snapshot and draws the next frame" {
-    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
-    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let _ = env.set("CARROT_WINDOW_BACKEND", "headless")
     let host = match Desktop.open("Stale metrics", 120, 80) {
         Result.Ok(value) => value,
         Result.Err(reason) => panic(format("could not create dummy SDL fixture: {reason}").as_str()),

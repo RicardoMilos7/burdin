@@ -3,6 +3,7 @@
 priv use std.cstring.CString
 
 priv use window.{
+    BackendKind,
     DragDropEvent,
     ImeEvent,
     KeyCode,
@@ -18,6 +19,7 @@ priv use window.{
     TouchPhase,
     WindowEvent,
     WindowId,
+    decode_native_key,
 }
 
 priv use desktop_keys.sdl_key
@@ -726,6 +728,29 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
         0x20d => DesktopAction.Input(Input.Move(-1.0, -1.0)),
         0x20e | 0x20f => DesktopAction.Focused(tag == 0x20e),
         0x210 => DesktopAction.Close,
+        0x20007 | 0x20008 => {
+            let backend = match data[1] as i32 {
+                1 => BackendKind.Win32,
+                2 => BackendKind.Cocoa,
+                3 => BackendKind.Wayland,
+                4 => BackendKind.X11,
+                _ => BackendKind.Headless,
+            }
+            let code = key(decode_native_key(backend, data[2] as u32, data[3] as u32))
+            let bits = data[4] as u32
+            let mods = Modifiers {
+                shift: (bits & 1) != 0,
+                ctrl: (bits & 2) != 0,
+                alt: (bits & 4) != 0,
+                meta: (bits & 8) != 0,
+            }
+            if tag == 0x20007 && data[5] != 0.0 && (mods.ctrl || mods.alt || mods.meta) {
+                if let Key.Letter(_) = code {
+                    return Option.None
+                }
+            }
+            key_input(code, mods, tag == 0x20007)
+        }
         0x300 | 0x301 => {
             let code = sdl_key(data[1] as u32, data[4] as u32)
             let bits = data[2] as u32

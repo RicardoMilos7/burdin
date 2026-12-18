@@ -21,6 +21,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <winreg.h>
 #include <xinput.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -92,6 +93,7 @@ typedef BOOL (WINAPI *CwWin32AdjustDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
 typedef BOOL (WINAPI *CwWin32TouchInfo)(UINT32, POINTER_TOUCH_INFO *);
 typedef DWORD (WINAPI *CwWin32GamepadGet)(DWORD, XINPUT_STATE *);
 typedef DWORD (WINAPI *CwWin32GamepadCaps)(DWORD, DWORD, XINPUT_CAPABILITIES *);
+typedef LSTATUS (WINAPI *CwWin32RegGetValueW)(HKEY, LPCWSTR, LPCWSTR, DWORD, LPDWORD, PVOID, LPDWORD);
 #include "win32_rumble.h"
 typedef struct CwWin32Pad {
     DWORD packet;
@@ -930,6 +932,41 @@ static int cw_win32_metrics(void *state, void *opaque, CwMetrics *out) {
     return ok ? 1 : cw_fail("Cannot query Win32 client geometry");
 }
 
+static int cw_win32_dark_mode(void *state) {
+    CwWin32Loop *loop = state;
+    if (!loop || !cw_win32_owner(loop)) return -1;
+    HMODULE library = LoadLibraryW(L"advapi32.dll");
+    if (!library) return -1;
+    FARPROC address = GetProcAddress(library, "RegGetValueW");
+    if (!address) { FreeLibrary(library); return -1; }
+    CwWin32RegGetValueW query = NULL;
+    _Static_assert(sizeof(query) == sizeof(address), "Win32 registry function pointer size");
+    memcpy(&query, &address, sizeof(address));
+    DWORD light = 0, size = sizeof(light), type = 0;
+    LSTATUS status = query(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", RRF_RT_REG_DWORD, &type, &light, &size);
+    FreeLibrary(library);
+    if (status != ERROR_SUCCESS || size != sizeof(light) || type != REG_DWORD) return -1;
+    if (light == 0) return 1;
+    if (light == 1) return 0;
+    return -1;
+}
+
+static int cw_win32_wait(void *state, int timeout_ms) {
+    CwWin32Loop *loop = state;
+    if (!loop || !cw_win32_owner(loop)) return -1;
+    if (timeout_ms < 0) {
+        cw_fail("Win32 event wait timeout must be nonnegative");
+        return -1;
+    }
+    DWORD result = MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)timeout_ms, QS_ALLINPUT);
+    if (result == WAIT_OBJECT_0) return 1;
+    if (result == WAIT_TIMEOUT) return 0;
+    cw_fail("Win32 message wait failed");
+    return -1;
+}
+
 static int cw_win32_handles(void *state, void *opaque, uint64_t out[4]) {
     CwWin32Loop *loop = state;
     CwWin32Window *window = cw_win32_live(loop, opaque);
@@ -1094,6 +1131,9 @@ static const CwBackend *cw_win32_backend(void) {
         .manage = cw_win32_manage,
         .gamepad_rumble_supported = cw_win32_gamepad_rumble_supported,
         .gamepad_rumble = cw_win32_gamepad_rumble,
+        .dark_mode = cw_win32_dark_mode,
+        .geometry = cw_win32_geometry,
+        .wait = cw_win32_wait,
     };
     return &backend;
 }

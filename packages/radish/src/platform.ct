@@ -1,4 +1,4 @@
-//! Main-thread desktop windows. Native code owns each SDL object; only IDs cross
+//! Main-thread desktop windows. Native code owns each native window object; only IDs cross
 //! the boundary. A modal child keeps its native parent alive until it closes.
 priv use std.cstring.CString
 priv use std.io.IoError
@@ -170,7 +170,7 @@ enum NativeSurface : Clone, Copy, Debug {
     Metal(u64),
 }
 
-/// An SDL desktop host. Create, pump and drop it on the process main thread.
+/// A native window host (packages/window). Create, pump and drop it on the process main thread.
 /// Drop a GPU surface before the window, and modal windows before their parent.
 struct Desktop {
     priv native_id: WindowId,
@@ -316,8 +316,8 @@ Desktop {
         })
     }
 
-    /// Request a platform window change. Success is acceptance by SDL, not
-    /// synchronous completion by the window manager. Keep pumping events.
+    /// Request a platform window change. Success is acceptance by the native
+    /// window host, not synchronous completion by the window manager. Keep pumping events.
     fn control(&self, command: WindowControl): Result<(), WindowError> {
         let (action, a, b) = control_args(command)
         let result = unsafe { carrot_ui_window_control(self.number(), action, a, b) }
@@ -356,7 +356,7 @@ Desktop {
         Result.Ok(WindowPlacement { state: metrics.state, fullscreen: geometry.fullscreen })
     }
 
-    /// Request a new client size in SDL window units, not framebuffer pixels.
+    /// Request a new client size in native window units, not framebuffer pixels.
     fn set_size(&self, width: i32, height: i32): Result<(), WindowError> {
         self.control(WindowControl.Resize(width, height))
     }

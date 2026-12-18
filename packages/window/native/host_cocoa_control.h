@@ -107,10 +107,14 @@ static uint64_t cw_cocoa_parent_token(int low, int high) {
 static int cw_cocoa_manage(void *opaque, void *owner, int action, int a, int b) {
     CwCocoaWindow *host = owner;
     if (!host || !host->live || host->loop != opaque || !cw_cocoa_main()) return cw_fail("Invalid AppKit window-management request");
-    if (action < 1 || action > CW_MANAGE_MINIMIZE) return cw_fail("Unknown AppKit window-management action");
+    if (action < 1 || action > CW_MANAGE_DECORATIONS) return cw_fail("Unknown AppKit window-management action");
     if (action == CW_MANAGE_MINIMIZE && (a || b)) return cw_fail("Invalid AppKit minimize request");
     if (action == 2 && a != 0 && a != 1) return cw_fail("AppKit exclusive display-mode fullscreen is not implemented");
-    if ((action == 3 || action == 4) && a != 0 && a != 1) return cw_fail("Invalid AppKit window-management Boolean");
+    if ((action == 3 || action == 4 || action == CW_MANAGE_DECORATIONS) && a != 0 && a != 1)
+        return cw_fail("Invalid AppKit window-management Boolean");
+    if (action == CW_MANAGE_RESTORE && (a || b)) return cw_fail("Invalid AppKit restore request");
+    if ((action == CW_MANAGE_MIN_SIZE || action == CW_MANAGE_MAX_SIZE) && (a < 0 || b < 0))
+        return cw_fail("Invalid AppKit window size limits");
     CwCocoaId pool = cw_cocoa_pool();
     int result = 1;
     if (action == 1) {
@@ -161,8 +165,68 @@ static int cw_cocoa_manage(void *opaque, void *owner, int action, int a, int b) 
             CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, CwCocoaId, void *))(
                 parent->window, cw_cocoa_sel("beginSheet:completionHandler:"), host->window, NULL);
         }
+    } else if (action == CW_MANAGE_MIN_SIZE) {
+        host->minimum = (CwCocoaSize){(double)(a > 0 ? a : 1), (double)(b > 0 ? b : 1)};
+        CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, CwCocoaSize))(
+            host->window, cw_cocoa_sel("setContentMinSize:"), host->minimum);
+    } else if (action == CW_MANAGE_MAX_SIZE) {
+        host->maximum = (CwCocoaSize){(double)(a > 0 ? a : INT_MAX), (double)(b > 0 ? b : INT_MAX)};
+        CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, CwCocoaSize))(
+            host->window, cw_cocoa_sel("setContentMaxSize:"), host->maximum);
+    } else if (action == CW_MANAGE_RESTORE) {
+        unsigned long style = cw_cocoa_number(host->window, "styleMask");
+        if (host->initial_fullscreen || host->fullscreen_desired || host->fullscreen_transition ||
+            (style & (1ul << 14))) {
+            host->initial_fullscreen = 0;
+            cw_cocoa_request_fullscreen(host, 0);
+        }
+        if (cw_cocoa_boolean(host->window, "isZoomed")) cw_cocoa_object(host->window, "zoom:", NULL);
+        if (cw_cocoa_boolean(host->window, "isMiniaturized")) cw_cocoa_object(host->window, "deminiaturize:", NULL);
+    } else if (action == CW_MANAGE_DECORATIONS) {
+        unsigned long style = cw_cocoa_number(host->window, "styleMask");
+        unsigned long decorations = 1ul | 2ul | 4ul;
+        style = a ? (style | decorations) : (style & ~decorations);
+        CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, unsigned long))(
+            host->window, cw_cocoa_sel("setStyleMask:"), style);
     }
     cw_cocoa_void(pool, "drain");
     return result;
+}
+
+static int cw_cocoa_dark_mode(void *opaque) {
+    CwCocoaLoop *loop = opaque;
+    if (!loop || !loop->app || !cw_cocoa_main()) return -1;
+    CwCocoaId pool = cw_cocoa_pool();
+    CwCocoaId appearance = cw_cocoa_id(loop->app, "effectiveAppearance");
+    CwCocoaId name = appearance ? cw_cocoa_id(appearance, "name") : NULL;
+    const char *text = name ? CW_COCOA_SEND(const char *(*)(CwCocoaId, CwCocoaSel))(
+        name, cw_cocoa_sel("UTF8String")) : NULL;
+    int result = text ? (strstr(text, "Dark") ? 1 : 0) : -1;
+    cw_cocoa_void(pool, "drain");
+    return result;
+}
+
+static int cw_cocoa_geometry(void *opaque, void *owner, int32_t out[5]) {
+    CwCocoaWindow *host = owner;
+    if (!host || !host->live || host->loop != opaque || !out || !cw_cocoa_main())
+        return cw_fail("Invalid AppKit window geometry request");
+    CwCocoaId pool = cw_cocoa_pool();
+    CwCocoaRect frame = cw_cocoa_rect(host->window, "frame");
+    CwCocoaRect content = cw_cocoa_convert_rect(host->window, "contentRectForFrameRect:", frame);
+    unsigned long style = cw_cocoa_number(host->window, "styleMask");
+    int32_t flags = CW_GEOM_POSITION;
+    if (cw_cocoa_boolean(host->window, "isMiniaturized")) flags |= CW_GEOM_MINIMIZED;
+    if (cw_cocoa_boolean(host->window, "isZoomed")) flags |= CW_GEOM_MAXIMIZED;
+    if ((style & (1ul << 14)) || host->initial_fullscreen || host->fullscreen_desired)
+        flags |= CW_GEOM_FULLSCREEN;
+    if (cw_cocoa_number(host->window, "level") != 0) flags |= CW_GEOM_TOPMOST;
+    if (style & 1ul) flags |= CW_GEOM_DECORATED;
+    out[0] = cw_cocoa_position(frame.origin.x);
+    out[1] = cw_cocoa_position(cw_cocoa_screen_top() - frame.origin.y - frame.size.height);
+    out[2] = cw_cocoa_extent(content.size.width);
+    out[3] = cw_cocoa_extent(content.size.height);
+    out[4] = flags;
+    cw_cocoa_void(pool, "drain");
+    return 1;
 }
 #endif

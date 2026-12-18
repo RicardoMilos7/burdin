@@ -7,7 +7,7 @@ enum { UI_HIGH_CONTRAST = 1, UI_REDUCED_MOTION = 2 };
 #include <shellapi.h>
 
 static HWND native_hwnd(Host *h) {
-    return sdl.GetPointerProperty(sdl.GetWindowProperties(h->window), "SDL.window.win32.hwnd", NULL);
+    return (HWND)h->hwnd;
 }
 
 static wchar_t *wide(const char *text) {
@@ -160,7 +160,7 @@ static int notify_platform(Host *h, const char *title, const char *message) {
     char *(*escape)(const char *, ptrdiff_t) = UI_SYMBOL(lib, "g_markup_escape_text");
     void (*release)(void *) = UI_SYMBOL(lib, "g_free");
     if (!init || !create || !show || !unref || !escape || !release ||
-        !init(sdl.GetWindowTitle(h->window))) return fail("Desktop notification service unavailable");
+        !init(h->title[0] ? h->title : "Radish")) return fail("Desktop notification service unavailable");
     char *body = escape(message, -1);
     void *note = create(title, body, NULL);
     release(body);

@@ -38,9 +38,43 @@ const char *carrot_window_error(void) { return cw_error; }
 #include "cocoa_work_area.h"
 extern int pthread_main_np(void);
 #elif defined(__linux__)
+#include <dlfcn.h>
+static int cw_linux_dark_mode(void) {
+    const char *env = getenv("GTK_THEME");
+    if (env && (strstr(env, ":dark") || strstr(env, "-dark") || strstr(env, "Dark"))) return 1;
+    static void *gio;
+    static int gio_tried;
+    if (!gio_tried) { gio_tried = 1; gio = dlopen("libgio-2.0.so.0", RTLD_LAZY | RTLD_LOCAL); }
+    if (!gio) return 0;
+    void *(*source)(void) = (void *(*)(void))dlsym(gio, "g_settings_schema_source_get_default");
+    void *(*lookup)(void *, const char *, int) = (void *(*)(void *, const char *, int))dlsym(gio, "g_settings_schema_source_lookup");
+    int (*has)(void *, const char *) = (int (*)(void *, const char *))dlsym(gio, "g_settings_schema_has_key");
+    void *(*create)(void *, void *, const char *) = (void *(*)(void *, void *, const char *))dlsym(gio, "g_settings_new_full");
+    char *(*get_str)(void *, const char *) = (char *(*)(void *, const char *))dlsym(gio, "g_settings_get_string");
+    void (*gfree)(void *) = (void (*)(void *))dlsym(gio, "g_free");
+    void (*drop_schema)(void *) = (void (*)(void *))dlsym(gio, "g_settings_schema_unref");
+    void (*unref)(void *) = (void (*)(void *))dlsym(gio, "g_object_unref");
+    if (!source || !lookup || !has || !create || !get_str || !gfree || !drop_schema || !unref) return 0;
+    void *schemas = source();
+    if (!schemas) return 0;
+    void *def = lookup(schemas, "org.gnome.desktop.interface", 1);
+    if (!def) return 0;
+    int dark = 0;
+    if (has(def, "color-scheme")) {
+        void *s = create(def, NULL, NULL);
+        if (s) {
+            char *v = get_str(s, "color-scheme");
+            if (v) { dark = strstr(v, "dark") != NULL; gfree(v); }
+            unref(s);
+        }
+    }
+    drop_schema(def);
+    return dark;
+}
 #include "host_x11.h"
 #include "host_wayland.h"
 #endif
+#include "host_headless.h"
 
 // Backends are deliberately opt-in until the parity matrix is complete. Radish's
 // existing SDL host and deterministic EventLoop.headless remain unchanged.
@@ -119,15 +153,7 @@ static CwWindow *cw_window(CwLoop *loop, uint64_t token) {
 static int cw_extent(int width, int height) {
     return width > 0 && height > 0 && width <= 32768 && height <= 32768;
 }
-uint64_t carrot_window_open(int kind) {
-#if defined(__linux__)
-    if (syscall(SYS_gettid) != (long)getpid()) {
-        cw_fail("Native windows must be opened on the process main thread"); return 0;
-    }
-#elif defined(__APPLE__)
-    if (!pthread_main_np()) { cw_fail("Native windows must be opened on the process main thread"); return 0; }
-#endif
-    const CwBackend *api = cw_backend(kind);
+static uint64_t cw_open_with(const CwBackend *api) {
     if (!api) { cw_fail("Native backend not implemented for this platform"); return 0; }
     if (cw_loop_count >= 64) { cw_fail("At most 64 native event loops may be open"); return 0; }
     CwLoop *loop = calloc(1, sizeof(*loop));
@@ -142,6 +168,19 @@ uint64_t carrot_window_open(int kind) {
     cw_loops = loop;
     ++cw_loop_count;
     return loop->token;
+}
+uint64_t carrot_window_open(int kind) {
+#if defined(__linux__)
+    if (syscall(SYS_gettid) != (long)getpid()) {
+        cw_fail("Native windows must be opened on the process main thread"); return 0;
+    }
+#elif defined(__APPLE__)
+    if (!pthread_main_np()) { cw_fail("Native windows must be opened on the process main thread"); return 0; }
+#endif
+    return cw_open_with(cw_backend(kind));
+}
+uint64_t carrot_window_open_headless(void) {
+    return cw_open_with(cw_headless_backend());
 }
 unsigned carrot_window_capabilities(uint64_t token) {
     CwLoop *loop = cw_loop(token);
@@ -398,9 +437,11 @@ int carrot_window_manage(uint64_t token, uint64_t id, int action, int a, int b) 
     CwLoop *loop = cw_loop(token); CwWindow *window = cw_window(loop, id);
     if (!window) return 0;
     if (!loop->api->manage) return cw_fail("Native window management is not implemented for this backend");
-    if (action < 1 || action > CW_MANAGE_MINIMIZE || (action == 2 && (a < 0 || a > 1)) ||
-        ((action == 3 || action == 4) && (a < 0 || a > 1)) ||
-        (action == CW_MANAGE_MINIMIZE && (a || b))) return cw_fail("Invalid native window management request");
+    if (action < 1 || action > CW_MANAGE_DECORATIONS || (action == 2 && (a < 0 || a > 1)) ||
+        ((action == 3 || action == 4 || action == CW_MANAGE_DECORATIONS) && (a < 0 || a > 1)) ||
+        ((action == CW_MANAGE_MINIMIZE || action == CW_MANAGE_RESTORE) && (a || b)) ||
+        ((action == CW_MANAGE_MIN_SIZE || action == CW_MANAGE_MAX_SIZE) && (a < 0 || a > 32768 || b < 0 || b > 32768)))
+        return cw_fail("Invalid native window management request");
     if (action == CW_MANAGE_MINIMIZE) {
         if (window->parent) return cw_fail("Detach the native modal child before minimizing it");
         for (CwWindow *child = loop->windows; child; child = child->next)
@@ -441,6 +482,48 @@ int carrot_window_gamepad_rumble(uint64_t token, uint64_t id, uint32_t device,
     }
     if (!loop->api->gamepad_rumble) return 0;
     return loop->api->gamepad_rumble(loop->state, window->state, device, low, high, milliseconds);
+}
+
+int carrot_window_dark(uint64_t token) {
+    CwLoop *loop = cw_loop(token);
+    if (!loop) return -1;
+    if (!loop->api->dark_mode) return 0;
+    return loop->api->dark_mode(loop->state);
+}
+int carrot_window_geometry(uint64_t token, uint64_t id, int32_t *fields) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window || !fields) return cw_fail("Invalid native geometry output");
+    if (loop->api->geometry) return loop->api->geometry(loop->state, window->state, fields);
+    CwMetrics m = {0};
+    if (!loop->api->metrics(loop->state, window->state, &m)) return 0;
+    fields[0] = m.x; fields[1] = m.y; fields[2] = m.width; fields[3] = m.height;
+    fields[4] = m.maximized ? CW_GEOM_MAXIMIZED : 0;
+    return 1;
+}
+int carrot_window_set_icon(uint64_t token, uint64_t id, int32_t size, const uint8_t *rgba, size_t length) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return 0;
+    if (size <= 0 || size > 256 || !rgba || length != (size_t)size * (size_t)size * 4u)
+        return cw_fail("Invalid native window icon");
+    if (!loop->api->set_icon) return -1;
+    return loop->api->set_icon(loop->state, window->state, size, rgba, length);
+}
+int carrot_window_hit_regions(uint64_t token, uint64_t id, const int32_t *regions, size_t count) {
+    CwLoop *loop = cw_loop(token);
+    CwWindow *window = cw_window(loop, id);
+    if (!window) return 0;
+    if (count > 256 || (count > 0 && !regions)) return cw_fail("Invalid native hit regions");
+    if (!loop->api->set_hit_regions) return -1;
+    return loop->api->set_hit_regions(loop->state, window->state, regions, count);
+}
+int carrot_window_wait(uint64_t token, int timeout_ms) {
+    CwLoop *loop = cw_loop(token);
+    if (!loop) return -1;
+    if (timeout_ms < 0) timeout_ms = 0;
+    if (!loop->api->wait) return 0;
+    return loop->api->wait(loop->state, timeout_ms);
 }
 
 // Explicit process-global startup operation, never called by native open.

@@ -1009,6 +1009,7 @@ static CwBackend cw_cocoa_api = {
         .present = cw_cocoa_present, .poll = cw_cocoa_poll,
         .clipboard_get = cw_cocoa_clipboard_get, .clipboard_set = cw_cocoa_clipboard_set,
         .edit = cw_cocoa_edit, .metal = cw_cocoa_metal, .dialog = cw_cocoa_dialog, .cursor = cw_cocoa_cursor, .manage = cw_cocoa_manage,
+        .dark_mode = cw_cocoa_dark_mode, .geometry = cw_cocoa_geometry,
 };
 static const CwBackend *cw_cocoa_backend(void) {
     // PREEDIT covers native composition/caret placement. Surrounding-document

@@ -64,8 +64,23 @@ enum {
 // A submitted frame was accepted by the transport, not measured on a display.
 enum { CW_SUBMITTED = 1, CW_DEFERRED = 2 };
 enum { CW_RUMBLE_MAX_MS = 2000 };
-// Additive management opcode; no change to the callback or event ABI.
-enum { CW_MANAGE_MINIMIZE = 7 };
+// Additive management opcodes; no change to the callback or event ABI.
+enum {
+    CW_MANAGE_MINIMIZE = 7,
+    CW_MANAGE_MIN_SIZE = 8,
+    CW_MANAGE_MAX_SIZE = 9,
+    CW_MANAGE_RESTORE = 10,
+    CW_MANAGE_DECORATIONS = 11
+};
+// Geometry flags matching Radish WindowGeometry bitmask.
+enum {
+    CW_GEOM_POSITION = 1,
+    CW_GEOM_MINIMIZED = 2,
+    CW_GEOM_MAXIMIZED = 4,
+    CW_GEOM_FULLSCREEN = 8,
+    CW_GEOM_TOPMOST = 16,
+    CW_GEOM_DECORATED = 32
+};
 // Separate work-area query status, not event or capability IDs. Only success
 // publishes four signed half-open edges in the queried backend's units.
 enum {
@@ -119,6 +134,17 @@ typedef struct CwBackend {
     int (*gamepad_rumble_supported)(void *loop, void *owner, uint32_t device);
     int (*gamepad_rumble)(void *loop, void *owner, uint32_t device,
                          uint16_t low, uint16_t high, uint32_t milliseconds);
+    // Optional system/window extensions (NULL means unsupported / default).
+    // dark_mode: 1 dark, 0 light, -1 unknown.
+    int (*dark_mode)(void *loop);
+    // geometry: out[0..4] = x, y, width, height, flags (CW_GEOM_*). Returns 1 on success.
+    int (*geometry)(void *loop, void *owner, int32_t out[5]);
+    // set_icon: square RGBA icon (size x size, length == size*size*4). Returns 1 ok, 0 err, -1 unsupported.
+    int (*set_icon)(void *loop, void *owner, int32_t size, const uint8_t *rgba, size_t length);
+    // set_hit_regions: count regions of 5 int32s (x, y, w, h, role). count==0 clears. Returns 1 ok, 0 err, -1 unsupported.
+    int (*set_hit_regions)(void *loop, void *owner, const int32_t *regions, size_t count);
+    // wait: block up to timeout_ms waiting for OS events (0 = no wait). Returns 1 ready/woken, 0 timeout, -1 error.
+    int (*wait)(void *loop, int timeout_ms);
 } CwBackend;
 
 // Sets the common thread-local last-error text; returns 0 for convenience.

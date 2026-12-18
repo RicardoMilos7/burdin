@@ -596,12 +596,55 @@ static int cwx_poll(void *state, CwEvent *out) {
     }
     return cwx_text_next(loop, out);
 }
+static int cwx_dark_mode(void *state) {
+    (void)state;
+    return cw_linux_dark_mode();
+}
+static int cwx_geometry(void *state, void *owner, int32_t out[5]) {
+    CwxLoop *loop = state; CwxHost *host = owner;
+    if (!host->window) return cw_fail("X11 window was destroyed");
+    CwMetrics m = {0};
+    if (!cwx_metrics(state, owner, &m)) return 0;
+    int32_t flags = CW_GEOM_POSITION;
+    cwx_begin(loop);
+    CwxAtom st = loop->api.InternAtom(loop->display, "_NET_WM_STATE", 0);
+    if (m.maximized) flags |= CW_GEOM_MAXIMIZED;
+    if (cwx_atom_list(loop, host->window, st, loop->api.InternAtom(loop->display, "_NET_WM_STATE_FULLSCREEN", 0), 0))
+        flags |= CW_GEOM_FULLSCREEN;
+    if (cwx_atom_list(loop, host->window, st, loop->api.InternAtom(loop->display, "_NET_WM_STATE_ABOVE", 0), 0))
+        flags |= CW_GEOM_TOPMOST;
+    if (cwx_atom_list(loop, host->window, st, loop->api.InternAtom(loop->display, "_NET_WM_STATE_HIDDEN", 0), 0))
+        flags |= CW_GEOM_MINIMIZED;
+    (void)cwx_end(loop);
+    out[0] = m.x; out[1] = m.y; out[2] = m.width; out[3] = m.height; out[4] = flags;
+    return 1;
+}
+static int cwx_set_icon(void *state, void *owner, int32_t size, const uint8_t *rgba, size_t length) {
+    CwxLoop *loop = state; CwxHost *host = owner;
+    if (!host->window || size <= 0 || size > 256 || !rgba || length != (size_t)size * (size_t)size * 4u)
+        return cw_fail("Invalid X11 window icon");
+    size_t count = 2u + (size_t)size * (size_t)size;
+    unsigned long *data = calloc(count, sizeof(unsigned long));
+    if (!data) return cw_fail("Out of memory for X11 window icon");
+    data[0] = (unsigned long)size; data[1] = (unsigned long)size;
+    for (size_t i = 0; i < (size_t)size * (size_t)size; ++i) {
+        unsigned long r = rgba[i * 4u], g = rgba[i * 4u + 1u], b = rgba[i * 4u + 2u], a = rgba[i * 4u + 3u];
+        data[2u + i] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+    cwx_begin(loop);
+    CwxAtom icon = loop->api.InternAtom(loop->display, "_NET_WM_ICON", 0);
+    CwxAtom card = loop->api.InternAtom(loop->display, "CARDINAL", 0);
+    loop->api.ChangeProperty(loop->display, host->window, icon, card, 32, 0, (const unsigned char *)data, (int)count);
+    free(data);
+    return cwx_end(loop);
+}
 static const CwBackend *cw_x11_backend(void) {
     static const CwBackend api = {
         CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_PREEDIT | CW_CAP_CLIPBOARD | CW_CAP_DROP | CW_CAP_DIALOGS | CW_CAP_CURSOR | CW_CAP_MANAGE | CW_CAP_GAMEPAD | CW_CAP_TOUCH | CW_CAP_HIDPI,
         cwx_open, cwx_close, cwx_create, cwx_destroy, cwx_metrics, cwx_native,
         cwx_title, cwx_size, cwx_visible, cwx_present, cwx_poll,
-        cwx_clipboard_get, cwx_clipboard_set, cwx_edit, cwx_dialog, NULL, cwx_cursor, cwx_manage, NULL, NULL
+        cwx_clipboard_get, cwx_clipboard_set, cwx_edit, cwx_dialog, NULL, cwx_cursor, cwx_manage, NULL, NULL,
+        cwx_dark_mode, cwx_geometry, cwx_set_icon, NULL, NULL
     };
     return &api;
 }

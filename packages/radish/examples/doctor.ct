@@ -290,8 +290,7 @@ test "doctor default renders without a display or optional providers" {
     pass_env("XDG_CACHE_HOME"),
 ]
 test "doctor separates forced software, optional fallback and failed strict GPU on an SDL dummy host" {
-    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
-    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let _ = env.set("CARROT_WINDOW_BACKEND", "headless")
     let _ = env.set("CARROT_WGPU_LIBRARY", "missing-radish-doctor-provider")
     let software = window(RenderMode.Software).unwrap()
     assert(software.as_str().contains("Presentation: Software"))?
@@ -313,8 +312,7 @@ test "doctor separates forced software, optional fallback and failed strict GPU 
     pass_env("LP_NUM_THREADS"),
 ]
 test "doctor checks real offscreen readback separately from GPU presentation on an SDL dummy host" {
-    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
-    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let _ = env.set("CARROT_WINDOW_BACKEND", "headless")
     let capability = headless(true).unwrap()
     assert(capability.as_str().contains("Presentation: not tested"))?
     let native = window(RenderMode.Gpu).unwrap()

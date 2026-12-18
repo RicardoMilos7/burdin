@@ -582,6 +582,7 @@ use native.{
     NativePresent,
     Win32FrameRect,
     Win32MonitorWorkArea,
+    decode_native_key,
 }
 
 test "legacy synthetic windows report no native presentation handle" {

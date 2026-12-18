@@ -229,23 +229,7 @@ int carrot_ui_menu_commit(uint32_t id) {
     NativeMenu *previous = h->menu;
     h->menu = h->pending_menu;
     h->pending_menu = NULL;
-    if (sdl.GetWindowFlags(h->window) & UI_FOCUSED) focus_menu(h);
+    if (h->focused) focus_menu(h);
     destroy_menu(previous);
     return 1;
-}
-
-static bool menu_key(Host *h, HostEvent *ev, double *out) {
-    if (!h->menu || h->children || ev->key.repeat) return false;
-    uint32_t bits = ev->key.mod;
-    uint32_t mods = ((bits & 3) ? 1 : 0) | ((bits & 0xC0) ? 2 : 0) |
-                    ((bits & 0x300) ? 4 : 0) | ((bits & 0xC00) ? 8 : 0);
-    uint32_t symbol = ui_menu_key_code(ev->key.scan, ev->key.key);
-    if (!symbol) return false;
-    for (Shortcut *key = h->menu->keys; key; key = key->next) {
-        if (key->symbol == symbol && key->mods == mods) {
-            out[1] = key->command;
-            return true;
-        }
-    }
-    return false;
 }
