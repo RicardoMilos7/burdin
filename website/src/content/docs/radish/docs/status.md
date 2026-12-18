@@ -14,14 +14,44 @@ framework is finished.
 
 ## What is checked today
 
-| Area | How it is checked | Still verify on real hardware |
+These are checks configured in the [CI workflow](https://github.com/RicardoMilos7/carrot/blob/main/.github/workflows/ci.yml),
+not a claim that every provider was exercised on every target.
+
+| Area | Automated check | Still verify on real hardware |
 | --- | --- | --- |
-| Layout, editing and data widgets | Headless input and event tests, measured row windows, semantic snapshots, and fixed-size image references. | Platform fonts, DPI scaling, and IME behavior. |
-| Software rendering | Deterministic Carrot screenshots and per-channel reference comparisons. | — |
-| GPU commands, shaders and textures | Vulkan and GL tests on Linux software adapters, comparing pixels or mapped bytes. Linux CI separately requires the application runner to report a direct GPU surface under X11, rather than a GPU readback. | Physical GPU drivers, swapchains, and presentation. |
-| Desktop hosts | SDL3 dummy-window smoke tests and cross-target native object checks. | Real window presentation, DPI, clipboard, and IME target-by-target. |
-| Accessibility | Radish's semantic tree, action routing and the AccessKit bridge have automated checks. | Real screen-reader sessions on each target. |
-| Text | Unicode break, normalization, bidi and collation vectors; native outline shaping when the supported provider is present. A synthetic COLR v0/CPAL fixture also verifies native color glyphs in software Vulkan and GL on Linux. The deterministic fallback does not provide full color emoji; this check does not cover every color font format or native platform. | Your locale's fonts and input methods. |
+| Layout, editing and data widgets | **Check the headless UI package** runs `target/ci/carrot test packages/radish` on Linux, macOS and Windows. It exercises input, layout, virtualization and state without a display. | Platform fonts, display scaling and IME. |
+| Software rendering | The same headless suite compares deterministic screenshots and fixed-size pixel references. | Your app's content, fonts and display scales. |
+| GPU commands, shaders and textures | **Check Linux GPU oracle and native Radish surface** runs `bash tests/check_radish_native.sh`. It requires the software Vulkan path and a direct Radish GPU surface under SDL3/X11 in Xvfb, not GPU readback. The backend matrix can also exercise GL if an adapter is available; GL is not required. | Physical adapters, drivers, swapchains and window presentation on each target. |
+| Desktop hosts | **Build and smoke-test the Radish examples** runs `python tests/check_radish_examples.py` on each CI host: examples build, and the headless programs run. The separate Linux GPU/native script compiles the ABI fixture and runs it with SDL3's dummy video driver. This is not a cross-target native host run. | Real display servers, window management, DPI, clipboard, dialogs and IME. |
+| Accessibility | The headless suite checks Radish's semantic tree, names, focus and action routing. The Linux SDL3 fixture checks action-queue encoding; its pinned AccessKit-provider assertions are **opt-in**, not enabled in CI. | The pinned adapter and real screen readers on each target. |
+| Text | **Check Unicode segmentation vectors**, **Check Unicode bidirectional vectors** and **Check Unicode collation vectors** run their respective vector suites. **Check font fixtures** requires native shaping on Linux; the Linux GPU/native script requires its synthetic COLR v0/CPAL fixture on software Vulkan. This does not cover every font format or color emoji. | Your locale's fonts, color glyphs and input methods. |
+
+## Run the optional native checks
+
+The Linux dummy-window fixture and the Xvfb check above do not exercise an
+actual desktop. The provider-backed portion of the dummy fixture requires
+`CARROT_TEST_ACCESSKIT=1` and `CARROT_ACCESSKIT_LIBRARY` set to the pinned
+provider's local path. Set those only for an intentional provider check.
+A separate local mock validates the experimental native AccessKit bridge's
+ABI and callback flow without SDL, a live assistive client or a display:
+
+```shell
+python3 tests/check_radish_native_access.py
+```
+
+Cross-target compilation and native host smoke checks are separate from CI's
+Linux SDL3 fixture. SDL3 is still the default host. To try the opt-in native
+transport, build the compiler from the same checkout and see the example's
+supported backend arguments before choosing the one for your desktop:
+
+```shell
+target/ci/carrot run packages/window/examples/native.ct -- --help
+```
+
+A successful build, native mock, or `--help` is not a desktop test. The
+[desktop verification checklist](https://github.com/RicardoMilos7/carrot/blob/dot/carrot-1639-1759/docs/desktop-verification-1639-1759.md)
+tracks the real checks separately; do not treat all transports or integrations
+as production-ready.
 
 ## Match the checks to the app you are shipping
 
