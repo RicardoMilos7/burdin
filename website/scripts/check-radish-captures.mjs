@@ -18,6 +18,11 @@ const images = (html, path = 'radish/index.html') => [...html.matchAll(/<img\b[^
     alt: /\balt="([^"]*)"/.exec(tag)?.[1],
 }));
 const allImages = [...pages].flatMap(([path, html]) => images(html, path));
+// Guide-only captures keep the exact viewport from their runnable examples.
+const guideCaptures = new Map([
+    ['configured-window.png', { path: 'radish/docs/desktop/index.html', width: 840, height: 500 }],
+    ['virtual-gallery.png', { path: 'radish/docs/data/index.html', width: 520, height: 360 }],
+]);
 const captures = readdirSync(new URL('public/radish/', root)).filter((name) => name.endsWith('.png'));
 for (const name of captures) {
     const displayed = allImages.filter(({ src }) => src?.endsWith('/radish/' + name));
@@ -25,8 +30,15 @@ for (const name of captures) {
     assert.ok(displayed.every(({ alt }) => alt?.trim()), `capture needs descriptive alt text: ${name}`);
     const bytes = readFileSync(new URL('dist/radish/' + name, root));
     assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', name);
-    assert.equal(bytes.readUInt32BE(16), 900, name);
-    assert.equal(bytes.readUInt32BE(20), 532, name);
+    const guide = guideCaptures.get(name);
+    if (guide) {
+        const html = pages.get(guide.path);
+        assert.ok(html, `missing capture guide: ${guide.path}`);
+        assert.ok(images(html, guide.path).some(({ src, alt }) =>
+            src?.endsWith('/radish/' + name) && alt?.trim()), `${guide.path} must display ${name}`);
+    }
+    assert.equal(bytes.readUInt32BE(16), guide?.width ?? 900, name);
+    assert.equal(bytes.readUInt32BE(20), guide?.height ?? 532, name);
 }
 
 // Register the image each guide promises. Unknown gallery links must be registered too,
@@ -36,6 +48,7 @@ const promises = new Map([
         ['radish/#capture-dual-search', 'dual-search.png'],
     ]],
     ['radish/docs/data/index.html', [
+        ['radish/#dui-screens-title', 'combo-popup.png'],
         ['radish/#capture-find-commands', 'find-commands.png'],
         ['radish/#capture-reorder', 'reorder.png'],
     ]],

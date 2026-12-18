@@ -102,7 +102,7 @@ Use `--font LOCAL.ttf` to try an app font, or capture a headless frame:
 carrot run packages/radish/examples/configured_window.ct -- --capture startup.png
 ```
 
-![Headless Radish startup preview showing a custom palette, image, and ready status](../../configured-window.png)
+![Headless Radish startup preview showing a custom palette, image, and ready status](/radish/configured-window.png)
 
 ## Manage the window
 
@@ -277,7 +277,7 @@ fn main(): Result<()> {
   then `Runner.install_assets` to update a running window without resetting the
   model. Existing `Renderer.register_image` and manual runners still work.
 
-The [Asset studio example](../../#asset-studio) uses these same
+The [Asset studio example](../../examples/#asset-studio) uses these same
 local source files for its native run and static light/dark captures. Run it
 headlessly from the repository root, without a display or downloads:
 

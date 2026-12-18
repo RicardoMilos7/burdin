@@ -673,7 +673,7 @@ are not included.
 carrot run packages/radish/examples/virtual_gallery.ct
 ```
 
-![Headless Radish gallery with a highlighted first tile and the visible window of a 100,000-item collection](../../virtual-gallery.png)
+![Headless Radish gallery with a highlighted first tile and the visible window of a 100,000-item collection](/radish/virtual-gallery.png)
 
 Save the example's headless screenshot or benchmark 60 scrolling layout
 turns without GPU or window presentation:

@@ -20,9 +20,26 @@ const checks = [
     ['Check font fixtures', 'target/ci/carrot run tests/s3_fonts/vectors', 1],
 ];
 const steps = ci.split(/^\s*- name: /m).slice(1);
+function runsCommand(step, command) {
+    const lines = step.split('\n');
+    const index = lines.findIndex((line) => /^\s*run:/.test(line));
+    if (index < 0) return false;
+    const [, indent, body] = /^(\s*)run:[ \t]*(.*)$/.exec(lines[index]);
+    if (body.trim() === command) return true;
+    if (!/^[|>][-+]?$/.test(body.trim())) return false;
+    for (const line of lines.slice(index + 1)) {
+        if (!line.trim()) continue;
+        if (line.search(/\S/) <= indent.length) break;
+        if (line.trim() === command) return true;
+    }
+    return false;
+}
+assert.ok(runsCommand('example\n  run: |\n    python test.py', 'python test.py'));
+assert.ok(!runsCommand('example\n  run: |\n    echo setup\n  env:\n    python test.py', 'python test.py'));
+
 for (const [label, command, minimum] of checks) {
     assert.ok(status.includes(`**${label}**`), `status omits named CI step: ${label}`);
-    const matching = steps.filter((step) => step.startsWith(label + '\n') && step.includes(`run: ${command}`));
+    const matching = steps.filter((step) => step.startsWith(label + '\n') && runsCommand(step, command));
     assert.ok(matching.length >= minimum, `status coverage no longer matches CI: ${label} (${matching.length}/${minimum})`);
 }
 assert.match(ci, /CARROT_FONTS_REQUIRE_NATIVE:\s*'1'/);
