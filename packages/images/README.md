@@ -54,9 +54,13 @@ before returning metadata or allocating rasters.
 For GPU upload of the decoded RGBA8 images, allocate
 `gpu.Device.rgba_mip_chain` with the base image dimensions and the number of
 stored levels, then call `gpu.Device.update_rgba_mip` for each image index
-with that image's `as_bytes()`. The raw BC1 ranges describe logical
-extents and tightly packed bytes; they are not a GPU row-alignment
-guarantee. Direct compressed upload is not supported by this API.
+with that image's `as_bytes()`. On a device requested with
+`texture_compression_bc`, `gpu.Device.bc1_mip_chain` and
+`gpu.Device.update_bc1_mip` can instead consume the original block
+ranges directly. The pinned GPU provider requires both base dimensions
+to be multiples of four; for example, the 7×5 DDS fixture still needs
+the CPU decode path. The offsets describe logical levels and packed
+blocks, not the padded row layout of a GPU copy buffer.
 
 These explicit functions do not add `Format.Dds` or change
 `detect_format`, `decode`, `open`, or `save`. DX10 headers, arrays, cube

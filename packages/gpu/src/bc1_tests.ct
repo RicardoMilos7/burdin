@@ -1,0 +1,132 @@
+//! Explicit, opt-in GPU oracle. No feature or provider failure is silently accepted when enabled.
+
+priv use std.env
+
+priv use gpu.{Backend, Features, Instance}
+priv use render.RenderConfig
+
+#[
+    only_if(env: "CARROT_GPU_BC1_ORACLE"),
+    pass_env("CARROT_GPU_BC1_ORACLE"),
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LP_NUM_THREADS"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "sample compressed BC1 mips including partial edge blocks" {
+    let selected = env.get("CARROT_GPU_BC1_ORACLE").unwrap()
+    let backend = match selected.as_str() {
+        "vulkan" => Backend.Vulkan,
+        "gl" => Backend.GL,
+        "metal" => Backend.Metal,
+        "dx12" => Backend.Dx12,
+        _ => panic("CARROT_GPU_BC1_ORACLE must be vulkan, gl, metal or dx12"),
+    }
+    let instance = Instance.new(backend, false)?
+    let adapter = instance.request_adapter()?
+    let info = adapter.info()
+    assert_eq(info.backend, backend)?
+    println("BC1 oracle adapter: {} ({:?}, software={})", info.name, info.backend, info.software)
+    assert(adapter.features().texture_compression_bc)?
+    let portable = instance.request_adapter()?.request_device()?
+    assert(!portable.features().texture_compression_bc)?
+    assert(portable.bc1_mip_chain(12, 4, 4).is_err())?
+
+    let mut required = Features.none()
+    required.texture_compression_bc = true
+    let device = adapter.request_device(required)?
+    assert(device.features().texture_compression_bc)?
+    assert(device.bc1_mip_chain(7, 5, 3).is_err())?
+    let input = device.bc1_mip_chain(12, 4, 4)?
+    assert_eq(input.mip_count(), 4)?
+    assert_eq(input.mip_extent(1), Option.Some((6 as u32, 2 as u32)))?
+    assert_eq(input.mip_extent(2), Option.Some((3 as u32, 1 as u32)))?
+    assert_eq(input.mip_extent(3), Option.Some((1 as u32, 1 as u32)))?
+
+    // Each opaque color is a whole RGB565 endpoint, not an interpolated
+    // color. In the transparent block endpoint0 <= endpoint1, selector 3.
+    let base: [u8; 24] = [
+        0,
+        0xf8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0xe0,
+        0x07,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x1f,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let mid: [u8; 16] = [
+        0,
+        0xf8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0xe0,
+        0x07,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let red: [u8; 8] = [0, 0xf8, 0, 0, 0, 0, 0, 0]
+    let transparent: [u8; 8] = [0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+    device.update_bc1_mip(&input, 0, base[0..24])?
+    device.update_bc1_mip(&input, 1, mid[0..16])?
+    device.update_bc1_mip(&input, 2, red[0..8])?
+    device.update_bc1_mip(&input, 3, transparent[0..8])?
+
+    let module = device.shader(
+        "
+        @group(0) @binding(0) var image: texture_2d<f32>;
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {{
+            let points = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(points[i], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {{
+            let x = u32(p.x);
+            if x == 0u {{ return textureLoad(image, vec2i(11, 3), 0); }}
+            if x == 1u {{ return textureLoad(image, vec2i(5, 1), 1); }}
+            if x == 2u {{ return textureLoad(image, vec2i(2, 0), 2); }}
+            return textureLoad(image, vec2i(0, 0), 3);
+        }}",
+    )?
+    let pipeline = device.render_pipeline(&module, &RenderConfig.new())?
+    let layout = pipeline.bind_group_layout(0)?
+    let mut bindings = layout.bindings()?
+    bindings.texture(0, &input.view()?)?
+    let group = bindings.finish()?
+    let target = device.render_target(4, 1)?
+    let mut pass = device.command_encoder()?.begin_render(&target)?
+    pass.set_pipeline(&pipeline)?
+    pass.set_bind_group(0, &group)?
+    pass.draw(3)?
+    device.queue()?.submit(pass.end()?.finish()?)?
+    assert_eq(
+        device.read_rgba_raw(&target)?,
+        List<u8>.from([0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0]),
+    )?
+}

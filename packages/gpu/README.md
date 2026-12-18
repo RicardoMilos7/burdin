@@ -134,6 +134,31 @@ See the [guide](https://github.com/RicardoMilos7/carrot/blob/main/website/src/co
 [API rules](https://github.com/RicardoMilos7/carrot/blob/main/spec/gpu.md), [backend matrix](https://github.com/RicardoMilos7/carrot/blob/main/spec/gpu-backends.md),
 [provider licenses](https://github.com/RicardoMilos7/carrot/blob/main/packages/gpu/native/README.md) and [full example](https://github.com/RicardoMilos7/carrot/blob/main/packages/gpu/examples/headless.ct).
 
+## Upload a BC1 mip chain
+
+On an adapter advertising `texture_compression_bc`, request a device with
+that field set in `Features`. The default device does not enable it.
+`Device.bc1_mip_chain(width, height, levels)` creates a linear BC1 RGBA
+UNORM texture with shader sampling and compressed uploads only. The base
+width and height must both be multiples of four, but a lower mip can
+contain partial edge blocks. `Bc1Texture.mip_extent` reports its logical
+texel size. Its `view()` binds as a floating-point 2D texture; ordinary
+RGBA texture operations and `QuadBatch` do not accept this type.
+
+Call `Device.update_bc1_mip` on each level with exactly
+`ceil(width/4) * ceil(height/4) * 8` packed bytes for that level, top block
+row first, without copy-buffer row padding. No mip generation or color
+conversion is performed. Applications importing legacy DDS can use
+`images.inspect_dds_bc1_mips` to take those slices from the original byte
+buffer. If compression is unavailable or the base size is unaligned, use
+`images.decode_dds_bc1_mips` with `Device.rgba_mip_chain` instead.
+
+The standalone `tests/bc1_mips.c` fixture mocks the descriptor and queue
+writes. To require the offscreen shader oracle on an already provisioned
+adapter, set `CARROT_GPU_BC1_ORACLE` to `vulkan`, `gl`, `metal` or
+`dx12` when running the GPU tests. It fails rather than skipping when the
+selected adapter cannot enable BC1.
+
 ## Measure batching and atlas uploads
 
 With the same provider setup as above, choose an available backend:

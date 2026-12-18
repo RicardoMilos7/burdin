@@ -28,6 +28,7 @@ extern "C" {
     >
     priv fn cgp_multisampled_color(device: CPtr<CVoid>, width: u32, height: u32, format: u32, alpha: u32): CPtr<CVoid>
     priv fn cgp_texture_mips(device: CPtr<CVoid>, width: u32, height: u32, levels: u32, alpha: u32): CPtr<CVoid>
+    priv fn cgp_bc1_mips(device: CPtr<CVoid>, width: u32, height: u32, levels: u32): CPtr<CVoid>
     priv fn cgp_view(texture: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_sampler(device: CPtr<CVoid>, linear: i32): CPtr<CVoid>
     priv fn cgp_sampler_config(device: CPtr<CVoid>, options: CPtr<u32>, count: usize, lod_min: f32, lod_max: f32): CPtr<
@@ -35,6 +36,13 @@ extern "C" {
     >
     priv fn cgp_upload(device: CPtr<CVoid>, texture: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
     priv fn cgp_upload_mip(device: CPtr<CVoid>, texture: CPtr<CVoid>, level: u32, bytes: CPtr<u8>, count: usize): i32
+    priv fn cgp_upload_bc1_mip(
+        device: CPtr<CVoid>,
+        texture: CPtr<CVoid>,
+        level: u32,
+        bytes: CPtr<u8>,
+        count: usize,
+    ): i32
     priv fn cgp_upload_region(
         device: CPtr<CVoid>,
         texture: CPtr<CVoid>,

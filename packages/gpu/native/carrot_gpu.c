@@ -835,6 +835,27 @@ static WGPUExtent3D extent(Object *tex) {
 }
 // Only the opt-in, attachment-only path uses the portable four-sample count.
 enum { COLOR_MSAA_SAMPLES = 4 };
+static uint32_t max_texture_mips(uint32_t width, uint32_t height) {
+    uint32_t longest = width > height ? width : height;
+    uint32_t levels = 1;
+    while ((longest >>= 1) != 0) ++levels;
+    return levels;
+}
+static void *make_texture(Context *ctx, const WGPUTextureDescriptor *desc, uint32_t alpha) {
+    Object *obj = wrap(ctx, TEXTURE, p.DeviceCreateTexture(ctx->device, desc));
+    if (!obj) return NULL;
+    obj->width = desc->size.width;
+    obj->height = desc->size.height;
+    obj->format = desc->format;
+    obj->mip_count = desc->mipLevelCount;
+    obj->sample_count = desc->sampleCount;
+    obj->flags = alpha;
+    obj->usage = desc->usage;
+    int needs_view = (desc->usage & (WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment)) != 0;
+    if (needs_view) obj->view = p.TextureCreateView(obj->raw, NULL);
+    if (!healthy(ctx) || (needs_view && !obj->view)) { cgp_release(obj); return NULL; }
+    return obj;
+}
 static void *texture_levels(void *device, uint32_t width, uint32_t height, uint32_t format,
                             uint32_t usage, uint32_t alpha, uint32_t levels, uint32_t samples) {
     Context *ctx = ((Object *)device)->ctx;
@@ -853,10 +874,7 @@ static void *texture_levels(void *device, uint32_t width, uint32_t height, uint3
         if ((usage & ~mask) || alpha != ALPHA_PREMULTIPLIED)
             return fail("unsupported depth texture usage or alpha encoding");
     }
-    uint32_t longest = width > height ? width : height;
-    uint32_t max_levels = 1;
-    while ((longest >>= 1) != 0) ++max_levels;
-    if (!levels || levels > max_levels || (levels > 1 &&
+    if (!levels || levels > max_texture_mips(width, height) || (levels > 1 &&
         (format != 0 || (usage & WGPUTextureUsage_RenderAttachment))))
         return fail("expected a valid RGBA8 sample mip chain without render attachment usage");
     WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
@@ -868,19 +886,7 @@ static void *texture_levels(void *device, uint32_t width, uint32_t height, uint3
     desc.mipLevelCount = levels;
     desc.sampleCount = samples;
     desc.usage = usage;
-    Object *obj = wrap(ctx, TEXTURE, p.DeviceCreateTexture(ctx->device, &desc));
-    if (!obj) return NULL;
-    obj->width = width;
-    obj->height = height;
-    obj->format = desc.format;
-    obj->mip_count = levels;
-    obj->sample_count = samples;
-    obj->flags = alpha;
-    obj->usage = desc.usage;
-    int needs_view = (usage & (WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment)) != 0;
-    if (needs_view) obj->view = p.TextureCreateView(obj->raw, NULL);
-    if (!healthy(ctx) || (needs_view && !obj->view)) { cgp_release(obj); return NULL; }
-    return obj;
+    return make_texture(ctx, &desc, alpha);
 }
 void *cgp_texture_config(void *device, uint32_t width, uint32_t height, uint32_t format,
                          uint32_t usage, uint32_t alpha) {
@@ -894,6 +900,29 @@ void *cgp_multisampled_color(void *device, uint32_t width, uint32_t height, uint
 void *cgp_texture_mips(void *device, uint32_t width, uint32_t height, uint32_t levels, uint32_t alpha) {
     return texture_levels(device, width, height, 0,
         WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst, alpha, levels, 1);
+}
+void *cgp_bc1_mips(void *device, uint32_t width, uint32_t height, uint32_t levels) {
+    Object *owner = device;
+    if (!owner || owner->kind != DEVICE || !owner->ctx) return fail("expected a GPU device");
+    Context *ctx = owner->ctx;
+    if (!alive(ctx)) return NULL;
+    if (!p.DeviceHasFeature(ctx->device, WGPUFeatureName_TextureCompressionBC))
+        return fail("BC1 requires texture_compression_bc enabled when requesting this device");
+    uint32_t max = ctx->limits.maxTextureDimension2D;
+    // wgpu-core requires level zero to be block aligned. Padding it would
+    // change logical extents and could change the layout of its later mips.
+    if (!width || !height || (width & 3u) || (height & 3u) || width > max || height > max)
+        return fail("BC1 base width and height must be nonzero multiples of four within device limits");
+    if (!levels || levels > max_texture_mips(width, height))
+        return fail("invalid BC1 mip count");
+    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.format = WGPUTextureFormat_BC1RGBAUnorm;
+    desc.dimension = WGPUTextureDimension_2D;
+    desc.size = (WGPUExtent3D){width, height, 1};
+    desc.mipLevelCount = levels;
+    desc.sampleCount = 1;
+    desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    return make_texture(ctx, &desc, ALPHA_STRAIGHT);
 }
 void *cgp_view(void *texture) {
     Object *tex = texture;
@@ -1009,6 +1038,50 @@ int32_t cgp_upload_mip(void *device, void *texture, uint32_t level, const uint8_
 }
 int32_t cgp_upload(void *device, void *texture, const uint8_t *bytes, size_t count) {
     return cgp_upload_mip(device, texture, 0, bytes, count);
+}
+
+int32_t cgp_upload_bc1_mip(void *device, void *texture, uint32_t level, const uint8_t *bytes, size_t count) {
+    Object *owner = device, *tex = texture;
+    if (!owner || owner->kind != DEVICE || !owner->ctx || !tex || tex->kind != TEXTURE) {
+        fail("expected a GPU device and a BC1 texture");
+        return 0;
+    }
+    Context *ctx = owner->ctx;
+    if (!same_device(ctx, tex)) return 0;
+    if (tex->format != WGPUTextureFormat_BC1RGBAUnorm || !(tex->usage & WGPUTextureUsage_CopyDst) ||
+        !tex->width || !tex->height || tex->sample_count != 1) {
+        fail("expected a single-sample BC1 copy destination");
+        return 0;
+    }
+    if (level >= tex->mip_count || level >= 32) {
+        fail("BC1 mip level is outside this texture");
+        return 0;
+    }
+
+    const uint32_t columns = (mip_axis(tex->width, level) - 1u) / 4u + 1u;
+    const uint32_t rows = (mip_axis(tex->height, level) - 1u) / 4u + 1u;
+    if (columns > UINT32_MAX / 8u || rows > UINT32_MAX / 4u) {
+        fail("BC1 block dimensions cannot be represented");
+        return 0;
+    }
+    const uint32_t stride = columns * 8u;
+    const uint64_t required = (uint64_t)stride * rows;
+    if (!bytes || required != (uint64_t)count) {
+        fail("BC1 upload requires exactly one tightly packed array of blocks for the level");
+        return 0;
+    }
+    WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    dst.texture = tex->raw;
+    dst.mipLevel = level;
+    dst.aspect = WGPUTextureAspect_All;
+    WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    layout.bytesPerRow = stride;
+    layout.rowsPerImage = rows;
+    // QueueWriteTexture takes physical, block-rounded texel extents, but
+    // layout rows are block rows. No 256-byte copy-buffer padding is needed.
+    WGPUExtent3D size = {columns * 4u, rows * 4u, 1};
+    p.QueueWriteTexture(ctx->queue, &dst, bytes, count, &layout, &size);
+    return healthy(ctx);
 }
 
 static int finish_submit(Context *ctx, WGPUCommandEncoder encoder) {
