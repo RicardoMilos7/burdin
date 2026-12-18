@@ -1086,6 +1086,134 @@ license = "SDL-LICENSE.txt"
         self.assertIn("Staged linux-x86_64:", result.stdout)
         self.assertEqual(stage.verify(self.output)["target"], self.target)
 
+    def dist_cli(self, kind, *flags):
+        scratch = self.root / "dist temporary files"
+        scratch.mkdir(exist_ok=True)
+        env = dict(os.environ, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
+        command = [sys.executable, stage.__file__, "--dist", kind, self.manifest, self.output,
+                   "--target", self.target, "--executable", self.artifact, *flags]
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertEqual(list(self.output.glob(".radish-*")), [])
+        return result
+
+    def test_dist_archive_cli_matches_explicit_staging_for_all_targets(self):
+        explicit = self.root / "explicit archives"
+        explicit.mkdir()
+        self.output.mkdir()
+        for system in ("windows", "linux", "macos"):
+            for arch in ("x86_64", "aarch64"):
+                with self.subTest(system=system, arch=arch):
+                    self.fixture(system, arch)
+                    stage_path = self.root / self.target
+                    stage.stage_project(self.manifest, stage_path, self.target, executable=self.artifact)
+                    expected, checksum, manifest_digest = stage.archive(stage_path, explicit)
+                    result = self.dist_cli("archive", "--sha256", manifest_digest)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"Archive SHA-256: {checksum}", result.stdout)
+                    self.assertIn(f"bundle.json SHA-256: {manifest_digest}", result.stdout)
+                    artifact = self.output / expected.name
+                    self.assertEqual(artifact.read_bytes(), expected.read_bytes())
+        self.assertEqual(len(list(self.output.iterdir())), 6)
+
+    def test_dist_deb_cli_matches_explicit_staging_for_both_linux_architectures(self):
+        explicit = self.root / "explicit packages"
+        explicit.mkdir()
+        self.output.mkdir()
+        for arch in ("x86_64", "aarch64"):
+            with self.subTest(arch=arch):
+                self.fixture("linux", arch)
+                (self.project / "icon.png").write_bytes(fixture_png())
+                self.manifest.write_text(self.text.replace("app.svg", "app.png").replace("icon.svg", "icon.png"),
+                                         encoding="utf-8")
+                stage_path = self.root / self.target
+                stage.stage_project(self.manifest, stage_path, self.target, executable=self.artifact)
+                expected, checksum, manifest_digest = stage.deb(stage_path, explicit, maintainer=_DEB_CONTACT,
+                                                                depends=("libc6",))
+                result = self.dist_cli("deb", "--sha256", manifest_digest, "--maintainer", _DEB_CONTACT,
+                                       "--depends", "libc6")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"Debian package SHA-256: {checksum}", result.stdout)
+                self.assertIn(f"bundle.json SHA-256: {manifest_digest}", result.stdout)
+                artifact = self.output / expected.name
+                self.assertEqual(artifact.read_bytes(), expected.read_bytes())
+        self.assertEqual(len(list(self.output.iterdir())), 2)
+
+    def test_dist_cli_rejects_wrong_target_pin_and_mode_and_never_overwrites(self):
+        self.output.mkdir()
+        for kind, flags, error in (
+            ("archive", ("--sha256", "0" * 64), "bundle.json SHA-256 mismatch"),
+            ("archive", ("--build",), "does not take --build or --carrot"),
+            ("archive", ("--carrot", "unused"), "does not take --build or --carrot"),
+            ("archive", ("--maintainer", _DEB_CONTACT), "are for --deb"),
+            ("archive", ("--archive",), "not allowed with argument"),
+            ("deb", (), "requires --maintainer"),
+            ("deb", ("--maintainer", _DEB_CONTACT), "use a staged .png asset"),
+        ):
+            with self.subTest(kind=kind, flags=flags):
+                result = self.dist_cli(kind, *flags)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(list(self.output.iterdir()), [])
+        self.fixture("windows")
+        result = self.dist_cli("deb", "--maintainer", _DEB_CONTACT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires a Linux target", result.stderr)
+        self.fixture()
+        self.artifact.write_bytes(header("windows"))
+        result = self.dist_cli("archive")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("expected a thin linux-x86_64 executable", result.stderr)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+        self.fixture()
+        result = self.dist_cli("archive")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        artifact = self.output / "field_notes-1.2.3-linux-x86_64.tar.gz"
+        previous = artifact.read_bytes()
+        result = self.dist_cli("archive")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to overwrite", result.stderr)
+        self.assertEqual(artifact.read_bytes(), previous)
+        self.assertEqual(list(self.output.iterdir()), [artifact])
+
+    def test_dist_does_not_clobber_an_artifact_created_after_the_name_check(self):
+        self.output.mkdir()
+        scratch = self.root / "dist temporary files"
+        scratch.mkdir()
+        publish = stage._publish_artifact
+        for kind in ("archive", "deb"):
+            with self.subTest(kind=kind):
+                # No icon is required; this test targets the shared publisher.
+                self.manifest.write_text(self.text.replace('icon = "brand/app.svg"\n', ""), encoding="utf-8")
+                created = []
+
+                def competing_publish(temporary, output):
+                    with output.open("xb") as existing:
+                        existing.write(b"published by another process")
+                    created.append(output)
+                    return publish(temporary, output)
+
+                contact = _DEB_CONTACT if kind == "deb" else None
+                with mock.patch.object(stage.tempfile, "tempdir", str(scratch)), \
+                        mock.patch.object(stage, "_publish_artifact", side_effect=competing_publish):
+                    with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+                        stage.dist_project(self.manifest, self.output, self.target, executable=self.artifact,
+                                           artifact_format=kind, maintainer=contact)
+                self.assertEqual(len(created), 1)
+                self.assertEqual(created[0].read_bytes(), b"published by another process")
+                created[0].unlink()
+                self.assertEqual(list(scratch.iterdir()), [])
+                self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_dist_project_never_starts_a_subprocess_or_searches_for_a_tool(self):
+        self.output.mkdir()
+        with mock.patch.object(stage.subprocess, "Popen", side_effect=AssertionError("dist launched a tool")), \
+                mock.patch.object(stage.shutil, "which", side_effect=AssertionError("dist searched for a tool")):
+            artifact, digest, _ = stage.dist_project(self.manifest, self.output, self.target,
+                                                     executable=self.artifact, artifact_format="archive")
+        self.assertEqual(hashlib.sha256(artifact.read_bytes()).hexdigest(), digest)
+
     def test_explicit_build_uses_offline_release_and_stages_only_its_output(self):
         compiler = self.project / "local compiler"
 

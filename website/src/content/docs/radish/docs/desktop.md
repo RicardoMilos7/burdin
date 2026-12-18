@@ -843,6 +843,39 @@ or converted to a platform icon. Use a new output directory; the tool
 won't replace an existing bundle. Staging does not install, sign, notarize,
 submit, or update the app. Package the verified stage separately below.
 
+## Package a prebuilt project in one command
+
+With Python 3.11 or newer, give `--dist` your own project's `carrot.toml`,
+a prebuilt executable that matches the selected target, and an existing
+output directory. The stager reads that target's local providers, licenses
+and assets from the same manifest described above.
+
+```shell
+mkdir -p dist
+python3 packages/radish/tools/stage.py --dist archive field_notes/carrot.toml dist \
+  --target linux-x86_64 --executable /path/to/field_notes
+```
+
+Use `--dist archive` to make a [portable archive](#package-a-portable-archive)
+for any supported thin target, or `--dist deb` on a Linux target:
+
+```shell
+python3 packages/radish/tools/stage.py --dist deb field_notes/carrot.toml dist \
+  --target linux-x86_64 --executable /path/to/field_notes \
+  --maintainer 'Field Notes Team <packaging@example.org>'
+```
+
+The [Debian requirements](#prepare-a-debian-package), including the PNG
+icon rule if one is declared, still apply. Each invocation packages one
+target. It verifies a temporary stage, removes it on success or error,
+and prints the final artifact and manifest SHA-256 digests. Supply
+`--sha256 DIGEST` to require a byte-identical manifest to one saved from a
+separate trusted stage. The final artifact is the same as with the two
+explicit steps and will not overwrite an existing one. This mode does not
+build, restore dependencies, launch the app, sign or install it. Use
+the separate [Windows MSI](#prepare-a-windows-msi) and
+[macOS package](#prepare-a-macos-package) steps for those installer formats.
+
 ## Stage an app with its assets
 
 The original JSON workflow still works for any already-built app. To try it,

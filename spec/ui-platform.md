@@ -489,10 +489,24 @@ signing, rollback mechanism or ABI verification. Inspect or extract the
 artifact to a new disposable directory before testing on a clean target.
 Windows and macOS installers are separate from this Linux slice.
 
+### Single-command prebuilt distribution (#1742)
+
+`python packages/radish/tools/stage.py --dist archive APP/carrot.toml
+OUTPUT_DIRECTORY --target TARGET --executable LOCAL_FILE` composes the
+same manifest-driven staging and verified archive writer in one step.
+Choose `--dist deb` instead for a Linux target and pass `--maintainer` and
+any explicitly declared `--depends` relations. Existing artifact formats,
+names, and trusted `--sha256` manifest pinning are unchanged. The mode
+accepts one target and a prebuilt executable only; it starts no tools or
+app process. Its temporary stage is removed on success or failure and a
+final artifact cannot replace an existing one. The separate stage and
+package commands remain available, including for MSI and macOS packages.
+
 `python packages/radish/tools/test_stage.py` exercises the six target
 layouts with fake headers and checks rejected inputs, deterministic
 output, archive/installer members and verification of damaged or altered
-bundles. The optional `dpkg-deb` fixture only reads installer metadata and
+bundles. CLI fixtures compare one-step archive and Debian bytes with the
+equivalent two-step results. The optional `dpkg-deb` fixture only reads installer metadata and
 contents; it does not install or run the fixture.
 `tests/check_radish_native.sh` additionally launches a real staged
 Linux app with SDL's dummy driver. These do not certify a native window,

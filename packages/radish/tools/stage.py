@@ -4,6 +4,8 @@
 Usage: python packages/radish/tools/stage.py app.json NEW_DIRECTORY
        python packages/radish/tools/stage.py carrot.toml NEW_DIRECTORY --target TARGET --build
        python packages/radish/tools/stage.py carrot.toml NEW_DIRECTORY --target TARGET --executable LOCAL_FILE
+       python packages/radish/tools/stage.py --dist archive carrot.toml OUTPUT_DIRECTORY --target TARGET --executable LOCAL_FILE
+       python packages/radish/tools/stage.py --dist deb carrot.toml OUTPUT_DIRECTORY --target TARGET --executable LOCAL_FILE --maintainer 'Name <email>'
        python packages/radish/tools/stage.py --verify DIRECTORY [--sha256 DIGEST]
        python packages/radish/tools/stage.py --archive DIRECTORY OUTPUT_DIRECTORY [--sha256 DIGEST]
        python packages/radish/tools/stage.py --deb DIRECTORY OUTPUT_DIRECTORY --maintainer 'Name <email>'
@@ -626,12 +628,16 @@ def _write_archive_entries(writer, is_zip, prefix, files, directories, raw, dige
             checked.verify(digests[relative], relative)
 
 
-def _artifact_path(root, output_directory, filename):
+def _artifact_directory(output_directory):
     output_info = output_directory.lstat()
     require(stat.S_ISDIR(output_info.st_mode)
             and not (getattr(output_info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
             "expected an existing archive output directory, not a link")
-    output_directory = output_directory.resolve(strict=True)
+    return output_directory.resolve(strict=True)
+
+
+def _artifact_path(root, output_directory, filename):
+    output_directory = _artifact_directory(output_directory)
     require(not output_directory.is_relative_to(root.resolve(strict=True)),
             "archive output directory must be outside the staged bundle")
     output = output_directory / filename
@@ -874,6 +880,31 @@ def deb(root, output_directory, expected_sha256=None, *, maintainer, depends=())
             _deb_ar_member(stream, "data.tar.gz", data, os.fstat(data.fileno()).st_size)
         digest = _publish_artifact(temporary, output)
     return output, digest, manifest_sha256
+
+
+def dist_project(manifest, output_directory, target, *, executable, artifact_format,
+                 expected_sha256=None, maintainer=None, depends=()):
+    """Package one explicitly named prebuilt project without invoking any tools."""
+    require(manifest.name == "carrot.toml", "--dist expects the package's carrot.toml")
+    require(executable is not None, "--dist requires --executable")
+    require(artifact_format in ("archive", "deb"), "--dist supports archive or deb")
+    if artifact_format == "deb":
+        require(target.startswith("linux-"), "--dist deb requires a Linux target")
+        require(maintainer is not None, "--dist deb requires --maintainer 'Name <email>'")
+    else:
+        require(maintainer is None and not depends, "--maintainer and --depends are only for Debian packaging")
+    if expected_sha256 is not None:
+        expected_sha256 = valid_digest(expected_sha256, "bundle.json")
+
+    # Fail before staging for an unavailable output directory. The existing
+    # writers recheck the destination and exclusively publish the final file.
+    output_directory = _artifact_directory(output_directory)
+    with tempfile.TemporaryDirectory(prefix="radish-dist-") as work:
+        staged = Path(work) / "stage"
+        stage_project(manifest, staged, target, executable=executable, build=False)
+        if artifact_format == "deb":
+            return deb(staged, output_directory, expected_sha256, maintainer=maintainer, depends=depends)
+        return archive(staged, output_directory, expected_sha256)
 
 
 # pkgbuild consumes a local payload directory. Preserve the full outer
@@ -1186,6 +1217,7 @@ def windows_msi(root, output_directory, expected_sha256=None, *, wix, manufactur
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dist", choices=("archive", "deb"), help="package a prebuilt carrot.toml project in one step")
     mode.add_argument("--verify", action="store_true", help="check a staged directory without running it")
     mode.add_argument("--archive", action="store_true", help="package a verified stage into a new portable archive")
     mode.add_argument("--deb", action="store_true", help="package a verified Linux stage into an unsigned .deb")
@@ -1194,8 +1226,8 @@ if __name__ == "__main__":
     parser.add_argument("--wix", type=Path, help="explicit trusted absolute path to preinstalled wix.exe for MSI packaging")
     parser.add_argument("--manufacturer", help="manufacturer display label (required for --windows-msi)")
     parser.add_argument("--sha256", help="trusted digest of bundle.json for verification or packaging")
-    parser.add_argument("--maintainer", help="Debian control contact, Name <email> (required for --deb)")
-    parser.add_argument("--depends", action="append", default=[], help="a literal Debian dependency for --deb (repeatable)")
+    parser.add_argument("--maintainer", help="Debian control contact, Name <email> (required for Debian packaging)")
+    parser.add_argument("--depends", action="append", default=[], help="a literal Debian dependency (repeatable)")
     parser.add_argument("--target", choices=TARGET_TRIPLES, help="target used for carrot.toml staging")
     parser.add_argument("--build", action="store_true", help="build a trusted carrot.toml project offline in release mode")
     parser.add_argument("--executable", type=Path, help="prebuilt target executable for carrot.toml staging")
@@ -1204,17 +1236,30 @@ if __name__ == "__main__":
     parser.add_argument("output", nargs="?", type=Path, help="new staging directory or existing archive output directory")
     args, unknown = parser.parse_known_args()
     if unknown:
-        parser.error("--verify takes one directory" if args.verify else
+        parser.error("--dist expects CARROT_TOML OUTPUT_DIRECTORY" if args.dist else
+                     "--verify takes one directory" if args.verify else
                      "--archive expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.archive else
                      "--deb expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.deb else
                      "--macos-pkg expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.macos_pkg else
                      "--windows-msi expects STAGED_DIRECTORY OUTPUT_DIRECTORY" if args.windows_msi else
                      "expected MANIFEST NEW_DIRECTORY")
     try:
-        require(args.deb or (args.maintainer is None and not args.depends), "--maintainer and --depends are for --deb")
+        require(args.deb or args.dist == "deb" or (args.maintainer is None and not args.depends),
+                "--maintainer and --depends are for --deb or --dist deb")
         require(args.windows_msi or (args.wix is None and args.manufacturer is None),
                 "--wix and --manufacturer are for --windows-msi")
-        if args.windows_msi:
+        if args.dist:
+            require(args.output is not None, "--dist expects CARROT_TOML OUTPUT_DIRECTORY")
+            require(not args.build and args.carrot is None, "--dist does not take --build or --carrot")
+            require(args.target is not None and args.executable is not None, "--dist requires --target and --executable")
+            artifact, checksum, manifest_checksum = dist_project(
+                args.source, args.output, args.target, executable=args.executable, artifact_format=args.dist,
+                expected_sha256=args.sha256, maintainer=args.maintainer, depends=args.depends)
+            print(f"Packaged: {artifact}")
+            print(f"{'Archive' if args.dist == 'archive' else 'Debian package'} SHA-256: {checksum}")
+            print(f"bundle.json SHA-256: {manifest_checksum}")
+            sys.exit(0)
+        elif args.windows_msi:
             require(args.output is not None, "--windows-msi expects STAGED_DIRECTORY OUTPUT_DIRECTORY")
             require(not (args.target or args.build or args.executable or args.carrot), "--windows-msi does not take build options")
             require(args.wix is not None and args.manufacturer is not None, "--windows-msi requires --wix and --manufacturer")
