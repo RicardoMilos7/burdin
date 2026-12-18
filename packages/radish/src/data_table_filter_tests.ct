@@ -10,6 +10,7 @@ priv use data_table.{
     TableCopyError,
     TableDraftEvent,
     TableEvent,
+    TablePage,
     TableRow,
     TableSortKey,
 }
@@ -84,6 +85,48 @@ test "table filter reprojects typed sorted changes without recycling a selected 
     assert_eq(table.row(1).unwrap().key.as_str(), "e")?
     assert_eq(table.selected().unwrap().key.as_str(), "c")?
     assert(!table.clear_row_filter())?
+}
+
+test "table page queries follow filtered order and anchor by immutable source ID" {
+    let mut table = crops()
+    table.resize(28.0)
+    assert(table.push(TableRow.new("gold", ["Turnip", "Root"])))?
+    let green = table.source_id("green").unwrap()
+    let white = table.source_id("white").unwrap()
+    let red = table.source_id("red").unwrap()
+    let checks = Shared.new(AtomicI32.new(0))
+    let calls = checks.clone()
+    table.set_row_filter(|row: &TableRow| {
+        let _ = calls.get().fetch_add(1)
+        row.cells[1].as_str() == "Root"
+    })
+    assert(table.sort(0, false))?
+    let first = TablePage { index: 0, first: 0, end: 2, page_count: 2 }
+    let last = TablePage { index: 1, first: 2, end: 3, page_count: 2 }
+    assert_eq(table.page(0, 2), Option.Some(first))?
+    assert_eq(table.page(1, 2), Option.Some(last))?
+    assert_eq(table.row(last.first).unwrap().key.as_str(), "gold")?
+    assert_eq(table.page_containing(white, 2), Option.Some(first))?
+    assert(table.page_containing(green, 2).is_none())?
+    assert(table.page_containing(white, 0).is_none())?
+    assert(table.page(0, 0).is_none() && table.page(usize.MAX, 2).is_none())?
+    assert_eq(table.page(0, usize.MAX).unwrap().end, 3)?
+    assert_eq(checks.get().load(), 4)?
+
+    assert(table.update(TableEvent.Select(red, 0)))?
+    assert(table.sort(0, true))?
+    assert_eq(table.page_containing(white, 2), Option.Some(last))?
+    assert_eq(table.row(last.first).unwrap().key.as_str(), "white")?
+    assert_eq(table.selected().unwrap().key.as_str(), "red")?
+    assert(table.replace_row(TableRow.new("gold", ["Turnip", "Leaf"])))?
+    assert(table.page(1, 2).is_none())?
+    assert_eq(table.page_containing(white, 2).unwrap().page_count, 1)?
+    assert(table.remove_row("white"))?
+    assert(table.page_containing(white, 2).is_none())?
+    assert_eq(checks.get().load(), 5)?
+    table.set_row_filter(|_row: &TableRow| false)
+    assert(table.page(0, 2).is_none())?
+    assert(table.page_containing(red, 2).is_none())?
 }
 
 test "table filter restricts navigation and stable TSV corners to matching committed rows" {

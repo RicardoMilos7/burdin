@@ -238,6 +238,28 @@ TableRow {
     }
 }
 
+/// A nonempty page of the table's current filtered and sorted rows.
+/// These are positions, not row identities. Resolve the page again after a
+/// table mutation, or follow a stable source ID with `page_containing`.
+///
+/// ```
+/// use radish.{DataTable, TableColumn, TablePage, TableRow}
+/// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 100.0)]), 28.0)
+/// assert(table.push(TableRow.new("radish", ["Radish"])))
+/// let page: TablePage = table.page(0, 20).unwrap()
+/// assert_eq((page.first, page.end), (0, 1))
+/// ```
+struct TablePage : Copy, Clone, Eq, Debug {
+    /// Zero-based page number.
+    index: usize,
+    /// First position in the current displayed order.
+    first: usize,
+    /// Position just after the page's last row.
+    end: usize,
+    /// Total nonempty pages at the requested size in the current order.
+    page_count: usize,
+}
+
 /// One corner of an app-owned cell range. Use the table's stable source ID,
 /// not the visible or sorted row position. The column is its index in the
 /// table's configured data columns, excluding any leading row-check column.
@@ -942,6 +964,58 @@ DataTable {
         }
         self.sync_display()
         true
+    }
+
+    /// Resolve a zero-based page in the current displayed order. Use
+    /// `first..end` with `row`; offscreen matches still count. Empty tables,
+    /// zero page sizes and unavailable pages return None, never a clamped
+    /// page. This neither allocates nor changes selection or scrolling.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableRow}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 100.0)]), 28.0)
+    /// assert(table.push(TableRow.new("radish", ["Radish"])))
+    /// assert(table.push(TableRow.new("chard", ["Chard"])))
+    /// assert(table.sort(0, false))
+    /// let first = table.page(0, 1).unwrap()
+    /// assert_eq(first.page_count, 2)
+    /// assert_eq(table.row(first.first).unwrap().key.as_str(), "chard")
+    /// ```
+    fn page(&self, index: usize, page_size: usize): Option<TablePage> {
+        let total = self.visible_len()
+        if page_size == 0 || total == 0 {
+            return Option.None
+        }
+        // Bound index before multiplying; even usize.MAX inputs cannot wrap.
+        let last = (total - 1) / page_size
+        if index > last {
+            return Option.None
+        }
+        let first = index * page_size
+        let end = first + page_size.min(total - first)
+        Option.Some(TablePage { index, first, end, page_count: last + 1 })
+    }
+
+    /// Resolve the page containing a stable source ID. A hidden, removed or
+    /// unknown row has no page. Resolve again after a sort or filter to keep
+    /// that record in view without scanning the displayed rows.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableRow}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 100.0)]), 28.0)
+    /// assert(table.push(TableRow.new("radish", ["Radish"])))
+    /// assert(table.push(TableRow.new("chard", ["Chard"])))
+    /// let radish = table.source_id("radish").unwrap()
+    /// assert(table.sort(0, false))
+    /// assert_eq(table.page_containing(radish, 1).unwrap().index, 1)
+    /// ```
+    fn page_containing(&self, source: usize, page_size: usize): Option<TablePage> {
+        if page_size == 0 {
+            return Option.None
+        }
+        let slot = self.ids.slot(source) orelse return Option.None
+        let at = self.display_position(slot) orelse return Option.None
+        self.page(at / page_size, page_size)
     }
 
     /// Row in displayed order, excluding filtered records but including offscreen rows.
@@ -1951,7 +2025,8 @@ DataTable {
         let mut width = 0.0
         for column in columns {
             let span = self.columns[column].width
-            let mut label = self.heading_label<M>(column)
+            let mut label = self
+                .heading_label<M>(column)
                 .key("read-only-heading:{column}")
                 .width(span)
                 .height(self.header)
@@ -1960,17 +2035,20 @@ DataTable {
             labels.push(label)
             width += span
         }
-        let header = Element<M>.group(Kind.Row, labels)
+        let header = Element<M>
+            .group(Kind.Row, labels)
             .semantic(Semantic.Row)
             .width(width)
             .height(self.header)
             .shrink(0.0)
             .key("read-only-table-header")
-        let body = self.viewport.view(
-            width,
-            |index: usize| self.read_only_row<M>(index, columns),
-            |dy| wrap(TableEvent.Scroll(dy)),
-        ).key("read-only-table-body")
+        let body = self.viewport
+            .view(
+                width,
+                |index: usize| self.read_only_row<M>(index, columns),
+                |dy| wrap(TableEvent.Scroll(dy)),
+            )
+            .key("read-only-table-body")
         Option.Some(self.constrained_table(self.table_surface(header, body, width), viewport_width))
     }
 
@@ -1982,7 +2060,8 @@ DataTable {
         let mut x = 0.0
         for column in columns {
             let width = self.columns[column].width
-            let mut cell = self.cell_label<M>(source, column, &Option.None, false)
+            let mut cell = self
+                .cell_label<M>(source, column, &Option.None, false)
                 .key("read-only-cell:{id}:{column}")
                 .width(width)
                 .height(height)

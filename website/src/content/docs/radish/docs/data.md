@@ -201,6 +201,17 @@ committed values. It only emits scroll events. Keep the normal `view` for
 editable tables; their ranges and TSV exports still use all configured
 columns. Hiding a column does not remove or protect its data.
 
+### Page through matching records
+
+For your own Previous and Next controls, keep a zero-based page index and
+size in the app model. Use `table.page(index, size)` and read rows at
+`first..end` in the current filtered and sorted order, including offscreen
+matches. `page_count` is the total for that size. Missing pages return
+`None` instead of jumping to a different page. To retain a selected record
+after sorting or filtering, query `page_containing(source_id, size)` and
+choose a fallback if the record is now hidden or removed. These queries do
+not change the table's scroll position or load records.
+
 ## Virtualize the view, not the data
 
 Virtualization means the tree contains the rows near the viewport, rather
