@@ -203,3 +203,100 @@ test "searchable combo semantic dismissal does not turn ordinary editor clicks i
     assert(app.frame())?
     assert_eq(app.model.city.query(), "Bar")?
 }
+
+priv use driver.Driver
+
+priv fn closing_picker(selected: bool): Driver<CityPicker, ComboEvent> {
+    let mut city = cities()
+    if selected {
+        assert(city.select("b"))
+    }
+    let _ = city.update(ComboEvent.Filter("León".to_string()))
+    Driver<CityPicker, ComboEvent>.new(CityPicker { city }, 180.0, 120.0)
+}
+
+priv fn selection_unchanged(d: &Driver<CityPicker, ComboEvent>, selected: bool) {
+    assert(!d.program.model.city.is_open())
+    if selected {
+        assert_eq(d.program.model.city.selected().unwrap().key.as_str(), "b")
+    } else {
+        assert(d.program.model.city.selected().is_none())
+    }
+}
+
+test "combo Close keyboard activation never commits its highlighted candidate" {
+    for key in [Key.Enter, Key.Space] {
+        for selected in [false, true] {
+            let mut d = closing_picker(selected)
+            let close = d.find_role(Role.Button, "Close City").unwrap()
+            assert(d.focus_id(close))?
+            let _ = d.press(key, Modifiers.none())
+            selection_unchanged(&d, selected)
+        }
+    }
+}
+
+test "combo Close pointer and assistive activation preserve committed selection" {
+    for selected in [false, true] {
+        let mut pointer = closing_picker(selected)
+        let close = pointer.find_role(Role.Button, "Close City").unwrap()
+        let bounds = pointer.bounds(close).unwrap()
+        let _ = pointer.input(Input.Down(bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.5))
+        let _ = pointer.input(Input.Up(bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.5))
+        selection_unchanged(&pointer, selected)
+
+        let mut assistive = closing_picker(selected)
+        let close = assistive.find_role(Role.Button, "Close City").unwrap()
+        let event = access_action(&mut assistive.program.tree, close, AccessAction.Activate).unwrap()
+        assistive.program.send(event)
+        let _ = assistive.program.frame()
+        selection_unchanged(&assistive, selected)
+    }
+}
+
+test "combo search still navigates and commits while Escape discards its candidate" {
+    for selected in [false, true] {
+        let mut escaped = closing_picker(selected)
+        let _ = escaped.press(Key.Escape, Modifiers.none())
+        selection_unchanged(&escaped, selected)
+    }
+    let mut city = cities()
+    let _ = city.update(ComboEvent.Toggle)
+    let mut d = Driver<CityPicker, ComboEvent>.new(CityPicker { city }, 180.0, 120.0)
+    let _ = d.press(Key.Down, Modifiers.none())
+    assert_eq(d.program.model.city.highlighted().unwrap().key.as_str(), "s")?
+    assert(d.type_text("Bar"))?
+    assert_eq(d.program.model.city.query(), "Bar")?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.city.selected().unwrap().key.as_str(), "b")?
+    assert(!d.program.model.city.is_open())?
+}
+
+test "plain select has no separate Close button and keeps normal commit and Escape behavior" {
+    for key in [Key.Enter, Key.Space] {
+        let mut city = cities()
+        city.searchable = false
+        let _ = city.update(ComboEvent.Toggle)
+        let mut d = Driver<CityPicker, ComboEvent>.new(CityPicker { city }, 180.0, 120.0)
+        assert(d.find_role(Role.Button, "Close City").is_none())?
+        let trigger = combo_id(&accessibility(&d.program.tree))
+        assert(d.focus_id(trigger))?
+        let _ = d.press(Key.Down, Modifiers.none())
+        let _ = d.press(key, Modifiers.none())
+        assert_eq(d.program.model.city.selected().unwrap().key.as_str(), "s")?
+        assert(!d.program.model.city.is_open())?
+    }
+    for selected in [false, true] {
+        let mut city = cities()
+        city.searchable = false
+        if selected {
+            assert(city.select("b"))?
+        }
+        let _ = city.update(ComboEvent.Toggle)
+        let mut d = Driver<CityPicker, ComboEvent>.new(CityPicker { city }, 180.0, 120.0)
+        let trigger = combo_id(&accessibility(&d.program.tree))
+        assert(d.focus_id(trigger))?
+        let _ = d.press(Key.Escape, Modifiers.none())
+        selection_unchanged(&d, selected)
+    }
+}

@@ -34,6 +34,12 @@ visible but cannot be selected. Set `searchable = false` for a select without
 a search editor. A descriptive control name and option labels supply the
 combo/option semantics; don't replace them with row numbers.
 
+An open searchable combo has a separate **Close** button. Enter, Space,
+pointer clicks and assistive activation on that button dismiss the menu
+without committing its highlighted candidate. Enter in the search field
+still commits. A plain, non-searchable select has no separate Close button:
+its display keeps ordinary Enter/Space commit behavior and Escape cancels.
+
 ```carrot
 use radish.{ComboBox, ComboChoice, ComboEvent, Key, Tree, check_accessibility}
 

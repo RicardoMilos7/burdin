@@ -285,6 +285,15 @@ ComboBox {
     }
 
     /// Render a select or editable combo. Arrow keys move the highlight, Enter commits and Escape cancels.
+    /// Enter and Space on the searchable combo's Close button dismiss without committing the candidate.
+    ///
+    /// ```
+    /// # use radish.{ComboBox, ComboChoice, ComboEvent}
+    /// let mut city = ComboBox.new("City")
+    /// assert(city.push(ComboChoice.new("l", "León")))
+    /// let control = city.view<ComboEvent>(180.0, |event| event)
+    /// assert_eq(control.preferred_width, 180.0)
+    /// ```
     fn view<M>(&self, width: f64, wrap: Fn(ComboEvent): M): Element<M> {
         let route = Shared.new(wrap)
         let w = width.max(30.0)
@@ -299,7 +308,21 @@ ComboBox {
                     let send = filter.get()
                     send(ComboEvent.Filter(value))
                 })
-            let close = text<M>("-").named("Close {title}").on_press(dispatch(ComboEvent.Toggle))
+            let close_keys = route.clone()
+            let close = text<M>("-")
+                .named("Close {title}")
+                .on_press(dispatch(ComboEvent.Toggle))
+                .on_event(
+                    |input: Input|: Option<M> {
+                        if let Input.KeyDown(key, _) = input {
+                            if key == Key.Enter || key == Key.Space {
+                                let send = close_keys.get()
+                                return Option.Some(send(ComboEvent.Toggle))
+                            }
+                        }
+                        Option.None
+                    },
+                )
             let items = List<Element<M>>.from([
                 field.width(w - 26.0).height(30.0).at(0.0, 0.0),
                 close.width(26.0).height(30.0).at(w - 26.0, 0.0),
