@@ -110,6 +110,16 @@ int main(void) {
     assert(!cw_cocoa_replacement_valid(0,0,(CwCocoaRange){0,0}));
     assert(cw_cocoa_replacement_valid(1,4,(CwCocoaRange){1,2}));
     assert(!cw_cocoa_replacement_valid(1,4,(CwCocoaRange){3,ULONG_MAX}));
+    loop=(CwCocoaLoop){0};first.loop=&loop;first.live=1;
+    CwEvent modifier={.kind=CW_KEY,.code=0x38,.scan=0x38,.modifiers=1};
+    cw_cocoa_flags(&first,modifier,1ul<<17);assert(loop.events[0].a==1);
+    modifier.code=0x3c;cw_cocoa_flags(&first,modifier,1ul<<17);assert(loop.events[1].a==1);
+    modifier.code=0x38;cw_cocoa_flags(&first,modifier,1ul<<17);assert(loop.events[2].a==0);
+    modifier.code=0x3c;modifier.modifiers=0;cw_cocoa_flags(&first,modifier,0);assert(loop.events[3].a==0);
+    modifier.code=0x39;modifier.modifiers=16;cw_cocoa_flags(&first,modifier,1ul<<16);
+    modifier.modifiers=0;cw_cocoa_flags(&first,modifier,0);
+    assert(loop.count==8&&loop.events[4].a==1&&loop.events[5].a==0&&loop.events[6].a==1&&loop.events[7].a==0);
+    assert(!first.keys[0x38]&&!first.keys[0x3c]&&!first.keys[0x39]);free(loop.events);
     char clip[16]={0};size_t written=999;
     assert(cw_cocoa_clipboard_copy("é 🌱",strlen("é 🌱"),clip,sizeof(clip),&written));
     assert(written==strlen("é 🌱")&&memcmp(clip,"é 🌱",written)==0);

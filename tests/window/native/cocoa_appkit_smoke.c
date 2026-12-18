@@ -42,6 +42,15 @@ int main(void) {
     assert(backend->metrics(loop, first, &metrics));
     assert(metrics.width==cw_cocoa_extent(400.0*metrics.scale));
     assert(metrics.height==cw_cocoa_extent(240.0*metrics.scale));
+    uint64_t layer=0;
+    assert(backend->metal(loop,first,1,&layer)&&layer);
+    assert(backend->native(loop,first,handles)&&handles[2]==layer);
+    uint8_t one_pixel[4]={255,0,0,255};
+    assert(!backend->present(loop,first,1,1,one_pixel,sizeof(one_pixel)));
+    assert(backend->metal(loop,first,0,&layer)&&!layer);
+    assert(backend->present(loop,first,1,1,one_pixel,sizeof(one_pixel)));
+    assert(backend->edit(loop,first,1,8.0,12.0,1.0,18.0));
+    assert(backend->edit(loop,first,0,8.0,12.0,1.0,18.0));
     assert(backend->visible(loop, second, 0));
     assert(backend->metrics(loop, second, &metrics) && !metrics.visible);
     assert(backend->visible(loop, second, 1));

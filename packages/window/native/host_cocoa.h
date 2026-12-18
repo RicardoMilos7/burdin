@@ -337,6 +337,27 @@ static void cw_cocoa_mouse(CwCocoaId self, CwCocoaSel command, CwCocoaId input) 
     }
     cw_cocoa_queue(host, event);
 }
+static void cw_cocoa_flags(CwCocoaWindow *host, CwEvent event, unsigned long raw_flags) {
+    unsigned bit = event.code == 0x38 || event.code == 0x3c ? 1u
+        : event.code == 0x3b || event.code == 0x3e ? 2u
+        : event.code == 0x3a || event.code == 0x3d ? 4u
+        : event.code == 0x37 || event.code == 0x36 ? 8u : 0u;
+    if (event.code == 0x39) {
+        // Caps Lock supplies lock-state changes, not physical up notifications.
+        // Emit one press/release pair per toggle; keep lock state in modifiers.
+        event.a = 1; cw_cocoa_queue(host, event);
+        event.a = 0; cw_cocoa_queue(host, event);
+        host->keys[event.code] = 0;
+        return;
+    }
+    if (event.code == 0x3f) event.a = (raw_flags & (1ul << 23)) != 0; // Fn remains an unknown physical key.
+    else {
+        if (!bit || event.code >= sizeof(host->keys)) return;
+        event.a = (event.modifiers & bit) && !host->keys[event.code];
+    }
+    if (event.code < sizeof(host->keys)) host->keys[event.code] = (unsigned char)event.a;
+    cw_cocoa_queue(host, event);
+}
 static void cw_cocoa_key(CwCocoaId self, CwCocoaSel command, CwCocoaId input) {
     CwCocoaWindow *host = cw_cocoa_host(self);
     if (!host) return;
@@ -348,13 +369,8 @@ static void cw_cocoa_key(CwCocoaId self, CwCocoaSel command, CwCocoaId input) {
     event.a = command == cw_cocoa_sel("keyDown:");
     event.b = event.a && cw_cocoa_boolean(input, "isARepeat");
     if (command == cw_cocoa_sel("flagsChanged:")) {
-        unsigned bit = event.code == 0x38 || event.code == 0x3c ? 1u
-            : event.code == 0x3b || event.code == 0x3e ? 2u
-            : event.code == 0x3a || event.code == 0x3d ? 4u
-            : event.code == 0x37 || event.code == 0x36 ? 8u
-            : event.code == 0x39 ? 16u : 0u;
-        if (!bit || event.code >= sizeof(host->keys)) return;
-        event.a = (event.modifiers & bit) && (event.code == 0x39 || !host->keys[event.code]);
+        cw_cocoa_flags(host, event, flags);
+        return;
     }
     if (event.code < sizeof(host->keys)) host->keys[event.code] = (unsigned char)event.a;
     cw_cocoa_queue(host, event);
@@ -362,6 +378,14 @@ static void cw_cocoa_key(CwCocoaId self, CwCocoaSel command, CwCocoaId input) {
         CwCocoaId list = cw_cocoa_id1(cw_cocoa_runtime.get_class("NSArray"), "arrayWithObject:", input);
         cw_cocoa_object(self, "interpretKeyEvents:", list);
     }
+}
+static unsigned char cw_cocoa_equivalent(CwCocoaId self, CwCocoaSel command, CwCocoaId input) {
+    (void)command;
+    CwCocoaWindow *host = cw_cocoa_host(self);
+    if (!host || !cw_cocoa_boolean(host->window, "isKeyWindow")
+        || !(cw_cocoa_number(input, "modifierFlags") & (1ul << 20))) return 0;
+    cw_cocoa_key(self, cw_cocoa_sel("keyDown:"), input);
+    return 1;
 }
 static CwCocoaId cw_cocoa_plain_string(CwCocoaId value) {
     if (!value) return NULL;
@@ -627,6 +651,7 @@ static int cw_cocoa_classes(void) {
     CW_COCOA_METHOD(view, "draggingUpdated:", cw_cocoa_drag_enter, "Q@:@");
     CW_COCOA_METHOD(view, "prepareForDragOperation:", cw_cocoa_drag_prepare, "c@:@");
     CW_COCOA_METHOD(view, "performDragOperation:", cw_cocoa_drag_perform, "c@:@");
+    CW_COCOA_METHOD(view, "performKeyEquivalent:", cw_cocoa_equivalent, "c@:@");
     CW_COCOA_METHOD(view, "keyDown:", cw_cocoa_key, "v@:@");
     CW_COCOA_METHOD(view, "keyUp:", cw_cocoa_key, "v@:@");
     CW_COCOA_METHOD(view, "flagsChanged:", cw_cocoa_key, "v@:@");
@@ -893,7 +918,8 @@ static int cw_cocoa_poll(void *opaque, CwEvent *out) {
             CwCocoaId window = cw_cocoa_id(event, "window");
             CwCocoaWindow *host = loop->windows;
             while (host && host->window != window) host = host->next;
-            if (host && (type == 10ul || type == 11ul)) cw_cocoa_key(host->view, cw_cocoa_sel(type == 10ul ? "keyDown:" : "keyUp:"), event);
+            if (host && type == 11ul && (cw_cocoa_number(event, "modifierFlags") & (1ul << 20))
+                && cw_cocoa_boolean(host->window, "isKeyWindow")) cw_cocoa_key(host->view, cw_cocoa_sel("keyUp:"), event);
             else cw_cocoa_object(loop->app, "sendEvent:", event);
         }
         cw_cocoa_void(loop->app, "updateWindows");

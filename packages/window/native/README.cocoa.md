@@ -34,12 +34,13 @@ loaded. The common frontend owns dispatch and the public Carrot API.
 
 This is **not** a production-readiness or SDL-replacement claim. The capability
 mask now includes the implemented transport services, but this is not a claim
-that every IME, chooser, drag-and-drop or VoiceOver workflow has been verified. The text
-client accepts composition callbacks and converts the app's physical caret
+that every IME, chooser, drag-and-drop or VoiceOver workflow has been verified.
+The text client accepts composition callbacks and converts the app's physical caret
 rectangle to AppKit screen coordinates. Surrounding-document reconversion and
 replacement outside the retained composition are not provided by this
 transport. Such requests fail explicitly rather than inserting at the wrong
-location; replacements inside the marked range preserve its prefix/suffix. Preedit is limited to 1023 UTF-8 bytes and
+location; replacements inside the marked range preserve its prefix/suffix.
+Preedit is limited to 1023 UTF-8 bytes and
 committed text to 1 MiB per callback; overflow is reported, not silently truncated.
 
 Metal acquisition/release is explicit through the transport, with the GPU
@@ -50,9 +51,9 @@ querying handles leaves software mode unchanged.
 Clipboard reads return an owned bounded UTF-8 snapshot, including a distinct
 empty-string success; missing text format differs from read failure. Invalid
 UTF-8/NUL/oversized writes are rejected before clearing the pasteboard. No native
-clipboard is accessed by the pure C tests. Fullscreen, cursor/grab modes, parent/modal relationships,
-and touch/gamepads still need their shared transport methods and implementation. AccessKit integration is owned by the
-frontend; these NSViews have not been tested with VoiceOver.
+clipboard is accessed by the pure C tests. Fullscreen, cursor/grab modes,
+parent/modal relationships and touch/gamepads still need their shared transport
+methods and implementation. AccessKit integration is owned by the frontend; these NSViews have not been tested with VoiceOver.
 
 ## Asynchronous native panels
 
@@ -77,6 +78,20 @@ From the repository root:
 ```sh
 python3 tests/check_cocoa_native_transport.py
 ```
+
+On a Mac with a graphical login session, separately run:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror tests/window/native/cocoa_appkit_smoke.c -o /tmp/cocoa-smoke
+/tmp/cocoa-smoke
+```
+
+The Mac smoke creates real windows, checks Retina size conversion, owns a software
+frame, exercises Metal-layer leasing (not GPU rendering), activates/deactivates
+IME positioning, and refuses a native close request before destruction. It does
+not read or overwrite the user's clipboard. Chooser interaction, actual pixels,
+Finder drops, CJK/emoji/RTL composition, mixed-monitor moves, GPU presentation,
+and VoiceOver still need real interactive verification.
 
 This runs pure C transport tests and checks both struct-return source branches.
 It is not a macOS SDK cross-build. There is no macOS SDK, clang, AppKit or graphical
