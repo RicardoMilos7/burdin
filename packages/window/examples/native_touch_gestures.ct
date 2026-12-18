@@ -1,0 +1,49 @@
+//! Native touch gesture smoke; prints pan, pinch and rotate without injecting input.
+use std.env
+use std.time.{Duration, Instant, sleep}
+
+use window.{BackendKind, NativeEventLoop, TouchGestureTracker, WindowConfig, WindowEvent}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 2 || args[1].as_str() == "--help" {
+        println("native_touch_gestures x11|wayland|win32|cocoa")
+        return Result.Ok(())
+    }
+    let backend = match args[1].as_str() {
+        "x11" => BackendKind.X11,
+        "wayland" => BackendKind.Wayland,
+        "win32" => BackendKind.Win32,
+        "cocoa" => BackendKind.Cocoa,
+        _ => {
+            println("Use --help for the supported backends.")
+            return Result.Ok(())
+        }
+    }
+    let mut host = NativeEventLoop.open(backend)?
+    let id = host.create_window(WindowConfig.new("Carrot: two-contact gesture smoke", 460.0, 250.0))?
+    let mut gestures = TouchGestureTracker.new()
+    let started = Instant.now()
+    while started.elapsed().as_millis() < 30_000 {
+        for event in host.poll_events()?.iter() {
+            if event.window_id != id {
+                continue
+            }
+            let signal = match event.event {
+                WindowEvent.Touch(contact) => gestures.update(contact),
+                WindowEvent.Focused(false) | WindowEvent.ScaleFactorChanged { .. } => gestures.reset(),
+                WindowEvent.CloseRequested | WindowEvent.Destroyed => {
+                    let _ = gestures.reset()
+                    return Result.Ok(())
+                }
+                _ => Option.None,
+            }
+            if let Option.Some(gesture) = signal {
+                println("{gesture:?}")
+            }
+        }
+        sleep(Duration.from_millis(12))
+    }
+    let _ = gestures.reset()
+    Result.Ok(())
+}

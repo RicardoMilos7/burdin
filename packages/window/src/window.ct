@@ -50,6 +50,7 @@ use events.{
     TouchPhase,
     WindowEvent,
 }
+use touch_gesture.{TouchGesture, TouchGestureSample, TouchGestureTracker}
 use types.{
     BackendKind,
     CursorGrabMode,

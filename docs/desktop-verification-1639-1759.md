@@ -561,3 +561,18 @@ input method for a composition. The gutter should number hard lines only.
 Click and drag in the text body and confirm caret, selection, and IME
 candidate placement stay inside the text body. Verify the numbers are not
 announced as independently focusable controls by your screen reader.
+
+## #1752: two-contact gestures on a touch-capable desktop
+
+Run `carrot run packages/window/examples/native_touch_gestures.ct -- wayland`,
+substituting `x11`, `win32` or `cocoa` for the desktop you are testing.
+Place two fingers on the window, then pan, pinch and rotate. Check that the
+reported center/pan use window pixels, separation starts at scale 1, and
+rotation stays continuous across the half-turn angle. One finger does not
+start a gesture; a third contact should not replace either active finger.
+Lift one finger, switch focus, and verify an Ended or Cancelled event as
+appropriate. An OS touchpad that does not send raw contacts may not work.
+
+Headless tests feed synthetic points to the helper. They do not establish
+whether each desktop reports physical contacts, or whether SDL and Radish
+route them to applications.

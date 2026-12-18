@@ -73,3 +73,20 @@ python3 tests/check_native_window.py
 Run that command from the repository root. Actual backend smoke programs are
 separate and opt-in. Passing these checks does not make #1639 complete; Radish's
 SDL fallback remains until the migration is finished.
+
+## Interpret two touch contacts
+
+Create one `TouchGestureTracker` per window and feed it the window's
+`WindowEvent.Touch` events. It reports the center and pan in physical
+pixels, relative separation (pinch scale), and clockwise rotation in radians.
+Two distinct contacts start the gesture. Extra contacts are ignored; lifting
+one ends the pair, and loss of focus or a close should reset the tracker.
+The tracker has bounded storage and no OS calls.
+
+```sh
+carrot run packages/window/examples/native_touch_gestures.ct -- wayland
+```
+
+This example needs a desktop that delivers raw touch contacts to the window.
+A touchpad or OS gesture that never delivers two contacts will not produce an
+event. No SDL/Radish routing or gesture policy is changed by the helper.

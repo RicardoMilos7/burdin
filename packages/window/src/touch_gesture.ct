@@ -1,0 +1,244 @@
+//! Optional, model-owned pan, pinch and rotate gestures over native contacts.
+priv use events.{TouchEvent, TouchPhase}
+priv use types.PhysicalPosition
+
+/// Two-finger geometry in physical window pixels. Scale is relative to the
+/// initial separation; rotation accumulates radians, with positive rotation
+/// clockwise in the usual window coordinate system (Y increases downward).
+struct TouchGestureSample : Copy, Clone, Eq, Debug {
+    center_x: f64,
+    center_y: f64,
+    pan_x: f64,
+    pan_y: f64,
+    scale: f64,
+    rotation: f64,
+}
+
+enum TouchGesture : Copy, Clone, Eq, Debug {
+    Started(TouchGestureSample),
+    Changed(TouchGestureSample),
+    Ended,
+    Cancelled,
+}
+
+priv struct Point : Copy, Clone {
+    id: u64,
+    position: PhysicalPosition,
+}
+
+priv struct Pair : Copy, Clone {
+    x: f64,
+    y: f64,
+    distance: f64,
+    angle: f64,
+}
+
+priv struct Active : Copy, Clone {
+    anchor: Pair,
+    last_angle: f64,
+    rotation: f64,
+}
+
+/// Track the first two contacts from one window. Extra contacts are ignored
+/// until a later Started event; unknown moves never create a contact. No
+/// allocations, OS calls or side effects. Reset it on blur/close or when
+/// switching windows. A click or one-finger drag never becomes a gesture.
+///
+/// ```
+/// use window.{PhysicalPosition, TouchEvent, TouchGestureTracker, TouchPhase}
+/// let mut gestures = TouchGestureTracker.new()
+/// let down = TouchEvent { id: 1, position: PhysicalPosition.new(30, 40), phase: TouchPhase.Started, force: Option.None }
+/// assert(gestures.update(down).is_none())
+/// ```
+struct TouchGestureTracker {
+    priv points: [Option<Point>; 2],
+    priv active: Option<Active>,
+}
+
+TouchGestureTracker {
+    fn new(): TouchGestureTracker {
+        TouchGestureTracker { points: [Option.None, Option.None], active: Option.None }
+    }
+
+    /// Discard both contacts and report cancellation only if a gesture ran.
+    fn reset(&mut self): Option<TouchGesture> {
+        self.points = [Option.None, Option.None]
+        let was_active = self.active.is_some()
+        self.active = Option.None
+        if was_active {
+            Option.Some(TouchGesture.Cancelled)
+        } else {
+            Option.None
+        }
+    }
+
+    priv fn locate(&self, id: u64): Option<usize> {
+        for index in 0..2 as usize {
+            if let Option.Some(point) = self.points[index] {
+                if point.id == id {
+                    return Option.Some(index)
+                }
+            }
+        }
+        Option.None
+    }
+
+    priv fn pair(&self): Option<Pair> {
+        let a = self.points[0] orelse return Option.None
+        let b = self.points[1] orelse return Option.None
+        let x1 = a.position.x as f64
+        let y1 = a.position.y as f64
+        let x2 = b.position.x as f64
+        let y2 = b.position.y as f64
+        let dx = x2 - x1
+        let dy = y2 - y1
+        let length = (dx * dx + dy * dy).sqrt()
+        Option.Some(Pair { x: (x1 + x2) * 0.5, y: (y1 + y2) * 0.5, distance: length, angle: dy.atan2(dx) })
+    }
+
+    priv fn geometry(&mut self): Option<TouchGesture> {
+        let pair = self.pair() orelse return Option.None
+        if let Option.Some(mut active) = self.active {
+            if pair.distance >= 1.0 {
+                let delta = pair.angle - active.last_angle
+                let turn = f64.PI * 2.0
+                active.rotation += if delta > f64.PI {
+                    delta - turn
+                } else if delta < -f64.PI {
+                    delta + turn
+                } else {
+                    delta
+                }
+                active.last_angle = pair.angle
+            }
+            self.active = Option.Some(active)
+            return Option.Some(TouchGesture.Changed(TouchGestureSample {
+                    center_x: pair.x,
+                    center_y: pair.y,
+                    pan_x: pair.x - active.anchor.x,
+                    pan_y: pair.y - active.anchor.y,
+                    scale: pair.distance / active.anchor.distance,
+                    rotation: active.rotation,
+                }))
+        }
+        // Coincident first contacts give no meaningful initial direction or scale.
+        if pair.distance >= 1.0 {
+            self.active = Option.Some(Active { anchor: pair, last_angle: pair.angle, rotation: 0.0 })
+            return Option.Some(TouchGesture.Started(TouchGestureSample {
+                    center_x: pair.x,
+                    center_y: pair.y,
+                    pan_x: 0.0,
+                    pan_y: 0.0,
+                    scale: 1.0,
+                    rotation: 0.0,
+                }))
+        }
+        Option.None
+    }
+
+    /// Update one timestamp-ordered contact event from the owner window.
+    /// Moving a contact while the pair is coincident reports scale zero
+    /// and preserves the last meaningful angle.
+    fn update(&mut self, touch: TouchEvent): Option<TouchGesture> {
+        let index = self.locate(touch.id)
+        match touch.phase {
+            TouchPhase.Started => {
+                if index.is_some() {
+                    return Option.None
+                }
+                for free in 0..2 as usize {
+                    if self.points[free].is_none() {
+                        self.points[free] = Option.Some(Point { id: touch.id, position: touch.position })
+                        return self.geometry()
+                    }
+                }
+                Option.None
+            }
+            TouchPhase.Moved => {
+                let slot = index orelse return Option.None
+                let previous = self.points[slot].unwrap()
+                if previous.position == touch.position {
+                    return Option.None
+                }
+                self.points[slot] = Option.Some(Point { id: touch.id, position: touch.position })
+                self.geometry()
+            }
+            TouchPhase.Ended => {
+                let slot = index orelse return Option.None
+                self.points[slot] = Option.None
+                if self.active.is_some() {
+                    self.active = Option.None
+                    return Option.Some(TouchGesture.Ended)
+                }
+                Option.None
+            }
+            TouchPhase.Cancelled => {
+                if index.is_none() {
+                    return Option.None
+                }
+                self.reset()
+            }
+        }
+    }
+}
+
+priv fn point(id: u64, phase: TouchPhase, x: i32, y: i32): TouchEvent {
+    TouchEvent { id, phase, position: PhysicalPosition.new(x, y), force: Option.None }
+}
+
+test "two contact gestures measure pan and scale without admitting a third contact" {
+    let mut recognizer = TouchGestureTracker.new()
+    assert(recognizer.update(point(20, TouchPhase.Started, 0, 0)).is_none())?
+    assert_eq(
+        recognizer.update(point(10, TouchPhase.Started, 20, 0)),
+        Option.Some(TouchGesture.Started(TouchGestureSample {
+                center_x: 10.0,
+                center_y: 0.0,
+                pan_x: 0.0,
+                pan_y: 0.0,
+                scale: 1.0,
+                rotation: 0.0,
+            })),
+    )?
+    assert(recognizer.update(point(30, TouchPhase.Started, 200, 200)).is_none())?
+    assert(recognizer.update(point(30, TouchPhase.Moved, 400, 400)).is_none())?
+    assert_eq(
+        recognizer.update(point(10, TouchPhase.Moved, 40, 0)),
+        Option.Some(TouchGesture.Changed(TouchGestureSample {
+                center_x: 20.0,
+                center_y: 0.0,
+                pan_x: 10.0,
+                pan_y: 0.0,
+                scale: 2.0,
+                rotation: 0.0,
+            })),
+    )?
+    assert_eq(recognizer.update(point(10, TouchPhase.Ended, 40, 0)), Option.Some(TouchGesture.Ended))?
+    assert(recognizer.update(point(30, TouchPhase.Moved, 410, 410)).is_none())?
+    assert(recognizer.reset().is_none())?
+}
+
+test "two contact rotation unwraps angle across pi and handles coincident or cancelled points" {
+    let mut recognizer = TouchGestureTracker.new()
+    let _ = recognizer.update(point(1, TouchPhase.Started, 0, 0))
+    assert(recognizer.update(point(2, TouchPhase.Started, 0, 0)).is_none())?
+    assert(recognizer.update(point(2, TouchPhase.Moved, -20, 1)).is_some())?
+    let across = recognizer.update(point(2, TouchPhase.Moved, -20, -1)).unwrap()
+    if let TouchGesture.Changed(sample) = across {
+        assert((sample.rotation - 0.0999167914439).abs() < 0.000001)?
+        assert_eq(sample.scale, 1.0)?
+        assert_eq(sample.pan_y, -1.0)?
+    } else {
+        assert(false)?
+    }
+    let collapse = recognizer.update(point(2, TouchPhase.Moved, 0, 0)).unwrap()
+    if let TouchGesture.Changed(sample) = collapse {
+        assert_eq(sample.scale, 0.0)?
+        assert((sample.rotation - 0.0999167914439).abs() < 0.000001)?
+    } else {
+        assert(false)?
+    }
+    assert_eq(recognizer.update(point(1, TouchPhase.Cancelled, 0, 0)), Option.Some(TouchGesture.Cancelled))?
+    assert(recognizer.update(point(2, TouchPhase.Moved, 20, 0)).is_none())?
+    assert(recognizer.reset().is_none())?
+}
