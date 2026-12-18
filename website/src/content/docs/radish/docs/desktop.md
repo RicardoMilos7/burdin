@@ -18,6 +18,9 @@ needs a compatible SDL3 runtime.
 
 ## Choose a backend
 
+The window-opening snippet below is compiled but not executed by the offline
+website checker (`no-run`); launching it requires a desktop and SDL runtime.
+
 | Mode | When to use it | What happens when GPU is unavailable |
 | --- | --- | --- |
 | `RenderMode.Auto` | Development and normal desktop use | The runner uses software and can retry the GPU on a future frame. |
@@ -27,7 +30,7 @@ needs a compatible SDL3 runtime.
 The default is automatic. This one-window example uses explicit software; use
 the same signature with `RenderMode.Gpu` for a strict test.
 
-```carrot
+```carrot no-run
 use radish.{App, Element, RenderMode, button, run}
 
 struct Board { taps: i32 }

@@ -4,15 +4,22 @@
 //      exit status must equal examples/<name>.status (0 when that file is absent). A program's
 //      standard input comes from examples/<name>.in when that file exists.
 //   2. snippets/*.ct: each program must compile and run without error.
-//   3. The ```carrot code blocks in src/content/docs: each block must compile. A block without
+//   3. Native desktop examples are compiled without opening a window.
+//   4. The ```carrot code blocks in src/content/docs: each block must compile. A block without
 //      `fn main` gets an empty one appended, so a block of declarations is checked too. A block with
-//      `test` items is run with `carrot test`; any other block is type-checked with `carrot check`.
+//      `test` items is run with `carrot test`; Radish blocks execute with `run` (or `check` for
+//      explicit `no-run` native-window snippets). Other guides are checked without execution.
 //      A block whose info string says `fragment` (```carrot fragment) is not checked.
+//   5. Embedded Radish sources are checked; the headless Architecture program also runs.
 //
 // The compiler is `carrot` on the PATH, or the path in the CARROT environment variable.
-// Usage: node scripts/check-examples.mjs
+// Usage: node scripts/check-examples.mjs [--filter source-label]
 
 import { spawnSync } from 'node:child_process';
+import './check-site-example-sources.mjs';
+import { documentationSource, embeddedSources } from './site-example-sources.mjs';
+import { examples as radishCards } from '../src/components/radish/examples.ts';
+import { counterSource } from '../src/components/radish/architecture-example.ts';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, extname, join, relative, resolve } from 'node:path';
@@ -20,6 +27,12 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const carrot = process.env.CARROT || 'carrot';
+const args = process.argv.slice(2);
+if (args.length && (args.length !== 2 || args[0] !== '--filter' || !args[1])) {
+    throw new Error('Usage: node scripts/check-examples.mjs [--filter source-label]');
+}
+const filter = args[1];
+const selected = (label) => !filter || label.includes(filter);
 const workDir = mkdtempSync(join(tmpdir(), 'carrot-site-'));
 
 let failures = 0;
@@ -71,6 +84,7 @@ function outputOf(result) {
 const examplesDir = join(root, 'examples');
 for (const file of listFiles(examplesDir, (p) => extname(p) === '.ct')) {
 	const name = relative(root, file);
+	if (!selected(name)) continue;
 	const base = join(examplesDir, basename(file, '.ct'));
 	const expectedOut = readOptional(`${base}.out`);
 	if (expectedOut === undefined) {
@@ -98,6 +112,7 @@ for (const file of listFiles(examplesDir, (p) => extname(p) === '.ct')) {
 const snippetsDir = join(root, 'snippets');
 for (const file of listFiles(snippetsDir, (p) => extname(p) === '.ct')) {
 	const name = relative(root, file);
+	if (!selected(name)) continue;
 	const result = runCarrot(['run', file]);
 	if (result.status !== 0) {
 		fail(name, `exit status ${result.status}\n${outputOf(result)}`);
@@ -119,12 +134,13 @@ for (const entry of readdirSync(radishExamples, { withFileTypes: true })) {
 	}
 }
 for (const target of nativeExamples.sort()) {
+	if (!selected(relative(root, target))) continue;
 	const result = runCarrot(['check', target]);
 	if (result.status !== 0) fail(relative(root, target), outputOf(result));
 	else pass();
 }
 
-// 3. Documentation: every ```carrot block (not marked `fragment`) must compile.
+// 4. All docs compile; Radish docs also execute assertions unless explicitly `no-run`.
 const docsDir = join(root, 'src', 'content', 'docs');
 const blockPattern = /^```carrot([^\n]*)\n([\s\S]*?)^```[ \t]*$/gm;
 let blockIndex = 0;
@@ -139,15 +155,13 @@ for (const file of listFiles(docsDir, (p) => /\.mdx?$/.test(p))) {
 		}
 		const line = text.slice(0, match.index).split('\n').length;
 		const where = `${name}:${line} (code block)`;
-		let source = match[2];
-		const hasMain = /\bfn\s+main\s*\(/.test(source);
-		const hasTests = /^\s*test\s+"/m.test(source);
-		if (!hasMain) {
-			source = `${source}\nfn main() {}\n`;
-		}
+		if (!selected(where)) continue;
+		const block = documentationSource(match[2], {
+			info, radish: relative(docsDir, file).split(/[\\/]/)[0] === 'radish',
+		});
 		const path = join(workDir, `block-${blockIndex}.ct`);
-		writeFileSync(path, source);
-		const result = runCarrot([hasTests ? 'test' : 'check', path]);
+		writeFileSync(path, block.source);
+		const result = runCarrot([block.command, path]);
 		if (result.status !== 0) {
 			fail(where, `exit status ${result.status}\n${outputOf(result)}`);
 		} else {
@@ -156,7 +170,18 @@ for (const file of listFiles(docsDir, (p) => /\.mdx?$/.test(p))) {
 	}
 }
 
+// 5. Check the same embedded strings used by the Examples and Architecture pages.
+for (const { name, source, command } of embeddedSources(radishCards, counterSource)) {
+    if (!selected(name)) continue;
+    const path = join(workDir, `embedded-${++blockIndex}.ct`);
+    writeFileSync(path, source);
+    const result = runCarrot([command, path]);
+    if (result.status !== 0) fail(name, `exit status ${result.status}\n${outputOf(result)}`);
+    else pass();
+}
+
 rmSync(workDir, { recursive: true, force: true });
+if (filter && passed + failures === 0) fail(filter, 'No Carrot programs matched this source label.');
 
 if (failures > 0) {
 	console.error(`${failures} check(s) failed, ${passed} passed.`);

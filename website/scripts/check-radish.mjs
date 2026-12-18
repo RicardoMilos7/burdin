@@ -1,6 +1,6 @@
 import './check-radish-accessibility.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import './check-example-copy.mjs';
 
 const read = (path) => readFileSync(new URL('../dist/' + path, import.meta.url), 'utf8');
@@ -53,7 +53,10 @@ assert.match(examples, /<a href="[^"]*\/radish\/examples\/" aria-current="page">
 assert.match(architecture, /<h1[^>]*>Architecture/);
 assert.match(architecture, /<a href="[^"]*\/radish\/architecture\/" aria-current="page">Architecture<\/a>/);
 assert.match(start, /<a href="[^"]*\/radish\/docs\/" aria-current="page">Docs<\/a>/);
-for (const path of ['docs', 'docs/migration', 'docs/testing', 'docs/full-stack', 'docs/forms', 'docs/data', 'docs/styling']) {
+const docRoutes = readdirSync(new URL('../src/content/docs/radish/docs/', import.meta.url), { recursive: true })
+    .filter((name) => /\.mdx?$/.test(name))
+    .map((name) => ('docs/' + name.replaceAll('\\', '/').replace(/\.mdx?$/, '').replace(/(?:^|\/)index$/, '')).replace(/\/$/, ''));
+for (const path of docRoutes) {
     const doc = read('radish/' + path + '/index.html');
     assert.match(doc, /aria-label="Radish documentation"/);
     assert.match(doc, /<nav[^>]*aria-label="Radish"/);
