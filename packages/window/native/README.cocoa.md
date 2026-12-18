@@ -23,7 +23,7 @@ loaded. The common frontend owns dispatch and the public Carrot API.
   buttons/motion/entry/exit, and wheel events with line/pixel units. Keypad input
   is not incorrectly reported as Num Lock.
 - Framed, ordered file drops from native file URLs or legacy Finder pasteboard
-  lists. Each whole batch is validated before publication, capped to 256 paths
+  lists. Long paths use scalar-safe continuation fragments. Each whole batch is validated before publication, capped to 256 paths
   and 1 MiB, and detached on window destruction. Spaces, Unicode and literal
   newlines are owned bytes, never filename delimiters.
 - Bounded owned event transport, immutable per-window tokens, scalar-safe UTF-8
@@ -32,15 +32,26 @@ loaded. The common frontend owns dispatch and the public Carrot API.
 ## Deliberate remaining work
 
 This is **not** a production-readiness or SDL-replacement claim. The capability
-mask excludes clipboard, dialogs and complete IME support. The text
-client accepts composition callbacks, but the shared transport still needs the
-editor's caret rectangle and replacement/surrounding-text contract before
-`CW_CAP_PREEDIT` can be advertised. Preedit is limited to 1023 UTF-8 bytes and
+mask excludes native dialogs. Composition/caret events and native clipboard
+text are now implemented, but this is not a claim that every IME or VoiceOver
+workflow has been verified. The text
+client accepts composition callbacks and converts the app's physical caret
+rectangle to AppKit screen coordinates. Surrounding-document reconversion and
+replacement outside the retained composition are not provided by this
+transport. Such requests fail explicitly rather than inserting at the wrong
+location; replacements inside the marked range preserve its prefix/suffix. Preedit is limited to 1023 UTF-8 bytes and
 committed text to 1 MiB per callback; overflow is reported, not silently truncated.
 
-Metal acquisition/release must be explicit, with the GPU surface destroyed before
-switching to software. Fullscreen, cursor/grab modes, parent/modal relationships,
-touch/gamepads, clipboard and dialogs still need their shared
+Metal acquisition/release is explicit through the transport, with the GPU
+surface destroyed before releasing its layer or switching to software.
+Acquisition is idempotent and reports a cached live `CAMetalLayer`; merely
+querying handles leaves software mode unchanged.
+
+Clipboard reads return an owned bounded UTF-8 snapshot, including a distinct
+empty-string success; missing text format differs from read failure. Invalid
+UTF-8/NUL/oversized writes are rejected before clearing the pasteboard. No native
+clipboard is accessed by the pure C tests. Fullscreen, cursor/grab modes, parent/modal relationships,
+touch/gamepads and dialogs still need their shared
 transport methods and implementation. AccessKit integration is owned by the
 frontend; these NSViews have not been tested with VoiceOver.
 

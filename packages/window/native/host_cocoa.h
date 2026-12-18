@@ -63,7 +63,7 @@ struct CwCocoaWindow {
     uint64_t token;
     uint8_t *pixels;
     size_t pixel_length;
-    int pixel_width, pixel_height, live;
+    int pixel_width, pixel_height, live, editing;
     double scale;
     CwCocoaRange selection;
     CwCocoaRect caret;
@@ -251,7 +251,8 @@ static void cw_cocoa_resize(CwCocoaId self, CwCocoaSel command, CwCocoaId notifi
     cw_cocoa_queue(host, event);
     if (host->metal) {
         double scale = cw_cocoa_double(host->window, "backingScaleFactor");
-        CwCocoaSize size = {bounds.size.width * scale, bounds.size.height * scale};
+        CwCocoaSize size = backing.size;
+        CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, double))(host->metal, cw_cocoa_sel("setContentsScale:"), scale);
         CW_COCOA_SEND(void (*)(CwCocoaId, CwCocoaSel, CwCocoaSize))(host->metal, cw_cocoa_sel("setDrawableSize:"), size);
     }
 }
@@ -289,6 +290,8 @@ static void cw_cocoa_backing(CwCocoaId self, CwCocoaSel command, CwCocoaId notif
     if (isfinite(scale) && scale > 0.0 && scale != host->scale) {
         host->scale = scale;
         CwEvent event = {0}; event.kind = CW_SCALE; event.x = scale;
+        CwCocoaRect bounds = cw_cocoa_convert_rect(host->view, "convertRectToBacking:", cw_cocoa_rect(host->view, "bounds"));
+        event.a = cw_cocoa_extent(bounds.size.width); event.b = cw_cocoa_extent(bounds.size.height);
         cw_cocoa_queue(host, event);
     }
     cw_cocoa_resize(self, command, notification);
@@ -342,7 +345,7 @@ static void cw_cocoa_key(CwCocoaId self, CwCocoaSel command, CwCocoaId input) {
     }
     if (event.code < sizeof(host->keys)) host->keys[event.code] = (unsigned char)event.a;
     cw_cocoa_queue(host, event);
-    if (command == cw_cocoa_sel("keyDown:") && !(event.modifiers & (2u | 8u))) {
+    if (command == cw_cocoa_sel("keyDown:") && host->editing && !(event.modifiers & (2u | 8u))) {
         CwCocoaId list = cw_cocoa_id1(cw_cocoa_runtime.get_class("NSArray"), "arrayWithObject:", input);
         cw_cocoa_object(self, "interpretKeyEvents:", list);
     }
@@ -363,11 +366,25 @@ static void cw_cocoa_unmark(CwCocoaId self, CwCocoaSel command) {
     CwEvent event = {0}; event.kind = CW_PREEDIT;
     cw_cocoa_queue(host, event);
 }
+static int cw_cocoa_replacement_valid(int marked, unsigned long units, CwCocoaRange range) {
+    return range.location == CW_COCOA_NOT_FOUND || (marked && range.location <= units && range.length <= units - range.location);
+}
+static CwCocoaId cw_cocoa_replace(CwCocoaWindow *host, CwCocoaId string, CwCocoaRange replacement) {
+    unsigned long units = host->marked ? cw_cocoa_number(host->marked, "length") : 0ul;
+    if (!cw_cocoa_replacement_valid(host->marked != NULL, units, replacement)) {
+        cw_cocoa_error(host->loop, "AppKit requested surrounding-document replacement not supplied by this transport");
+        return NULL;
+    }
+    if (replacement.location == CW_COCOA_NOT_FOUND) return string;
+    return CW_COCOA_SEND(CwCocoaId (*)(CwCocoaId, CwCocoaSel, CwCocoaRange, CwCocoaId))(
+        host->marked, cw_cocoa_sel("stringByReplacingCharactersInRange:withString:"), replacement, string);
+}
 static void cw_cocoa_insert(CwCocoaId self, CwCocoaSel command, CwCocoaId value, CwCocoaRange replacement) {
-    (void)command; (void)replacement;
+    (void)command;
     CwCocoaWindow *host = cw_cocoa_host(self);
-    if (!host) return;
-    CwCocoaId string = cw_cocoa_plain_string(value);
+    if (!host || !host->editing) return;
+    CwCocoaId string = cw_cocoa_replace(host, cw_cocoa_plain_string(value), replacement);
+    if (!string) return;
     const char *text = CW_COCOA_SEND(const char *(*)(CwCocoaId, CwCocoaSel))(string, cw_cocoa_sel("UTF8String"));
     size_t length = (size_t)CW_COCOA_SEND(unsigned long (*)(CwCocoaId, CwCocoaSel, unsigned long))(string, cw_cocoa_sel("lengthOfBytesUsingEncoding:"), 4ul);
     if ((!text && length) || length > CW_COCOA_TEXT_LIMIT) { cw_cocoa_error(host->loop, "AppKit committed text exceeds the native transport limit"); return; }
@@ -383,14 +400,24 @@ static void cw_cocoa_insert(CwCocoaId self, CwCocoaSel command, CwCocoaId value,
     }
 }
 static void cw_cocoa_mark(CwCocoaId self, CwCocoaSel command, CwCocoaId value, CwCocoaRange selected, CwCocoaRange replacement) {
-    (void)command; (void)replacement;
+    (void)command;
     CwCocoaWindow *host = cw_cocoa_host(self);
-    if (!host) return;
-    CwCocoaId string = cw_cocoa_plain_string(value);
+    if (!host || !host->editing) return;
+    CwCocoaId string = cw_cocoa_replace(host, cw_cocoa_plain_string(value), replacement);
+    if (!string) return;
     const char *text = CW_COCOA_SEND(const char *(*)(CwCocoaId, CwCocoaSel))(string, cw_cocoa_sel("UTF8String"));
     size_t length = (size_t)CW_COCOA_SEND(unsigned long (*)(CwCocoaId, CwCocoaSel, unsigned long))(string, cw_cocoa_sel("lengthOfBytesUsingEncoding:"), 4ul);
     CwEvent event = {0}; event.kind = CW_PREEDIT;
     if ((!text && length) || length >= sizeof(event.text)) { cw_cocoa_error(host->loop, "AppKit preedit exceeds the native transport limit"); return; }
+    if (replacement.location != CW_COCOA_NOT_FOUND && selected.location != CW_COCOA_NOT_FOUND) {
+        if (selected.location > ULONG_MAX - replacement.location) selected.location = CW_COCOA_NOT_FOUND;
+        else selected.location += replacement.location;
+    }
+    unsigned long units = cw_cocoa_number(string, "length");
+    if (selected.location != CW_COCOA_NOT_FOUND) {
+        if (selected.location > units) selected.location = units;
+        if (selected.length > units - selected.location) selected.length = units - selected.location;
+    }
     CwCocoaId retained = cw_cocoa_id(string, "copy");
     if (host->marked) cw_cocoa_void(host->marked, "release");
     host->marked = retained; host->selection = selected;
@@ -474,20 +501,27 @@ static void cw_cocoa_draw(CwCocoaId self, CwCocoaSel command, CwCocoaRect dirty)
 // borrowed pasteboard pointers or delimiter-separated filenames.
 static int cw_cocoa_drop_batch(CwCocoaWindow *host, const char *const *paths, const size_t *lengths, size_t count) {
     if (!host || !host->live || !paths || !lengths || !count || count > 256u) return cw_fail("Invalid AppKit file-drop batch");
-    size_t total = 0;
+    size_t total = 0, fragments = 0;
     for (size_t i = 0; i < count; ++i) {
-        if (!paths[i] || !lengths[i] || lengths[i] >= sizeof(((CwEvent *)0)->text)
-            || paths[i][0] != '/' || memchr(paths[i], 0, lengths[i])) return cw_fail("AppKit file-drop path is invalid or too long");
-        if (lengths[i] + 1u > CW_COCOA_TEXT_LIMIT - total) return cw_fail("AppKit file-drop batch exceeds 1 MiB");
+        if (!paths[i] || !lengths[i] || lengths[i] >= CW_COCOA_TEXT_LIMIT - total)
+            return cw_fail("AppKit file-drop batch exceeds 1 MiB");
+        if (paths[i][0] != '/' || memchr(paths[i], 0, lengths[i])) return cw_fail("AppKit file-drop path is invalid");
         total += lengths[i] + 1u;
+        fragments += lengths[i] / (sizeof(((CwEvent *)0)->text) - 4u) + 1u;
     }
-    if (!cw_cocoa_reserve(host->loop, count + 2u)) return 0;
+    if (!cw_cocoa_reserve(host->loop, fragments + 2u)) return 0;
     CwEvent event = {0}; event.kind = CW_DROP_BEGIN;
     cw_cocoa_queue(host, event);
     for (size_t i = 0; i < count; ++i) {
-        event = (CwEvent){0}; event.kind = CW_DROP_FILE; event.length = lengths[i];
-        memcpy(event.text, paths[i], lengths[i]);
-        cw_cocoa_queue(host, event);
+        size_t offset = 0;
+        while (offset < lengths[i]) {
+            event = (CwEvent){0}; event.kind = CW_DROP_FILE;
+            event.length = cw_cocoa_utf8_prefix(paths[i] + offset, lengths[i] - offset, sizeof(event.text) - 1u);
+            event.a = event.length < lengths[i] - offset;
+            memcpy(event.text, paths[i] + offset, event.length);
+            cw_cocoa_queue(host, event);
+            offset += event.length;
+        }
     }
     event = (CwEvent){0}; event.kind = CW_DROP_END;
     cw_cocoa_queue(host, event);
@@ -850,17 +884,20 @@ static int cw_cocoa_poll(void *opaque, CwEvent *out) {
     if (loop->failed) { loop->failed = 0; return -1; }
     return 0;
 }
+#include "host_cocoa_services.h"
 static const CwBackend *cw_cocoa_backend(void) {
     static const CwBackend backend = {
         .capabilities = CW_CAP_LIFECYCLE | CW_CAP_HANDLES | CW_CAP_SOFTWARE
-            | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_DROP,
+            | CW_CAP_POINTER | CW_CAP_KEYBOARD | CW_CAP_TEXT | CW_CAP_HIDPI | CW_CAP_DROP | CW_CAP_CLIPBOARD | CW_CAP_PREEDIT,
         .open = cw_cocoa_open, .close = cw_cocoa_close, .create = cw_cocoa_create,
         .destroy = cw_cocoa_destroy, .metrics = cw_cocoa_metrics, .native = cw_cocoa_native,
         .title = cw_cocoa_title, .size = cw_cocoa_size, .visible = cw_cocoa_visible,
         .present = cw_cocoa_present, .poll = cw_cocoa_poll,
+        .clipboard_get = cw_cocoa_clipboard_get, .clipboard_set = cw_cocoa_clipboard_set,
+        .edit = cw_cocoa_edit, .metal = cw_cocoa_metal,
     };
-    // PREEDIT is deliberately not advertised until the shared transport accepts
-    // the editor's caret rectangle and replacement/surrounding-text contract.
+    // PREEDIT covers native composition/caret placement. Surrounding-document
+    // reconversion is not supplied by this transport; see the readiness notes.
     return &backend;
 }
 #undef CW_COCOA_SEND

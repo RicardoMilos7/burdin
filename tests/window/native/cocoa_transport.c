@@ -89,11 +89,32 @@ int main(void) {
     path1[1]='x';assert(loop.events[1].text[1]=='t'); // event owns each filename, including newlines.
     size_t before=loop.count;
     lengths[1]=0;assert(!cw_cocoa_drop_batch(&first,paths,lengths,2));assert(loop.count==before);
-    lengths[1]=1024;assert(!cw_cocoa_drop_batch(&first,paths,lengths,2));assert(loop.count==before);
+    lengths[1]=CW_COCOA_TEXT_LIMIT;assert(!cw_cocoa_drop_batch(&first,paths,lengths,2));assert(loop.count==before);
     lengths[1]=strlen(path2);paths[1]="relative.txt";
     assert(!cw_cocoa_drop_batch(&first,paths,lengths,2));assert(loop.count==before);
     assert(!cw_cocoa_drop_batch(&first,paths,lengths,257));assert(loop.count==before);
     free(loop.events);
-    assert(!(cw_cocoa_backend()->capabilities & (CW_CAP_CLIPBOARD|CW_CAP_DIALOGS|CW_CAP_PREEDIT)));
+    loop=(CwCocoaLoop){0}; first.loop=&loop; first.live=1;
+    char *long_path=malloc(2050);assert(long_path);long_path[0]='/';
+    for(size_t i=0;i<512;i++)memcpy(long_path+1+i*4,"🌱",4);
+    long_path[2049]=0;
+    const char *long_paths[]={long_path};size_t long_lengths[]={2049};
+    assert(cw_cocoa_drop_batch(&first,long_paths,long_lengths,1));
+    assert(loop.count==5&&loop.events[1].a==1&&loop.events[2].a==1&&loop.events[3].a==0);
+    size_t offset=0;
+    for(size_t i=1;i<4;i++){assert(memcmp(loop.events[i].text,long_path+offset,loop.events[i].length)==0);offset+=loop.events[i].length;}
+    assert(offset==2049);free(long_path);free(loop.events);
+    assert(cw_cocoa_replacement_valid(0,0,(CwCocoaRange){CW_COCOA_NOT_FOUND,0}));
+    assert(!cw_cocoa_replacement_valid(0,0,(CwCocoaRange){0,0}));
+    assert(cw_cocoa_replacement_valid(1,4,(CwCocoaRange){1,2}));
+    assert(!cw_cocoa_replacement_valid(1,4,(CwCocoaRange){3,ULONG_MAX}));
+    char clip[16]={0};size_t written=999;
+    assert(cw_cocoa_clipboard_copy("é 🌱",strlen("é 🌱"),clip,sizeof(clip),&written));
+    assert(written==strlen("é 🌱")&&memcmp(clip,"é 🌱",written)==0);
+    assert(!cw_cocoa_clipboard_copy("a\0b",3,clip,sizeof(clip),&written));
+    assert(!cw_cocoa_clipboard_copy("abcdef",6,clip,6,&written));
+    assert(cw_cocoa_clipboard_copy("",0,clip,sizeof(clip),&written)&&written==0&&clip[0]==0);
+    assert(cw_cocoa_backend()->metal&&cw_cocoa_backend()->edit&&cw_cocoa_backend()->clipboard_get&&cw_cocoa_backend()->clipboard_set);
+    assert(!(cw_cocoa_backend()->capabilities & (CW_CAP_DIALOGS)));
     puts("Cocoa pure transport tests passed (no AppKit runtime)");
 }
