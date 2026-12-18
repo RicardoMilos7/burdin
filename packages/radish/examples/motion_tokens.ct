@@ -1,0 +1,65 @@
+//! Share motion recipes between widgets and allow an app-owned no-motion mode.
+use radish.{App, Element, MotionRole, MotionTokens, button, column, row, run, stack, text}
+
+enum Message : Clone {
+    Move,
+    Motion,
+}
+
+struct Demo {
+    far: bool,
+    tokens: MotionTokens,
+}
+
+Demo : App<Message> {
+    fn view(&self): Element<Message> {
+        let x = if self.far { 230.0 } else { 0.0 }
+        let card = button("Move tile")
+            .on_press(Message.Move)
+            .key("card")
+            .width(120.0)
+            .height(42.0)
+            .at(x, 0.0)
+            .transition(self.tokens.resolve(MotionRole.Snappy))
+        column([
+            text<Message>("Motion recipes"),
+            row([
+                button("Move tile").on_press(Message.Move),
+                button(if self.tokens.enabled { "Turn motion off" } else { "Turn motion on" }).on_press(Message.Motion),
+            ]).spacing(10.0),
+            stack([card]).width(350.0).height(42.0),
+        ]).padding(16.0).spacing(12.0)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Move => { self.far = !self.far }
+            Message.Motion => { self.tokens.enabled = !self.tokens.enabled }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    run<Demo, Message>(Demo { far: false, tokens: MotionTokens.standard() }, "Radish motion recipes", 440, 190)
+}
+
+use radish.{Driver, Easing, Motion}
+
+test "motion recipes settle immediately when disabled without changing the final accessible pose" {
+    let mut tokens = MotionTokens.standard()
+    tokens.snappy = Motion.tween(1.0, Easing.Linear)
+    let mut animated = Driver<Demo, Message>.new(Demo { far: false, tokens }, 440.0, 190.0)
+    let card = animated.find_key("card").unwrap()
+    animated.program.send(Message.Move)
+    let _ = animated.program.frame()
+    animated.advance(250)
+    let midway = animated.semantics().get(card).unwrap().bounds.x
+    animated.program.send(Message.Motion)
+    let _ = animated.program.frame()
+    let snap = animated.semantics().get(card).unwrap().bounds
+    assert(snap.x > midway)?
+    assert(!animated.program.tree.animations.running())?
+    let instant = Driver<Demo, Message>.new(Demo { far: true, tokens }, 440.0, 190.0)
+    let expected = instant.semantics().get(instant.find_key("card").unwrap()).unwrap().bounds
+    assert_eq((snap.x, snap.y, snap.width, snap.height), (expected.x, expected.y, expected.width, expected.height))?
+}

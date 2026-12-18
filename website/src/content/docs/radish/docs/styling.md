@@ -764,3 +764,28 @@ carrot run packages/radish/examples/filters.ct -- filters.png
 The last command clicks the button and a radio option with the
 [headless driver](../testing/) and saves the resulting frame. It uses
 system fonts, so text metrics can vary by platform.
+
+## Use shared motion recipes
+
+Store `MotionTokens.standard()` in the app model to share timing across
+views. Resolve `MotionRole.Fast`, `Standard` or `Slow` for feedback and
+movement, `Enter` / `Exit` for asymmetric easing, or `Snappy`, `Gentle`
+and `Bouncy` for spring motion. Replace any recipe with a custom
+`Motion.tween`, `Motion.spring`, or `Motion.None`, and pass the result
+to `.transition(...)` or to a model-owned `Animation`. A widget can
+supply `resolve_override` without modifying the shared recipe.
+
+Set `tokens.enabled = false` to snap every consumer of that token set.
+For model-owned animation, pass the current reduced-motion preference to
+`resolve` / `resolve_override` or use `for_theme(&theme, role)`. The
+retained renderer still honors its own reduced-motion flag. Retargeting
+starts from the currently displayed pose; a recipe change without a new
+target does not restart an in-flight transition. Switching to no motion
+snaps to the existing target rather than resuming it later.
+
+Tokens are opt-in. They do not automatically add animation to existing
+widgets or override raw animation values elsewhere in the app.
+
+```shell
+carrot run packages/radish/examples/motion_tokens.ct
+```
