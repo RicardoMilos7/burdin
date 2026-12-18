@@ -1,7 +1,9 @@
 """Compare Carrot's C ABI signatures with clang and the six committed ABI goldens."""
 from pathlib import Path
 import argparse
+import os
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -14,6 +16,25 @@ def run(args):
     p = subprocess.run([str(x) for x in args], cwd=ROOT, capture_output=True, text=True, timeout=300)
     if p.returncode:
         raise AssertionError(f"{' '.join(map(str, args))}\n{p.stdout}\n{p.stderr}")
+
+
+def configure_archiver(clang):
+    """Let the driver's static-library step find LLVM's cross-format `ar`."""
+    if os.environ.get("CARROT_AR") or shutil.which("llvm-ar"):
+        return
+    roots = []
+    prefix = os.environ.get("LLVM_SYS_231_PREFIX")
+    if prefix:
+        roots.append(Path(prefix) / "bin")
+    clang_path = shutil.which(clang)
+    if clang_path:
+        roots.append(Path(clang_path).resolve().parent)
+    for root in roots:
+        found = shutil.which("llvm-ar", path=str(root)) or shutil.which("llvm-ar-23", path=str(root))
+        if found:
+            os.environ["CARROT_AR"] = found
+            return
+    raise AssertionError("llvm-ar not found on PATH or beside clang; set CARROT_AR")
 
 
 def split_list(text):
@@ -82,6 +103,7 @@ def main():
     parser.add_argument("--update-goldens", action="store_true")
     args = parser.parse_args()
     args.carrot = str(Path(args.carrot).resolve())
+    configure_archiver(args.clang)
     with tempfile.TemporaryDirectory(prefix="carrot-c-abi-") as temp:
         work = Path(temp)
         for target in TARGETS:
