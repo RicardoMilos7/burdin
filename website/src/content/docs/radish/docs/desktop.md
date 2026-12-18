@@ -387,6 +387,161 @@ carrot run packages/radish/examples/unsaved_note.ct
 Edit the example note and request close to exercise Save, Discard, and Cancel.
 The headless tests use their own temporary files.
 
+### Wire a close guard to the runner
+
+Keep `CloseGuard` and `ClosePrompt` in the model. `guard_window` below is the
+`Runner.on_close` hook: call it before `runner.run()`. For a `WindowSet`, the
+read callback also receives the application window key; return the guard for
+that document, not a shared global flag.
+
+Only a new `CloseEvent.Save` returns a `CloseTicket` from `update`. Capture one
+immutable draft, start one effect, and return `Saved(ticket)` or
+`Failed(ticket)` after persistence actually completes. Never mark a write as
+successful just because it started. An edit during the save keeps the newer
+draft open, and old tickets cannot accept a newer prompt. Cancel abandons the
+close request, not an already running write.
+
+This standalone example writes **only inside a temporary directory**. It tests
+Escape/Cancel, a real asynchronous Save, Discard without a write, and a failed
+write that preserves the dirty state. The headless polling helper is only for
+the test; the desktop runner delivers effect completions itself.
+
+```carrot
+use std.fs
+use std.io.read_to_string
+use std.task
+use std.time.Instant
+
+use radish.{
+    App,
+    CloseEvent,
+    CloseGuard,
+    ClosePhase,
+    ClosePrompt,
+    Driver,
+    Effect,
+    Element,
+    Key,
+    Modifiers,
+    Runner,
+    text_area,
+}
+use tempfile.TempDir
+
+enum Msg : Clone {
+    Edit(String),
+    Close(CloseEvent),
+}
+struct Note {
+    path: String,
+    body: String,
+    close: CloseGuard,
+    prompt: ClosePrompt,
+}
+
+Note : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let editor = text_area<Msg>(self.body.as_str(), "Note").named("Note").key("note").autofocus().on_input(Msg.Edit)
+        self.prompt.view<Msg>(&self.close, editor, "Unsaved note", 400.0, Msg.Close)
+    }
+
+    fn update_effect(&mut self, message: Msg): Effect<Msg> {
+        match message {
+            Msg.Edit(value) => {
+                self.body = value
+                self.close.set_dirty()
+            }
+            Msg.Close(event) => {
+                if let Option.Some(ticket) = self.close.update(event) {
+                    let path = self.path.clone()
+                    let snapshot = self.body.clone()
+                    return Effect<Msg>.perform(|| {
+                        let result = if fs.write(path.as_str(), snapshot.as_bytes()).is_ok() {
+                            CloseEvent.Saved(ticket)
+                        } else {
+                            CloseEvent.Failed(ticket)
+                        }
+                        Msg.Close(result)
+                    })
+                }
+            }
+        }
+        Effect.none()
+    }
+}
+
+// This is the native host hook; the test below never opens a window.
+fn guard_window(runner: &mut Runner<Note, Msg>) {
+    runner.on_close(|model| model.close, Msg.Close)
+}
+
+// Only the headless test polls; Runner delivers these completions itself.
+fn settle(d: &mut Driver<Note, Msg>) {
+    let start = Instant.now()
+    while !d.program.subscriptions.is_empty() && start.elapsed().as_millis() < 5000 {
+        task.yield()
+        d.advance(0)
+    }
+    assert(d.program.subscriptions.is_empty())
+}
+
+fn main() {
+    let dir = TempDir.new().unwrap()
+    let path = dir.join("note.txt")
+    let model = Note {
+        path: path.as_str().to_string(),
+        body: String.new(),
+        close: CloseGuard.new(),
+        prompt: ClosePrompt.new(),
+    }
+    let mut d = Driver<Note, Msg>.new(model, 400.0, 320.0)
+    assert(d.type_text("Harvest"))
+    d.program.send(Msg.Close(CloseEvent.request(1, 1)))
+    let _ = d.program.frame()
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert_eq(d.program.model.close.phase(), ClosePhase.Idle)
+    assert(d.program.model.close.dirty())
+    assert(!fs.exists(path.as_str()))
+
+    d.program.send(Msg.Close(CloseEvent.request(1, 2)))
+    let _ = d.program.frame()
+    assert(d.click("close-save"))
+    settle(&mut d)
+    assert_eq(d.program.model.close.phase(), ClosePhase.Accepted)
+    let saved = read_to_string(path.as_str()).unwrap()
+    assert_eq(saved.as_str(), "Harvest")
+
+    d.program.send(Msg.Edit("Later draft".to_string()))
+    d.program.send(Msg.Close(CloseEvent.request(1, 3)))
+    let _ = d.program.frame()
+    assert(d.click("close-discard"))
+    assert_eq(d.program.model.close.phase(), ClosePhase.Accepted)
+    let unchanged = read_to_string(path.as_str()).unwrap()
+    assert_eq(unchanged.as_str(), "Harvest")
+
+    d.program.model.path = dir.join("missing/note.txt").as_str().to_string()
+    d.program.send(Msg.Edit("Retry me".to_string()))
+    d.program.send(Msg.Close(CloseEvent.request(1, 4)))
+    let _ = d.program.frame()
+    assert(d.click("close-save"))
+    settle(&mut d)
+    assert_eq(d.program.model.close.phase(), ClosePhase.Failed)
+    assert(d.program.model.close.dirty())
+    assert(d.click("close-cancel"))
+    assert_eq(d.program.model.close.phase(), ClosePhase.Idle)
+}
+```
+
+For real documents, use your application's safe persistence policy in place
+of the small test's `fs.write`. The
+[complete Field Notes example](https://github.com/RicardoMilos7/carrot/blob/main/packages/radish/examples/unsaved_note.ct)
+stages and syncs a temporary file before a no-clobber commit, handles errors
+with the matching ticket, and tests conflicting files and late completion:
+
+```shell
+carrot test packages/radish/examples/unsaved_note.ct
+```
+
 ## Remember window placement between launches
 
 A desktop launcher, installed app, or test may start from any working

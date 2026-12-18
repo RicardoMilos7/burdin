@@ -366,6 +366,113 @@ list reaches its end, the wheel can still scroll an enclosing pane inside
 the dialog. It won't move the document behind the dialog or menu, even if
 all the commands already fit.
 
+## Install a native menu and route commands
+
+`MenuBar` is made of `MenuSection` values and `MenuCommand` IDs. IDs must be
+unique positive 16-bit integers; `valid()` checks labels, IDs and shortcuts
+before native state changes. A disabled item remains visible. `.primary('o')`
+uses Cmd on macOS and Ctrl elsewhere.
+
+For an app with searchable commands, prefer one `CommandPalette` registry:
+`menu_bar()` derives the bar from those records, while `install` attaches it
+to the desktop. Forward `DesktopAction.Command(id)` as
+`CommandEvent.Menu(MenuSignal.Command(id))`. The registry checks whether that
+ID is still enabled, including a native event queued before a model change.
+
+The following executable example checks enabled/disabled actions and dismisses
+both menu and palette. Its `route_services` and `install` helpers are compiled
+but not called by the headless main: call them after opening your real runner.
+If your app wraps `CommandEvent` in another message variant, wrap the service
+callback's result in the same variant.
+
+```carrot
+use radish.{
+    App,
+    AppCommand,
+    CommandEvent,
+    CommandPalette,
+    Desktop,
+    DesktopAction,
+    MenuBar,
+    MenuCommand,
+    MenuPlacement,
+    MenuSection,
+    MenuSignal,
+    Runner,
+}
+use window.WindowError
+
+enum Action : Copy, Clone, Eq, Debug {
+    Open,
+    Save,
+}
+
+fn file_menu(): MenuBar {
+    MenuBar
+        .new()
+        .section(
+            MenuSection
+                .new("File")
+                .item(MenuCommand.new("Open", 1).primary('o'))
+                .item(MenuCommand.new("Save", 2).primary('s').disabled()),
+        )
+}
+
+fn service(input: DesktopAction): Option<CommandEvent> {
+    if let DesktopAction.Command(id) = input {
+        return Option.Some(CommandEvent.Menu(MenuSignal.Command(id)))
+    }
+    Option.None
+}
+
+// Call once after opening the runner, before entering its event loop.
+fn route_services<A: App<CommandEvent>>(runner: &mut Runner<A, CommandEvent>) {
+    runner.on_service(service)
+}
+
+// Call with runner.desktop() after opening the native window.
+fn install(host: &Desktop, commands: &CommandPalette<Action>): Result<MenuPlacement, WindowError> {
+    commands.install(host)
+}
+
+fn main() {
+    let mut menu = file_menu()
+    assert(menu.valid())
+    assert_eq(menu.update(MenuSignal.Command(1)), Option.Some(1))
+    assert(menu.update(MenuSignal.Command(2)).is_none())
+    let _ = menu.update(MenuSignal.Toggle(0))
+    let _ = menu.update(MenuSignal.Dismiss)
+    assert(menu.opened.is_none())
+
+    let mut commands = CommandPalette<Action>.new(84.0)
+    commands.register(AppCommand.new(1, "Open", Action.Open).group("File").primary('o')).unwrap()
+    commands.register(AppCommand.new(2, "Save", Action.Save).group("File").primary('s').disabled()).unwrap()
+    assert(commands.menu_bar().valid())
+    let clicked = service(DesktopAction.Command(1)).unwrap()
+    assert_eq(commands.update(clicked), Option.Some(Action.Open))
+    assert(commands.update(CommandEvent.Menu(MenuSignal.Command(2))).is_none())
+    let _ = commands.update(CommandEvent.Open)
+    let _ = commands.update(CommandEvent.Dismiss)
+    assert(!commands.is_open())
+}
+```
+
+Use the returned `MenuPlacement`: native bars take no view space; for
+`MenuPlacement.Client`, include `commands.client_menu<Msg>(Msg.Commands)`
+inside the content passed to `commands.view`. A direct `MenuBar` instead uses
+`menu.view<Msg>(Msg.Menu)`. Reinstall after an availability change, not from
+`view` on every frame. Native menus and OS accelerators still need platform
+testing; the headless assertions above do not open one.
+
+The [complete commands app](https://github.com/RicardoMilos7/carrot/blob/main/packages/radish/examples/commands.ct)
+shows runner setup, service routing, client fallback, resizing and reinstalling
+when Reset becomes available:
+
+```shell
+carrot test packages/radish/examples/commands.ct
+carrot run packages/radish/examples/commands.ct
+```
+
 ### Let users search the same commands
 
 Keep a `CommandPalette` in your model so menus, shortcuts, and search share

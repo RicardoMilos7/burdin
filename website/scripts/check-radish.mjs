@@ -76,6 +76,16 @@ assert.ok(data.includes('id="find-a-record-by-name"'), 'missing Find guide secti
 assert.ok(data.includes('#capture-find-commands'), 'missing Find software capture link');
 assert.ok(styling.includes('#capture-find-commands'), 'missing recent commands software capture link');
 
+// Major public features retain discoverable, executable guide sections.
+assert.ok(data.includes('id="choose-from-a-searchable-combo"'));
+assert.ok(data.replace(/<[^>]*>/g, '').includes('carrot test packages/radish/examples/reorder.ct'));
+assert.ok(styling.includes('id="install-a-native-menu-and-route-commands"'));
+const desktop = read('radish/docs/desktop/index.html');
+assert.ok(desktop.includes('id="wire-a-close-guard-to-the-runner"'));
+for (const [page, command] of [[styling, 'commands.ct'], [desktop, 'unsaved_note.ct']]) {
+    assert.ok(page.replace(/<[^>]*>/g, '').includes('carrot test packages/radish/examples/' + command));
+}
+
 // The headless example matrix and the seven-file capture command stay documented.
 const testing = read('radish/docs/testing/index.html');
 assert.ok(testing.replace(/<[^>]*>/g, '').includes('carrot run tests/s3_ui/form'), 'testing guide omits the form command');

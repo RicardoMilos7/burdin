@@ -19,6 +19,47 @@ using it as a key can move focus or selection to the wrong item after sorting.
 > visible. Derive positions from model IDs instead of storing indices across
 > sorts, inserts, deletes, or refreshes.
 
+## Choose from a searchable combo
+
+Keep a `ComboBox` in the application model. In `view`, call
+`produce.view<Msg>(width, Msg.Combo)`; in `update`, pass that `ComboEvent`
+straight to `produce.update(event)`. The example below uses the identity
+callback so it can also render and check the accessibility tree on its own.
+
+Each `ComboChoice` has a unique stable key, a readable label, and an enabled
+flag. Search is case-folded and normalized; the current highlight is only a
+candidate. Enter commits it, Escape closes without changing the saved
+selection, and arrow/Page keys skip disabled choices. Disabled choices stay
+visible but cannot be selected. Set `searchable = false` for a select without
+a search editor. A descriptive control name and option labels supply the
+combo/option semantics; don't replace them with row numbers.
+
+```carrot
+use radish.{ComboBox, ComboChoice, ComboEvent, Key, Tree, check_accessibility}
+
+fn main() {
+    let mut produce = ComboBox.new("Produce", 84.0)
+    assert(produce.push(ComboChoice.new("radish", "Radish")))
+    assert(produce.push(ComboChoice.new("cafe", "Café")))
+    assert(produce.push(ComboChoice.new("sold", "Sold out", false)))
+    assert(produce.select("radish"))
+    assert(!produce.select("sold"))
+    let _ = produce.update(ComboEvent.Filter("CAFÉ".to_string()))
+    assert_eq(produce.match_count(), 1)
+    assert_eq(produce.highlighted().unwrap().key.as_str(), "cafe")
+    let _ = produce.update(ComboEvent.Navigate(Key.Escape))
+    assert(!produce.is_open())
+    assert_eq(produce.selected().unwrap().key.as_str(), "radish")
+    let _ = produce.update(ComboEvent.Filter("CAFÉ".to_string()))
+    let _ = produce.update(ComboEvent.Navigate(Key.Enter))
+    assert_eq(produce.selected().unwrap().key.as_str(), "cafe")
+    let mut tree = Tree<ComboEvent>.new(240.0, 120.0)
+    tree.rebuild(produce.view<ComboEvent>(240.0, |event| event))
+    tree.layout()
+    assert(check_accessibility(&tree).is_ok())
+}
+```
+
 ## Virtualize the view, not the data
 
 Virtualization means the tree contains the rows near the viewport, rather
@@ -292,6 +333,148 @@ the event from `observe` so the list sees clipping and lost capture. Send
 call `resolve` against the current data, remove the source, insert it at the
 returned destination, and send `ReorderEvent.Refresh`. The source keeps its
 identity even when it scrolls off screen.
+
+The small complete model below wires the interface, view, typed events,
+`resolve`/`Refresh`, and edge-scrolling timer. Its headless driver makes a
+keyboard move, starts a pointer drag, advances one scroll tick, and cancels
+with Escape without committing a second move.
+
+```carrot
+use radish.{
+    App,
+    Driver,
+    Effect,
+    Element,
+    Input,
+    Key,
+    Modifiers,
+    Program,
+    ReorderEvent,
+    ReorderItems,
+    ReorderList,
+    VirtualList,
+    text,
+}
+
+struct Rows {
+    keys: List<u64>,
+}
+
+Rows : ReorderItems {
+    fn len(&self): usize {
+        self.keys.len()
+    }
+    fn key_at(&self, index: usize): u64 {
+        self.keys[index]
+    }
+    fn locate(&self, key: u64): Option<usize> {
+        for i in 0..self.keys.len() {
+            if self.keys[i] == key {
+                return Option.Some(i)
+            }
+        }
+        Option.None
+    }
+}
+
+Rows {
+    fn move_row(&mut self, from: usize, to: usize) {
+        let key = self.keys[from]
+        let mut i = from
+        while i != to {
+            let next = if i < to { i + 1 } else { i - 1 }
+            self.keys[i] = self.keys[next]
+            i = next
+        }
+        self.keys[to] = key
+    }
+}
+
+struct Queue {
+    items: Rows,
+    list: ReorderList,
+}
+
+Queue : App<ReorderEvent> {
+    fn view(&self): Element<ReorderEvent> {
+        self.list
+            .view(
+                &self.items,
+                "Packing order",
+                240.0,
+                |i, _selected, _dragging| text<ReorderEvent>("Crate {self.items.key_at(i)}"),
+                |event| event,
+            )
+            .key("queue")
+    }
+
+    fn update_effect(&mut self, event: ReorderEvent): Effect<ReorderEvent> {
+        let was_scrolling = self.list.scrolling()
+        if let Option.Some(action) = self.list.update(event, &self.items) {
+            if let Option.Some((from, to)) = self.list.resolve(action, &self.items) {
+                self.items.move_row(from, to)
+                let _ = self.list.update(ReorderEvent.Refresh, &self.items)
+            }
+        }
+        if was_scrolling != self.list.scrolling() {
+            if was_scrolling {
+                return Effect.cancel_timer("queue-edge")
+            }
+            return Effect.every("queue-edge", 16, ReorderEvent.Tick(16))
+        }
+        Effect.none()
+    }
+}
+
+fn observe(program: &mut Program<Queue, ReorderEvent>) {
+    if let Option.Some(event) = program.model.list.observe(&program.tree, "queue") {
+        program.send(event)
+        let _ = program.frame()
+    }
+}
+
+fn main() {
+    let model = Queue {
+        items: Rows { keys: List<u64>.from([10, 20, 30, 40, 50, 60]) },
+        list: ReorderList.new(7, VirtualList.fixed(6, 28.0, 56.0)),
+    }
+    let mut d = Driver<Queue, ReorderEvent>.new(model, 240.0, 120.0)
+    observe(&mut d.program)
+    assert(d.focus("queue"))
+    let _ = d.press(Key.Down, Modifiers.none())
+    let mut alt = Modifiers.none()
+    alt.alt = true
+    let _ = d.press(Key.Down, alt)
+    assert_eq(d.program.model.items.key_at(0), 20)
+    assert_eq(d.program.model.items.key_at(1), 10)
+    let area = d.bounds(d.find_key("queue").unwrap()).unwrap()
+    let _ = d.input(Input.Down(area.x + 10.0, area.y + 14.0))
+    let _ = d.input(Input.Move(area.x + 10.0, area.y + 55.0))
+    assert(d.program.model.list.source().is_some())
+    assert(d.program.model.list.scrolling())
+    d.advance(16)
+    observe(&mut d.program)
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert(d.program.model.list.source().is_none())
+    assert(d.program.timers.is_empty())
+    assert_eq(d.program.model.items.key_at(0), 20)
+}
+```
+
+Call `observe` once after mount and after every frame, including a frame
+that follows native focus loss. In a native app, use the same helper with
+`runner.program` after `runner.step()`. Start or cancel the keyed timer only
+when `scrolling()` changes; replacing it on every pointer event can starve
+its tick. `Tick(16)` here corresponds to the timer's 16 logical milliseconds.
+
+This six-row teaching model uses a linear `locate`. The
+[full 100,000-crate example](https://github.com/RicardoMilos7/carrot/blob/main/packages/radish/examples/reorder.ct)
+uses a dense reverse index, keeps identity through virtual unmounts, and
+covers pointer, keyboard, accessibility and cancellation in its tests:
+
+```shell
+carrot test packages/radish/examples/reorder.ct
+```
 
 ## Measure the workloads you care about
 
