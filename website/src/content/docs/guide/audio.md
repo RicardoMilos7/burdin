@@ -1,6 +1,6 @@
 ---
 title: PCM audio
-description: Mix PCM16 offline and stream it to a desktop's default output, without opening a microphone.
+description: Mix PCM16 offline and use explicit desktop playback and recording.
 ---
 
 Import `audio` to work with signed 16-bit PCM directly. A frame contains one
@@ -135,6 +135,25 @@ carrot run packages/audio/examples/mic_meter.ct -- --help
 carrot run packages/audio/examples/mic_meter.ct -- --record-default
 ```
 
+## Choose a physical recording input (optional, already-live audio)
+
+If your app already has a live `OutputCatalog`, pass it to
+`InputCatalog.scan(&outputs)` while showing input settings. This reads the
+existing provider registry and copies up to 64 physical choices. It does
+not load a provider, initialize audio, open a device or read samples.
+Initializing the `OutputCatalog` itself can trigger backend device discovery;
+there is no cold microphone picker in this API. Use System default if there
+is no existing output catalog or compatible input discovery support.
+
+Keep both catalogs alive while the user chooses. After they explicitly
+press Record, call `inputs.start_device(&outputs, selected_id, spec)` on the
+main thread. The ID belongs to this snapshot and the same open output
+catalog. It is not a persisted hardware identity. A vanished or stale
+device fails without opening a different input. A permission prompt can
+still occur on Start. After a successful start, the recorder owns its
+audio reference independently of both catalogs and stops on explicit
+Stop or drop. The packages do not save, monitor, or upload the samples.
+
 ## Try desktop playback
 
 Build the driver from the same checkout; old drivers do not have the embedded
@@ -174,6 +193,6 @@ An absent or incompatible provider, failing device, and wrong-thread open
 return errors rather than a silent fallback. SDL's video and Radish's window
 stay independent. PCM playback and explicit default-input recording are
 for standalone desktop executables. Hardware format/capability queries,
-input selection, portable permission state, seeking, looping,
+cold input discovery, portable permission state, seeking, looping,
 compressed formats, built-in mixer buses and live device-change notifications are
 not provided yet. Offline tests do not measure sound or latency.

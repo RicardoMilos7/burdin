@@ -1,13 +1,21 @@
 // Included once by the allowlisted carrot_audio.c. The SDL array is freed
 // exactly once with SDL_free. Each name is copied immediately under an owned
 // AUDIO reference. No SDL pointers survive the scan.
-static bool ca_physical_output_id(uint32_t device) {
+static bool ca_nondefault_device_id(uint32_t device) {
     return device && device != CA_OUTPUT_DEFAULT && device != CA_RECORDING_DEFAULT;
 }
 
 #ifdef CA_LOAD
 static unsigned ca_catalog_count;
 static uint64_t ca_next_catalog = 1;
+static uint64_t ca_output_catalog_tokens[CA_MAX_CATALOGS];
+
+static int ca_output_catalog_slot(uint64_t generation) {
+    if (!generation) return -1;
+    for (int i = 0; i < CA_MAX_CATALOGS; ++i)
+        if (ca_output_catalog_tokens[i] == generation) return i;
+    return -1;
+}
 
 static bool ca_has_catalog(void) {
     return ca_api.GetAudioPlaybackDevices && ca_api.GetAudioDeviceName && ca_api.free;
@@ -28,7 +36,7 @@ static int ca_read_output_ids(uint32_t **ids, const char *operation) {
         for (int j = 0; j < i; ++j) {
             if (list[j] == list[i]) unique = false;
         }
-        if (!unique || !ca_physical_output_id(list[i])) {
+        if (!unique || !ca_nondefault_device_id(list[i])) {
             ca_api.free(list);
             return ca_fail(CA_BACKEND, operation, "provider returned invalid or duplicate output IDs");
         }
@@ -67,7 +75,9 @@ int carrot_audio_output_scan(uint32_t *ids, size_t slots, unsigned char *names, 
     if (ready < 0) return ready;
     if (!ca_has_catalog())
         return ca_fail(CA_UNAVAILABLE, operation, "SDL provider does not expose the playback catalog");
-    if (ca_catalog_count >= CA_MAX_CATALOGS || ca_next_catalog == UINT64_MAX)
+    int slot = 0;
+    while (slot < CA_MAX_CATALOGS && ca_output_catalog_tokens[slot]) ++slot;
+    if (slot == CA_MAX_CATALOGS || ca_next_catalog == UINT64_MAX)
         return ca_fail(CA_BACKEND, operation, "output catalog limit reached");
 
     int status = ca_init_audio();
@@ -93,15 +103,21 @@ int carrot_audio_output_scan(uint32_t *ids, size_t slots, unsigned char *names, 
     ca_api.free(list);
     // Retain an AUDIO initialization reference, not a device or list pointer.
     *generation = ca_next_catalog++;
+    ca_output_catalog_tokens[slot] = *generation;
     ++ca_catalog_count;
     return count;
 #endif
 }
 
-void carrot_audio_output_drop(void) {
+void carrot_audio_output_drop(uint64_t generation) {
 #ifdef CA_LOAD
     if (!ca_on_main_thread() || !ca_catalog_count) return;
+    int slot = ca_output_catalog_slot(generation);
+    if (slot < 0) return;
+    ca_output_catalog_tokens[slot] = 0;
     --ca_catalog_count;
     ca_api.QuitSubSystem(CA_INIT_AUDIO);
+#else
+    (void)generation;
 #endif
 }

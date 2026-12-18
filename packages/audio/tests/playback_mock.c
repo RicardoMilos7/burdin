@@ -188,7 +188,8 @@ static void check_output_catalog(void) {
     CaOutput *selected = carrot_audio_open_device(HEADPHONE_OUTPUT, 48000, 2, 4, &status);
     assert(selected && status == CA_OK && selected->stream->paused && last_opened == HEADPHONE_OUTPUT);
     assert(refs == 2 && catalog_reads == 4 && catalog_frees == 4);
-    carrot_audio_output_drop();
+    carrot_audio_output_drop(first_generation);
+    carrot_audio_output_drop(first_generation); // Retired token cannot release another ref.
     assert(!ca_catalog_count && refs == 1 && carrot_audio_queued(selected) == 0);
     carrot_audio_close(selected);
     assert(!refs);
@@ -198,7 +199,7 @@ static void check_output_catalog(void) {
     output_count = 0;
     assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == 0);
     assert(generation > first_generation && refs == 1 && catalog_reads == 5 && catalog_frees == 5);
-    carrot_audio_output_drop();
+    carrot_audio_output_drop(generation);
     output_count = CA_CATALOG_ROWS + 1;
     assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == CA_BACKEND);
     assert(!generation && !refs && catalog_reads == 6 && catalog_frees == 6);
@@ -220,7 +221,7 @@ static void check_output_catalog(void) {
     assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &generation) == 2);
     assert(generation > first_generation && catalog_reads == 10 && catalog_frees == 9);
     assert(strlen((const char *)names) == CA_CATALOG_NAME_BYTES - 1 && !names[CA_CATALOG_NAME_BYTES]);
-    carrot_audio_output_drop();
+    carrot_audio_output_drop(generation);
     assert(!refs && !ca_catalog_count && other_subsystem_refs == 1);
 }
 

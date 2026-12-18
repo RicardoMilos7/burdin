@@ -1,4 +1,4 @@
-//! Explicit, local PCM16 input from the system default recording device.
+//! Explicit, local PCM16 input from one selected or system default device.
 priv use audio.PcmSpec
 
 priv const CAPTURE_FRAMES: usize = 4096
@@ -6,6 +6,14 @@ priv const CAPTURE_FRAMES: usize = 4096
 extern "C" {
     priv fn carrot_audio_error(): CPtr<CChar>
     priv fn carrot_audio_recording_start(rate: i32, channels: i32, status: CPtr<i32>): CPtr<CVoid>
+    priv fn carrot_audio_recording_start_device(
+        scope: u64,
+        snapshot: u64,
+        device: u32,
+        rate: i32,
+        channels: i32,
+        status: CPtr<i32>,
+    ): CPtr<CVoid>
     priv fn carrot_audio_recording_pull(
         owner: CPtr<CVoid>,
         samples: CPtr<i16>,
@@ -19,17 +27,17 @@ extern "C" {
 ///
 /// ```
 /// use audio.CaptureError
-/// assert_eq(format("{}", CaptureError.Busy).as_str(), "a default-input recording is already active")
+/// assert_eq(format("{}", CaptureError.Busy).as_str(), "an input recording is already active")
 /// ```
 error enum CaptureError : Clone, Eq, Debug {
-    /// Start must be called on the process main thread.
-    WrongThread "start default recording on the process main thread",
+    /// Setup and recording choices belong to the process main thread.
+    WrongThread "use recording on the process main thread",
     /// The process already owns a recorder.
-    Busy "a default-input recording is already active",
+    Busy "an input recording is already active",
     /// A compatible provider or platform capture path is unavailable.
     Unavailable(String) "recording unavailable: {0}",
     /// The provider failed setup, for example because OS permission was denied.
-    Backend(String) "cannot start recording: {0}",
+    Backend(String) "recording backend: {0}",
     /// The caller's initialized buffer must hold whole frames within the limit.
     InvalidBuffer "recording buffer must contain whole PCM16 frames (maximum 4096)",
     /// Invalid data or an error was reported by the native stream callback.
@@ -70,7 +78,7 @@ priv fn capture_buffer_ok(samples: usize, channels: usize): bool {
 }
 
 /// Exclusive, main-thread-owned recording. Stop or drop closes this input.
-/// Nothing is recorded until `Recording.start_default` is explicitly called.
+/// Nothing is recorded until an explicit default or selected Start call.
 ///
 /// ```
 /// use audio.Recording
@@ -97,9 +105,25 @@ Recording {
     /// }
     /// ```
     fn start_default(pcm: PcmSpec): Result<Recording, CaptureError> {
+        Recording.start_for(pcm, Option.None)
+    }
+
+    priv fn start_for(pcm: PcmSpec, choice: Option<(u64, u64, u32)>): Result<Recording, CaptureError> {
         let mut status: i32 = 0
         let owner = unsafe {
-            carrot_audio_recording_start(pcm.sample_rate() as i32, pcm.channels() as i32, &mut status as CPtr<i32>)
+            let rate = pcm.sample_rate() as i32
+            let channels = pcm.channels() as i32
+            match choice {
+                Option.None => carrot_audio_recording_start(rate, channels, &mut status as CPtr<i32>),
+                Option.Some((scope, snapshot, raw)) => carrot_audio_recording_start_device(
+                    scope,
+                    snapshot,
+                    raw,
+                    rate,
+                    channels,
+                    &mut status as CPtr<i32>,
+                ),
+            }
         }
         if unsafe { owner.is_null() } {
             return Result.Err(capture_start_error(status))

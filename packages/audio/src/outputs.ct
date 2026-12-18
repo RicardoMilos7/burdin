@@ -15,7 +15,7 @@ extern "C" {
         capacity: usize,
         generation: CPtr<u64>,
     ): i32
-    priv fn carrot_audio_output_drop()
+    priv fn carrot_audio_output_drop(generation: u64)
 }
 
 /// Ephemeral selection key for one specific catalog. It is not a persisted
@@ -140,6 +140,11 @@ OutputCatalog {
         Result.Ok(catalog)
     }
 
+    // Internal witness for metadata-only input discovery and selection.
+    priv fn scope_generation(&self): u64 {
+        self.generation
+    }
+
     /// The copied physical devices, without a synthetic System default row
     /// and without claiming that the first item is the system default.
     ///
@@ -173,7 +178,7 @@ OutputCatalog {
 
 OutputCatalog : Drop {
     fn drop(&mut self) {
-        unsafe { carrot_audio_output_drop() }
+        unsafe { carrot_audio_output_drop(self.generation) }
     }
 }
 
@@ -182,13 +187,17 @@ priv fn output_from_catalog(generation: u64, device: OutputId): bool {
 }
 
 priv fn output_label(raw: [u8]): String {
+    catalog_label(raw, UNNAMED_OUTPUT)
+}
+
+priv fn catalog_label(raw: [u8], fallback: str): String {
     let mut len: usize = 0
     while len < raw.len() && len < NAME_ROW_BYTES - 1 && raw[len] != 0 {
         len = len + 1
     }
     let text = match str.from_utf8(raw[0..len]) {
         Result.Ok(value) => value,
-        Result.Err(_) => return UNNAMED_OUTPUT.to_string(),
+        Result.Err(_) => return fallback.to_string(),
     }
     let mut cleaned = String.new()
     for ch in text.chars() {
@@ -204,7 +213,7 @@ priv fn output_label(raw: [u8]): String {
     }
     let display = cleaned.as_str().trim()
     if display.is_empty() {
-        UNNAMED_OUTPUT.to_string()
+        fallback.to_string()
     } else {
         display.to_string()
     }

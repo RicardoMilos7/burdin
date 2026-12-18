@@ -124,6 +124,7 @@ static bool ca_load(void) {
 } while (0);
     CA_CATALOG_API(CA_TRY_GET)
     CA_RECORDING_API(CA_TRY_GET)
+    CA_INPUT_CATALOG_API(CA_TRY_GET)
 #undef CA_TRY_GET
     if (!ca_version_ok(api.GetVersion())) {
         CA_UNLOAD(lib);
@@ -210,7 +211,7 @@ CaOutput *carrot_audio_open(int rate, int channels, int capacity_frames, int *st
 
 CaOutput *carrot_audio_open_device(uint32_t device, int rate, int channels, int capacity_frames, int *status) {
     if (!status) return NULL;
-    if (!ca_physical_output_id(device)) {
+    if (!ca_nondefault_device_id(device)) {
         *status = ca_fail(CA_INVALID, "open selected output", "invalid physical output ID");
         return NULL;
     }

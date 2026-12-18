@@ -1,4 +1,5 @@
 //! Bounded PCM16 playback, explicit recording and offline sample helpers (spec/audio.md).
+use inputs.{InputCatalog, InputDevice, InputId}
 use outputs.{OutputCatalog, OutputDevice, OutputId}
 use pcm.{PcmSpec, pcm16}
 use playback.Playback

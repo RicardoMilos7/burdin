@@ -13,6 +13,12 @@ struct SDL_AudioStream {
     void *userdata;
 };
 static CaStream input_stream, output_stream;
+enum { DESK_INPUT = 70, USB_INPUT = 86, MOCK_OUTPUT = 45 };
+static uint32_t selected_input_ids[2] = { DESK_INPUT, USB_INPUT };
+static int selected_input_count = 2;
+static unsigned metadata_reads, metadata_frees;
+static uint32_t *unfreed_inputs;
+static uint32_t last_opened;
 static unsigned refs, init_calls, quit_calls, input_opens, input_closes, attaches, detaches, resumes, clears, reads;
 static unsigned callbacks_during_close;
 static bool valid_thread = true, fail_init, fail_open, fail_attach, fail_resume, fail_pause;
@@ -38,8 +44,9 @@ static CaStream *mock_open(uint32_t device, const CaSpec *spec, CaCallback callb
     assert(!callback && !userdata && refs && spec->freq == 48000);
     assert(spec->format == CA_S16LE || spec->format == CA_S16BE);
     assert(spec->channels == 1 || spec->channels == 2);
-    assert(device == CA_RECORDING_DEFAULT || device == CA_OUTPUT_DEFAULT);
-    const bool input = device == CA_RECORDING_DEFAULT;
+    assert(device == CA_RECORDING_DEFAULT || device == CA_OUTPUT_DEFAULT || device == DESK_INPUT || device == USB_INPUT);
+    last_opened = device;
+    const bool input = device != CA_OUTPUT_DEFAULT;
     CaStream *stream = input ? &input_stream : &output_stream;
     assert(!stream->live);
     if (input) {
@@ -144,12 +151,34 @@ static uint32_t *mock_outputs(int *count) {
     uint32_t *result = calloc(2, sizeof(*result));
     assert(result);
     *count = 1;
-    result[0] = 45;
+    result[0] = MOCK_OUTPUT;
     return result;
 }
-static const char *mock_output_name(uint32_t id) {
-    assert(id == 45);
-    return "Mock output";
+static const char *mock_device_name(uint32_t id) {
+    if (id == MOCK_OUTPUT) return "Mock output";
+    if (id == DESK_INPUT) return "Desk input";
+    assert(id == USB_INPUT);
+    return NULL;
+}
+static bool mock_is_physical(uint32_t id) {
+    return id == MOCK_OUTPUT || id == DESK_INPUT || id == USB_INPUT;
+}
+static bool mock_is_playback(uint32_t id) { return id == MOCK_OUTPUT; }
+static uint32_t *mock_inputs(int *count) {
+    assert(refs && !unfreed_inputs);
+    ++metadata_reads;
+    unfreed_inputs = calloc(CA_CATALOG_ROWS + 2, sizeof(*unfreed_inputs));
+    assert(unfreed_inputs);
+    *count = selected_input_count;
+    memcpy(unfreed_inputs, selected_input_ids, sizeof(selected_input_ids));
+    return unfreed_inputs;
+}
+static void mock_free(void *ptr) {
+    if (ptr == unfreed_inputs) {
+        ++metadata_frees;
+        unfreed_inputs = NULL;
+    }
+    free(ptr);
 }
 
 static void check_no_implicit_recording_and_rollback(void) {
@@ -188,15 +217,17 @@ static void check_no_implicit_recording_and_rollback(void) {
     assert(input_closes == 2 && attaches == 2 && detaches == 2 && resumes == 1 && refs == 2 && quit_calls == 3);
     fail_resume = false;
 
+    ca_api.GetAudioRecordingDevices = NULL; // Default Start never requires discovery.
     CaRecording *in = carrot_audio_recording_start(48000, 1, &status);
     assert(in && status == CA_OK && input_opens == 4 && refs == 3);
+    ca_api.GetAudioRecordingDevices = mock_inputs;
     assert(!carrot_audio_recording_start(48000, 1, &status) && status == CA_RECORDING_BUSY && input_opens == 4);
     assert(refs == 3 && ca_recording_active && !input_stream.paused && !reads);
     carrot_audio_recording_close(in);
     assert(refs == 2 && !ca_recording_active && !input_stream.live && input_closes == 3 && !callbacks_during_close);
     assert(output_stream.live && carrot_audio_queued(out) == 0);
     carrot_audio_close(out);
-    carrot_audio_output_drop();
+    carrot_audio_output_drop(generation);
     assert(!refs && !output_stream.live && !ca_catalog_count);
     assert(init_calls == quit_calls + 1); // The failed Init owned no ref.
 }
@@ -263,6 +294,81 @@ static void check_bounded_delivery_and_stop(void) {
     carrot_audio_recording_close(in);
     assert(!refs && !input_stream.live && detaches == detach_before + 1);
 }
+
+static void check_warm_input_choices(void) {
+    uint32_t ids[CA_CATALOG_ROWS] = {0};
+    unsigned char names[CA_CATALOG_ROWS * CA_CATALOG_NAME_BYTES];
+    uint64_t first_scope = 0, second_scope = 0, snapshot = 99;
+    int status = 0;
+    const unsigned before_opens = input_opens, initial_inits = init_calls;
+    assert(carrot_audio_input_scan(0, ids, CA_CATALOG_ROWS, names, sizeof(names), &snapshot) == CA_UNAVAILABLE);
+    assert(!snapshot && !refs && !metadata_reads && init_calls == initial_inits && input_opens == before_opens);
+
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &first_scope) == 1);
+    assert(carrot_audio_output_scan(ids, CA_CATALOG_ROWS, names, sizeof(names), &second_scope) == 1);
+    assert(first_scope && second_scope > first_scope && refs == 2);
+    const unsigned warm_inits = init_calls, warm_quits = quit_calls;
+    valid_thread = false;
+    assert(carrot_audio_input_scan(first_scope, ids, CA_CATALOG_ROWS, names, sizeof(names), &snapshot) == CA_WRONG_THREAD);
+    valid_thread = true;
+    ca_api.GetAudioRecordingDevices = NULL;
+    assert(carrot_audio_input_scan(first_scope, ids, CA_CATALOG_ROWS, names, sizeof(names), &snapshot) == CA_UNAVAILABLE);
+    ca_api.GetAudioRecordingDevices = mock_inputs;
+    assert(!snapshot && !metadata_reads && !metadata_frees);
+
+    assert(carrot_audio_input_scan(first_scope, ids, CA_CATALOG_ROWS, names, sizeof(names), &snapshot) == 2);
+    assert(snapshot && ids[0] == DESK_INPUT && ids[1] == USB_INPUT);
+    assert(!strcmp((const char *)names, "Desk input") && !names[CA_CATALOG_NAME_BYTES]);
+    assert(metadata_reads == 1 && metadata_frees == 1 && refs == 2);
+    assert(input_opens == before_opens && init_calls == warm_inits && quit_calls == warm_quits);
+    uint64_t rejected = 99;
+    selected_input_count = CA_CATALOG_ROWS + 1;
+    assert(carrot_audio_input_scan(first_scope, ids, CA_CATALOG_ROWS, names, sizeof(names), &rejected) == CA_BACKEND);
+    selected_input_count = 2;
+    selected_input_ids[1] = MOCK_OUTPUT;
+    assert(carrot_audio_input_scan(first_scope, ids, CA_CATALOG_ROWS, names, sizeof(names), &rejected) == CA_BACKEND);
+    selected_input_ids[1] = DESK_INPUT;
+    assert(carrot_audio_input_scan(first_scope, ids, CA_CATALOG_ROWS, names, sizeof(names), &rejected) == CA_BACKEND);
+    assert(!rejected && metadata_reads == 4 && metadata_frees == 4 && ids[1] == USB_INPUT);
+    selected_input_ids[1] = USB_INPUT;
+
+    assert(!carrot_audio_recording_start_device(second_scope, snapshot, USB_INPUT, 48000, 1, &status) && status == CA_INVALID);
+    assert(!carrot_audio_recording_start_device(first_scope, snapshot, CA_RECORDING_DEFAULT, 48000, 1, &status) &&
+        status == CA_INVALID);
+    assert(!carrot_audio_recording_start_device(first_scope, snapshot + 1, USB_INPUT, 48000, 1, &status) &&
+        status == CA_INVALID);
+    assert(metadata_reads == 4 && input_opens == before_opens && init_calls == warm_inits);
+    selected_input_ids[0] = USB_INPUT;
+    selected_input_count = 1;
+    assert(!carrot_audio_recording_start_device(first_scope, snapshot, DESK_INPUT, 48000, 1, &status) && status == CA_BACKEND);
+    assert(strstr(carrot_audio_error(), "no longer connected"));
+    assert(metadata_reads == 5 && metadata_frees == 5 && input_opens == before_opens && init_calls == warm_inits);
+
+    fail_open = true;
+    assert(!carrot_audio_recording_start_device(first_scope, snapshot, USB_INPUT, 48000, 1, &status) && status == CA_BACKEND);
+    assert(last_opened == USB_INPUT && refs == 2 && input_opens == before_opens + 1 && !ca_recording_active);
+    fail_open = false;
+    CaRecording *selected = carrot_audio_recording_start_device(first_scope, snapshot, USB_INPUT, 48000, 1, &status);
+    assert(selected && status == CA_OK && refs == 3 && last_opened == USB_INPUT && input_opens == before_opens + 2);
+    carrot_audio_input_drop(snapshot + 1);
+    assert(ca_input_snapshot(snapshot) && refs == 3);
+    carrot_audio_input_drop(snapshot);
+    carrot_audio_input_drop(snapshot);
+    assert(!ca_input_snapshot(snapshot) && refs == 3);
+    carrot_audio_output_drop(first_scope);
+    assert(refs == 2 && input_stream.live);
+    assert(carrot_audio_input_scan(first_scope, ids, CA_CATALOG_ROWS, names, sizeof(names), &rejected) == CA_UNAVAILABLE);
+    assert(!rejected && metadata_reads == 7 && metadata_frees == 7);
+    selected_input_count = 0;
+    assert(carrot_audio_input_scan(second_scope, ids, CA_CATALOG_ROWS, names, sizeof(names), &rejected) == 0);
+    assert(rejected && metadata_reads == 8 && metadata_frees == 8 && refs == 2 && input_stream.live);
+    carrot_audio_input_drop(rejected);
+    carrot_audio_output_drop(first_scope);
+    carrot_audio_output_drop(second_scope);
+    assert(refs == 1 && input_stream.live && !ca_catalog_count);
+    carrot_audio_recording_close(selected);
+    assert(!refs && !input_stream.live && !unfreed_inputs);
+}
 #endif
 
 int main(void) {
@@ -275,11 +381,14 @@ int main(void) {
         .ResumeAudioStreamDevice = mock_resume, .ClearAudioStream = mock_clear,
         .GetAudioStreamAvailable = mock_available, .GetAudioStreamData = mock_read,
         .SetAudioStreamPutCallback = mock_set_put, .GetAudioPlaybackDevices = mock_outputs,
-        .GetAudioDeviceName = mock_output_name, .free = free,
+        .GetAudioDeviceName = mock_device_name, .free = mock_free,
+        .GetAudioRecordingDevices = mock_inputs, .IsAudioDevicePhysical = mock_is_physical,
+        .IsAudioDevicePlayback = mock_is_playback,
     };
     check_no_implicit_recording_and_rollback();
     check_bounded_delivery_and_stop();
-    puts("recording mock: explicit start, copied frames, bounded overrun, and scoped stop");
+    check_warm_input_choices();
+    puts("recording mock: passive input catalog, explicit start, bounded frames, and independent scoped stop");
 #else
     int status = 0;
     assert(!carrot_audio_recording_start(48000, 1, &status) && status == CA_UNAVAILABLE);

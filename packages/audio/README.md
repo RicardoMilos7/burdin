@@ -1,6 +1,6 @@
 # audio
 
-Bounded playback and explicit default-input recording for #1751, loaded with `use audio`. `PcmSpec` describes
+Bounded playback and explicit recording for #1751, loaded with `use audio`. `PcmSpec` describes
 interleaved mono or stereo signed 16-bit samples at 8–192 kHz. Use `pcm16`
 for normalized floats and `PcmSpec.mix_pcm16` for a bounded offline two-input
 mix. `decode_wave_pcm16` and `encode_wave_pcm16` convert between in-memory
@@ -29,6 +29,17 @@ non-waiting `try_pull` and overrun reporting. Stop or drop closes the
 recording input; a recording is never started by playback, enumeration, or
 the WAV helper. No files, playback monitoring, or uploads are started.
 
+An app that already holds an `OutputCatalog` may pass it to
+`InputCatalog.scan(&outputs)` to copy physical recording choices. This is
+a warm-scope metadata query, not a cold input scan: starting the output
+catalog itself initializes SDL audio and can trigger backend device discovery.
+The input scan does not load or initialize a provider, open devices, start
+capture or produce PCM. On an explicit Record action,
+`inputs.start_device(&outputs, id, spec)` checks the same live scope and the
+current input registry. It never falls back to another microphone. The
+returned recorder owns its own reference; either catalog can then be dropped.
+Keep “System default” as a separate choice that calls `Recording.start_default`.
+
 See the [audio guide](../../website/src/content/docs/guide/audio.md) for use
 and [the desktop checklist](../../docs/desktop-verification-1639-1759.md#1751-audio-playback-on-a-real-desktop)
 for deliberate playback. Compile with a Carrot driver built from the same
@@ -50,5 +61,5 @@ existing local headers directory for the optional SDL ABI check, or `CARROT`
 to another driver built from this checkout.
 
 Hardware format/capability queries, compressed media decoding and
-seeking, explicit input selection, portable permission state, integrated
+seeking, cold input discovery, portable permission state, integrated
 realtime mixing and device loss notifications are outside this checkpoint.

@@ -60,8 +60,20 @@ enum { CA_S16LE = 0x8010, CA_S16BE = 0x9010, CA_INIT_AUDIO = 0x10 };
     F(int, GetAudioStreamData, (CaStream *, void *, int)) \
     F(bool, SetAudioStreamPutCallback, (CaStream *, CaCallback, void *))
 
+// Optional metadata only. Neither output discovery nor default recording
+// requires these entry points.
+#define CA_INPUT_CATALOG_API(F) \
+    F(uint32_t *, GetAudioRecordingDevices, (int *)) \
+    F(bool, IsAudioDevicePhysical, (uint32_t)) \
+    F(bool, IsAudioDevicePlayback, (uint32_t))
+
 #define CA_DECL(ret, name, args) ret (*name) args;
-typedef struct { CA_AUDIO_API(CA_DECL) CA_CATALOG_API(CA_DECL) CA_RECORDING_API(CA_DECL) } CaApi;
+typedef struct {
+    CA_AUDIO_API(CA_DECL)
+    CA_CATALOG_API(CA_DECL)
+    CA_RECORDING_API(CA_DECL)
+    CA_INPUT_CATALOG_API(CA_DECL)
+} CaApi;
 #undef CA_DECL
 
 _Static_assert(sizeof(CaSpec) == 12, "SDL audio spec size");
@@ -79,6 +91,7 @@ _Static_assert(CA_OUTPUT_DEFAULT == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK &&
 CA_AUDIO_API(CA_CHECK)
 CA_CATALOG_API(CA_CHECK)
 CA_RECORDING_API(CA_CHECK)
+CA_INPUT_CATALOG_API(CA_CHECK)
 #undef CA_CHECK
 #endif
 #endif

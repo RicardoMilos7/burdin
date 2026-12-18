@@ -7,6 +7,11 @@ enum { CA_RECORDING_FAULT = -5, CA_RECORDING_BUSY = -6 };
 
 #if defined(CA_LOAD) && defined(CA_CAPTURE_RING_ATOMICS)
 #define CA_RECORDING_ENABLED 1
+#endif
+
+#include "input_catalog.h"
+
+#ifdef CA_RECORDING_ENABLED
 enum { CA_RECORDING_RAW_QUEUE_LIMIT = 64 * 1024 };
 
 struct CaRecording {
@@ -109,17 +114,22 @@ static void ca_recording_release(CaRecording *in) {
 }
 #endif
 
-CaRecording *carrot_audio_recording_start(int rate, int channels, int *status) {
+static CaRecording *ca_recording_start_for(uint64_t scope, uint64_t generation, uint32_t device,
+    int rate, int channels, int *status) {
     if (!status) return NULL;
     if (rate < 8000 || rate > 192000 || (channels != 1 && channels != 2)) {
         *status = ca_fail(CA_INVALID, "start recording", "invalid PCM16 format");
         return NULL;
     }
 #ifndef CA_RECORDING_ENABLED
+    (void)scope;
+    (void)generation;
+    (void)device;
     *status = ca_fail(CA_UNAVAILABLE, "start recording", "no supported provider and lock-free capture ring for this target");
     return NULL;
 #else
-    *status = ca_audio_ready("start recording");
+    const bool use_default = device == CA_RECORDING_DEFAULT;
+    *status = use_default ? ca_audio_ready("start recording") : ca_check_selected_input(scope, generation, device);
     if (*status < 0) return NULL;
     if (!ca_api.GetAudioStreamAvailable || !ca_api.GetAudioStreamData || !ca_api.SetAudioStreamPutCallback) {
         *status = ca_fail(CA_UNAVAILABLE, "start recording", "SDL provider lacks recording stream functions");
@@ -153,13 +163,15 @@ CaRecording *carrot_audio_recording_start(int rate, int channels, int *status) {
 
     const uint16_t one = 1;
     CaSpec spec = { *(const unsigned char *)&one ? CA_S16LE : CA_S16BE, channels, rate };
-    in->stream = ca_api.OpenAudioDeviceStream(CA_RECORDING_DEFAULT, &spec, NULL, NULL);
+    in->stream = ca_api.OpenAudioDeviceStream(device, &spec, NULL, NULL);
     if (!in->stream) {
-        *status = ca_fail(CA_BACKEND, "open default recording input", ca_api.GetError());
+        *status = ca_fail(CA_BACKEND, use_default ? "open default recording input" : "open selected recording input",
+            ca_api.GetError());
     } else if (!ca_api.SetAudioStreamPutCallback(in->stream, ca_recording_put, in)) {
         *status = ca_fail(CA_BACKEND, "attach recording callback", ca_api.GetError());
     } else if (!ca_api.ResumeAudioStreamDevice(in->stream)) {
-        *status = ca_fail(CA_BACKEND, "start capture on default input", ca_api.GetError());
+        *status = ca_fail(CA_BACKEND, use_default ? "start capture on default input" : "start capture on selected input",
+            ca_api.GetError());
     } else {
         *status = CA_OK;
         return in;
@@ -169,6 +181,21 @@ CaRecording *carrot_audio_recording_start(int rate, int channels, int *status) {
     ca_recording_release(in);
     return NULL;
 #endif
+}
+
+CaRecording *carrot_audio_recording_start(int rate, int channels, int *status) {
+    return ca_recording_start_for(0, 0, CA_RECORDING_DEFAULT, rate, channels, status);
+}
+
+CaRecording *carrot_audio_recording_start_device(uint64_t scope, uint64_t generation, uint32_t device,
+    int rate, int channels, int *status) {
+    if (!status) return NULL;
+    // The physical choice path must never reach the default sentinel.
+    if (!ca_nondefault_device_id(device)) {
+        *status = ca_fail(CA_INVALID, "start selected recording", "invalid physical input ID");
+        return NULL;
+    }
+    return ca_recording_start_for(scope, generation, device, rate, channels, status);
 }
 
 int carrot_audio_recording_pull(CaRecording *in, int16_t *samples, size_t count, int *overrun) {

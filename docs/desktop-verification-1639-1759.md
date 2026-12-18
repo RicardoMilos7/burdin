@@ -757,6 +757,30 @@ The fake-provider tests check lifecycle, callback ordering and PCM bounds.
 They have not established microphone indicators, permissions, timing, or
 live capture on any desktop.
 
+### #1751: selected recording input in an already-live audio app
+
+In an app that already has a live `OutputCatalog`, show a physical input
+picker using `InputCatalog.scan(&outputs)`. Do not start recording just
+to list choices. A cold `OutputCatalog` open is a separate operation which
+can trigger SDL backend device discovery.
+
+- [ ] Open, refresh, or cancel the input picker. It should not start recording
+  or produce samples. A missing provider capability is an error, not an
+  implicit request to use the default mic.
+- [ ] Choose one physical input, then press Record deliberately using
+  `inputs.start_device(&outputs, id, spec)`. Verify with that input only.
+  Permission is requested according to the OS. Without pressing Record,
+  neither enumeration nor change of the selected row starts capture.
+- [ ] Remove the chosen input before pressing Record. Expect an error
+  rather than automatic recording on the system default. Open a fresh
+  output catalog and verify a selection from the old scope is rejected.
+- [ ] During an explicitly started recording, close the input and output
+  pickers. Verify the recorder still works, and then use Stop to confirm
+  it closes its own input.
+
+The fake provider covers metadata copying, scoped IDs and independent
+release. It does not establish real permission prompts or hardware behavior.
+
 ## #1742: verify a Windows MSI on each clean test architecture
 
 Follow [Prepare a Windows MSI](../website/src/content/docs/radish/docs/desktop.md#prepare-a-windows-msi)
