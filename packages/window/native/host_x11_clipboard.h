@@ -272,7 +272,7 @@ done:
 }
 static int cwx_clipboard_get(void *state, void *owner, char *out, size_t capacity, size_t *written) {
     CwxLoop *loop = state; CwxHost *host = owner;
-    if (!host->window || capacity < CWX_CLIP_MAX + 1 || !written) { cw_fail("Invalid X11 clipboard owner/output"); return -1; }
+    if (!host->window || !written) { cw_fail("Invalid X11 clipboard owner/output"); return -1; }
     *written = 0; cwx_begin(loop);
     CwxClipboard *clipboard = cwx_clipboard(loop);
     if (!clipboard) { (void)cwx_end(loop); return -1; }
@@ -280,12 +280,16 @@ static int cwx_clipboard_get(void *state, void *owner, char *out, size_t capacit
     int result = 0;
     if (native_owner && clipboard->owner && native_owner == clipboard->owner->window) {
         if (clipboard->image) return cwx_end(loop) ? 0 : -1;
-        memcpy(out, clipboard->bytes, clipboard->length); *written = clipboard->length; result = 1;
+        if (!out || capacity <= clipboard->length) { cw_fail("Invalid X11 clipboard output capacity"); result = -1; }
+        else { memcpy(out, clipboard->bytes, clipboard->length); *written = clipboard->length; result = 1; }
     } else if (native_owner) {
-        char *snapshot = NULL; size_t length = 0;
-        result = cwx_read_selection(loop, clipboard->selection, loop->utf8, 0, CWX_CLIP_MAX, &snapshot, &length);
-        if (result > 0) { memcpy(out, snapshot, length); *written = length; }
-        free(snapshot);
+        if (!out || capacity < CWX_CLIP_MAX + 1) { cw_fail("Invalid X11 clipboard output capacity"); result = -1; }
+        else {
+            char *snapshot = NULL; size_t length = 0;
+            result = cwx_read_selection(loop, clipboard->selection, loop->utf8, 0, CWX_CLIP_MAX, &snapshot, &length);
+            if (result > 0) { memcpy(out, snapshot, length); *written = length; }
+            free(snapshot);
+        }
     }
     int clean = cwx_end(loop);
     return clean ? result : -1;
