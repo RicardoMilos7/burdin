@@ -3,7 +3,7 @@
 priv use std.mem
 priv use std.time.Instant
 
-priv use window.{WindowError, WindowId}
+priv use window.{TargetedEvent, WindowError, WindowEvent, WindowId}
 
 priv use app.{Effect, EffectQueue, WindowRequest}
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
@@ -49,6 +49,31 @@ interface WindowApp<M> {
     }
 }
 
+/// A logical pane ended; the application still owns its native backend and
+/// any presenter. Release resources for this exact WindowId. Only request
+/// a native close if needed and the handle is still live in the owning loop.
+struct RoutedWindowRetirement : Copy, Clone, Eq, Debug {
+    key: usize,
+    window_id: WindowId,
+    needs_native_close: bool,
+}
+
+priv const ROUTED_LIMIT: usize = 256
+
+priv struct RoutedPane : Copy, Clone {
+    id: WindowId,
+    reported_destroyed: bool,
+}
+
+priv struct RoutedLifecycle {
+    latest_id: u64,
+    ready: List<RoutedWindowRetirement>,
+}
+
+priv fn routed_clipboard_unavailable(_id: &WindowId): Result<String, WindowError> {
+    Result.Err(WindowError.UnsupportedPlatform("The routed core has no native clipboard".to_string()))
+}
+
 priv struct Pane<M> {
     key: usize,
     parent: usize,
@@ -63,6 +88,7 @@ priv struct Pane<M> {
     follow_system_theme: bool,
     wait_for_child: bool,
     preview: DropCue,
+    routed: Option<RoutedPane>,
     // Owned by this *instance*, not a global map of reusable application
     // keys. Removing the pane drops its sources and all nested scopes.
     work: EffectQueue<M>,
@@ -126,6 +152,10 @@ Pane<M> where M: Clone {
             if !self.tree.prepare_paste(&input, output.desktop(), clipboard_text) {
                 return Result.Ok(Option.None)
             }
+        } else if let Option.Some(link) = self.routed {
+            if !self.tree.prepare_paste(&input, &link.id, routed_clipboard_unavailable) {
+                return Result.Ok(Option.None)
+            }
         }
         let direct = self.tree.dispatch(input)
         self.flush_clipboard()?
@@ -136,6 +166,9 @@ Pane<M> where M: Clone {
         if self.tree.clipboard_changed {
             if let Option.Some(output) = self.output.first() {
                 set_clipboard_text(output.desktop(), self.tree.clipboard.as_str())?
+                self.tree.clipboard_changed = false
+            } else if self.routed.is_some() {
+                self.tree.clipboard = String.new()
                 self.tree.clipboard_changed = false
             }
         }
@@ -189,6 +222,9 @@ struct WindowSet<A: WindowApp<M>, M: Clone> {
     priv close_serial: u64,
     priv timer_turn: usize,
     priv source_turn: usize,
+    // Empty for every existing SDL and headless WindowSet. One entry for
+    // the explicit caller-owned route, never a second window/event owner.
+    priv routed: List<RoutedLifecycle>,
 }
 
 WindowSet<A, M>
@@ -211,7 +247,29 @@ where
             close_serial: 0,
             timer_turn: 0,
             source_turn: 0,
+            routed: List<RoutedLifecycle>.new(),
         }
+    }
+
+    /// Share one model between independently owned windows from a single
+    /// native event pump, without creating, pumping or presenting them.
+    /// The same interface accepts synthetic IDs/events in headless tests.
+    /// Do not mix with SDL or reuse this group across native loop lifetimes.
+    fn new_routed(model: A): WindowSet<A, M> {
+        let mut windows = WindowSet<A, M>.new(model)
+        windows.routed.push(RoutedLifecycle { latest_id: 0, ready: List<RoutedWindowRetirement>.new() })
+        windows
+    }
+
+    priv fn routed_index(&self, id: WindowId): Option<usize> {
+        for i in 0..self.panes.len() {
+            if let Option.Some(link) = self.panes[i].routed {
+                if link.id == id {
+                    return Option.Some(i)
+                }
+            }
+        }
+        Option.None
     }
 
     priv fn index(&self, key: usize): Option<usize> {
@@ -382,7 +440,14 @@ where
         }
     }
 
-    priv fn add(&mut self, key: usize, parent: usize, m: DesktopMetrics, output: Option<Presenter>) {
+    priv fn add(
+        &mut self,
+        key: usize,
+        parent: usize,
+        m: DesktopMetrics,
+        output: Option<Presenter>,
+        routed: Option<RoutedPane> = Option.None,
+    ) {
         let mut owner_focus: usize = 0
         self.route_drop_preview(parent, DropPreview.Ended)
         if let Option.Some(i) = self.index(parent) {
@@ -392,7 +457,13 @@ where
         }
         let mut tree = Tree<M>.new(m.logical_width(), m.logical_height())
         tree.set_editor_menu_clipboard(
-            if output.is_some() { EditorMenuClipboard.HostExport } else { EditorMenuClipboard.Memory },
+            if output.is_some() {
+                EditorMenuClipboard.HostExport
+            } else if routed.is_some() {
+                EditorMenuClipboard.Disabled
+            } else {
+                EditorMenuClipboard.Memory
+            },
         )
         let mut presenters = List<Presenter>.new()
         if let Option.Some(host) = output {
@@ -422,6 +493,7 @@ where
             follow_system_theme: true,
             wait_for_child: false,
             preview: DropCue.new(),
+            routed,
             work: EffectQueue<M>.new(),
         }
         pane.work.submit(pane.tree.now_ms, initial)
@@ -432,7 +504,7 @@ where
     /// Mount a synthetic viewport for deterministic tests. A nonzero
     /// parent makes it modal, with the same input gating as a desktop child.
     fn mount(&mut self, key: usize, width: i32, height: i32, parent: usize = 0): bool {
-        if !self.valid(key, parent) || width < 1 || height < 1 {
+        if !self.routed.is_empty() || !self.valid(key, parent) || width < 1 || height < 1 {
             return false
         }
         let state = WindowState { x: 0, y: 0, width, height, maximized: false }
@@ -440,8 +512,103 @@ where
         true
     }
 
+    /// Add an independent logical viewport for a new_routed group. Pass
+    /// fresh, nonzero IDs from the owning native loop in creation order,
+    /// and choose initial logical dimensions. No window or modal is created.
+    /// At most 256 live panes plus undrained retirements are held; drain
+    /// retirements before mounting more. A reused app key needs a new ID.
+    fn mount_routed(&mut self, key: usize, id: WindowId, width: i32, height: i32): bool {
+        if !self.valid(key, 0) || width < 1 || height < 1 {
+            return false
+        }
+        let active = self.panes.len()
+        {
+            let route = self.routed.first_mut() orelse return false
+            if id.as_u64() <= route.latest_id || active + route.ready.len() >= ROUTED_LIMIT {
+                return false
+            }
+            route.latest_id = id.as_u64()
+        }
+        let state = WindowState { x: 0, y: 0, width, height, maximized: false }
+        self.add(
+            key,
+            0,
+            DesktopMetrics { width, height, scale: 1.0, state },
+            Option.None,
+            Option.Some(RoutedPane { id, reported_destroyed: false }),
+        )
+        true
+    }
+
+    /// Dispatch already translated, window-local input to its exact
+    /// generation after advance_routed. A retired ID never falls through
+    /// to a new pane with the same app key. No host clipboard is available.
+    fn dispatch_routed(&mut self, id: WindowId, input: Input): Result<bool> {
+        let i = self.routed_index(id) orelse return Result.Ok(false)
+        let key = self.panes[i].key
+        self.dispatch(key, input)
+    }
+
+    /// Apply one already-drained native batch, then advance the model clock.
+    /// First retire every Destroyed ID, even if earlier records for it were
+    /// queued. Surviving CloseRequested records go through the model's guard.
+    /// Other events are left to the caller. Call before dispatching inputs,
+    /// replies or frames for this batch. This method never polls the host.
+    fn advance_routed(&mut self, events: [TargetedEvent], milliseconds: u64): Result<()> {
+        if self.routed.is_empty() || events.len() > ROUTED_LIMIT {
+            return Result.Err(
+                WindowError.BackendError("Expected a routed WindowSet and at most 256 events".to_string()),
+            )
+        }
+        for item in events {
+            if item.event == WindowEvent.Destroyed {
+                let id = item.window_id
+                if let Option.Some(i) = self.routed_index(id) {
+                    self.panes[i].routed = Option.Some(RoutedPane { id, reported_destroyed: true })
+                    let key = self.panes[i].key
+                    let _ = self.close(key)
+                }
+                // A model close might already have queued a receipt. Do not
+                // recommend a close for a handle now reported destroyed.
+                if let Option.Some(route) = self.routed.first_mut() {
+                    for receipt in route.ready.iter_mut() {
+                        if receipt.window_id == id {
+                            receipt.needs_native_close = false
+                        }
+                    }
+                }
+            }
+        }
+        for item in events {
+            if item.event == WindowEvent.CloseRequested {
+                if let Option.Some(i) = self.routed_index(item.window_id) {
+                    let key = self.panes[i].key
+                    let _ = self.request_close(key)
+                }
+            }
+        }
+        self.advance(milliseconds)
+        Result.Ok(())
+    }
+
+    /// Take receipts once, after processing the current native batch and
+    /// any model work. No handles are used by this method. The caller must
+    /// release presenters and complete live native closes on the owning
+    /// loop; revalidate a cached receipt before acting on a later turn.
+    fn take_routed_retirements(&mut self): List<RoutedWindowRetirement> {
+        if let Option.Some(route) = self.routed.first_mut() {
+            return mem.take(&mut route.ready)
+        }
+        List<RoutedWindowRetirement>.new()
+    }
+
     /// Attach an existing host such as one returned by Desktop.restore.
     fn attach(&mut self, key: usize, host: Desktop, mode: RenderMode = RenderMode.Auto): Result<()> {
+        if !self.routed.is_empty() {
+            return Result.Err(
+                WindowError.UnsupportedPlatform("A routed WindowSet cannot attach SDL windows".to_string()),
+            )
+        }
         if !self.valid(key, 0) {
             return Result.Err(WindowError.CreationFailed("Duplicate or reserved window key".to_string()))
         }
@@ -461,6 +628,9 @@ where
         parent: usize = 0,
         mode: RenderMode = RenderMode.Auto,
     ): Result<()> {
+        if !self.routed.is_empty() {
+            return Result.Err(WindowError.UnsupportedPlatform("A routed WindowSet cannot open SDL windows".to_string()))
+        }
         if !self.valid(key, parent) {
             return Result.Err(WindowError.CreationFailed("Invalid window key or modal parent".to_string()))
         }
@@ -520,7 +690,8 @@ where
     fn request_quit(&mut self) {
         if self.guard.is_none() {
             while !self.panes.is_empty() {
-                let _ = self.panes.pop()
+                let last = self.panes.len() - 1
+                self.remove_pane(last)
             }
             return
         }
@@ -581,6 +752,19 @@ where
         true
     }
 
+    priv fn remove_pane(&mut self, index: usize) {
+        let pane = self.panes.remove(index)
+        if let Option.Some(link) = pane.routed {
+            if let Option.Some(route) = self.routed.first_mut() {
+                route.ready.push(RoutedWindowRetirement {
+                    key: pane.key,
+                    window_id: link.id,
+                    needs_native_close: !link.reported_destroyed,
+                })
+            }
+        }
+    }
+
     priv fn remove_branch(&mut self, key: usize) {
         if let Option.Some(child) = self.child(key) {
             // Don't restore transient focus to an owner that is also closing.
@@ -588,7 +772,7 @@ where
         }
         if let Option.Some(i) = self.index(key) {
             let preview_ended = self.panes[i].preview.accept(DropPreview.Ended)
-            let _ = self.panes.remove(i)
+            self.remove_pane(i)
             if preview_ended {
                 if let Option.Some(handler) = self.preview_handler {
                     if let Option.Some(message) = handler(key, DropPreview.Ended) {
@@ -817,6 +1001,11 @@ where
     /// Route one native signal by OS window ID. A destroyed host cannot wait
     /// for a save, even if the corresponding document has a pending prompt.
     fn handle_signal(&mut self, id: WindowId, signal: DesktopSignal): Result<()> {
+        if !self.routed.is_empty() {
+            return Result.Err(
+                WindowError.UnsupportedPlatform("Use advance_routed with the owning loop's events".to_string()),
+            )
+        }
         let action = match signal {
             DesktopSignal.Action(value) => value,
             DesktopSignal.Destroyed => {
@@ -902,6 +1091,9 @@ where
 
     /// Pump a bounded batch of events. Returns whether native windows remain.
     fn step(&mut self, max_wait_ms: u64 = 250): Result<bool> {
+        if !self.routed.is_empty() {
+            return Result.Err(WindowError.UnsupportedPlatform("A routed WindowSet does not pump SDL".to_string()))
+        }
         let (delay, count) = self.schedule(max_wait_ms)
         if count == 0 {
             self.frame()?
@@ -961,4 +1153,158 @@ WindowSet<A, M> : Drop {
             let _ = self.panes.pop()
         }
     }
+}
+
+priv enum RoutedTestMessage : Clone {
+    Guard(CloseEvent),
+    Tick,
+    Press,
+    Close,
+    Quit,
+}
+
+priv struct RoutedTestModel {
+    guards: [CloseGuard; 2],
+    requests: List<usize>,
+    stopped: List<usize>,
+    ticks: List<usize>,
+    presses: List<usize>,
+}
+
+RoutedTestModel : WindowApp<RoutedTestMessage> {
+    fn view(&self, key: usize): Element<RoutedTestMessage> {
+        tree.button("Pane {key}").on_press(RoutedTestMessage.Press)
+    }
+
+    fn update_effect(&mut self, key: usize, message: RoutedTestMessage): Effect<RoutedTestMessage> {
+        match message {
+            RoutedTestMessage.Guard(event) => {
+                if let CloseEvent.Requested(_) = event {
+                    self.requests.push(key)
+                }
+                let _ = self.guards[key - 1].update(event)
+                if let CloseEvent.Destroyed(_) = event {
+                    self.stopped.push(key)
+                    // A teardown message may update the model, but cannot
+                    // schedule a timer for the removed generation.
+                    return Effect<RoutedTestMessage>.after(0, RoutedTestMessage.Tick)
+                }
+            }
+            RoutedTestMessage.Tick => { self.ticks.push(key) }
+            RoutedTestMessage.Press => { self.presses.push(key) }
+            RoutedTestMessage.Close => return Effect<RoutedTestMessage>.close_window(),
+            RoutedTestMessage.Quit => return Effect<RoutedTestMessage>.quit(),
+        }
+        Effect<RoutedTestMessage>.none()
+    }
+}
+
+priv fn routed_test_group(guarded: bool): WindowSet<RoutedTestModel, RoutedTestMessage> {
+    let mut group = WindowSet<RoutedTestModel, RoutedTestMessage>.new_routed(RoutedTestModel {
+        guards: [CloseGuard.new(true); 2],
+        requests: List<usize>.new(),
+        stopped: List<usize>.new(),
+        ticks: List<usize>.new(),
+        presses: List<usize>.new(),
+    })
+    if guarded {
+        group.on_close(|model, key| model.guards[key - 1], |event| RoutedTestMessage.Guard(event))
+    }
+    group
+}
+
+test "routed WindowSet coalesces close requests and emits only an accepted retirement" {
+    let mut group = routed_test_group(true)
+    let a = WindowId.new(7)
+    let b = WindowId.new(23)
+    assert(group.mount_routed(1, a, 200, 80))?
+    assert(group.mount_routed(2, b, 300, 100))?
+    assert(!group.mount(3, 150, 80))?
+    let close = List<TargetedEvent>.from([
+        TargetedEvent { window_id: a, event: WindowEvent.CloseRequested },
+        TargetedEvent { window_id: a, event: WindowEvent.CloseRequested },
+    ])
+    let no_events = List<TargetedEvent>.new()
+    group.advance_routed(close.as_slice(), 0)?
+    let first = group.model.guards[0].ticket().unwrap()
+    assert_eq(group.model.requests, List<usize>.from([1]))?
+    assert(group.take_routed_retirements().is_empty())?
+
+    group.send(1, RoutedTestMessage.Guard(CloseEvent.Cancel(first)))
+    group.advance_routed(no_events.as_slice(), 0)?
+    assert(group.tree(1).is_some())?
+    assert(group.take_routed_retirements().is_empty())?
+    group.advance_routed(close.as_slice(), 0)?
+    let current = group.model.guards[0].ticket().unwrap()
+    assert(first != current)?
+    group.send(1, RoutedTestMessage.Guard(CloseEvent.Discard(current)))
+    group.advance_routed(no_events.as_slice(), 0)?
+    assert_eq(group.take_routed_retirements(), List<RoutedWindowRetirement>.from([
+            RoutedWindowRetirement { key: 1, window_id: a, needs_native_close: true },
+        ]))?
+    assert(group.tree(1).is_none() && group.tree(2).is_some())?
+    assert_eq(group.model.stopped, List<usize>.from([1]))?
+    assert(group.model.ticks.is_empty())?
+    assert(group.take_routed_retirements().is_empty())?
+}
+
+test "routed WindowSet handles destruction before timers and isolates a reused key" {
+    let mut group = routed_test_group(true)
+    let old = WindowId.new(7)
+    let sibling = WindowId.new(23)
+    let replacement = WindowId.new(74)
+    assert(group.mount_routed(1, old, 200, 80))?
+    assert(group.mount_routed(2, sibling, 300, 100))?
+    assert(group.submit(1, Effect<RoutedTestMessage>.after(10, RoutedTestMessage.Tick)))?
+    assert(group.submit(2, Effect<RoutedTestMessage>.after(10, RoutedTestMessage.Tick)))?
+    let batch = List<TargetedEvent>.from([
+        TargetedEvent { window_id: old, event: WindowEvent.RedrawRequested },
+        TargetedEvent { window_id: old, event: WindowEvent.CloseRequested },
+        TargetedEvent { window_id: old, event: WindowEvent.Destroyed },
+        TargetedEvent { window_id: old, event: WindowEvent.Destroyed },
+    ])
+    group.advance_routed(batch.as_slice(), 10)?
+    assert_eq(group.model.ticks, List<usize>.from([2]))?
+    assert(group.model.requests.is_empty())?
+    assert_eq(group.model.stopped, List<usize>.from([1]))?
+    assert_eq(group.take_routed_retirements(), List<RoutedWindowRetirement>.from([
+            RoutedWindowRetirement { key: 1, window_id: old, needs_native_close: false },
+        ]))?
+    assert(group.tree(1).is_none())?
+    assert_eq(group.tree(2).unwrap().now_ms, 10)?
+
+    assert(!group.mount_routed(1, old, 180, 70))?
+    group.model.guards[0] = CloseGuard.new(true)
+    assert(group.mount_routed(1, replacement, 180, 70))?
+    group.advance_routed(batch.as_slice(), 5)?
+    assert(group.take_routed_retirements().is_empty())?
+    assert(group.model.requests.is_empty())?
+    assert_eq(group.tree(1).unwrap().now_ms, 5)?
+    assert_eq(group.tree(2).unwrap().now_ms, 15)?
+    assert(!group.dispatch_routed(old, Input.KeyDown(events.Key.Tab, events.Modifiers.none()))?)?
+    assert(group.dispatch_routed(replacement, Input.KeyDown(events.Key.Tab, events.Modifiers.none()))?)?
+    assert(group.dispatch_routed(replacement, Input.KeyDown(events.Key.Enter, events.Modifiers.none()))?)?
+    assert_eq(group.model.presses, List<usize>.from([1]))?
+    assert_eq(group.tree(2).unwrap().focus_id, 0)?
+}
+
+test "routed WindowSet reports effect close and quit, downgrading a pending terminal receipt" {
+    let mut group = routed_test_group(false)
+    let a = WindowId.new(11)
+    let b = WindowId.new(22)
+    assert(group.mount_routed(1, a, 200, 80))?
+    assert(group.mount_routed(2, b, 300, 100))?
+    let no_events = List<TargetedEvent>.new()
+    group.send(1, RoutedTestMessage.Close)
+    group.advance_routed(no_events.as_slice(), 0)?
+    assert(group.tree(1).is_none() && group.tree(2).is_some())?
+    group.send(2, RoutedTestMessage.Quit)
+    let terminal = List<TargetedEvent>.from([TargetedEvent { window_id: a, event: WindowEvent.Destroyed }])
+    group.advance_routed(terminal.as_slice(), 0)?
+    assert_eq(group.take_routed_retirements(), List<RoutedWindowRetirement>.from([
+            RoutedWindowRetirement { key: 1, window_id: a, needs_native_close: false },
+            RoutedWindowRetirement { key: 2, window_id: b, needs_native_close: true },
+        ]))?
+    assert(group.tree(2).is_none())?
+    assert(group.take_routed_retirements().is_empty())?
 }

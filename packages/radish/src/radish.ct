@@ -174,7 +174,7 @@ use platform_system.{
     tray_item,
     update_tray_item,
 }
-use platform_windows.{WindowApp, WindowSet}
+use platform_windows.{RoutedWindowRetirement, WindowApp, WindowSet}
 use popover.{Popover, PopoverDismiss, Side, popover}
 use raster_print.{RasterPrintBlock, RasterPrintError, RasterPrintPage, RasterPrintPlan}
 use render.{CaptureError, GpuCaptureError, Renderer, SceneCapture}

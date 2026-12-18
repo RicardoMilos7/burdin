@@ -177,10 +177,28 @@ the replacement pane must not inherit work from an earlier lifetime. Do
 not reuse a request ID in one lifetime while an earlier reply may be
 queued. Routing neither opens a chooser nor accesses any selected path.
 
+An app-owned pump can opt into the shared model without adopting another
+presenter: use `WindowSet.new_routed`, then `mount_routed` with a fresh native
+ID and a logical viewport. Pass each drained event batch first to
+`advance_routed`. This retires reported destruction before any timers or
+other work, and applies close requests with the existing model guard.
+Route remaining translated input by ID with `dispatch_routed`; the app owns
+input translation, visibility, geometry, painting and OS services. This
+core never polls or opens a desktop window and has no native clipboard.
+
+Use `take_routed_retirements` after the event and model work to associate
+teardown with the original app key and native ID. Retire that ID from any
+external input or service routes and release its presenter resources.
+Issue a native close only for a receipt with `needs_native_close` and a
+still-live handle. A reported destruction does
+not call native operations, and a reused key never takes the old ID's
+packets. Dropping the group does not close the caller's windows. Existing
+SDL and headless constructors are unchanged.
+
 Native integration with the shared-model `WindowSet` still needs:
 
-- An opt-in host selected once, retaining both app key and actual WindowId
-  per pane. Reject stale events after key reuse. Leave the SDL `Desktop`
+- An integrated opt-in host/renderer selected once. Keep retaining both
+  app key and actual WindowId per pane, and leave the SDL `Desktop`
   presenter, host signaling and headless mounting behavior unchanged.
 - Per-pane metrics/renderer/presentation state, independent GPU retry and
   pacing, and explicit release of all resources before native close.
