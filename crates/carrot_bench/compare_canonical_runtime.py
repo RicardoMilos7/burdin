@@ -73,13 +73,19 @@ def main():
         parser.error("output already exists")
     driver = args.driver.resolve(strict=True)
     reports = {}
-    dynamic = Path(__file__).resolve().parent.parent / "carrot_driver/tests/dev_backend_cases/dynamic_arrays.ct"
+    fixtures = Path(__file__).resolve().parent.parent / "carrot_driver/tests/dev_backend_cases"
+    runtime_modes = [mode for mode in MODES if mode[0] != "bare"]
     cases = {
         "print": (f"fn main() {{ {OUTPUT} }}\n", EXPECTED, MODES),
         "bitwise_120": (bitwise(), EXPECTED, MODES),
         "dynamic_arrays": (
-            dynamic.read_text(encoding="utf-8"), b"dynamic array parity\n",
-            [mode for mode in MODES if mode[0] != "bare"],
+            (fixtures / "dynamic_arrays.ct").read_text(encoding="utf-8"), b"dynamic array parity\n",
+            runtime_modes,
+        ),
+        "local_str_views": (
+            (fixtures / "local_str_views.ct").read_text(encoding="utf-8"),
+            "inner ♠\0leaf\n♠\0leaf".encode("utf-8"),
+            runtime_modes,
         ),
     }
     for case, (program, expected, modes) in cases.items():

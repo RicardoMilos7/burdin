@@ -190,3 +190,18 @@ produce linked native Mach-O executables with equal outputs. The Linux object
 test is not a native macOS run; it checks serialized x86-64 Mach-O object headers,
 entry ABI, imports and relocations. Native Apple linking and execution are
 pending the CI run.
+
+## Literal-backed immutable string views
+
+The canonical-runtime AOT path supports a local immutable `str` backed by a literal,
+including copies to other immutable locals and forwarding to `print`, `println`,
+`eprint`, and `eprintln`. It keeps a view as a pointer plus byte length, without
+allocation. Mutable views, arbitrary argument/return types, and owned strings
+still require LLVM. The Linux differential test checks shadowing, UTF-8 bytes,
+embedded NULs, and stdout/stderr output. The same fixture is wired into the
+existing native Mac and Windows parity tests.
+
+Nine rotating warm edit-and-run trials on one pinned Linux x64 CPU gave
+**80.80 ms LLVM vs. 47.94 ms canonical Cranelift AOT** (−41.2% paired).
+Peak RSS was 87.3 vs. 88.0 MiB. This is coverage of a new source fixture,
+not a new speedup for programs previously supported by Cranelift.

@@ -67,7 +67,7 @@ pub fn validate(program: &Program, options: &CraneliftOptions) -> Result<Vec<usi
 fn validate_for_runtime(
     program: &Program,
     options: &CraneliftOptions,
-    canonical_bounds: bool,
+    canonical_runtime: bool,
 ) -> Result<Vec<usize>, String> {
     if !native_linux() && !native_apple_aot() && !native_windows_aot() {
         return Err("experimental Cranelift AOT requires native Linux, macOS, or Windows MSVC x64".into());
@@ -98,7 +98,10 @@ fn validate_for_runtime(
             scalar(&f.locals[param.0].ty)?;
         }
         let mut array_bytes = 0;
-        for local in &f.locals {
+        for (i, local) in f.locals.iter().enumerate() {
+            if canonical_runtime && is_literal_str_local(&f.locals, tir::LocalId(i)) {
+                continue;
+            }
             if matches!(local.ty, Ty::Array(..)) && !local.by_ref && !local.ref_param {
                 let (element, count) = array_layout(&local.ty)?;
                 array_bytes += element.bytes() * count;
@@ -109,7 +112,7 @@ fn validate_for_runtime(
                 scalar(&local.ty)?;
             }
         }
-        let mut v = Validation { locals: &f.locals, pending: &mut pending, options, canonical_bounds, error: None };
+        let mut v = Validation { locals: &f.locals, pending: &mut pending, options, canonical_runtime, error: None };
         tir::visit::Visit::block(&mut v, &f.body);
         if let Some(error) = v.error {
             return Err(format!("Cranelift in `{}`: {error}; use LLVM for this program", f.name));
@@ -224,19 +227,47 @@ fn is_owned_array_slot(locals: &[tir::Local], id: tir::LocalId, ty: &Ty) -> bool
     })
 }
 
+/// The view itself is Copy; the bytes are read-only object data, not a local/heap borrow. This does
+/// not admit references to the view, mutable places, arguments, or return values.
+fn is_literal_str_local(locals: &[tir::Local], id: tir::LocalId) -> bool {
+    locals.get(id.0).is_some_and(|local| {
+        local.ty == Ty::Str
+            && !local.mutable
+            && !local.by_ref
+            && !local.ref_param
+            && local.kind == tir::LocalKind::Owned
+    })
+}
+
 struct Validation<'a> {
     locals: &'a [tir::Local],
     pending: &'a mut VecDeque<usize>,
     options: &'a CraneliftOptions,
-    canonical_bounds: bool,
+    canonical_runtime: bool,
     error: Option<String>,
+}
+
+impl Validation<'_> {
+    fn is_literal_str_view(&self, e: &Expr) -> bool {
+        e.ty == Ty::Str
+            && (matches!(e.kind, K::Str(_))
+                || (self.canonical_runtime && matches!(e.kind, K::Local(id) if is_literal_str_local(self.locals, id))))
+    }
 }
 impl tir::visit::Visit for Validation<'_> {
     fn block(&mut self, block: &Block) {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let(pattern, init, otherwise) => {
-                    if let Ty::Array(element, _) = &init.ty {
+                    if self.canonical_runtime && init.ty == Ty::Str {
+                        if !matches!(pattern, Pat::Binding(id, tir::BindMode::Copy)
+                            if is_literal_str_local(self.locals, *id))
+                            || otherwise.is_some()
+                            || !self.is_literal_str_view(init)
+                        {
+                            self.error = Some("Cranelift str views must be immutable locals initialized from a literal or another such local".into());
+                        }
+                    } else if let Ty::Array(element, _) = &init.ty {
                         let item_count = array_layout(&init.ty).map(|(_, count)| count as usize);
                         match (pattern, &init.kind, otherwise, item_count) {
                             (Pat::Binding(..), K::Array(items), None, Ok(count))
@@ -306,7 +337,8 @@ impl tir::visit::Visit for Validation<'_> {
             }
             return;
         }
-        // String constants are accepted only as literal output/assertion messages, not as first-class values.
+        // Output can consume this process-local ptr/len pair. Panic/assertion stay literal-only, and
+        // scalar validation rejects all other attempted uses of a str expression.
         match &e.kind {
             K::Builtin(b, args)
                 if matches!(
@@ -314,15 +346,22 @@ impl tir::visit::Visit for Validation<'_> {
                     Builtin::Print | Builtin::Println | Builtin::Eprint | Builtin::Eprintln | Builtin::Panic
                 ) =>
             {
-                if args.len() != 1 || !matches!(args[0].kind, K::Str(_)) {
-                    self.error = Some("output and panic currently require one literal string".into());
+                if args.len() != 1
+                    || !self.is_literal_str_view(&args[0])
+                    || (*b == Builtin::Panic && !matches!(args[0].kind, K::Str(_)))
+                {
+                    self.error = Some(if self.canonical_runtime && *b != Builtin::Panic {
+                        "output requires a literal string or an immutable literal-backed str local".into()
+                    } else {
+                        "output and panic currently require one literal string".into()
+                    });
                 }
                 return;
             }
             _ => {}
         }
         if let K::Index(base, index) = &e.kind {
-            match array_index(base, index, self.canonical_bounds) {
+            match array_index(base, index, self.canonical_runtime) {
                 Ok(place) if place.offset.is_none() => self.expr(index),
                 Ok(_) => {}
                 Err(error) => self.error = Some(error),
@@ -731,6 +770,7 @@ fn compile<M: Module>(
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
         let mut locals = vec![None; f.locals.len()];
+        let mut literal_str_views = Vec::new();
         for (i, local) in f.locals.iter().enumerate() {
             if local.by_ref {
                 continue;
@@ -744,6 +784,11 @@ fn compile<M: Module>(
                     size.trailing_zeros() as u8,
                 ));
                 locals[i] = Some(builder.ins().stack_addr(ptr, slot, 0));
+            } else if canonical_runtime && local.ty == Ty::Str {
+                // Immutable views use an SSA pair, with no stack slot or extra work for scalar-only functions.
+                if literal_str_views.is_empty() {
+                    literal_str_views.resize(f.locals.len(), None);
+                }
             } else if let Some(ty) = scalar(&local.ty)? {
                 locals[i] = Some(scalar_slot(&mut builder, ptr, ty));
             }
@@ -768,6 +813,7 @@ fn compile<M: Module>(
             options,
             functions: &functions,
             locals,
+            literal_str_views,
             loops: Vec::new(),
             ended: false,
             runtime,
@@ -925,6 +971,7 @@ struct Emitter<'a, 'b, M: Module> {
     options: &'b CraneliftOptions,
     functions: &'b [Option<FuncId>],
     locals: Vec<Option<Value>>,
+    literal_str_views: Vec<Option<[Value; 2]>>,
     loops: Vec<(ir::Block, ir::Block)>,
     ended: bool,
     runtime: RuntimeCalls,
@@ -938,7 +985,15 @@ impl<M: Module> Emitter<'_, '_, M> {
             }
             match stmt {
                 Stmt::Let(pattern, init, _) => {
-                    if let (Pat::Binding(id, _), K::Array(items)) = (pattern, &init.kind) {
+                    if init.ty == Ty::Str && matches!(self.runtime, RuntimeCalls::Canonical { .. }) {
+                        let Pat::Binding(id, tir::BindMode::Copy) = pattern else {
+                            return Err("Cranelift str view binding escaped validation".into());
+                        };
+                        let view = self.literal_str_view(init)?;
+                        // Checked lexical scope makes the binding dominate each use, including local aliases
+                        // and uses in nested branches/loops. No mutation, capture or address can escape.
+                        self.literal_str_views[id.0] = Some(view);
+                    } else if let (Pat::Binding(id, _), K::Array(items)) = (pattern, &init.kind) {
                         let (element, _) = array_layout(&init.ty)?;
                         let address = self.locals[id.0].expect("validated local array slot");
                         // Each scalar value is produced exactly once, in source order. The binding is not in
@@ -1403,15 +1458,27 @@ impl<M: Module> Emitter<'_, '_, M> {
         Ok([ptr, len])
     }
 
-    fn output(&mut self, fd: i64, bytes: &[u8], newline: bool) -> Result<(), String> {
-        if let RuntimeCalls::Canonical { print, .. } = self.runtime {
-            let [ptr, len] = self.byte_slice(bytes)?;
-            let fd = self.builder.ins().iconst(types::I32, fd);
-            let newline = self.builder.ins().iconst(types::I32, i64::from(newline));
-            let print = self.module.declare_func_in_func(print, self.builder.func);
-            self.builder.ins().call(print, &[fd, ptr, len, newline]);
-            return Ok(());
+    fn literal_str_view(&mut self, e: &Expr) -> Result<[Value; 2], String> {
+        match &e.kind {
+            K::Str(text) => self.byte_slice(text.as_bytes()),
+            K::Local(id) => self
+                .literal_str_views
+                .get(id.0)
+                .copied()
+                .flatten()
+                .ok_or_else(|| "Cranelift str view is not initialized".into()),
+            _ => Err("Cranelift str view source escaped validation".into()),
         }
+    }
+
+    fn print_view(&mut self, print: FuncId, fd: i64, [ptr, len]: [Value; 2], newline: bool) {
+        let fd = self.builder.ins().iconst(types::I32, fd);
+        let newline = self.builder.ins().iconst(types::I32, i64::from(newline));
+        let print = self.module.declare_func_in_func(print, self.builder.func);
+        self.builder.ins().call(print, &[fd, ptr, len, newline]);
+    }
+
+    fn write_scalar_literal(&mut self, fd: i64, bytes: &[u8], newline: bool) -> Result<(), String> {
         let RuntimeCalls::Scalar { write, .. } = self.runtime else { unreachable!() };
         let line;
         let bytes = if newline {
@@ -1448,7 +1515,11 @@ impl<M: Module> Emitter<'_, '_, M> {
                     .call(panic, &[message, message_len, snippet, snippet_len, file, file_len, line, col]);
             }
             RuntimeCalls::Scalar { abort, .. } => {
-                self.output(2, format!("{}:{line}:{col}: panic: {message}\n", source.path).as_bytes(), false)?;
+                self.write_scalar_literal(
+                    2,
+                    format!("{}:{line}:{col}: panic: {message}\n", source.path).as_bytes(),
+                    false,
+                )?;
                 let abort = self.module.declare_func_in_func(abort, self.builder.func);
                 self.builder.ins().call(abort, &[]);
             }
@@ -1476,12 +1547,15 @@ impl<M: Module> Emitter<'_, '_, M> {
     fn builtin(&mut self, builtin: Builtin, args: &[Expr], span: Span) -> Result<Option<Value>, String> {
         match builtin {
             Builtin::Print | Builtin::Println | Builtin::Eprint | Builtin::Eprintln => {
-                let K::Str(text) = &args[0].kind else { unreachable!() };
-                self.output(
-                    if matches!(builtin, Builtin::Eprint | Builtin::Eprintln) { 2 } else { 1 },
-                    text.as_bytes(),
-                    matches!(builtin, Builtin::Println | Builtin::Eprintln),
-                )?;
+                let fd = if matches!(builtin, Builtin::Eprint | Builtin::Eprintln) { 2 } else { 1 };
+                let newline = matches!(builtin, Builtin::Println | Builtin::Eprintln);
+                if let RuntimeCalls::Canonical { print, .. } = self.runtime {
+                    let view = self.literal_str_view(&args[0])?;
+                    self.print_view(print, fd, view, newline);
+                } else {
+                    let K::Str(text) = &args[0].kind else { unreachable!() };
+                    self.write_scalar_literal(fd, text.as_bytes(), newline)?;
+                }
             }
             Builtin::Panic => {
                 let K::Str(text) = &args[0].kind else { unreachable!() };

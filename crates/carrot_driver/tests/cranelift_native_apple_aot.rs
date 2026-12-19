@@ -114,6 +114,11 @@ fn main() {
     for (source, stdout, stderr) in [
         (buffered, "first ♠\n\nflush on return".as_bytes(), b"err\n".as_slice()),
         (include_str!("dev_backend_cases/dynamic_arrays.ct"), b"dynamic array parity\n", b""),
+        (
+            include_str!("dev_backend_cases/local_str_views.ct"),
+            "inner ♠\0leaf\n♠\0leaf".as_bytes(),
+            "♠\0leaf\n".as_bytes(),
+        ),
     ] {
         temp.write(source);
         let llvm = build_and_run(&temp, "llvm", false);

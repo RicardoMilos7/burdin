@@ -161,6 +161,16 @@ fn canonical_windows_x64_dynamic_places_and_binary_flush_match_llvm() {
 }
 
 #[test]
+fn canonical_windows_x64_literal_str_views_match_llvm() {
+    let (llvm, canonical) = run_native_runtime_pair(include_str!("dev_backend_cases/local_str_views.ct"));
+    assert!(llvm.status.success() && canonical.status.success());
+    assert_eq!(llvm.stdout, "inner ♠\0leaf\n♠\0leaf".as_bytes());
+    assert_eq!(llvm.stderr, "♠\0leaf\n".as_bytes());
+    assert_eq!(canonical.stdout, llvm.stdout);
+    assert_eq!(canonical.stderr, llvm.stderr);
+}
+
+#[test]
 fn canonical_windows_x64_panic_keeps_header_and_flush_without_frame_walk() {
     for (source, message) in [
         (r#"fn main() { print("before\0"); panic("explicit native panic") }"#, "explicit native panic"),

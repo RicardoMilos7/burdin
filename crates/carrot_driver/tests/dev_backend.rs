@@ -390,3 +390,56 @@ fn main() {{
         assert_eq!(canonical, llvm);
     }
 }
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+fn canonical_runtime_immutable_literal_str_views_match_llvm() {
+    let name = "immutable literal str views";
+    let tmp = fixture(include_str!("dev_backend_cases/local_str_views.ct"));
+    let expected = "inner ♠\0leaf\n♠\0leaf".as_bytes();
+    let llvm = output(tmp.driver().args(["run", "--backend", "llvm", "--offline", "main.ct"]));
+    assert_result(name, LLVM.0, &llvm, 0, expected);
+    let canonical = output(tmp.driver().env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1").args([
+        "run",
+        "--backend",
+        "cranelift",
+        "--offline",
+        "main.ct",
+    ]));
+    assert_result(name, "canonical Cranelift AOT", &canonical, 0, expected);
+    assert_eq!(canonical.stderr, "♠\0leaf\n".as_bytes());
+    assert_eq!(canonical.stderr, llvm.stderr);
+    for (mode, flag, _) in [AOT, JIT] {
+        let rejected = verbose_run(&tmp, flag);
+        assert_result(name, mode, &rejected, 1, b"");
+        assert_backend(name, mode, &rejected, None);
+        let diagnostics = String::from_utf8_lossy(&rejected.stderr);
+        assert!(diagnostics.contains("unsupported experimental Cranelift type `str`"), "{diagnostics}");
+    }
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+fn canonical_runtime_immutable_literal_str_views_do_not_accept_mutable_storage() {
+    let source = r#"
+fn main() {
+    println("before the mutable view")
+    let mut text: str = "initial"
+    text = "changed"
+    println(text)
+}
+"#;
+    let tmp = fixture(source);
+    let llvm = verbose_run(&tmp, LLVM.1);
+    assert_result("mutable str view", LLVM.0, &llvm, 0, b"before the mutable view\nchanged\n");
+    let canonical = output(tmp.driver().env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1").args([
+        "run",
+        "--backend",
+        "cranelift",
+        "--offline",
+        "main.ct",
+    ]));
+    assert_result("mutable str view", "canonical Cranelift AOT", &canonical, 1, b"");
+    let diagnostics = String::from_utf8_lossy(&canonical.stderr);
+    assert!(diagnostics.contains("unsupported experimental Cranelift type `str`"), "{diagnostics}");
+}
