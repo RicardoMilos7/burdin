@@ -2033,41 +2033,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         if self.triple == "wasm32-unknown-unknown"
             && let Some(dispatch) = browser_math_op(op, ft)
         {
-            // Keep the basic operations that WebAssembly has instructions for in the guest.
-            // Operations lowered by native LLVM to libm instead use the explicit JS capability.
-            let i32_ty = self.cx.i32_type();
-            let f64_ty = self.cx.f64_type();
-            let host = crate::browserrt::import(
-                self.cx,
-                self.module,
-                "math",
-                f64_ty.fn_type(&[i32_ty.into(), f64_ty.into(), f64_ty.into(), f64_ty.into()], false),
-            );
-            let mut args = [f64_ty.const_zero(); 3];
-            for (slot, value) in args.iter_mut().zip(values.iter()) {
-                *slot = match *value {
-                    BasicValueEnum::FloatValue(f) if ft == FloatTy::F32 => {
-                        self.builder.build_float_ext(f, f64_ty, "math.arg.wide").map_err(llvm_err)?
-                    }
-                    BasicValueEnum::FloatValue(f) => f,
-                    BasicValueEnum::IntValue(i) => {
-                        self.builder.build_signed_int_to_float(i, f64_ty, "math.exponent").map_err(llvm_err)?
-                    }
-                    _ => return Err("unsupported browser math operand".into()),
-                };
-            }
-            let value = self
-                .call_value(
-                    host,
-                    &[i32_ty.const_int(dispatch, false).into(), args[0].into(), args[1].into(), args[2].into()],
-                )?
-                .into_float_value();
-            let value = if ft == FloatTy::F32 {
-                self.builder.build_float_trunc(value, self.cx.f32_type(), "math.narrow").map_err(llvm_err)?
-            } else {
-                value
-            };
-            return Ok(Some(value.into()));
+            return self.browser_math(dispatch, ft, &values).map(Some);
         }
         let call_args: Vec<BasicMetadataValueEnum<'ctx>> = values.iter().map(|v| (*v).into()).collect();
         let math = |base: &str| c_math_name(ft, base);
@@ -2109,6 +2075,49 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             FloatOp::ToBits => unreachable!("handled before the call"),
         };
         Ok(Some(v))
+    }
+
+    pub(super) fn browser_math(
+        &self,
+        dispatch: u64,
+        ft: FloatTy,
+        values: &[BasicValueEnum<'ctx>],
+    ) -> GenResult<BasicValueEnum<'ctx>> {
+        // Keep the basic operations that WebAssembly has instructions for in the guest.
+        // Operations lowered by native LLVM to libm instead use the explicit JS capability.
+        let i32_ty = self.cx.i32_type();
+        let f64_ty = self.cx.f64_type();
+        let host = crate::browserrt::import(
+            self.cx,
+            self.module,
+            "math",
+            f64_ty.fn_type(&[i32_ty.into(), f64_ty.into(), f64_ty.into(), f64_ty.into()], false),
+        );
+        let mut args = [f64_ty.const_zero(); 3];
+        for (slot, value) in args.iter_mut().zip(values.iter()) {
+            *slot = match *value {
+                BasicValueEnum::FloatValue(f) if ft == FloatTy::F32 => {
+                    self.builder.build_float_ext(f, f64_ty, "math.arg.wide").map_err(llvm_err)?
+                }
+                BasicValueEnum::FloatValue(f) => f,
+                BasicValueEnum::IntValue(i) => {
+                    self.builder.build_signed_int_to_float(i, f64_ty, "math.exponent").map_err(llvm_err)?
+                }
+                _ => return Err("unsupported browser math operand".into()),
+            };
+        }
+        let value = self
+            .call_value(
+                host,
+                &[i32_ty.const_int(dispatch, false).into(), args[0].into(), args[1].into(), args[2].into()],
+            )?
+            .into_float_value();
+        let value = if ft == FloatTy::F32 {
+            self.builder.build_float_trunc(value, self.cx.f32_type(), "math.narrow").map_err(llvm_err)?
+        } else {
+            value
+        };
+        Ok(value.into())
     }
 
     /// Calls an LLVM intrinsic, declaring it for the parameter types that choose an overloaded one.

@@ -100,6 +100,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let rv = self.need(rv, r_ty);
         let b = &self.builder;
         let v: BasicValueEnum<'ctx> = match operand_ty {
+            Ty::Float(ft) if op == BinOp::Rem && self.triple == "wasm32-unknown-unknown" => {
+                return self.browser_math(23, *ft, &[lv, rv]).map(Some);
+            }
             Ty::Float(_) => {
                 let (x, y) = (lv.into_float_value(), rv.into_float_value());
                 let pred = match op {

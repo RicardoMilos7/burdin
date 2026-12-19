@@ -3,6 +3,9 @@ source_filename = "heap.c"
 target datalayout = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
 target triple = "wasm32-unknown-unknown"
 
+%union.Bits128 = type { i128 }
+%struct.Limbs = type { i64, i64 }
+
 @free_head = internal unnamed_addr global i32 0, align 4
 @begin = internal unnamed_addr global i32 0, align 4
 @end = internal unnamed_addr global i32 0, align 4
@@ -220,7 +223,7 @@ define hidden ptr @malloc(i32 noundef %0) local_unnamed_addr #0 {
   br label %123
 
 123:                                              ; preds = %118, %120
-  tail call fastcc void @use_span(ptr noundef %108, i32 noundef %6) #11
+  tail call fastcc void @use_span(ptr noundef %108, i32 noundef %6) #17
   %124 = ptrtoint ptr %108 to i32
   %125 = add i32 %124, 16
   %126 = inttoptr i32 %125 to ptr
@@ -231,8 +234,11 @@ define hidden ptr @malloc(i32 noundef %0) local_unnamed_addr #0 {
   ret ptr %128
 }
 
+; Function Attrs: mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
+declare void @llvm.lifetime.start.p0(ptr captures(none)) #1
+
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none)
-define internal fastcc void @use_span(ptr noundef nonnull %0, i32 noundef range(i32 1, 0) %1) unnamed_addr #1 {
+define internal fastcc void @use_span(ptr noundef nonnull %0, i32 noundef range(i32 1, 0) %1) unnamed_addr #2 {
   %3 = load i32, ptr %0, align 4, !tbaa !8
   %4 = and i32 %3, -16
   %5 = sub i32 %4, %1
@@ -358,8 +364,11 @@ define internal fastcc void @use_span(ptr noundef nonnull %0, i32 noundef range(
   ret void
 }
 
+; Function Attrs: mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
+declare void @llvm.lifetime.end.p0(ptr captures(none)) #1
+
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none)
-define hidden void @free(ptr noundef %0) local_unnamed_addr #1 {
+define hidden void @free(ptr noundef %0) local_unnamed_addr #2 {
   %2 = ptrtoint ptr %0 to i32
   %3 = load i32, ptr @begin, align 4, !tbaa !5
   %4 = icmp ne i32 %3, 0
@@ -544,7 +553,7 @@ define hidden void @free(ptr noundef %0) local_unnamed_addr #1 {
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none)
-define internal fastcc noundef ptr @merge_next(ptr noundef returned %0) unnamed_addr #1 {
+define internal fastcc noundef ptr @merge_next(ptr noundef returned %0) unnamed_addr #2 {
   %2 = ptrtoint ptr %0 to i32
   %3 = load i32, ptr %0, align 4, !tbaa !8
   %4 = and i32 %3, -16
@@ -621,7 +630,7 @@ define internal fastcc noundef ptr @merge_next(ptr noundef returned %0) unnamed_
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: readwrite)
-define hidden noundef ptr @memcpy(ptr nofree noundef returned writeonly captures(ret: address, provenance) %0, ptr nofree noundef readonly captures(none) %1, i32 noundef %2) local_unnamed_addr #2 {
+define hidden noundef ptr @memcpy(ptr nofree noundef returned writeonly captures(ret: address, provenance) %0, ptr nofree noundef readonly captures(none) %1, i32 noundef %2) local_unnamed_addr #3 {
   %4 = icmp eq i32 %2, 0
   br i1 %4, label %24, label %5
 
@@ -688,7 +697,7 @@ define hidden noundef ptr @memcpy(ptr nofree noundef returned writeonly captures
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: readwrite)
-define hidden noundef ptr @memmove(ptr noundef returned %0, ptr noundef %1, i32 noundef %2) local_unnamed_addr #2 {
+define hidden noundef ptr @memmove(ptr noundef returned %0, ptr noundef %1, i32 noundef %2) local_unnamed_addr #3 {
   %4 = ptrtoint ptr %0 to i32
   %5 = ptrtoint ptr %1 to i32
   %6 = icmp ugt ptr %0, %1
@@ -811,7 +820,7 @@ define hidden noundef ptr @memmove(ptr noundef returned %0, ptr noundef %1, i32 
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: write)
-define hidden noundef ptr @memset(ptr nofree noundef returned writeonly captures(ret: address, provenance) %0, i32 noundef %1, i32 noundef %2) local_unnamed_addr #3 {
+define hidden noundef ptr @memset(ptr nofree noundef returned writeonly captures(ret: address, provenance) %0, i32 noundef %1, i32 noundef %2) local_unnamed_addr #4 {
   %4 = icmp eq i32 %2, 0
   br i1 %4, label %23, label %5
 
@@ -881,7 +890,7 @@ define hidden noundef ptr @memset(ptr nofree noundef returned writeonly captures
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: read)
-define hidden range(i32 -255, 256) i32 @memcmp(ptr nofree noundef readonly captures(none) %0, ptr nofree noundef readonly captures(none) %1, i32 noundef %2) local_unnamed_addr #4 {
+define hidden range(i32 -255, 256) i32 @memcmp(ptr nofree noundef readonly captures(none) %0, ptr nofree noundef readonly captures(none) %1, i32 noundef %2) local_unnamed_addr #5 {
   %4 = icmp eq i32 %2, 0
   br i1 %4, label %19, label %8
 
@@ -911,7 +920,7 @@ define hidden range(i32 -255, 256) i32 @memcmp(ptr nofree noundef readonly captu
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: read)
-define hidden noundef ptr @memchr(ptr nofree noundef readonly captures(ret: address, provenance) %0, i32 noundef %1, i32 noundef %2) local_unnamed_addr #4 {
+define hidden noundef ptr @memchr(ptr nofree noundef readonly captures(ret: address, provenance) %0, i32 noundef %1, i32 noundef %2) local_unnamed_addr #5 {
   %4 = icmp eq i32 %2, 0
   br i1 %4, label %15, label %5
 
@@ -937,7 +946,7 @@ define hidden noundef ptr @memchr(ptr nofree noundef readonly captures(ret: addr
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: read)
-define hidden i32 @strlen(ptr nofree noundef readonly captures(none) %0) local_unnamed_addr #4 {
+define hidden i32 @strlen(ptr nofree noundef readonly captures(none) %0) local_unnamed_addr #5 {
   br label %2
 
 2:                                                ; preds = %2, %1
@@ -958,7 +967,7 @@ define hidden ptr @realloc(ptr noundef %0, i32 noundef %1) local_unnamed_addr #0
   br i1 %3, label %4, label %6
 
 4:                                                ; preds = %2
-  %5 = tail call ptr @malloc(i32 noundef %1) #11
+  %5 = tail call ptr @malloc(i32 noundef %1) #17
   br label %86
 
 6:                                                ; preds = %2
@@ -1010,7 +1019,7 @@ define hidden ptr @realloc(ptr noundef %0, i32 noundef %1) local_unnamed_addr #0
   br i1 %43, label %45, label %44
 
 44:                                               ; preds = %40
-  tail call fastcc void @use_span(ptr noundef %33, i32 noundef %37) #11
+  tail call fastcc void @use_span(ptr noundef %33, i32 noundef %37) #17
   br label %86
 
 45:                                               ; preds = %40
@@ -1033,12 +1042,12 @@ define hidden ptr @realloc(ptr noundef %0, i32 noundef %1) local_unnamed_addr #0
   br i1 %57, label %60, label %58
 
 58:                                               ; preds = %54
-  %59 = tail call fastcc ptr @merge_next(ptr noundef nonnull %33) #11
-  tail call fastcc void @use_span(ptr noundef %33, i32 noundef %37) #11
+  %59 = tail call fastcc ptr @merge_next(ptr noundef nonnull %33) #17
+  tail call fastcc void @use_span(ptr noundef %33, i32 noundef %37) #17
   br label %86
 
 60:                                               ; preds = %54, %49, %45
-  %61 = tail call ptr @malloc(i32 noundef %1) #11
+  %61 = tail call ptr @malloc(i32 noundef %1) #17
   %62 = icmp eq ptr %61, null
   br i1 %62, label %86, label %63
 
@@ -1073,7 +1082,7 @@ define hidden ptr @realloc(ptr noundef %0, i32 noundef %1) local_unnamed_addr #0
   br i1 %84, label %85, label %66, !llvm.loop !16
 
 85:                                               ; preds = %66, %63
-  tail call void @free(ptr noundef nonnull %0) #11
+  tail call void @free(ptr noundef nonnull %0) #17
   br label %86
 
 86:                                               ; preds = %32, %58, %60, %85, %44, %4
@@ -1082,7 +1091,7 @@ define hidden ptr @realloc(ptr noundef %0, i32 noundef %1) local_unnamed_addr #0
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: read)
-define hidden i32 @atoi(ptr nofree noundef readonly captures(none) %0) local_unnamed_addr #4 {
+define hidden i32 @atoi(ptr nofree noundef readonly captures(none) %0) local_unnamed_addr #5 {
   %2 = load i8, ptr %0, align 1, !tbaa !13
   %3 = icmp eq i8 %2, 45
   %4 = icmp eq i8 %2, 43
@@ -1116,44 +1125,889 @@ define hidden i32 @atoi(ptr nofree noundef readonly captures(none) %0) local_unn
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind
-define hidden ptr @carrot_alloc(i32 noundef %0) #5 {
-  %2 = tail call ptr @malloc(i32 noundef %0) #11
+define hidden ptr @carrot_alloc(i32 noundef %0) #6 {
+  %2 = tail call ptr @malloc(i32 noundef %0) #17
   ret ptr %2
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none)
-define hidden void @carrot_free(ptr noundef %0) #6 {
-  tail call void @free(ptr noundef %0) #11
+define hidden void @carrot_free(ptr noundef %0) #7 {
+  tail call void @free(ptr noundef %0) #17
   ret void
 }
 
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden i128 @__ashlti3(i128 noundef %0, i32 noundef %1) local_unnamed_addr #8 {
+  %3 = trunc i128 %0 to i64
+  %4 = lshr i128 %0, 64
+  %5 = trunc nuw i128 %4 to i64
+  %6 = icmp eq i32 %1, 0
+  br i1 %6, label %23, label %7
+
+7:                                                ; preds = %2
+  %8 = icmp ult i32 %1, 64
+  br i1 %8, label %9, label %17
+
+9:                                                ; preds = %7
+  %10 = zext nneg i32 %1 to i64
+  %11 = shl i64 %3, %10
+  %12 = shl i64 %5, %10
+  %13 = sub nuw nsw i32 64, %1
+  %14 = zext nneg i32 %13 to i64
+  %15 = lshr i64 %3, %14
+  %16 = or i64 %15, %12
+  br label %23
+
+17:                                               ; preds = %7
+  %18 = icmp ult i32 %1, 128
+  br i1 %18, label %19, label %23
+
+19:                                               ; preds = %17
+  %20 = add nsw i32 %1, -64
+  %21 = zext nneg i32 %20 to i64
+  %22 = shl i64 %3, %21
+  br label %23
+
+23:                                               ; preds = %17, %2, %9, %19
+  %24 = phi i64 [ %3, %2 ], [ %11, %9 ], [ 0, %19 ], [ 0, %17 ]
+  %25 = phi i64 [ %5, %2 ], [ %16, %9 ], [ %22, %19 ], [ 0, %17 ]
+  %26 = zext i64 %25 to i128
+  %27 = shl nuw i128 %26, 64
+  %28 = zext i64 %24 to i128
+  %29 = or disjoint i128 %27, %28
+  ret i128 %29
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden i128 @__ashrti3(i128 noundef %0, i32 noundef %1) local_unnamed_addr #8 {
+  %3 = trunc i128 %0 to i64
+  %4 = lshr i128 %0, 64
+  %5 = trunc nuw i128 %4 to i64
+  %6 = ashr i128 %0, 127
+  %7 = trunc nsw i128 %6 to i64
+  %8 = icmp eq i32 %1, 0
+  br i1 %8, label %33, label %9
+
+9:                                                ; preds = %2
+  %10 = icmp ult i32 %1, 64
+  br i1 %10, label %11, label %21
+
+11:                                               ; preds = %9
+  %12 = zext nneg i32 %1 to i64
+  %13 = lshr i64 %3, %12
+  %14 = sub nuw nsw i32 64, %1
+  %15 = zext nneg i32 %14 to i64
+  %16 = shl i64 %5, %15
+  %17 = or i64 %16, %13
+  %18 = lshr i64 %5, %12
+  %19 = shl nsw i64 %7, %15
+  %20 = or i64 %19, %18
+  br label %33
+
+21:                                               ; preds = %9
+  %22 = icmp eq i32 %1, 64
+  br i1 %22, label %33, label %23
+
+23:                                               ; preds = %21
+  %24 = icmp ult i32 %1, 128
+  br i1 %24, label %25, label %33
+
+25:                                               ; preds = %23
+  %26 = add nsw i32 %1, -64
+  %27 = zext nneg i32 %26 to i64
+  %28 = lshr i64 %5, %27
+  %29 = sub nuw nsw i32 128, %1
+  %30 = zext nneg i32 %29 to i64
+  %31 = shl nsw i64 %7, %30
+  %32 = or i64 %31, %28
+  br label %33
+
+33:                                               ; preds = %23, %21, %2, %11, %25
+  %34 = phi i64 [ %5, %21 ], [ %17, %11 ], [ %3, %2 ], [ %32, %25 ], [ %7, %23 ]
+  %35 = phi i64 [ %7, %21 ], [ %20, %11 ], [ %5, %2 ], [ %7, %25 ], [ %7, %23 ]
+  %36 = zext i64 %35 to i128
+  %37 = shl nuw i128 %36, 64
+  %38 = zext i64 %34 to i128
+  %39 = or disjoint i128 %37, %38
+  ret i128 %39
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden i128 @__lshrti3(i128 noundef %0, i32 noundef %1) local_unnamed_addr #8 {
+  %3 = trunc i128 %0 to i64
+  %4 = lshr i128 %0, 64
+  %5 = trunc nuw i128 %4 to i64
+  %6 = icmp eq i32 %1, 0
+  br i1 %6, label %25, label %7
+
+7:                                                ; preds = %2
+  %8 = icmp ult i32 %1, 64
+  br i1 %8, label %9, label %17
+
+9:                                                ; preds = %7
+  %10 = zext nneg i32 %1 to i64
+  %11 = lshr i64 %3, %10
+  %12 = sub nuw nsw i32 64, %1
+  %13 = zext nneg i32 %12 to i64
+  %14 = shl i64 %5, %13
+  %15 = or i64 %14, %11
+  %16 = lshr i64 %5, %10
+  br label %25
+
+17:                                               ; preds = %7
+  %18 = icmp eq i32 %1, 64
+  br i1 %18, label %25, label %19
+
+19:                                               ; preds = %17
+  %20 = icmp ult i32 %1, 128
+  br i1 %20, label %21, label %25
+
+21:                                               ; preds = %19
+  %22 = add nsw i32 %1, -64
+  %23 = zext nneg i32 %22 to i64
+  %24 = lshr i64 %5, %23
+  br label %25
+
+25:                                               ; preds = %19, %17, %2, %9, %21
+  %26 = phi i64 [ %5, %17 ], [ %15, %9 ], [ %3, %2 ], [ %24, %21 ], [ 0, %19 ]
+  %27 = phi i64 [ 0, %17 ], [ %16, %9 ], [ %5, %2 ], [ 0, %21 ], [ 0, %19 ]
+  %28 = zext i64 %27 to i128
+  %29 = shl nuw i128 %28, 64
+  %30 = zext i64 %26 to i128
+  %31 = or disjoint i128 %29, %30
+  ret i128 %31
+}
+
+; Function Attrs: nofree norecurse nosync nounwind memory(inaccessiblemem: readwrite)
+define hidden i128 @__multi3(i128 noundef %0, i128 noundef %1) local_unnamed_addr #9 {
+  %3 = alloca i64, align 8
+  %4 = trunc i128 %0 to i64
+  %5 = lshr i128 %0, 64
+  %6 = trunc nuw i128 %5 to i64
+  %7 = trunc i128 %1 to i64
+  %8 = lshr i128 %1, 64
+  %9 = trunc nuw i128 %8 to i64
+  %10 = and i64 %4, 4294967295
+  %11 = and i64 %7, 4294967295
+  %12 = mul nuw i64 %11, %10
+  %13 = lshr i64 %4, 32
+  %14 = mul nuw i64 %11, %13
+  %15 = lshr i64 %12, 32
+  %16 = add nuw i64 %15, %14
+  call void @llvm.lifetime.start.p0(ptr nonnull %3)
+  %17 = and i64 %16, 4294967295
+  %18 = lshr i64 %7, 32
+  %19 = mul nuw i64 %18, %10
+  %20 = add nuw i64 %17, %19
+  store volatile i64 %20, ptr %3, align 8, !tbaa !27
+  %21 = lshr i64 %16, 32
+  %22 = mul nuw i64 %18, %13
+  %23 = load volatile i64, ptr %3, align 8, !tbaa !27
+  %24 = lshr i64 %23, 32
+  %25 = mul i64 %9, %4
+  %26 = mul i64 %6, %7
+  %27 = add i64 %25, %26
+  %28 = add i64 %27, %22
+  %29 = add i64 %28, %21
+  %30 = add i64 %29, %24
+  %31 = mul i64 %7, %4
+  %32 = zext i64 %30 to i128
+  %33 = shl nuw i128 %32, 64
+  %34 = zext i64 %31 to i128
+  %35 = or disjoint i128 %33, %34
+  call void @llvm.lifetime.end.p0(ptr nonnull %3)
+  ret i128 %35
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: write)
+define hidden i128 @__muloti4(i128 noundef %0, i128 noundef %1, ptr nofree noundef writeonly captures(none) initializes((0, 4)) %2) local_unnamed_addr #10 {
+  %4 = trunc i128 %0 to i64
+  %5 = lshr i128 %0, 64
+  %6 = trunc nuw i128 %5 to i64
+  %7 = trunc i128 %1 to i64
+  %8 = lshr i128 %1, 64
+  %9 = trunc nuw i128 %8 to i64
+  %10 = xor i64 %9, %6
+  %11 = icmp sgt i64 %10, -1
+  %12 = icmp sgt i128 %0, -1
+  br i1 %12, label %19, label %13
+
+13:                                               ; preds = %3
+  %14 = sub i64 0, %4
+  %15 = xor i64 %6, -1
+  %16 = icmp eq i64 %4, 0
+  %17 = zext i1 %16 to i64
+  %18 = add nuw i64 %17, %15
+  br label %19
+
+19:                                               ; preds = %13, %3
+  %20 = phi i64 [ %4, %3 ], [ %14, %13 ]
+  %21 = phi i64 [ %6, %3 ], [ %18, %13 ]
+  %22 = icmp sgt i128 %1, -1
+  br i1 %22, label %29, label %23
+
+23:                                               ; preds = %19
+  %24 = sub i64 0, %7
+  %25 = xor i64 %9, -1
+  %26 = icmp eq i64 %7, 0
+  %27 = zext i1 %26 to i64
+  %28 = add nuw i64 %27, %25
+  br label %29
+
+29:                                               ; preds = %23, %19
+  %30 = phi i64 [ %7, %19 ], [ %24, %23 ]
+  %31 = phi i64 [ %9, %19 ], [ %28, %23 ]
+  %32 = and i64 %20, 4294967295
+  %33 = and i64 %30, 4294967295
+  %34 = mul nuw i64 %33, %32
+  %35 = lshr i64 %34, 32
+  %36 = lshr i64 %30, 32
+  %37 = mul nuw i64 %36, %32
+  %38 = add nuw i64 %35, %37
+  %39 = lshr i64 %38, 32
+  %40 = and i64 %31, 4294967295
+  %41 = mul nuw i64 %40, %32
+  %42 = add nuw i64 %39, %41
+  %43 = lshr i64 %42, 32
+  %44 = lshr i64 %31, 32
+  %45 = mul nuw i64 %44, %32
+  %46 = add nuw i64 %43, %45
+  %47 = lshr i64 %46, 32
+  %48 = lshr i64 %20, 32
+  %49 = mul nuw i64 %33, %48
+  %50 = and i64 %38, 4294967295
+  %51 = add nuw i64 %50, %49
+  %52 = lshr i64 %51, 32
+  %53 = mul nuw i64 %36, %48
+  %54 = and i64 %42, 4294967295
+  %55 = add nuw nsw i64 %52, %54
+  %56 = add nuw i64 %55, %53
+  %57 = lshr i64 %56, 32
+  %58 = mul nuw i64 %40, %48
+  %59 = and i64 %46, 4294967295
+  %60 = add nuw nsw i64 %57, %59
+  %61 = add nuw i64 %60, %58
+  %62 = lshr i64 %61, 32
+  %63 = mul nuw i64 %44, %48
+  %64 = add nuw nsw i64 %62, %47
+  %65 = add nuw i64 %64, %63
+  %66 = lshr i64 %65, 32
+  %67 = and i64 %21, 4294967295
+  %68 = mul nuw i64 %33, %67
+  %69 = and i64 %56, 4294967295
+  %70 = add nuw i64 %69, %68
+  %71 = lshr i64 %70, 32
+  %72 = mul nuw i64 %36, %67
+  %73 = and i64 %61, 4294967295
+  %74 = add nuw nsw i64 %71, %73
+  %75 = add nuw i64 %74, %72
+  %76 = lshr i64 %75, 32
+  %77 = mul nuw i64 %40, %67
+  %78 = and i64 %65, 4294967295
+  %79 = add nuw nsw i64 %76, %78
+  %80 = add nuw i64 %79, %77
+  %81 = lshr i64 %80, 32
+  %82 = mul nuw i64 %44, %67
+  %83 = add nuw nsw i64 %81, %66
+  %84 = add nuw i64 %83, %82
+  %85 = lshr i64 %84, 32
+  %86 = lshr i64 %21, 32
+  %87 = mul nuw i64 %33, %86
+  %88 = and i64 %75, 4294967295
+  %89 = add nuw i64 %88, %87
+  %90 = trunc i64 %89 to i32
+  %91 = lshr i64 %89, 32
+  %92 = mul nuw i64 %36, %86
+  %93 = and i64 %80, 4294967295
+  %94 = add nuw nsw i64 %91, %93
+  %95 = add nuw i64 %94, %92
+  %96 = lshr i64 %95, 32
+  %97 = mul nuw i64 %40, %86
+  %98 = and i64 %84, 4294967295
+  %99 = add nuw nsw i64 %96, %98
+  %100 = add nuw i64 %99, %97
+  %101 = lshr i64 %100, 32
+  %102 = mul nuw i64 %44, %86
+  %103 = add nuw nsw i64 %101, %85
+  %104 = add nuw i64 %103, %102
+  %105 = lshr i64 %104, 32
+  %106 = or i64 %104, %105
+  %107 = or i64 %106, %100
+  %108 = or i64 %107, %95
+  %109 = and i64 %108, 4294967295
+  %110 = icmp eq i64 %109, 0
+  br i1 %110, label %111, label %122
+
+111:                                              ; preds = %29
+  %112 = select i1 %11, i32 2147483647, i32 -2147483648
+  %113 = icmp ult i32 %112, %90
+  %114 = or i1 %11, %113
+  br i1 %114, label %122, label %115
+
+115:                                              ; preds = %111
+  %116 = icmp eq i32 %90, -2147483648
+  br i1 %116, label %117, label %122
+
+117:                                              ; preds = %115
+  %118 = or i64 %51, %70
+  %119 = or i64 %118, %34
+  %120 = and i64 %119, 4294967295
+  %121 = icmp ne i64 %120, 0
+  br label %122
+
+122:                                              ; preds = %111, %115, %117, %29
+  %123 = phi i1 [ %113, %111 ], [ true, %29 ], [ false, %115 ], [ %121, %117 ]
+  %124 = zext i1 %123 to i32
+  store i32 %124, ptr %2, align 4, !tbaa !5
+  %125 = shl i64 %51, 32
+  %126 = and i64 %34, 4294967295
+  %127 = or disjoint i64 %125, %126
+  %128 = shl i64 %89, 32
+  %129 = and i64 %70, 4294967295
+  %130 = or disjoint i64 %128, %129
+  br i1 %11, label %137, label %131
+
+131:                                              ; preds = %122
+  %132 = sub i64 0, %127
+  %133 = xor i64 %130, -1
+  %134 = icmp eq i64 %127, 0
+  %135 = zext i1 %134 to i64
+  %136 = add i64 %135, %133
+  br label %137
+
+137:                                              ; preds = %131, %122
+  %138 = phi i64 [ %130, %122 ], [ %136, %131 ]
+  %139 = phi i64 [ %127, %122 ], [ %132, %131 ]
+  %140 = zext i64 %138 to i128
+  %141 = shl nuw i128 %140, 64
+  %142 = zext i64 %139 to i128
+  %143 = or disjoint i128 %141, %142
+  ret i128 %143
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden double @__floatuntidf(i128 noundef %0) local_unnamed_addr #8 {
+  %2 = alloca %union.Bits128, align 16
+  store i128 %0, ptr %2, align 16, !tbaa !13
+  %3 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef 0, i32 noundef 52, i32 noundef 11) #17
+  %4 = bitcast i64 %3 to double
+  ret double %4
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)
+define internal fastcc i64 @to_float_bits(ptr nofree noundef readonly byval(%struct.Limbs) align 8 captures(none) %0, i32 noundef range(i32 0, 2) %1, i32 noundef range(i32 23, 53) %2, i32 noundef range(i32 8, 12) %3) unnamed_addr #11 {
+  %5 = getelementptr inbounds nuw i8, ptr %0, i32 8
+  %6 = load i64, ptr %5, align 8, !tbaa !29
+  %7 = icmp eq i64 %6, 0
+  br i1 %7, label %8, label %16
+
+8:                                                ; preds = %4
+  %9 = load i64, ptr %0, align 8, !tbaa !31
+  %10 = icmp eq i64 %9, 0
+  br i1 %10, label %11, label %16
+
+11:                                               ; preds = %8
+  %12 = zext nneg i32 %1 to i64
+  %13 = add nuw nsw i32 %3, %2
+  %14 = zext nneg i32 %13 to i64
+  %15 = shl nuw i64 %12, %14
+  br label %121
+
+16:                                               ; preds = %8, %4
+  %17 = phi i64 [ %6, %4 ], [ %9, %8 ]
+  %18 = phi i32 [ 128, %4 ], [ 64, %8 ]
+  %19 = tail call range(i64 0, 65) i64 @llvm.ctlz.i64(i64 %17, i1 true)
+  %20 = trunc nuw nsw i64 %19 to i32
+  %21 = sub nuw nsw i32 %18, %20
+  %22 = zext nneg i32 %1 to i64
+  %23 = add nuw nsw i32 %3, %2
+  %24 = zext nneg i32 %23 to i64
+  %25 = shl nuw i64 %22, %24
+  %26 = add nuw nsw i32 %2, 1
+  %27 = add nsw i32 %3, -1
+  %28 = shl nuw nsw i32 1, %27
+  %29 = add nuw nsw i32 %21, %28
+  %30 = add nsw i32 %29, -2
+  %31 = icmp samesign ugt i32 %21, %26
+  br i1 %31, label %37, label %32
+
+32:                                               ; preds = %16
+  %33 = load i64, ptr %0, align 8, !tbaa !31
+  %34 = sub nuw nsw i32 %26, %21
+  %35 = zext nneg i32 %34 to i64
+  %36 = shl i64 %33, %35
+  br label %98
+
+37:                                               ; preds = %16
+  %38 = sub nuw nsw i32 %21, %26
+  %39 = freeze i32 %38
+  %40 = load i64, ptr %0, align 8
+  %41 = icmp samesign ult i32 %39, 64
+  br i1 %41, label %60, label %42
+
+42:                                               ; preds = %37
+  %43 = icmp eq i32 %39, 64
+  br i1 %43, label %44, label %46
+
+44:                                               ; preds = %42
+  %45 = lshr i64 %40, 63
+  br label %75
+
+46:                                               ; preds = %42
+  %47 = add nsw i32 %39, -64
+  %48 = zext nneg i32 %47 to i64
+  %49 = lshr i64 %6, %48
+  %50 = add nsw i32 %39, -65
+  %51 = zext nneg i32 %50 to i64
+  %52 = lshr i64 %6, %51
+  %53 = icmp eq i32 %50, 0
+  %54 = sub nuw nsw i32 129, %39
+  %55 = zext nneg i32 %54 to i64
+  %56 = lshr i64 -1, %55
+  %57 = select i1 %53, i64 0, i64 %56
+  %58 = and i64 %57, %6
+  %59 = or i64 %40, %58
+  br label %80
+
+60:                                               ; preds = %37
+  %61 = zext nneg i32 %39 to i64
+  %62 = lshr i64 %40, %61
+  %63 = sub nuw nsw i32 64, %39
+  %64 = zext nneg i32 %63 to i64
+  %65 = shl i64 %6, %64
+  %66 = or i64 %62, %65
+  %67 = add nsw i32 %39, -1
+  %68 = zext nneg i32 %67 to i64
+  %69 = lshr i64 %40, %68
+  %70 = icmp eq i32 %67, 0
+  %71 = sub nuw nsw i32 65, %39
+  %72 = zext nneg i32 %71 to i64
+  %73 = lshr i64 -1, %72
+  %74 = select i1 %70, i64 0, i64 %73
+  br label %75
+
+75:                                               ; preds = %60, %44
+  %76 = phi i64 [ %45, %44 ], [ %69, %60 ]
+  %77 = phi i64 [ %6, %44 ], [ %66, %60 ]
+  %78 = phi i64 [ 9223372036854775807, %44 ], [ %74, %60 ]
+  %79 = and i64 %78, %40
+  br label %80
+
+80:                                               ; preds = %46, %75
+  %81 = phi i64 [ %77, %75 ], [ %49, %46 ]
+  %82 = phi i64 [ %76, %75 ], [ %52, %46 ]
+  %83 = phi i64 [ %79, %75 ], [ %59, %46 ]
+  %84 = and i64 %82, 1
+  %85 = icmp eq i64 %84, 0
+  %86 = icmp eq i64 %83, 0
+  %87 = and i64 %81, 1
+  %88 = select i1 %86, i64 %87, i64 1
+  %89 = select i1 %85, i64 0, i64 %88
+  %90 = add i64 %89, %81
+  %91 = zext nneg i32 %26 to i64
+  %92 = shl nuw nsw i64 1, %91
+  %93 = icmp eq i64 %90, %92
+  %94 = add nsw i32 %29, -1
+  %95 = select i1 %93, i32 %94, i32 %30
+  %96 = zext i1 %93 to i64
+  %97 = lshr i64 %90, %96
+  br label %98
+
+98:                                               ; preds = %80, %32
+  %99 = phi i32 [ %30, %32 ], [ %95, %80 ]
+  %100 = phi i64 [ %36, %32 ], [ %97, %80 ]
+  %101 = shl nsw i32 -1, %3
+  %102 = xor i32 %101, -1
+  %103 = icmp samesign ult i32 %99, %102
+  br i1 %103, label %111, label %104
+
+104:                                              ; preds = %98
+  %105 = zext nneg i32 %3 to i64
+  %106 = shl nsw i64 -1, %105
+  %107 = xor i64 %106, -1
+  %108 = zext nneg i32 %2 to i64
+  %109 = shl nuw nsw i64 %107, %108
+  %110 = or i64 %25, %109
+  br label %121
+
+111:                                              ; preds = %98
+  %112 = zext nneg i32 %99 to i64
+  %113 = zext nneg i32 %2 to i64
+  %114 = shl nuw nsw i64 %112, %113
+  %115 = sub nuw nsw i32 64, %2
+  %116 = zext nneg i32 %115 to i64
+  %117 = lshr i64 -1, %116
+  %118 = and i64 %100, %117
+  %119 = or i64 %118, %114
+  %120 = or i64 %119, %25
+  br label %121
+
+121:                                              ; preds = %11, %104, %111
+  %122 = phi i64 [ %15, %11 ], [ %110, %104 ], [ %120, %111 ]
+  ret i64 %122
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden float @__floatuntisf(i128 noundef %0) local_unnamed_addr #8 {
+  %2 = alloca %union.Bits128, align 16
+  store i128 %0, ptr %2, align 16, !tbaa !13
+  %3 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef 0, i32 noundef 23, i32 noundef 8) #17
+  %4 = trunc i64 %3 to i32
+  %5 = bitcast i32 %4 to float
+  ret float %5
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden double @__floattidf(i128 noundef %0) local_unnamed_addr #8 {
+  %2 = alloca %struct.Limbs, align 8
+  %3 = trunc i128 %0 to i64
+  %4 = lshr i128 %0, 64
+  %5 = trunc nuw i128 %4 to i64
+  %6 = icmp sgt i128 %0, -1
+  br i1 %6, label %13, label %7
+
+7:                                                ; preds = %1
+  %8 = sub i64 0, %3
+  %9 = xor i64 %5, -1
+  %10 = icmp eq i64 %3, 0
+  %11 = zext i1 %10 to i64
+  %12 = add nuw i64 %11, %9
+  br label %13
+
+13:                                               ; preds = %1, %7
+  %14 = phi i64 [ %8, %7 ], [ %3, %1 ]
+  %15 = phi i64 [ %12, %7 ], [ %5, %1 ]
+  store i64 %14, ptr %2, align 8, !tbaa !27
+  %16 = getelementptr inbounds nuw i8, ptr %2, i32 8
+  store i64 %15, ptr %16, align 8, !tbaa !27
+  %17 = lshr i64 %5, 63
+  %18 = trunc nuw nsw i64 %17 to i32
+  %19 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef %18, i32 noundef 52, i32 noundef 11) #17
+  %20 = bitcast i64 %19 to double
+  ret double %20
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden float @__floattisf(i128 noundef %0) local_unnamed_addr #8 {
+  %2 = alloca %struct.Limbs, align 8
+  %3 = trunc i128 %0 to i64
+  %4 = lshr i128 %0, 64
+  %5 = trunc nuw i128 %4 to i64
+  %6 = icmp sgt i128 %0, -1
+  br i1 %6, label %13, label %7
+
+7:                                                ; preds = %1
+  %8 = sub i64 0, %3
+  %9 = xor i64 %5, -1
+  %10 = icmp eq i64 %3, 0
+  %11 = zext i1 %10 to i64
+  %12 = add nuw i64 %11, %9
+  br label %13
+
+13:                                               ; preds = %1, %7
+  %14 = phi i64 [ %8, %7 ], [ %3, %1 ]
+  %15 = phi i64 [ %12, %7 ], [ %5, %1 ]
+  store i64 %14, ptr %2, align 8, !tbaa !27
+  %16 = getelementptr inbounds nuw i8, ptr %2, i32 8
+  store i64 %15, ptr %16, align 8, !tbaa !27
+  %17 = lshr i64 %5, 63
+  %18 = trunc nuw nsw i64 %17 to i32
+  %19 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef %18, i32 noundef 23, i32 noundef 8) #17
+  %20 = trunc i64 %19 to i32
+  %21 = bitcast i32 %20 to float
+  ret float %21
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden i128 @__fixdfti(double noundef %0) local_unnamed_addr #8 {
+  %2 = bitcast double %0 to i64
+  %3 = lshr i64 %2, 52
+  %4 = trunc nuw nsw i64 %3 to i32
+  %5 = and i32 %4, 2047
+  %6 = add nsw i32 %5, -1151
+  %7 = icmp ult i32 %6, -128
+  br i1 %7, label %41, label %8
+
+8:                                                ; preds = %1
+  %9 = icmp sgt i64 %2, -1
+  %10 = and i64 %2, 4503599627370495
+  %11 = or disjoint i64 %10, 4503599627370496
+  %12 = icmp samesign ult i32 %5, 1075
+  br i1 %12, label %13, label %17
+
+13:                                               ; preds = %8
+  %14 = sub nuw nsw i32 1075, %5
+  %15 = zext nneg i32 %14 to i64
+  %16 = lshr i64 %11, %15
+  br label %32
+
+17:                                               ; preds = %8
+  %18 = add nsw i32 %5, -1075
+  %19 = icmp eq i32 %18, 0
+  br i1 %19, label %32, label %20
+
+20:                                               ; preds = %17
+  %21 = icmp samesign ult i32 %5, 1139
+  br i1 %21, label %22, label %28
+
+22:                                               ; preds = %20
+  %23 = zext nneg i32 %18 to i64
+  %24 = shl i64 %11, %23
+  %25 = sub nuw nsw i32 1139, %5
+  %26 = zext nneg i32 %25 to i64
+  %27 = lshr i64 %11, %26
+  br label %32
+
+28:                                               ; preds = %20
+  %29 = add nsw i32 %5, -1139
+  %30 = zext nneg i32 %29 to i64
+  %31 = shl nuw i64 %11, %30
+  br label %32
+
+32:                                               ; preds = %28, %22, %17, %13
+  %33 = phi i64 [ 0, %13 ], [ 0, %17 ], [ %27, %22 ], [ %31, %28 ]
+  %34 = phi i64 [ %16, %13 ], [ %11, %17 ], [ %24, %22 ], [ 0, %28 ]
+  br i1 %9, label %41, label %35
+
+35:                                               ; preds = %32
+  %36 = sub i64 0, %34
+  %37 = xor i64 %33, -1
+  %38 = icmp eq i64 %34, 0
+  %39 = zext i1 %38 to i64
+  %40 = add i64 %39, %37
+  br label %41
+
+41:                                               ; preds = %32, %1, %35
+  %42 = phi i64 [ %40, %35 ], [ 0, %1 ], [ %33, %32 ]
+  %43 = phi i64 [ %36, %35 ], [ 0, %1 ], [ %34, %32 ]
+  %44 = zext i64 %42 to i128
+  %45 = shl nuw i128 %44, 64
+  %46 = zext i64 %43 to i128
+  %47 = or disjoint i128 %45, %46
+  ret i128 %47
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden i128 @__fixsfti(float noundef %0) local_unnamed_addr #8 {
+  %2 = fpext float %0 to double
+  %3 = bitcast double %2 to i64
+  %4 = lshr i64 %3, 52
+  %5 = trunc nuw nsw i64 %4 to i32
+  %6 = and i32 %5, 2047
+  %7 = add nsw i32 %6, -1151
+  %8 = icmp ult i32 %7, -128
+  br i1 %8, label %42, label %9
+
+9:                                                ; preds = %1
+  %10 = icmp sgt i64 %3, -1
+  %11 = and i64 %3, 4503599627370495
+  %12 = or disjoint i64 %11, 4503599627370496
+  %13 = icmp samesign ult i32 %6, 1075
+  br i1 %13, label %14, label %18
+
+14:                                               ; preds = %9
+  %15 = sub nuw nsw i32 1075, %6
+  %16 = zext nneg i32 %15 to i64
+  %17 = lshr i64 %12, %16
+  br label %33
+
+18:                                               ; preds = %9
+  %19 = add nsw i32 %6, -1075
+  %20 = icmp eq i32 %19, 0
+  br i1 %20, label %33, label %21
+
+21:                                               ; preds = %18
+  %22 = icmp samesign ult i32 %6, 1139
+  br i1 %22, label %23, label %29
+
+23:                                               ; preds = %21
+  %24 = zext nneg i32 %19 to i64
+  %25 = shl i64 %12, %24
+  %26 = sub nuw nsw i32 1139, %6
+  %27 = zext nneg i32 %26 to i64
+  %28 = lshr i64 %12, %27
+  br label %33
+
+29:                                               ; preds = %21
+  %30 = add nsw i32 %6, -1139
+  %31 = zext nneg i32 %30 to i64
+  %32 = shl nuw i64 %12, %31
+  br label %33
+
+33:                                               ; preds = %29, %23, %18, %14
+  %34 = phi i64 [ 0, %14 ], [ 0, %18 ], [ %28, %23 ], [ %32, %29 ]
+  %35 = phi i64 [ %17, %14 ], [ %12, %18 ], [ %25, %23 ], [ 0, %29 ]
+  br i1 %10, label %42, label %36
+
+36:                                               ; preds = %33
+  %37 = sub i64 0, %35
+  %38 = xor i64 %34, -1
+  %39 = icmp eq i64 %35, 0
+  %40 = zext i1 %39 to i64
+  %41 = add i64 %40, %38
+  br label %42
+
+42:                                               ; preds = %1, %33, %36
+  %43 = phi i64 [ %41, %36 ], [ 0, %1 ], [ %34, %33 ]
+  %44 = phi i64 [ %37, %36 ], [ 0, %1 ], [ %35, %33 ]
+  %45 = zext i64 %43 to i128
+  %46 = shl nuw i128 %45, 64
+  %47 = zext i64 %44 to i128
+  %48 = or disjoint i128 %46, %47
+  ret i128 %48
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden range(i128 0, -37760485118883452157952) i128 @__fixunsdfti(double noundef %0) local_unnamed_addr #8 {
+  %2 = bitcast double %0 to i64
+  %3 = lshr i64 %2, 52
+  %4 = trunc nuw nsw i64 %3 to i32
+  %5 = and i32 %4, 2047
+  %6 = add nsw i32 %5, -1023
+  %7 = icmp ult i32 %6, 128
+  %8 = icmp sgt i64 %2, -1
+  %9 = and i1 %8, %7
+  br i1 %9, label %10, label %33
+
+10:                                               ; preds = %1
+  %11 = and i64 %2, 4503599627370495
+  %12 = or disjoint i64 %11, 4503599627370496
+  %13 = icmp samesign ult i32 %5, 1075
+  br i1 %13, label %14, label %18
+
+14:                                               ; preds = %10
+  %15 = sub nuw nsw i32 1075, %5
+  %16 = zext nneg i32 %15 to i64
+  %17 = lshr i64 %12, %16
+  br label %33
+
+18:                                               ; preds = %10
+  %19 = add nsw i32 %5, -1075
+  %20 = icmp eq i32 %19, 0
+  br i1 %20, label %33, label %21
+
+21:                                               ; preds = %18
+  %22 = icmp samesign ult i32 %5, 1139
+  br i1 %22, label %23, label %29
+
+23:                                               ; preds = %21
+  %24 = zext nneg i32 %19 to i64
+  %25 = shl i64 %12, %24
+  %26 = sub nuw nsw i32 1139, %5
+  %27 = zext nneg i32 %26 to i64
+  %28 = lshr i64 %12, %27
+  br label %33
+
+29:                                               ; preds = %21
+  %30 = add nsw i32 %5, -1139
+  %31 = zext nneg i32 %30 to i64
+  %32 = shl nuw i64 %12, %31
+  br label %33
+
+33:                                               ; preds = %29, %23, %18, %14, %1
+  %34 = phi i64 [ 0, %1 ], [ %32, %29 ], [ 0, %14 ], [ 0, %18 ], [ %28, %23 ]
+  %35 = phi i64 [ 0, %1 ], [ 0, %29 ], [ %17, %14 ], [ %12, %18 ], [ %25, %23 ]
+  %36 = zext i64 %34 to i128
+  %37 = shl nuw i128 %36, 64
+  %38 = zext i64 %35 to i128
+  %39 = or disjoint i128 %37, %38
+  ret i128 %39
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define hidden i128 @__fixunssfti(float noundef %0) local_unnamed_addr #8 {
+  %2 = fpext float %0 to double
+  %3 = bitcast double %2 to i64
+  %4 = lshr i64 %3, 52
+  %5 = trunc nuw nsw i64 %4 to i32
+  %6 = and i32 %5, 2047
+  %7 = add nsw i32 %6, -1023
+  %8 = icmp ult i32 %7, 128
+  %9 = icmp sgt i64 %3, -1
+  %10 = and i1 %9, %8
+  br i1 %10, label %11, label %34
+
+11:                                               ; preds = %1
+  %12 = and i64 %3, 4503599627370495
+  %13 = or disjoint i64 %12, 4503599627370496
+  %14 = icmp samesign ult i32 %6, 1075
+  br i1 %14, label %15, label %19
+
+15:                                               ; preds = %11
+  %16 = sub nuw nsw i32 1075, %6
+  %17 = zext nneg i32 %16 to i64
+  %18 = lshr i64 %13, %17
+  br label %34
+
+19:                                               ; preds = %11
+  %20 = add nsw i32 %6, -1075
+  %21 = icmp eq i32 %20, 0
+  br i1 %21, label %34, label %22
+
+22:                                               ; preds = %19
+  %23 = icmp samesign ult i32 %6, 1139
+  br i1 %23, label %24, label %30
+
+24:                                               ; preds = %22
+  %25 = zext nneg i32 %20 to i64
+  %26 = shl i64 %13, %25
+  %27 = sub nuw nsw i32 1139, %6
+  %28 = zext nneg i32 %27 to i64
+  %29 = lshr i64 %13, %28
+  br label %34
+
+30:                                               ; preds = %22
+  %31 = add nsw i32 %6, -1139
+  %32 = zext nneg i32 %31 to i64
+  %33 = shl nuw i64 %13, %32
+  br label %34
+
+34:                                               ; preds = %1, %15, %19, %24, %30
+  %35 = phi i64 [ 0, %1 ], [ %33, %30 ], [ 0, %15 ], [ 0, %19 ], [ %29, %24 ]
+  %36 = phi i64 [ 0, %1 ], [ 0, %30 ], [ %18, %15 ], [ %13, %19 ], [ %26, %24 ]
+  %37 = zext i64 %35 to i128
+  %38 = shl nuw i128 %37, 64
+  %39 = zext i64 %36 to i128
+  %40 = or disjoint i128 %38, %39
+  ret i128 %40
+}
+
 ; Function Attrs: mustprogress nocallback nofree nosync nounwind willreturn memory(read)
-declare i32 @llvm.wasm.memory.size.i32(i32) #7
+declare i32 @llvm.wasm.memory.size.i32(i32) #12
 
 ; Function Attrs: mustprogress nocallback nofree nosync nounwind willreturn
-declare i32 @llvm.wasm.memory.grow.i32(i32, i32) #8
+declare i32 @llvm.wasm.memory.grow.i32(i32, i32) #13
+
+; Function Attrs: mustprogress nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i64 @llvm.ctlz.i64(i64, i1 immarg) #14
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare i32 @llvm.umax.i32(i32, i32) #9
+declare i32 @llvm.umax.i32(i32, i32) #15
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
-declare i32 @llvm.umin.i32(i32, i32) #9
+declare i32 @llvm.umin.i32(i32, i32) #15
 
 ; Function Attrs: nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write)
-declare void @llvm.assume(i1 noundef) #10
+declare void @llvm.assume(i1 noundef) #16
 
 attributes #0 = { nofree norecurse nosync nounwind "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #1 = { mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #2 = { nofree norecurse nosync nounwind memory(argmem: readwrite) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #3 = { nofree norecurse nosync nounwind memory(argmem: write) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #4 = { nofree norecurse nosync nounwind memory(argmem: read) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #5 = { nofree norecurse nosync nounwind "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" "wasm-export-name"="carrot_alloc" }
-attributes #6 = { mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" "wasm-export-name"="carrot_free" }
-attributes #7 = { mustprogress nocallback nofree nosync nounwind willreturn memory(read) }
-attributes #8 = { mustprogress nocallback nofree nosync nounwind willreturn }
-attributes #9 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
-attributes #10 = { nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write) }
-attributes #11 = { nobuiltin "no-builtins" }
+attributes #1 = { mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
+attributes #2 = { mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #3 = { nofree norecurse nosync nounwind memory(argmem: readwrite) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #4 = { nofree norecurse nosync nounwind memory(argmem: write) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #5 = { nofree norecurse nosync nounwind memory(argmem: read) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #6 = { nofree norecurse nosync nounwind "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" "wasm-export-name"="carrot_alloc" }
+attributes #7 = { mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" "wasm-export-name"="carrot_free" }
+attributes #8 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #9 = { nofree norecurse nosync nounwind memory(inaccessiblemem: readwrite) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #10 = { mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: write) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #11 = { mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #12 = { mustprogress nocallback nofree nosync nounwind willreturn memory(read) }
+attributes #13 = { mustprogress nocallback nofree nosync nounwind willreturn }
+attributes #14 = { mustprogress nocallback nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #15 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #16 = { nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write) }
+attributes #17 = { nobuiltin "no-builtins" }
 
 !llvm.errno.tbaa = !{!0}
 
@@ -1184,3 +2038,8 @@ attributes #11 = { nobuiltin "no-builtins" }
 !24 = distinct !{!24, !12}
 !25 = distinct !{!25, !12}
 !26 = distinct !{!26, !12}
+!27 = !{!28, !28, i64 0}
+!28 = !{!"long long", !3, i64 0}
+!29 = !{!30, !28, i64 8}
+!30 = !{!"", !28, i64 0, !28, i64 8}
+!31 = !{!30, !28, i64 0}
