@@ -1,0 +1,11 @@
+const assert = require('node:assert/strict');
+const { transform } = require(process.argv[2]);
+const input = Buffer.from([0, 65, 195, 169, 255]);
+assert.deepEqual(transform(transform(input, 3), 3), input);
+assert.notEqual(transform(input, 3), input);
+assert.deepEqual(transform(Buffer.alloc(0), 3), Buffer.alloc(0));
+assert.throws(() => transform(input, 0), { code: 'ERR_CARROT_TRANSFORM' });
+assert.throws(() => transform(input, 2.5), { code: 'ERR_CARROT_ARGUMENT' });
+assert.throws(() => transform(Buffer.alloc(1048577), 3), { code: 'ERR_CARROT_ARGUMENT' });
+assert.throws(() => transform("wrong", 3), { code: 'ERR_CARROT_ARGUMENT' });
+console.log('Native Carrot addon passed');

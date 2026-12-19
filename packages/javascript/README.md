@@ -1,0 +1,66 @@
+# JavaScript interop: Node.js and Bun
+
+Use `javascript.LocalModule` to call a local JavaScript module from Carrot.
+To go in the other direction, build a Carrot shared library and load the
+included [Node-API](https://nodejs.org/api/n-api.html) adapter from either
+Node.js or Bun. The two paths are independent.
+
+## Call JavaScript from Carrot
+
+```carrot
+use javascript.LocalModule
+
+fn transform(runtime: str, module_path: str, input: [u8]): Result<List<u8>> {
+    let handler = LocalModule.new(runtime, module_path, "transform")?
+    handler.call(input)
+}
+```
+
+Pass absolute paths to a locally installed Node or Bun executable and to a
+trusted ES module. Name the export explicitly. The function receives a byte
+array and returns a `Uint8Array` (or a promise for one); for text, decode and
+encode UTF-8 at the boundary. Calls are one-shot and synchronous from Carrot,
+not a shared JS heap or a sandbox. Each call is capped at 1 MiB in each
+direction and cleans up its temporary directory. Missing exports, wrong result
+types, oversized data, and module/function failures are distinct errors.
+The bridge does not install dependencies or invoke a shell. Trusted modules
+still run with normal process permissions, so they can perform I/O or block.
+
+To run the example from the repository root, set `JS_RUNTIME` to the absolute
+path from `command -v node` or `command -v bun`:
+
+```sh
+export CARROT_PACKAGES="$PWD/packages"
+example=packages/javascript/examples/inbound
+carrot run --offline "$example" -- "$JS_RUNTIME" "$PWD/$example/src/fixture.mjs"
+```
+
+## Call Carrot from JavaScript
+
+The example uses plain C ABI exports and Node-API v6. The C wrapper checks
+argument types and lengths, then passes bytes to Carrot using a runtime-owned
+output buffer. It neither keeps an input pointer nor hands a Carrot allocation
+to a JavaScript finalizer. A rejected Carrot status becomes
+`ERR_CARROT_TRANSFORM`. JavaScript imports the resulting `.node` file with
+`require()` or `createRequire()` and calls `transform(Buffer, key)`.
+
+The offline Linux build below takes already installed Node headers
+(`NODE_INCLUDE` must contain `node_api.h`), a C compiler, and Carrot. Bun
+loads the same addon; it does not need separate headers at runtime.
+
+```sh
+example=packages/javascript/examples/native
+out=$(mktemp -d)
+carrot build --offline "$example" -o "$out/libjs_native_fixture.so"
+cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
+  -I "$NODE_INCLUDE" "$example/addon.c" -L "$out" -ljs_native_fixture \
+  -Wl,-rpath,'$ORIGIN' -o "$out/carrot.node"
+node "$example/test.cjs" "$out/carrot.node"
+bun "$example/test.cjs" "$out/carrot.node"
+node "$example/generate-types.mjs" | diff -u "$example/index.d.ts" -
+```
+
+`schema.json` declares the small signature subset used to generate TypeScript
+types. It does not derive a C ABI or automatically bind arbitrary JS objects.
+The native fixture's build recipe is Linux-only; Windows/macOS linking,
+worker threads, and packaged npm distribution are not covered by this example.
