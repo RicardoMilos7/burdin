@@ -740,6 +740,104 @@ structs, enums, fields, and variants.
    `#[alias]`, `#[default]`, and `#[skip]`). Externally tagged struct variants remain positional for compatibility with
    SER8.
 
+## SER18. JSON document values and JSON Pointer (issue #1790)
+
+The typed helpers (`to_string`, `to_string_pretty`, `from_str`, and the parallel helpers) stay unchanged. For programs
+that inspect part of a document whose shape is not known at compile time, the `json` package also provides an owned
+document/value tree and a **read-only** RFC 6901 JSON Pointer API. Document mutation and RFC 6902 JSON Patch are
+deliberately left for a separate decision.
+
+The public surface (re-exported from `use json`) is:
+
+```
+struct Limits : Copy, Clone, Eq, Debug {
+    max_bytes: usize
+    max_depth: usize
+    max_nodes: usize
+}
+Limits.default()                                      // 4 MiB, depth 100, 100000 nodes
+Limits.new(max_bytes: usize, max_depth: usize, max_nodes: usize): Limits
+
+struct Number : Clone, Eq, Debug
+Number.text(&self): str
+Number.as_i64(&self): Option<i64>                     // plain integer token that fits i64
+Number.as_u64(&self): Option<u64>                     // non-negative plain integer token that fits u64
+Number.as_f64(&self): Option<f64>                     // finite parsed double, or None
+
+enum ValueKind : Copy, Clone, Eq, Debug { Null, Bool, Number, String, Array, Object }
+enum Value : Clone, Eq, Debug {
+    Null
+    Bool(bool)
+    Number(Number)
+    String(String)
+    Array(List<Value>)
+    Object(List<(String, Value)>)
+}
+Value.kind(&self): ValueKind
+Value.is_null(&self): bool
+Value.as_bool(&self): Option<bool>
+Value.as_str(&self): Option<str>
+Value.as_number(&self): Option<Number>
+Value.as_array(&self): Option<List<Value>>
+Value.as_object(&self): Option<List<(String, Value)>>
+Value.get(&self, key: str): Option<Value>
+Value.pointer(&self, pointer: str): Result<Option<Value>, PointerError>
+
+struct Document : Clone, Eq, Debug
+Document.parse(text: str): Result<Document, DeError>
+Document.parse_with_limits(text: str, limits: Limits): Result<Document, DeError>
+Document.root(&self): &Value
+Document.pointer(&self, pointer: str): Result<Option<Value>, PointerError>
+
+fn parse_document(text: str): Result<Document, DeError>
+fn parse_document_with_limits(text: str, limits: Limits): Result<Document, DeError>
+
+error enum PointerError : Clone, Eq, Debug {
+    InvalidPointer(String)
+    InvalidEscape(String)
+    InvalidIndex(String)
+}
+fn pointer_tokens(pointer: str): Result<List<String>, PointerError>
+```
+
+Settled rules:
+
+- **Bounds.** `Document.parse` uses `Limits.default()`: at most 4 MiB (4194304 bytes) of input, nesting depth 100, and
+  100000 value nodes. The root array or object has depth 1, so a depth limit of `d` allows `d` nested arrays/objects;
+  a scalar root has no container depth. Every parsed value — scalar or container, the root included — counts as one
+  node. Exceeding the byte, depth, or node limit is a `DeError`, never a panic or an unbounded allocation; the depth
+  limit also bounds the parser's recursion.
+- **Duplicate keys.** Duplicate object member names are rejected by document parsing with `DeError.syntax` (message
+  `duplicate key '<name>'` at the second name's line and column), matching the typed reader. Object members are kept in
+  source order, so pointer lookup sees each name at most once.
+- **Numbers are not coerced to `f64`.** A `Value.Number` keeps the exact JSON number lexeme (`Number.text()`). `1`,
+  `1.0`, `1e0`, and `-0` stay distinct, a value wider than 64 bits is kept without loss, and the JSON grammar accepts
+  `1e999` even though it is not a finite `f64`. `as_i64` and `as_u64` accept only a plain integer token (no fraction or
+  exponent) that fits the requested range; `as_u64` rejects a leading minus. `as_f64` parses the text as a double and
+  returns `None` when it is not finite. The parser never chooses a Carrot numeric type on its own.
+- **Pointer syntax (RFC 6901).** The empty pointer `""` is the root value. Every non-empty pointer must begin with
+  `/`; splitting the rest on `/` yields reference tokens, where `"/"` is one empty-name token and `"//"` is two. Each
+  token is decoded in one left-to-right pass: `~1` becomes `/`, `~0` becomes `~`, and any other `~` (including a
+  trailing one) is `PointerError.InvalidEscape`. For example `~01` decodes to `~1`, not `/`. `pointer_tokens` exposes
+  the same tokenization and decoding.
+- **Evaluation.** Objects are searched by decoded key; arrays require the RFC 6901 array-index grammar `0` or a
+  non-zero digit followed by digits. A leading zero (`01`, `00`), a sign (`+1`, `-1`), or any other non-digit is
+  `PointerError.InvalidIndex`. `-` is the (nonexistent) element after the last array element and resolves as missing;
+  an index at or beyond the array length also resolves as missing, and an index too large for `usize` is validated
+  digit by digit and resolves as missing. Traversing into a scalar or `null` resolves as missing.
+- **Missing versus JSON null.** Resolution returns `Result<Option<Value>, PointerError>`: `Ok(None)` means the path
+  does not exist, while `Ok(Some(Value.Null))` means the path exists and its value is JSON `null`. `Value.get` has the
+  same distinction. Syntax errors (`InvalidPointer`, `InvalidEscape`, `InvalidIndex`) are `Err` and are distinct from
+  a well-formed pointer that names nothing.
+- **Read-only.** There is no insert, remove, replace, or pointer-writing API, no mutation of a parsed `Document`, and
+  no RFC 6902 operation evaluation. Values and documents are ordinary owned values that may be cloned by the caller.
+
+Tests: the `test` items in `packages/json/src/document.ct` (run by `carrot test packages/json` and
+`carrot_test_driver check_source_tests`) cover root and empty-key pointers, `~1`/`~0` and invalid escapes, array
+indices including leading zeros and `-`, missing versus JSON `null`, duplicate keys, exact number text and accessors,
+the byte/depth/node limits, and parser line/column errors. The doc examples in the same file and the package's
+`docs/packages/json.md` reference are checked by `carrot test --doc packages/json` and `check_package_docs`.
+
 ## Tests
 
 `tests/s3_serialize/`:

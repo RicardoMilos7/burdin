@@ -205,7 +205,8 @@ TCP sockets and their addresses. Inside a task, socket operations wait without b
 
 The serialization framework (`std.serialize`): `Serialize` and `Deserialize`, derives for structs and enums, and the
 format-side serializers. The `json` and `toml` official packages build on it. See
-[packages and modules](/guide/packages-and-modules/).
+[packages and modules](/guide/packages-and-modules/). For unknown-shape JSON, `json.Document` and `json.Value` provide
+a bounded owned tree with exact number text and read-only RFC 6901 pointers; see [working with JSON](/guide/json/).
 
 Derived `Serialize` and `Deserialize` impls read annotations from `std.serialize`:
 
