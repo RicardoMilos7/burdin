@@ -1,0 +1,8 @@
+[package]
+name = "annotation_swift_example"
+version = "0.1.0"
+edition = "2027"
+
+[[bin]]
+name = "exports"
+path = "src/generated/main.ct"
