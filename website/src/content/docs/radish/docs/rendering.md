@@ -647,3 +647,23 @@ carrot run packages/gpu/examples/windowed_cube.ct -- --capture cube.png
 This PNG was rendered offscreen with software OpenGL. For a live desktop
 run, replace the capture arguments with `x11`, `wayland`, `win32`, or
 `cocoa` and configure the corresponding GPU provider.
+
+## Build an offline pixel editor
+
+The [sprite editor source](https://github.com/RicardoMilos7/carrot/tree/main/packages/radish/examples/sprite-editor)
+keeps a single 32×32 RGBA layer in the model. The custom widget paints
+integer-sized rectangles and maps pointer positions back to document pixels.
+Dragging starts one undoable stroke; switching to the eraser writes
+transparent pixels. Import and export are explicit PNG actions.
+
+```sh
+carrot run --offline packages/radish/examples/sprite-editor
+carrot test --offline packages/radish/examples/sprite-editor
+```
+
+These captures come from the same Radish view as the app, rendered without a
+desktop window. They are screenshots, not web demos.
+
+![Radish sprite editor with a mushroom sprite, a paint palette, zoom and pan controls, and local PNG actions](/radish/sprite-editor.png)
+
+![A closer crop of the mushroom sprite at 16×, with the eraser selected and the transparent checkerboard visible](/radish/sprite-editor-detail.png)

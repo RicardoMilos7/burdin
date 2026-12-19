@@ -708,7 +708,7 @@ fn check_lint(_args: &List<String>): i32 {
     let docs_path = format("{}/docs/lints.md", root)
     let lint_dir = format("{}/tests/lint", root)
     let common = List<String>.from(["--no-color".to_string(), "--diagnostic-format=short".to_string()])
-    let url_base = "https://ricardomilos7.github.io/burdin"
+    let url_base = "https://ricardomilos7.github.io/carrot"
 
     if !is_file(docs_path.as_str()) {
         eprintln("missing {}", docs_path)

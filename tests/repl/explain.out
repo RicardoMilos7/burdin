@@ -21,4 +21,4 @@ fn main() {
 **How to fix:** do not use the value after moving it. Pass it by reference (a `&T` or `&mut T` parameter) if the
 callee only needs to look at it, clone it first, or reorder the statements so the move is the last use.
 
-Online: https://ricardomilos7.github.io/burdin/errors/E0100
+Online: https://ricardomilos7.github.io/carrot/errors/E0100

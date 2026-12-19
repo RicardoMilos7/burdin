@@ -56,6 +56,16 @@ Every public item and public method, in source order. Names are shown as `carrot
 | `csv.Reader.headers` | `fn headers(&mut self): Result<List<String>, DeError>` | The header row, reading it if nothing has been read yet. |
 | `csv.Reader.read_row` | `fn read_row(&mut self): Result<Option<List<String>>, DeError>` | The next record as its text fields, or `Option.None` at the end. |
 | `csv.Reader.read` | `fn read<T: Deserialize>(&mut self): Result<Option<T>, DeError>` | The next record as a `T`, or `Option.None` at the end. |
+| `csv.StreamError` | `error enum StreamError` | What a `StreamReader` reports. |
+| `csv.StreamReader` | `struct StreamReader<R: Read>` | A CSV reader over any `Read`: a file, a pipe, a socket, or a decompressor. |
+| `csv.StreamReader.new` | `fn new(source: R): StreamReader<R>` | A reader of the CSV in `source`, with commas and a header row. |
+| `csv.StreamReader.with_options` | `fn with_options(source: R, delimiter: char, has_headers: bool): Result<StreamReader<R>, DeError>` | A reader with the given delimiter (an ASCII character other than a quote or a line break) and whether the first record is a header row. |
+| `csv.StreamReader.set_limits` | `fn set_limits(&mut self, max_field_bytes: usize, max_record_bytes: usize, max_columns: usize)` | Sets the limits, each checked before the reader holds one more byte: the size of a field and of a record in bytes of the text as written (quotes, doubled quotes, and delimiters count; line endings inside quotes count), and the number of fields in a record. |
+| `csv.StreamReader.set_chunk_size` | `fn set_chunk_size(&mut self, bytes: usize)` | Sets how many bytes one read asks the source for (8 KiB by default; at least 1). |
+| `csv.StreamReader.set_headers` | `fn set_headers(&mut self, names: List<String>)` | Names the columns of an input that has no header row, so a struct can be read from it. |
+| `csv.StreamReader.headers` | `fn headers(&mut self): Result<List<String>, StreamError>` | The header row, reading it if nothing has been read yet. |
+| `csv.StreamReader.read_row` | `fn read_row(&mut self): Result<Option<List<String>>, StreamError>` | The next record as its text fields, or `None` at the end of the input. |
+| `csv.StreamReader.read` | `fn read<T: Deserialize>(&mut self): Result<Option<T>, StreamError>` | The next record as a `T`, or `None` at the end of the input. |
 | `csv.to_string` | `fn to_string<T: Serialize>(records: &List<T>): Result<String, DeError>` | Writes `records` as CSV: a header row of the first record's field names (for a struct or map), then one line for each record. |
 | `csv.to_string_with` | `fn to_string_with<T: Serialize>(records: &List<T>, delimiter: char, has_headers: bool): Result<String, DeError>` | Like `to_string`, with the delimiter and the header row chosen. |
 | `csv.from_str` | `fn from_str<T: Deserialize>(text: str): Result<List<T>, DeError>` | Reads every record of `text` as a `T`. |

@@ -1917,6 +1917,32 @@ pub(crate) fn sync_dependencies(target: &Path, locked: bool, offline: bool, quie
     }
 }
 
+/// Seeds a doc test's generated package `dir` from the documented package's pinned resolution and writes its own
+/// `carrot.lock`, without touching the project's lockfile (#1783). Resolution uses the project lockfile as its
+/// pins, so git dependencies stay on the documented package's commits and `--locked`/`--offline` still apply.
+fn seed_doc_lock(dir: &Path, project_dir: &Path, options: &CompileOptions) -> Result<(), ExitCode> {
+    let project_lock_dir = report_error(carrot_query::workspace::lock_dir(project_dir))?;
+    let seed = report_error(carrot_query::lockfile::read(&project_lock_dir))?;
+    let offline = effective_offline(options.offline, project_dir);
+    let mode = carrot_pkg::resolve::Mode { locked: options.locked, offline, quiet: options.diagnostics.quiet };
+    let resolution = report_error(carrot_pkg::resolve::resolve_with(dir, None, seed.as_ref(), mode))?;
+    if !mode.quiet {
+        for warning in &resolution.warnings {
+            eprintln!("warning: {warning}");
+        }
+    }
+    let lock_dir = report_error(carrot_query::workspace::lock_dir(dir))?;
+    report_error(carrot_pkg::resolve::write(&lock_dir, &resolution.lock))
+}
+
+/// Prints a dependency-resolution error and turns it into the command's exit status.
+fn report_error<T>(result: Result<T, String>) -> Result<T, ExitCode> {
+    result.map_err(|message| {
+        eprintln!("error: {message}");
+        ExitCode::from(1)
+    })
+}
+
 /// Replacement texts for source files, by path: `carrot lint --fix` checks the program it is about to write.
 pub(crate) type SourceOverrides = std::collections::HashMap<PathBuf, String>;
 
@@ -1931,6 +1957,18 @@ pub(crate) fn front_end(
     overrides: &SourceOverrides,
 ) -> Result<FrontEnd, ExitCode> {
     front_end_bin(target, options, overrides, None)
+}
+
+/// Like [`front_end`], for a doc test package whose lockfile is seeded from `project_dir`'s pinned resolution
+/// (`spec/test-runner.md`, "Building one doc test"; #1783).
+pub(crate) fn front_end_seeded(
+    target: &Path,
+    options: &CompileOptions,
+    overrides: &SourceOverrides,
+    project_dir: &Path,
+) -> Result<FrontEnd, ExitCode> {
+    seed_doc_lock(target, project_dir, options)?;
+    open_front_end_impl(target, options, overrides, None, true)?.check(options)
 }
 
 /// Checks `target` through the compiler front end without printing to stderr, returning `Ok(())` when it compiles
@@ -2013,6 +2051,16 @@ pub(crate) fn open_front_end(
     overrides: &SourceOverrides,
     bin: Option<&str>,
 ) -> Result<Opened, ExitCode> {
+    open_front_end_impl(target, options, overrides, bin, false)
+}
+
+fn open_front_end_impl(
+    target: &Path,
+    options: &CompileOptions,
+    overrides: &SourceOverrides,
+    bin: Option<&str>,
+    dependencies_synced: bool,
+) -> Result<Opened, ExitCode> {
     // A library is checked the way `carrot check --tests` checks one: its `main` is not required, and its tests are
     // checked (`spec/library.md`, LB3). Only a build or a check asks for that; `test`, `bench`, and `fuzz` already do.
     let mode = if bin.is_none() && options.mode == EntryMode::Build && library::dir_is_library(target) {
@@ -2024,8 +2072,10 @@ pub(crate) fn open_front_end(
         eprintln!("compiling {}", target.display());
     }
     let mut phases = Phases::start(options.verbose);
-    sync_dependencies(target, options.locked, options.offline, options.diagnostics.quiet)?;
-    phases.mark("dependencies");
+    if !dependencies_synced {
+        sync_dependencies(target, options.locked, options.offline, options.diagnostics.quiet)?;
+        phases.mark("dependencies");
+    }
     let mut loaded = match package::load_selected_bin(target, mode, &options.features, bin) {
         Ok(loaded) => loaded,
         Err(message) => {
@@ -2662,16 +2712,27 @@ fn msvc_lib_tool() -> PathBuf {
 
 /// Copies a built executable to where the user asked for it, under the name the linker would have given it. The MSVC
 /// linker appends `.exe` to an output name with no extension, so `-o app` is `app.exe` on Windows. Copying a file onto
-/// itself is nothing to do.
+/// itself is nothing to do. A sibling temporary copy is renamed over the destination so the destination gets a fresh
+/// inode: overwriting a signed macOS executable in place invalidates the kernel's code-signing cache and the next
+/// launch is killed with SIGKILL.
 fn copy_executable(from: &Path, to: &Path) -> Result<(), ExitCode> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let to = if platform::windows() && to.extension().is_none() { to.with_extension("exe") } else { to.to_path_buf() };
     if from == to {
         return Ok(());
     }
-    std::fs::copy(from, &to).map(|_| ()).map_err(|e| {
+    let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let name = to.file_name().map(|n| n.to_string_lossy()).unwrap_or_else(|| "output".into());
+    let temporary =
+        parent.join(format!(".{name}.carrot-tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let result = std::fs::copy(from, &temporary).and_then(|_| std::fs::rename(&temporary, &to));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temporary);
         eprintln!("error: cannot write {}: {e}", to.display());
-        ExitCode::from(2)
-    })
+        return Err(ExitCode::from(2));
+    }
+    Ok(())
 }
 
 /// Writes one artifact file, reporting a failure the way the driver reports every I/O error.
@@ -3949,6 +4010,23 @@ mod tests {
     }
 
     #[test]
+    fn copy_executable_replaces_the_destination() {
+        let dir = TempDir::new().unwrap();
+        let from = dir.path.join("from");
+        let to = dir.path.join("to");
+        std::fs::write(&from, b"new program").unwrap();
+        std::fs::write(&to, b"old program").unwrap();
+        copy_executable(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new program");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir.path)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".carrot-tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary executables left behind: {leftovers:?}");
+    }
+
+    #[test]
     fn verbatim_windows_paths_are_spelled_without_the_prefix() {
         // `fs::canonicalize` returns `\\?\C:\...` on Windows; diagnostics and leak sites show the ordinary path.
         assert_eq!(package::strip_verbatim_prefix(r"\\?\C:\a\b.ct"), r"C:\a\b.ct");
@@ -4406,11 +4484,11 @@ mod tests {
         let first = &tool.rules[0];
         assert_eq!(first.id, "E0001");
         assert_eq!(first.name, "Syntax error");
-        assert_eq!(first.help_uri.as_deref(), Some("https://ricardomilos7.github.io/burdin/errors/E0001"));
+        assert_eq!(first.help_uri.as_deref(), Some("https://ricardomilos7.github.io/carrot/errors/E0001"));
         assert!(tool.rules.iter().any(|rule| rule.id == "E0215"));
         let lint = tool.rules.iter().find(|rule| rule.id == "L0007").expect("a rule for the lint");
         assert_eq!(lint.name, "unused_variables");
-        assert_eq!(lint.help_uri.as_deref(), Some("https://ricardomilos7.github.io/burdin/lints/L0007"));
+        assert_eq!(lint.help_uri.as_deref(), Some("https://ricardomilos7.github.io/carrot/lints/L0007"));
         assert!(tool.rules.iter().any(|rule| rule.id == "L0000"));
         assert!(tool.rules.iter().all(|rule| rule.id != "E9000"), "E9000 is not in the reference");
     }
@@ -4551,7 +4629,7 @@ mod tests {
         assert!(explain_section("unknown_lint").is_some(), "unknown_lint is explained by name");
         assert_eq!(
             carrot_diag::explain_url("unused_variables").as_deref(),
-            Some("https://ricardomilos7.github.io/burdin/lints/L0007")
+            Some("https://ricardomilos7.github.io/carrot/lints/L0007")
         );
         assert!(explain_section("no_such_lint").is_none());
     }
