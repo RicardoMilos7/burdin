@@ -1,0 +1,231 @@
+// Fixed browser capability transport. Applications normally import the official browser package.
+priv use target
+
+priv const BROWSER_ABI: bool = target.triple == "wasm32-unknown-unknown"
+priv const MESSAGE_LIMIT: usize = 1048576
+priv const NAME_LIMIT: usize = 128
+
+/// A browser host call did not produce the requested result.
+error enum JsError : Copy, Clone, Eq, Debug {
+    Unavailable "browser interop requires a browser WebAssembly target",
+    InvalidName "invalid JavaScript operation name",
+    NoFunction "JavaScript operation is not registered",
+    Rejected "JavaScript operation threw or rejected",
+    InvalidTicket "the JavaScript request is no longer active",
+    TooLarge "the JavaScript request or result exceeds one MiB",
+    Capacity "too many JavaScript requests are active",
+    Allocation "could not allocate the JavaScript result buffer",
+    InvalidUtf8 "JavaScript returned invalid UTF-8",
+    InvalidNumber "JavaScript did not return eight little-endian f64 bytes",
+    Protocol "invalid response from the browser host",
+}
+
+priv fn host_error(code: i32): JsError {
+    match code {
+        -2 => JsError.NoFunction,
+        -3 => JsError.Rejected,
+        -5 => JsError.InvalidTicket,
+        -6 => JsError.TooLarge,
+        -8 => JsError.Capacity,
+        _ => JsError.Protocol,
+    }
+}
+
+/// A non-cloneable JavaScript request. Dropping it releases the host ticket.
+struct Pending {
+    priv ticket: Ticket,
+}
+
+/// A browser-instance-local token for a JavaScript request. Unlike Pending, it does not
+/// release on drop; use it for requests that outlive one guest entry and cancel it when abandoned.
+struct Ticket : Copy, Clone, Eq {
+    priv handle: i32,
+}
+
+/// Whether the current target supports the browser host protocol.
+fn available(): bool {
+    BROWSER_ABI
+}
+
+/// Start a named, explicitly registered host function. The bytes are copied by the host.
+fn request_bytes(name: str, data: [u8]): Result<Pending, JsError> {
+    if BROWSER_ABI {
+        if name.len() == 0 || name.len() > NAME_LIMIT {
+            return Result.Err(JsError.InvalidName)
+        }
+        let name_data = name.as_bytes()
+        for b in name_data.iter() {
+            if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 45) {
+                return Result.Err(JsError.InvalidName)
+            }
+        }
+        if data.len() > MESSAGE_LIMIT {
+            return Result.Err(JsError.TooLarge)
+        }
+        let handle = unsafe {
+            let name_ptr = (&name_data[0]) as CPtr<u8>
+            let data_ptr = if data.len() == 0 { CPtr<u8>.null() } else { (&data[0]) as CPtr<u8> }
+            __browser_call(name_ptr, name_data.len(), data_ptr, data.len())
+        }
+        if handle > 0 {
+            Result.Ok(Pending { ticket: Ticket { handle } })
+        } else {
+            Result.Err(host_error(handle))
+        }
+    } else {
+        Result.Err(JsError.Unavailable)
+    }
+}
+
+/// Start a host function that uses UTF-8 bytes for input and output.
+fn request_text(name: str, value: str): Result<Pending, JsError> {
+    request_bytes(name, value.as_bytes())
+}
+
+/// Start a host function that uses eight little-endian IEEE-754 bytes for input and output.
+fn request_f64(name: str, value: f64): Result<Pending, JsError> {
+    let bytes = value.to_bits().to_le_bytes()
+    request_bytes(name, bytes[0..8])
+}
+
+Ticket {
+    /// The positive instance-local ID, for a host-side wait on this specific request.
+    /// No guest method can manufacture a Ticket from an ID.
+    fn id(self): i32 {
+        self.handle
+    }
+
+    /// Poll without blocking and consume the bytes on success.
+    /// A rejected result is consumed, too; an allocation failure leaves it available for retry or cancellation.
+    fn poll_bytes(self): Result<Option<List<u8>>, JsError> {
+        if BROWSER_ABI {
+            if self.handle <= 0 {
+                return Result.Err(JsError.InvalidTicket)
+            }
+            let state = unsafe { __browser_poll(self.handle) }
+            if state == 0 {
+                return Result.Ok(Option.None)
+            }
+            if state != 1 {
+                self.cancel()
+                return Result.Err(host_error(state))
+            }
+            let length = unsafe { __browser_result_len(self.handle) }
+            if length < 0 {
+                self.cancel()
+                return Result.Err(host_error(length))
+            }
+            if (length as usize) > MESSAGE_LIMIT {
+                self.cancel()
+                return Result.Err(JsError.TooLarge)
+            }
+            let mut result = match List<u8>.try_with_capacity(length as usize) {
+                Result.Ok(out) => out,
+                Result.Err(_) => return Result.Err(JsError.Allocation),
+            }
+            result.resize(length as usize, 0)
+            let read = unsafe {
+                let ptr = if length == 0 { CPtr<u8>.null() } else { (&mut result[0]) as CPtr<u8> }
+                __browser_result_read(self.handle, ptr, length as usize)
+            }
+            self.cancel()
+            if read != length {
+                return Result.Err(host_error(read))
+            }
+            Result.Ok(Option.Some(result))
+        } else {
+            Result.Err(JsError.Unavailable)
+        }
+    }
+
+    /// Like poll_bytes, but validates and adopts a UTF-8 result buffer as a String.
+    fn poll_text(self): Result<Option<String>, JsError> {
+        decode_text(self.poll_bytes())
+    }
+
+    /// Like poll_bytes, but requires exactly eight little-endian IEEE-754 bytes.
+    fn poll_f64(self): Result<Option<f64>, JsError> {
+        decode_number(self.poll_bytes())
+    }
+
+    /// Release the request; an already-consumed or canceled ID has no effect.
+    fn cancel(self) {
+        if BROWSER_ABI {
+            if self.handle > 0 {
+                let _ = unsafe { __browser_drop(self.handle) }
+            }
+        }
+    }
+}
+
+Pending {
+    /// Convert to a token that can outlive a call into Wasm. Its lifetime must be managed explicitly.
+    fn detach(&mut self): Ticket {
+        let ticket = self.ticket
+        self.ticket = Ticket { handle: 0 }
+        ticket
+    }
+
+    /// The host request ID, for awaiting completion before calling another guest export.
+    fn id(&self): i32 {
+        self.ticket.id()
+    }
+
+    /// Poll without blocking. Consumes the terminal result.
+    fn poll_bytes(&mut self): Result<Option<List<u8>>, JsError> {
+        let result = self.ticket.poll_bytes()
+        match &result {
+            Result.Ok(Option.None) | Result.Err(JsError.Allocation) => {},
+            _ => self.ticket = Ticket { handle: 0 },
+        }
+        result
+    }
+
+    /// Poll a UTF-8 string result without blocking.
+    fn poll_text(&mut self): Result<Option<String>, JsError> {
+        decode_text(self.poll_bytes())
+    }
+
+    /// Poll a binary f64 result without blocking.
+    fn poll_f64(&mut self): Result<Option<f64>, JsError> {
+        decode_number(self.poll_bytes())
+    }
+
+    /// Stop waiting and release the request.
+    fn cancel(&mut self) {
+        self.ticket.cancel()
+        self.ticket = Ticket { handle: 0 }
+    }
+}
+
+Pending : Drop {
+    fn drop(&mut self) {
+        self.cancel()
+    }
+}
+
+priv fn decode_text(result: Result<Option<List<u8>>, JsError>): Result<Option<String>, JsError> {
+    match result? {
+        Option.Some(data) => match String.from_utf8(data) {
+            Result.Ok(text) => Result.Ok(Option.Some(text)),
+            Result.Err(_) => Result.Err(JsError.InvalidUtf8),
+        },
+        Option.None => Result.Ok(Option.None),
+    }
+}
+
+priv fn decode_number(result: Result<Option<List<u8>>, JsError>): Result<Option<f64>, JsError> {
+    match result? {
+        Option.Some(data) => {
+            if data.len() != 8 {
+                return Result.Err(JsError.InvalidNumber)
+            }
+            let mut bits: u64 = 0
+            for i in 0..8 {
+                bits = bits | ((data[i] as u64) << ((i * 8) as u64))
+            }
+            Result.Ok(Option.Some(f64.from_bits(bits)))
+        },
+        Option.None => Result.Ok(Option.None),
+    }
+}
