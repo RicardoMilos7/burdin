@@ -1,0 +1,1154 @@
+//! Experimental, explicitly selected scalar dev backend (#1486).
+//!
+//! This is not a replacement for the LLVM backend. Only the closed subset checked by `validate` is emitted;
+//! unsupported types/effects fail before writing an object or running code. A JIT invocation must be isolated in a
+//! child process: a Carrot panic aborts the process. LLVM remains the default and release backend.
+
+use carrot_diag::{SourceMap, Span};
+use carrot_tir::{self as tir, BinOp, Block, Builtin, Expr, ExprKind as K, Function, Pat, Program, Stmt, Ty, UnOp};
+use cranelift_codegen::ir::{
+    self, AbiParam, InstBuilder, MemFlags, StackSlotData, StackSlotKind, TrapCode, Value, types,
+};
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_module::{DataDescription, FuncId, Linkage, Module, default_libcall_names};
+use cranelift_object::{ObjectBuilder, ObjectModule};
+use std::collections::{BTreeSet, VecDeque};
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug)]
+pub struct CraneliftOptions {
+    pub overflow_checks: bool,
+    pub debug_assertions: bool,
+}
+
+impl Default for CraneliftOptions {
+    fn default() -> Self {
+        Self { overflow_checks: true, debug_assertions: true }
+    }
+}
+
+/// Validates the reachable scalar subset without executing code or touching the requested output.
+/// Returns the exact source-function ids that will be compiled, in deterministic order.
+pub fn validate(program: &Program, options: &CraneliftOptions) -> Result<Vec<usize>, String> {
+    if tir::target::is_cross() || tir::target::current().os != tir::target::Os::Linux {
+        return Err("the experimental Cranelift backend currently supports the native Linux host only".into());
+    }
+    if !program.tests.is_empty() || program.fuzz_target.is_some() || !program.benches.is_empty() {
+        return Err("Cranelift does not yet support test/bench/fuzz entry points; use LLVM".into());
+    }
+    if !inert_static_initialization(program) {
+        return Err("Cranelift cannot omit this static initializer; use LLVM".into());
+    }
+    let main = program.main.ok_or("Cranelift needs a program with a main function")?;
+    if !program.functions[main.0].params.is_empty() || program.functions[main.0].ret != Ty::Unit {
+        return Err("Cranelift currently needs a unit-returning main without parameters".into());
+    }
+    let mut pending = VecDeque::from([main.0]);
+    let mut seen = BTreeSet::new();
+    while let Some(id) = pending.pop_front() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let f = &program.functions[id];
+        if !f.body_checked || f.symbolic || f.exported || program.signatures[id].track_caller {
+            return Err(format!("Cranelift cannot yet compile function `{}`", f.name));
+        }
+        scalar(&f.ret)?;
+        for local in &f.locals {
+            scalar(&local.ty)?;
+        }
+        let mut v = Validation { pending: &mut pending, options, error: None };
+        tir::visit::Visit::block(&mut v, &f.body);
+        if let Some(error) = v.error {
+            return Err(format!("Cranelift in `{}`: {error}; use LLVM for this program", f.name));
+        }
+    }
+    Ok(seen.into_iter().collect())
+}
+
+/// `carrot_interp` has already evaluated initializers (GL1). It generates a unit function containing one
+/// store per static, in order, of the value it materialized (CE3). Check this shape before omitting it;
+/// a future startup hook, call, allocation or any other effect must not be silently lost. `Validation`
+/// separately rules out observing this storage from every reachable function (including through a ref).
+fn inert_static_initialization(program: &Program) -> bool {
+    let Some(init) = program.static_init else { return true };
+    let Some(f) = program.functions.get(init.0) else { return false };
+    if f.name != "static.init"
+        || f.exported
+        || f.symbolic
+        || !f.body_checked
+        || f.ret != Ty::Unit
+        || !f.params.is_empty()
+        || !f.locals.is_empty()
+        || f.body.tail.is_some()
+    {
+        return false;
+    }
+    let mut statics = program.consts.iter().enumerate().filter(|(index, decl)| {
+        decl.kind != tir::ConstKind::Const && !program.extra_consts.get(*index).copied().unwrap_or(false)
+    });
+    f.body.stmts.iter().all(|stmt| {
+        let Stmt::Expr(Expr { kind: K::Assign(place, value), ty: Ty::Unit, .. }) = stmt else { return false };
+        let K::Static(id) = place.kind else { return false };
+        let Some((index, decl)) = statics.next() else { return false };
+        id.0 == index
+            && decl.locals.is_empty()
+            && place.ty == value.ty
+            && value.ty == decl.value.ty
+            && inert_static_value(value)
+    }) && statics.next().is_none()
+}
+
+fn inert_static_value(e: &Expr) -> bool {
+    match (&e.ty, &e.kind) {
+        (Ty::Unit, K::Unit)
+        | (Ty::Bool, K::Bool(_))
+        | (Ty::Char, K::Char(_))
+        | (Ty::Int(_), K::Int(_))
+        | (Ty::Float(_), K::Float(_))
+        | (Ty::Str, K::Str(_)) => true,
+        (Ty::Array(..), K::Array(items)) | (Ty::Tuple(_), K::Tuple(items)) => items.iter().all(inert_static_value),
+        _ => false,
+    }
+}
+
+fn scalar(ty: &Ty) -> Result<Option<ir::Type>, String> {
+    Ok(match ty {
+        Ty::Unit | Ty::Never => None,
+        Ty::Bool => Some(types::I8),
+        Ty::Char => Some(types::I32),
+        Ty::Ref { inner, .. } if scalar(inner)?.is_some() => Some(types::I64),
+        Ty::Int(i) if i.bits() <= 64 => Some(ir::Type::int(i.bits() as u16).unwrap()),
+        Ty::Float(tir::FloatTy::F32) => Some(types::F32),
+        Ty::Float(tir::FloatTy::F64) => Some(types::F64),
+        _ => return Err(format!("unsupported experimental Cranelift type `{ty}`")),
+    })
+}
+
+struct Validation<'a> {
+    pending: &'a mut VecDeque<usize>,
+    options: &'a CraneliftOptions,
+    error: Option<String>,
+}
+impl tir::visit::Visit for Validation<'_> {
+    fn pat(&mut self, p: &Pat) {
+        match p {
+            Pat::Wild | Pat::Binding(..) => {}
+            _ => self.error = Some("only simple local bindings are supported".into()),
+        }
+    }
+    fn expr(&mut self, e: &Expr) {
+        if self.error.is_some() {
+            return;
+        }
+        let accesses_static = match &e.kind {
+            K::Static(_) => true,
+            K::Assign(place, _) | K::CompoundAssign(_, place, _) => matches!(place.kind, K::Static(_)),
+            _ => false,
+        };
+        if accesses_static {
+            self.error = Some("static storage is not supported".into());
+            return;
+        }
+        // String constants are accepted only as literal output/assertion messages, not as first-class values.
+        match &e.kind {
+            K::Builtin(b, args)
+                if matches!(
+                    b,
+                    Builtin::Print | Builtin::Println | Builtin::Eprint | Builtin::Eprintln | Builtin::Panic
+                ) =>
+            {
+                if args.len() != 1 || !matches!(args[0].kind, K::Str(_)) {
+                    self.error = Some("output and panic currently require one literal string".into());
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Err(error) = scalar(&e.ty) {
+            self.error = Some(error);
+            return;
+        }
+        match &e.kind {
+            K::Unit
+            | K::Bool(_)
+            | K::Char(_)
+            | K::Int(_)
+            | K::Float(_)
+            | K::Local(_)
+            | K::Block(_)
+            | K::If(..)
+            | K::While(..)
+            | K::Loop(_)
+            | K::Return(_)
+            | K::Continue(None) => {}
+            K::Break { label: None, value: None } => {}
+            K::Call(f, _, _) => self.pending.push_back(f.0),
+            K::Assign(place, _) | K::CompoundAssign(_, place, _)
+                if matches!(place.kind, K::Local(_) | K::DerefRef(_)) => {}
+            K::Binary(op, a, _)
+                if matches!(a.ty, Ty::Float(_))
+                    && matches!(
+                        op,
+                        BinOp::Rem | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
+                    ) =>
+            {
+                self.error = Some("this floating-point operator is not supported".into());
+                return;
+            }
+            K::Binary(..) | K::Unary(..) | K::DerefRef(_) | K::Ref { .. } => {}
+            K::Cast(a) if matches!(a.ty, Ty::Int(_)) && matches!(e.ty, Ty::Int(_)) => {}
+            K::Builtin(Builtin::Assertion(kind), args) => {
+                if kind.is_debug() && !self.options.debug_assertions {
+                    return;
+                }
+                let expected = if kind.compares_values() { 2 } else { 1 };
+                if !(args.len() == expected || (args.len() == expected + 1 && matches!(args[expected].kind, K::Str(_))))
+                {
+                    self.error = Some("assertion messages must be literal strings".into());
+                    return;
+                }
+                for arg in &args[..expected] {
+                    self.expr(arg);
+                }
+                return;
+            }
+            _ => {
+                self.error = Some(format!("unsupported expression at byte {}", e.span.lo));
+                return;
+            }
+        }
+        tir::visit::walk_expr(self, e);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Output {
+    Object,
+    Jit,
+}
+
+fn native_isa(output: Output) -> Result<cranelift_codegen::isa::OwnedTargetIsa, String> {
+    let mut flags = settings::builder();
+    flags.set("opt_level", "none").map_err(|e| e.to_string())?;
+    // Objects use PIC to work with the system linker's PIE default. The Cranelift JIT resolves its own
+    // relocations and requires non-PIC code (`JITBuilder::new` uses the same setting).
+    let is_pic = match output {
+        Output::Object => "true",
+        Output::Jit => "false",
+    };
+    flags.set("is_pic", is_pic).map_err(|e| e.to_string())?;
+    flags.set("use_colocated_libcalls", "false").map_err(|e| e.to_string())?;
+    cranelift_native::builder().map_err(str::to_string)?.finish(settings::Flags::new(flags)).map_err(|e| e.to_string())
+}
+
+/// Emits a real Cranelift object (not LLVM fallback). No object is written if validation/lowering fails.
+pub fn emit_object(
+    program: &Program,
+    sources: &SourceMap,
+    output: &Path,
+    options: &CraneliftOptions,
+) -> Result<(), String> {
+    let ids = validate(program, options)?;
+    let builder = ObjectBuilder::new(native_isa(Output::Object)?, "carrot-cranelift", default_libcall_names())
+        .map_err(|e| e.to_string())?;
+    let mut module = ObjectModule::new(builder);
+    compile(program, sources, options, &ids, &mut module)?;
+    let bytes = module.finish().emit().map_err(|e| e.to_string())?;
+    std::fs::write(output, bytes).map_err(|e| format!("cannot write `{}`: {e}", output.display()))
+}
+
+/// Runs a validated program in the calling process. **Call only in an isolated launcher child**, never in the
+/// compiler/daemon itself: a program panic aborts this process. No system linker or object file is used.
+///
+/// # Safety
+/// `program` must be produced by the checked Carrot front end, including memory checks and const evaluation.
+/// The backend subset validator does not replace those checks. Use an isolated child for code that can panic.
+pub unsafe fn run_jit(program: &Program, sources: &SourceMap, options: &CraneliftOptions) -> Result<i32, String> {
+    let ids = validate(program, options)?;
+    let mut builder = JITBuilder::with_isa(native_isa(Output::Jit)?, default_libcall_names());
+    builder.symbol("write", libc::write as *const u8);
+    builder.symbol("abort", libc::abort as *const u8);
+    let mut module = JITModule::new(builder);
+    let entry = compile(program, sources, options, &ids, &mut module)?;
+    module.finalize_definitions().map_err(|e| e.to_string())?;
+    let address = module.get_finalized_function(entry);
+    // The backend owns both declaration and definition of this exact no-argument, i32-returning entry ABI.
+    let entry: extern "C" fn() -> i32 = unsafe { std::mem::transmute(address) };
+    let status = entry();
+    // The generated function has returned; no pointer escapes and no generated frame remains live.
+    unsafe {
+        module.free_memory();
+    }
+    Ok(status)
+}
+
+fn signature<M: Module>(module: &M, f: &Function) -> Result<ir::Signature, String> {
+    let mut sig = module.make_signature();
+    for id in &f.params {
+        let local = &f.locals[id.0];
+        if local.by_ref {
+            sig.params.push(AbiParam::new(module.target_config().pointer_type()));
+        } else if let Some(ty) = scalar(&local.ty)? {
+            sig.params.push(AbiParam::new(ty));
+        }
+    }
+    if let Some(ty) = scalar(&f.ret)? {
+        sig.returns.push(AbiParam::new(ty));
+    }
+    Ok(sig)
+}
+
+fn compile<M: Module>(
+    program: &Program,
+    sources: &SourceMap,
+    options: &CraneliftOptions,
+    ids: &[usize],
+    module: &mut M,
+) -> Result<FuncId, String> {
+    let ptr = module.target_config().pointer_type();
+    let mut write_sig = module.make_signature();
+    write_sig.params = vec![AbiParam::new(types::I32), AbiParam::new(ptr), AbiParam::new(ptr)];
+    write_sig.returns.push(AbiParam::new(ptr));
+    let raw_write = module.declare_function("write", Linkage::Import, &write_sig).map_err(|e| e.to_string())?;
+    let write = define_write_all(module, raw_write)?;
+    let abort =
+        module.declare_function("abort", Linkage::Import, &module.make_signature()).map_err(|e| e.to_string())?;
+    let mut functions = vec![None; program.functions.len()];
+    for &id in ids {
+        functions[id] = Some(
+            module
+                .declare_function(
+                    &format!("carrot.{}", program.functions[id].name),
+                    Linkage::Local,
+                    &signature(module, &program.functions[id])?,
+                )
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    let mut context = module.make_context();
+    let mut front = FunctionBuilderContext::new();
+    let mut data_index = 0;
+    for &id in ids {
+        let f = &program.functions[id];
+        context.func.signature = signature(module, f)?;
+        let mut builder = FunctionBuilder::new(&mut context.func, &mut front);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        let mut locals = vec![None; f.locals.len()];
+        for (i, local) in f.locals.iter().enumerate() {
+            if local.by_ref {
+                continue;
+            }
+            if let Some(ty) = scalar(&local.ty)? {
+                locals[i] = Some(scalar_slot(&mut builder, ptr, ty));
+            }
+        }
+        let mut index = 0;
+        for local in &f.params {
+            let l = &f.locals[local.0];
+            if l.by_ref {
+                locals[local.0] = Some(builder.block_params(entry)[index]);
+                index += 1;
+            } else if scalar(&l.ty)?.is_some() {
+                let value = builder.block_params(entry)[index];
+                index += 1;
+                builder.ins().store(MemFlags::trusted(), value, locals[local.0].unwrap(), 0);
+            }
+        }
+        let mut emit = Emitter {
+            builder,
+            module,
+            program,
+            sources,
+            options,
+            functions: &functions,
+            locals,
+            loops: Vec::new(),
+            ended: false,
+            write,
+            abort,
+            data_index: &mut data_index,
+        };
+        let value = emit.block(&f.body)?;
+        if !emit.ended {
+            emit.builder.ins().return_(&value.into_iter().collect::<Vec<_>>());
+        }
+        emit.builder.seal_all_blocks();
+        emit.builder.finalize();
+        module.define_function(functions[id].unwrap(), &mut context).map_err(|e| e.to_string())?;
+        module.clear_context(&mut context);
+    }
+    let mut sig = module.make_signature();
+    sig.returns.push(AbiParam::new(types::I32));
+    let entry = module.declare_function("main", Linkage::Export, &sig).map_err(|e| e.to_string())?;
+    context.func.signature = sig;
+    let mut b = FunctionBuilder::new(&mut context.func, &mut front);
+    let block = b.create_block();
+    b.switch_to_block(block);
+    let main = module.declare_func_in_func(functions[program.main.unwrap().0].unwrap(), b.func);
+    b.ins().call(main, &[]);
+    let zero = b.ins().iconst(types::I32, 0);
+    b.ins().return_(&[zero]);
+    b.seal_all_blocks();
+    b.finalize();
+    module.define_function(entry, &mut context).map_err(|e| e.to_string())?;
+    Ok(entry)
+}
+
+/// The same write-all contract as the LLVM runtime: bounded chunks, retry positive short writes, stop on a
+/// non-positive result. Do not retry every failure forever (a closed descriptor must terminate the loop).
+fn define_write_all<M: Module>(module: &mut M, raw_write: FuncId) -> Result<FuncId, String> {
+    let ptr = module.target_config().pointer_type();
+    let mut signature = module.make_signature();
+    signature.params = vec![AbiParam::new(types::I32), AbiParam::new(ptr), AbiParam::new(ptr)];
+    let function =
+        module.declare_function("carrot.cranelift.write_all", Linkage::Local, &signature).map_err(|e| e.to_string())?;
+    let mut context = module.make_context();
+    context.func.signature = signature;
+    let mut front = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut context.func, &mut front);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let fd = b.block_params(entry)[0];
+    let start = b.block_params(entry)[1];
+    let length = b.block_params(entry)[2];
+    let head = b.create_block();
+    let body = b.create_block();
+    let next = b.create_block();
+    let done = b.create_block();
+    b.append_block_param(head, ptr);
+    b.append_block_param(head, ptr);
+    b.ins().jump(head, &[start.into(), length.into()]);
+    b.switch_to_block(head);
+    let address = b.block_params(head)[0];
+    let remaining = b.block_params(head)[1];
+    b.ins().brif(remaining, body, &[], done, &[]);
+    b.switch_to_block(body);
+    let maximum = b.ins().iconst(ptr, 0x4000_0000);
+    let too_large = b.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThan, remaining, maximum);
+    let count = b.ins().select(too_large, maximum, remaining);
+    let raw = module.declare_func_in_func(raw_write, b.func);
+    let call = b.ins().call(raw, &[fd, address, count]);
+    let written = b.inst_results(call)[0];
+    let progress = b.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, written, 0);
+    b.ins().brif(progress, next, &[], done, &[]);
+    b.switch_to_block(next);
+    let address = b.ins().iadd(address, written);
+    let remaining = b.ins().isub(remaining, written);
+    b.ins().jump(head, &[address.into(), remaining.into()]);
+    b.switch_to_block(done);
+    b.ins().return_(&[]);
+    b.seal_all_blocks();
+    b.finalize();
+    module.define_function(function, &mut context).map_err(|e| e.to_string())?;
+    Ok(function)
+}
+
+fn scalar_slot(builder: &mut FunctionBuilder<'_>, pointer: ir::Type, ty: ir::Type) -> Value {
+    let size = ty.bytes();
+    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        size,
+        size.trailing_zeros() as u8,
+    ));
+    builder.ins().stack_addr(pointer, slot, 0)
+}
+
+struct Emitter<'a, 'b, M: Module> {
+    builder: FunctionBuilder<'a>,
+    module: &'b mut M,
+    program: &'b Program,
+    sources: &'b SourceMap,
+    options: &'b CraneliftOptions,
+    functions: &'b [Option<FuncId>],
+    locals: Vec<Option<Value>>,
+    loops: Vec<(ir::Block, ir::Block)>,
+    ended: bool,
+    write: FuncId,
+    abort: FuncId,
+    data_index: &'b mut usize,
+}
+impl<M: Module> Emitter<'_, '_, M> {
+    fn block(&mut self, block: &Block) -> Result<Option<Value>, String> {
+        for stmt in &block.stmts {
+            if self.ended {
+                break;
+            }
+            match stmt {
+                Stmt::Let(pattern, init, _) => {
+                    let value = self.expr(init)?;
+                    if let Pat::Binding(id, _) = pattern
+                        && let Some(value) = value
+                    {
+                        self.builder.ins().store(MemFlags::trusted(), value, self.locals[id.0].unwrap(), 0);
+                    }
+                }
+                Stmt::Expr(e) => {
+                    self.expr(e)?;
+                }
+            }
+        }
+        if !self.ended
+            && let Some(e) = &block.tail
+        {
+            self.expr(e)
+        } else {
+            Ok(None)
+        }
+    }
+    fn address(&mut self, e: &Expr) -> Result<Value, String> {
+        match &e.kind {
+            K::Local(id) => self.locals[id.0].ok_or_else(|| "unit local has no address".into()),
+            K::DerefRef(inner) => self.value(inner),
+            _ => Err("Cranelift references need a scalar local place".into()),
+        }
+    }
+    /// As in LLVM `place_ptr`, read-only borrowed arguments may be scalar rvalues. Evaluate one into a
+    /// temporary slot; for an actual place use its original address, including a computed dereference.
+    fn borrow_address(&mut self, e: &Expr) -> Result<Option<Value>, String> {
+        match &e.kind {
+            K::Local(id) => Ok(self.locals[id.0]),
+            K::DerefRef(inner) => self.expr(inner),
+            _ => {
+                let Some(value) = self.expr(e)? else { return Ok(None) };
+                let ty = self.builder.func.dfg.value_type(value);
+                let pointer = self.module.target_config().pointer_type();
+                let address = scalar_slot(&mut self.builder, pointer, ty);
+                self.builder.ins().store(MemFlags::trusted(), value, address, 0);
+                Ok(Some(address))
+            }
+        }
+    }
+
+    fn value(&mut self, e: &Expr) -> Result<Value, String> {
+        self.expr(e)?.ok_or_else(|| "Cranelift expected a scalar value".into())
+    }
+    fn expr(&mut self, e: &Expr) -> Result<Option<Value>, String> {
+        Ok(match &e.kind {
+            K::Unit => None,
+            K::Bool(v) => Some(self.builder.ins().iconst(types::I8, i64::from(*v))),
+            K::Int(v) => Some(self.builder.ins().iconst(scalar(&e.ty)?.unwrap(), *v as i64)),
+            K::Char(v) => Some(self.builder.ins().iconst(types::I32, i64::from(u32::from(*v)))),
+            K::Float(v) => Some(match e.ty {
+                Ty::Float(tir::FloatTy::F32) => self.builder.ins().f32const(*v as f32),
+                _ => self.builder.ins().f64const(*v),
+            }),
+            K::Local(id) => {
+                scalar(&e.ty)?.map(|ty| self.builder.ins().load(ty, MemFlags::trusted(), self.locals[id.0].unwrap(), 0))
+            }
+            K::Ref { place, .. } => self.borrow_address(place)?,
+            K::DerefRef(inner) => {
+                let ptr = self.value(inner)?;
+                scalar(&e.ty)?.map(|ty| self.builder.ins().load(ty, MemFlags::trusted(), ptr, 0))
+            }
+            K::Block(block) => self.block(block)?,
+            K::Call(id, args, order) => {
+                let f = &self.program.functions[id.0];
+                let mut values = vec![None; args.len()];
+                for i in tir::eval_order(args.len(), order) {
+                    let param = &f.locals[f.params[i].0];
+                    values[i] = if param.by_ref || param.ref_param {
+                        // Both conventions pass a pointee address. A legacy borrowed local uses it as
+                        // its storage; an explicit reference parameter stores the pointer as a value.
+                        let address = self.borrow_address(&args[i])?;
+                        if self.ended {
+                            return Ok(None);
+                        }
+                        // A legacy borrowed unit parameter still has an ABI slot, but no bytes to read.
+                        Some(address.unwrap_or_else(|| {
+                            let pointer = self.module.target_config().pointer_type();
+                            self.builder.ins().iconst(pointer, 0)
+                        }))
+                    } else {
+                        self.expr(&args[i])?
+                    };
+                    if self.ended {
+                        return Ok(None);
+                    }
+                }
+                let values: Vec<_> = values.into_iter().flatten().collect();
+                let func = self.module.declare_func_in_func(self.functions[id.0].unwrap(), self.builder.func);
+                let call = self.builder.ins().call(func, &values);
+                self.builder.inst_results(call).first().copied()
+            }
+            K::Assign(place, value) => {
+                let value = self.value(value)?;
+                let address = self.address(place)?;
+                self.builder.ins().store(MemFlags::trusted(), value, address, 0);
+                None
+            }
+            K::CompoundAssign(op, place, value) => {
+                // CA2: evaluate the value first, then compute the place once. In particular, loading through
+                // a reference returned by a call must not call it again to find where to store the result.
+                let rhs = self.value(value)?;
+                let address = self.address(place)?;
+                let ty = scalar(&place.ty)?.ok_or("Cranelift compound assignment needs a scalar place")?;
+                let lhs = self.builder.ins().load(ty, MemFlags::trusted(), address, 0);
+                let result = self.binary(*op, lhs, rhs, &place.ty, e.span)?;
+                self.builder.ins().store(MemFlags::trusted(), result, address, 0);
+                None
+            }
+            K::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+                let lhs = self.value(a)?;
+                let rhs = self.builder.create_block();
+                let skip = self.builder.create_block();
+                let end = self.builder.create_block();
+                self.builder.append_block_param(end, types::I8);
+                if *op == BinOp::And {
+                    self.builder.ins().brif(lhs, rhs, &[], skip, &[]);
+                } else {
+                    self.builder.ins().brif(lhs, skip, &[], rhs, &[]);
+                }
+                self.builder.switch_to_block(skip);
+                self.builder.ins().jump(end, &[lhs.into()]);
+                self.builder.switch_to_block(rhs);
+                self.ended = false;
+                let value = self.value(b)?;
+                if !self.ended {
+                    self.builder.ins().jump(end, &[value.into()]);
+                }
+                self.builder.switch_to_block(end);
+                self.ended = false;
+                Some(self.builder.block_params(end)[0])
+            }
+            K::Binary(op, a, b) => {
+                let lhs = self.value(a)?;
+                let rhs = self.value(b)?;
+                Some(self.binary(*op, lhs, rhs, &a.ty, e.span)?)
+            }
+            K::Unary(op, a) => {
+                let value = self.value(a)?;
+                Some(match (op, &a.ty) {
+                    (UnOp::Neg, Ty::Float(_)) => self.builder.ins().fneg(value),
+                    (UnOp::Neg, Ty::Int(i)) => {
+                        let zero = self.builder.ins().iconst(scalar(&a.ty)?.unwrap(), 0);
+                        self.binary(BinOp::Sub, zero, value, &Ty::Int(*i), e.span)?
+                    }
+                    (UnOp::Not, Ty::Bool) => self.builder.ins().icmp_imm(ir::condcodes::IntCC::Equal, value, 0),
+                    (UnOp::Not, _) => self.builder.ins().bnot(value),
+                    _ => return Err("unsupported Cranelift unary operation".into()),
+                })
+            }
+            K::Cast(a) => {
+                let value = self.value(a)?;
+                let to = scalar(&e.ty)?.unwrap();
+                let from = scalar(&a.ty)?.unwrap();
+                Some(if to.bits() < from.bits() {
+                    self.builder.ins().ireduce(to, value)
+                } else if to == from {
+                    value
+                } else if matches!(a.ty, Ty::Int(i) if i.signed()) {
+                    self.builder.ins().sextend(to, value)
+                } else {
+                    self.builder.ins().uextend(to, value)
+                })
+            }
+            K::If(cond, yes, no) => {
+                let condition = self.value(cond)?;
+                let then_block = self.builder.create_block();
+                let else_block = self.builder.create_block();
+                let end = self.builder.create_block();
+                if let Some(ty) = scalar(&e.ty)? {
+                    self.builder.append_block_param(end, ty);
+                }
+                self.builder.ins().brif(condition, then_block, &[], else_block, &[]);
+                self.builder.switch_to_block(then_block);
+                self.ended = false;
+                let yes = self.block(yes)?;
+                let yes_end = self.ended;
+                if !yes_end {
+                    self.builder.ins().jump(end, &yes.into_iter().map(Into::into).collect::<Vec<_>>());
+                }
+                self.builder.switch_to_block(else_block);
+                self.ended = false;
+                let no = if let Some(no) = no { self.expr(no)? } else { None };
+                let no_end = self.ended;
+                if !no_end {
+                    self.builder.ins().jump(end, &no.into_iter().map(Into::into).collect::<Vec<_>>());
+                }
+                if yes_end && no_end {
+                    self.ended = true;
+                    None
+                } else {
+                    self.builder.switch_to_block(end);
+                    self.ended = false;
+                    self.builder.block_params(end).first().copied()
+                }
+            }
+            K::While(cond, body) => {
+                let head = self.builder.create_block();
+                let work = self.builder.create_block();
+                let end = self.builder.create_block();
+                self.builder.ins().jump(head, &[]);
+                self.builder.switch_to_block(head);
+                let condition = self.value(cond)?;
+                self.builder.ins().brif(condition, work, &[], end, &[]);
+                self.builder.switch_to_block(work);
+                self.loops.push((end, head));
+                self.ended = false;
+                self.block(body)?;
+                self.loops.pop();
+                if !self.ended {
+                    self.builder.ins().jump(head, &[]);
+                }
+                self.builder.switch_to_block(end);
+                self.ended = false;
+                None
+            }
+            K::Loop(body) => {
+                let work = self.builder.create_block();
+                let end = self.builder.create_block();
+                self.builder.ins().jump(work, &[]);
+                self.builder.switch_to_block(work);
+                self.loops.push((end, work));
+                self.ended = false;
+                self.block(body)?;
+                self.loops.pop();
+                if !self.ended {
+                    self.builder.ins().jump(work, &[]);
+                }
+                self.builder.switch_to_block(end);
+                self.ended = false;
+                None
+            }
+            K::Break { .. } => {
+                self.builder.ins().jump(self.loops.last().ok_or("break outside loop")?.0, &[]);
+                self.ended = true;
+                None
+            }
+            K::Continue(_) => {
+                self.builder.ins().jump(self.loops.last().ok_or("continue outside loop")?.1, &[]);
+                self.ended = true;
+                None
+            }
+            K::Return(value) => {
+                let value = if let Some(v) = value { self.expr(v)? } else { None };
+                self.builder.ins().return_(&value.into_iter().collect::<Vec<_>>());
+                self.ended = true;
+                None
+            }
+            K::Builtin(b, args) => self.builtin(*b, args, e.span)?,
+            _ => return Err("unsupported Cranelift expression escaped validation".into()),
+        })
+    }
+    fn binary(&mut self, op: BinOp, a: Value, b: Value, ty: &Ty, span: Span) -> Result<Value, String> {
+        use ir::condcodes::{FloatCC as F, IntCC as I};
+        if matches!(ty, Ty::Float(_)) {
+            return Ok(match op {
+                BinOp::Add => self.builder.ins().fadd(a, b),
+                BinOp::Sub => self.builder.ins().fsub(a, b),
+                BinOp::Mul => self.builder.ins().fmul(a, b),
+                BinOp::Div => self.builder.ins().fdiv(a, b),
+                BinOp::Eq => self.builder.ins().fcmp(F::Equal, a, b),
+                BinOp::Ne => self.builder.ins().fcmp(F::NotEqual, a, b),
+                BinOp::Lt => self.builder.ins().fcmp(F::LessThan, a, b),
+                BinOp::Le => self.builder.ins().fcmp(F::LessThanOrEqual, a, b),
+                BinOp::Gt => self.builder.ins().fcmp(F::GreaterThan, a, b),
+                BinOp::Ge => self.builder.ins().fcmp(F::GreaterThanOrEqual, a, b),
+                _ => return Err("unsupported Cranelift float operation".into()),
+            });
+        }
+        let signed = matches!(ty, Ty::Int(i) if i.signed());
+        if self.options.overflow_checks && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+            let (value, overflow) = match (op, signed) {
+                (BinOp::Add, true) => self.builder.ins().sadd_overflow(a, b),
+                (BinOp::Add, false) => self.builder.ins().uadd_overflow(a, b),
+                (BinOp::Sub, true) => self.builder.ins().ssub_overflow(a, b),
+                (BinOp::Sub, false) => self.builder.ins().usub_overflow(a, b),
+                (BinOp::Mul, true) => self.builder.ins().smul_overflow(a, b),
+                _ => self.builder.ins().umul_overflow(a, b),
+            };
+            let ok = self.builder.ins().icmp_imm(I::Equal, overflow, 0);
+            self.guard(ok, "integer overflow", span)?;
+            return Ok(value);
+        }
+        Ok(match op {
+            BinOp::Add => self.builder.ins().iadd(a, b),
+            BinOp::Sub => self.builder.ins().isub(a, b),
+            BinOp::Mul => self.builder.ins().imul(a, b),
+            BinOp::Div | BinOp::Rem => {
+                let ok = self.builder.ins().icmp_imm(I::NotEqual, b, 0);
+                self.guard(ok, "division by zero", span)?;
+                if signed {
+                    let bits = self.builder.func.dfg.value_type(a).bits();
+                    let is_min = self.builder.ins().icmp_imm(I::Equal, a, 1i64.wrapping_shl(bits - 1));
+                    let minus_one = self.builder.ins().icmp_imm(I::Equal, b, -1);
+                    let overflow = self.builder.ins().band(is_min, minus_one);
+                    let divisor = if self.options.overflow_checks {
+                        let ok = self.builder.ins().icmp_imm(I::Equal, overflow, 0);
+                        self.guard(ok, "integer division overflow", span)?;
+                        b
+                    } else {
+                        let ty = self.builder.func.dfg.value_type(b);
+                        let one = self.builder.ins().iconst(ty, 1);
+                        self.builder.ins().select(overflow, one, b)
+                    };
+                    if op == BinOp::Div {
+                        self.builder.ins().sdiv(a, divisor)
+                    } else {
+                        self.builder.ins().srem(a, divisor)
+                    }
+                } else if op == BinOp::Div {
+                    self.builder.ins().udiv(a, b)
+                } else {
+                    self.builder.ins().urem(a, b)
+                }
+            }
+            BinOp::BitAnd => self.builder.ins().band(a, b),
+            BinOp::BitOr => self.builder.ins().bor(a, b),
+            BinOp::BitXor => self.builder.ins().bxor(a, b),
+            BinOp::Shl | BinOp::Shr => {
+                let bits = self.builder.func.dfg.value_type(a).bits();
+                let ok = self.builder.ins().icmp_imm(I::UnsignedLessThan, b, i64::from(bits));
+                self.guard(ok, "shift out of range", span)?;
+                if op == BinOp::Shl {
+                    self.builder.ins().ishl(a, b)
+                } else if signed {
+                    self.builder.ins().sshr(a, b)
+                } else {
+                    self.builder.ins().ushr(a, b)
+                }
+            }
+            BinOp::Eq => self.builder.ins().icmp(I::Equal, a, b),
+            BinOp::Ne => self.builder.ins().icmp(I::NotEqual, a, b),
+            BinOp::Lt => self.builder.ins().icmp(if signed { I::SignedLessThan } else { I::UnsignedLessThan }, a, b),
+            BinOp::Le => self.builder.ins().icmp(
+                if signed { I::SignedLessThanOrEqual } else { I::UnsignedLessThanOrEqual },
+                a,
+                b,
+            ),
+            BinOp::Gt => {
+                self.builder.ins().icmp(if signed { I::SignedGreaterThan } else { I::UnsignedGreaterThan }, a, b)
+            }
+            BinOp::Ge => self.builder.ins().icmp(
+                if signed { I::SignedGreaterThanOrEqual } else { I::UnsignedGreaterThanOrEqual },
+                a,
+                b,
+            ),
+            _ => return Err("unsupported Cranelift integer operation".into()),
+        })
+    }
+    fn bytes(&mut self, bytes: &[u8]) -> Result<Value, String> {
+        let id = self
+            .module
+            .declare_data(&format!("carrot.cranelift.literal.{}", self.data_index), Linkage::Local, false, false)
+            .map_err(|e| e.to_string())?;
+        *self.data_index += 1;
+        let mut data = DataDescription::new();
+        data.define(bytes.to_vec().into_boxed_slice());
+        self.module.define_data(id, &data).map_err(|e| e.to_string())?;
+        let gv = self.module.declare_data_in_func(id, self.builder.func);
+        Ok(self.builder.ins().global_value(self.module.target_config().pointer_type(), gv))
+    }
+    fn output(&mut self, fd: i64, bytes: &[u8]) -> Result<(), String> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let ptr = self.bytes(bytes)?;
+        let ty = self.module.target_config().pointer_type();
+        let len = self.builder.ins().iconst(ty, bytes.len() as i64);
+        let fd = self.builder.ins().iconst(types::I32, fd);
+        let write = self.module.declare_func_in_func(self.write, self.builder.func);
+        self.builder.ins().call(write, &[fd, ptr, len]);
+        Ok(())
+    }
+    fn panic(&mut self, message: &str, span: Span) -> Result<(), String> {
+        let source = self.sources.get(span.file);
+        let (line, col) = source.line_col(span.lo);
+        self.output(2, format!("{}:{line}:{col}: panic: {message}\n", source.path).as_bytes())?;
+        let abort = self.module.declare_func_in_func(self.abort, self.builder.func);
+        self.builder.ins().call(abort, &[]);
+        self.builder.ins().trap(TrapCode::unwrap_user(1));
+        self.ended = true;
+        Ok(())
+    }
+    fn guard(&mut self, condition: Value, message: &str, span: Span) -> Result<(), String> {
+        let pass = self.builder.create_block();
+        let fail = self.builder.create_block();
+        self.builder.ins().brif(condition, pass, &[], fail, &[]);
+        self.builder.switch_to_block(fail);
+        self.panic(message, span)?;
+        self.builder.switch_to_block(pass);
+        self.ended = false;
+        Ok(())
+    }
+    fn builtin(&mut self, builtin: Builtin, args: &[Expr], span: Span) -> Result<Option<Value>, String> {
+        match builtin {
+            Builtin::Print | Builtin::Println | Builtin::Eprint | Builtin::Eprintln => {
+                let K::Str(text) = &args[0].kind else { unreachable!() };
+                let mut bytes = text.as_bytes().to_vec();
+                if matches!(builtin, Builtin::Println | Builtin::Eprintln) {
+                    bytes.push(b'\n');
+                }
+                self.output(if matches!(builtin, Builtin::Eprint | Builtin::Eprintln) { 2 } else { 1 }, &bytes)?;
+            }
+            Builtin::Panic => {
+                let K::Str(text) = &args[0].kind else { unreachable!() };
+                self.panic(text, span)?;
+            }
+            Builtin::Assertion(kind) => {
+                if kind.is_debug() && !self.options.debug_assertions {
+                    return Ok(None);
+                }
+                let a = self.value(&args[0])?;
+                let condition = if kind.compares_values() {
+                    let b = self.value(&args[1])?;
+                    self.binary(if kind.expects_difference() { BinOp::Ne } else { BinOp::Eq }, a, b, &args[0].ty, span)?
+                } else {
+                    a
+                };
+                let message = args.len() > if kind.compares_values() { 2 } else { 1 };
+                let msg = if message {
+                    let K::Str(text) = &args[if kind.compares_values() { 2 } else { 1 }].kind else { unreachable!() };
+                    text.as_str()
+                } else {
+                    "assertion failed"
+                };
+                self.guard(condition, msg, span)?;
+            }
+            _ => return Err("unsupported Cranelift builtin escaped validation".into()),
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use carrot_diag::Diagnostics;
+    use std::process::Command;
+
+    fn checked(text: &str) -> (Program, SourceMap) {
+        let mut sources = SourceMap::default();
+        let file = sources.add("cranelift-test.ct".into(), text.into());
+        let mut diags = Diagnostics::default();
+        let ast = carrot_syntax::parse(file, text, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.render(&sources));
+        let packages = [carrot_sema::Package {
+            name: "cranelift_test".into(),
+            is_root: true,
+            edition: Default::default(),
+            deps: Vec::new(),
+            root_module: Some(0),
+            official: Vec::new(),
+            library: carrot_sema::library::Library::No,
+            link_libs: Vec::new(),
+            content: None,
+            modules: vec![carrot_sema::Module { file, path: Vec::new(), ast: &ast }],
+        }];
+        let mut program =
+            carrot_sema::check(&packages, 0, 0, carrot_sema::EntryMode::Build, false, &sources, &mut diags);
+        carrot_check::check(&mut program, &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.render(&sources));
+        // Both code generators consume the same post-CE4 tree the driver obtains from carrot_query.
+        carrot_interp::evaluate(&mut program, carrot_interp::Options::default(), &mut diags);
+        assert!(!diags.has_errors(), "{}", diags.render(&sources));
+        (program, sources)
+    }
+
+    fn scratch() -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        // An earlier failing test can leave its directory, and some runners recycle process IDs.
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "carrot-cranelift-{}-{nonce}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    // These sources are checked without std. Each failed comparison reaches the language's builtin panic;
+    // a wrong value therefore fails the execution check, just as a standard-library assertion would.
+    const SCALARS: &str = r#"
+fn init_value(): i32 { 40 + 2 }
+static UNUSED_ARRAY: [i32; 2] = [init_value(), 7]
+static mut UNUSED_COUNT: u64 = 0
+fn require(condition: bool) { if !condition { panic("scalar parity check failed") } }
+fn choose(condition: bool): i32 { if condition { 2 } else { 9 } }
+fn mutate(value: &mut i64, by: i64) { *value = *value + by }
+fn observe(value: &i64): i64 { *value }
+fn amount(events: &mut i32): i64 {
+    *events = *events * 10 + 1
+    5
+}
+fn destination(target: &mut i64, events: &mut i32): &mut i64 {
+    *events = *events * 10 + 2
+    &mut *target
+}
+fn fold(n: i64): i64 {
+    let mut i: i64 = 0
+    let mut total: i64 = 0
+    while i < n {
+        i = i + 1
+        if i == 2 { continue }
+        mutate(&mut total, i)
+        if i == 7 { break }
+    }
+    total
+}
+fn main() {
+    require(fold(10) == 26)
+    require((if true { 2 } else { 9 }) == 2)
+    require(choose(true) == 2)
+    require(choose(false) == 9)
+    require(false && (1 / 0 == 0) || true)
+    let small: i8 = -12
+    require(small as i64 == -12)
+    require(-17 / 5 == -3)
+    require(-17 % 5 == -2)
+    require(1.25 + 2.5 == 3.75)
+    let mut x = 1
+    loop { x += 1; if x == 4 { break } }
+    require(x == 4)
+    let mut events = 0
+    let mut target: i64 = 7
+    *destination(&mut target, &mut events) += amount(&mut events)
+    require(events == 12)
+    require(target == 12)
+    require(observe(&target) == 12)
+    require(observe(&(target + 1)) == 13)
+    println("scalar parity")
+}
+"#;
+
+    #[test]
+    fn scalar_object_matches_llvm() {
+        let (program, sources) = checked(SCALARS);
+        let dir = scratch();
+        let clif = dir.join("clif.o");
+        let llvm = dir.join("llvm.o");
+        emit_object(&program, &sources, &clif, &CraneliftOptions::default()).unwrap();
+        let objects =
+            crate::emit_object(&program, &sources, "cranelift-parity", &llvm, &crate::Options::default()).unwrap();
+        let mut results = Vec::new();
+        for (name, objects) in [("clif", vec![clif]), ("llvm", objects)] {
+            let exe = dir.join(name);
+            let linked = Command::new("cc").args(objects).args(["-o"]).arg(&exe).output().unwrap();
+            assert!(linked.status.success(), "{}", String::from_utf8_lossy(&linked.stderr));
+            let output = Command::new(&exe).output().unwrap();
+            assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));
+            results.push((output.stdout, output.stderr));
+        }
+        assert_eq!(results[0], results[1]);
+        assert_eq!(results[0].0, b"scalar parity\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn jit_executes_scalar_control_flow_without_object_or_linker() {
+        let source = SCALARS.replace("println(\"scalar parity\")", "");
+        let (program, sources) = checked(&source);
+        // checked() runs the real frontend passes, and this positive fixture must not panic.
+        assert_eq!(unsafe { run_jit(&program, &sources, &CraneliftOptions::default()) }.unwrap(), 0);
+    }
+
+    #[test]
+    fn unsupported_program_is_rejected_before_output_or_jit_execution() {
+        let (program, sources) = checked(
+            "fn main() { println(\"must not execute\"); let value = [1, 2]; if value[0] != 1 { panic(\"wrong value\") } }",
+        );
+        let dir = scratch();
+        let object = dir.join("unchanged.o");
+        std::fs::write(&object, b"sentinel").unwrap();
+        assert!(emit_object(&program, &sources, &object, &CraneliftOptions::default()).is_err());
+        assert_eq!(std::fs::read(&object).unwrap(), b"sentinel");
+        // checked() runs the real frontend passes. Validation rejects this fixture before execution.
+        assert!(unsafe { run_jit(&program, &sources, &CraneliftOptions::default()) }.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reachable_static_access_is_rejected() {
+        let (program, _) = checked(
+            "static USED: i32 = 42\nfn read(): i32 { USED }\nfn main() { if read() != 42 { panic(\"wrong read\") } }",
+        );
+        assert!(program.static_init.is_some());
+        let error = validate(&program, &CraneliftOptions::default()).unwrap_err();
+        assert!(error.contains("static storage is not supported"), "{error}");
+    }
+
+    #[test]
+    fn nonliteral_runtime_initialization_is_not_omitted() {
+        let (mut program, _) = checked("static UNUSED: i32 = 42\nfn main() {}");
+        assert!(validate(&program, &CraneliftOptions::default()).is_ok());
+        let init = program.static_init.unwrap();
+        let Stmt::Expr(Expr { kind: K::Assign(_, value), .. }) = &mut program.functions[init.0].body.stmts[0] else {
+            panic!("expected a synthetic static store");
+        };
+        // Model a future start-up effect in a store's RHS without running it. The runtime can no longer omit it.
+        let span = value.span;
+        let effect = Expr {
+            kind: K::Builtin(Builtin::Println, vec![Expr { kind: K::Str("startup effect".into()), ty: Ty::Str, span }]),
+            ty: Ty::Unit,
+            span,
+        };
+        value.kind = K::Block(Block { stmts: vec![Stmt::Expr(effect)], tail: Some(value.clone()), close: span });
+        let error = validate(&program, &CraneliftOptions::default()).unwrap_err();
+        assert!(error.contains("cannot omit this static initializer"), "{error}");
+    }
+
+    static OUTPUT: std::sync::Mutex<(Vec<u8>, usize, Option<isize>)> = std::sync::Mutex::new((Vec::new(), 0, None));
+
+    extern "C" fn short_write(_fd: i32, address: *const u8, len: usize) -> isize {
+        let mut state = OUTPUT.lock().unwrap();
+        state.1 += 1;
+        if let Some(result) = state.2 {
+            return result;
+        }
+        let take = len.min(2);
+        // The helper receives only the owned static literal emitted into this test's still-live JIT module.
+        state.0.extend_from_slice(unsafe { std::slice::from_raw_parts(address, take) });
+        take as isize
+    }
+
+    #[test]
+    fn output_retries_short_writes_and_stops_on_zero_or_error() {
+        let (program, sources) = checked("fn main() { print(\"abcdefg\") }");
+        let options = CraneliftOptions::default();
+        let ids = validate(&program, &options).unwrap();
+        for (result, expected, calls) in
+            [(None, b"abcdefg".as_slice(), 4), (Some(0), b"".as_slice(), 1), (Some(-1), b"".as_slice(), 1)]
+        {
+            *OUTPUT.lock().unwrap() = (Vec::new(), 0, result);
+            let mut builder = JITBuilder::with_isa(native_isa(Output::Jit).unwrap(), default_libcall_names());
+            builder.symbol("write", short_write as *const u8);
+            builder.symbol("abort", libc::abort as *const u8);
+            let mut module = JITModule::new(builder);
+            let entry = compile(&program, &sources, &options, &ids, &mut module).unwrap();
+            module.finalize_definitions().unwrap();
+            // Exactly the private entry ABI defined above, called while its JIT allocation is live.
+            let entry: extern "C" fn() -> i32 = unsafe { std::mem::transmute(module.get_finalized_function(entry)) };
+            assert_eq!(entry(), 0);
+            let state = OUTPUT.lock().unwrap();
+            assert_eq!(state.0, expected);
+            assert_eq!(state.1, calls);
+            drop(state);
+            // No generated frame or data pointer survives the completed invocation.
+            unsafe {
+                module.free_memory();
+            }
+        }
+    }
+
+    #[test]
+    fn unchecked_signed_division_wraps_like_llvm() {
+        let (program, sources) = checked(
+            "fn main() { let x: i32 = -2147483648; if x / -1 != x || x % -1 != 0 { panic(\"wrong wrapped result\") } }",
+        );
+        assert_eq!(
+            // checked() runs the real frontend passes, and this positive fixture must not panic.
+            unsafe {
+                run_jit(&program, &sources, &CraneliftOptions { overflow_checks: false, debug_assertions: true })
+            }
+            .unwrap(),
+            0
+        );
+    }
+}

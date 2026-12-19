@@ -583,6 +583,7 @@ fn build() -> Command {
        \n                 carrot build <workspace root> -p <member>... | --workspace [--exclude <member>]... [OPTIONS]",
             )
             .arg(target_or_here())
+            .arg(option("backend", "llvm|cranelift", "Select the code generator (Cranelift is experimental)"))
             .arg(Arg::new("output").short('o').value_name("output").help("Where to write the executable"))
             .arg(option("example", "name", "Build the named example under examples/"))
             .arg(flag("examples", "Build all examples under examples/"))
@@ -656,6 +657,8 @@ fn run() -> Command {
                 "carrot run [file.ct | package directory] [-p <member>] [OPTIONS] [-- <program arguments>...]",
             )
             .arg(target_or_here())
+            .arg(option("backend", "llvm|cranelift", "Select the code generator (Cranelift is experimental)"))
+            .arg(flag("jit", "Run a supported program with the opt-in Cranelift JIT"))
             .arg(option("example", "name", "Build and run the named example under examples/"))
             .arg(option("bin", "name", "Build and run the named binary target (spec/build-tool.md, BT11)"))
             .args(member_selection())

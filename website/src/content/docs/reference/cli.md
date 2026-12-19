@@ -43,6 +43,21 @@ Development, release, and test builds for the same target reuse the checked libr
 features are unchanged. Switching to `--release` still compiles optimized library code, but does not check the
 libraries again. Release builds still omit error trace frames.
 
+### Experimental development backend
+
+On native Linux, a compiler built with `cargo build -p carrot_driver --features cranelift` can opt in
+to Cranelift for standalone scalar programs:
+
+```console
+$ carrot build --backend cranelift -o hello hello.ct
+$ carrot run --backend cranelift hello.ct
+$ carrot run --jit hello.ct
+```
+
+The JIT runs in a child process and skips system linking. This is a limited dev-mode experiment,
+not the default backend: packages, general runtime and FFI features, and `carrot test --jit` are
+not supported. LLVM remains the default and the release backend.
+
 ### Profiling allocations
 
 `carrot run --profile-alloc` installs the tracking allocation profiler as the default allocator (implying `-g` for

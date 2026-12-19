@@ -308,6 +308,22 @@ Issues #335 and #1487. A build links with the fastest linker that is installed, 
 
 Tests: `carrot_test_driver check_linker`; the unit tests in `crates/carrot_driver/src/linker.rs` and `msvc.rs`.
 
+## BT14. Experimental Cranelift development backend
+
+A driver built with the optional `cranelift` Cargo feature accepts `--backend cranelift` on
+`carrot build` and `carrot run`. `carrot run --jit` selects Cranelift and executes its machine code
+in a separate child process, without invoking the system linker. Neither flag silently falls back.
+An explicit `--backend llvm`, or no backend flag, uses the existing LLVM behavior. Release builds
+remain LLVM-only.
+
+The experiment accepts a standalone Carrot source file and the unoptimized native Linux dev profile.
+It supports scalar computation, structured control flow, scalar borrowing, direct calls and literal
+output. Packages, statics accessed at run time, most aggregates and runtime services, external
+libraries and FFI, program arguments, instrumented builds, cross-compilation, and `carrot test --jit`
+are not part of this checkpoint. The same checked front end runs first in each mode. An unsupported
+program fails before execution or output-file replacement. Experimental panic diagnostics do not
+provide LLVM's full source-level backtrace.
+
 ## Tests
 
 `carrot_test_driver check_cli` checks:

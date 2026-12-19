@@ -18,6 +18,7 @@ mod cli;
 mod completions;
 mod cpu_profile;
 mod debug;
+mod dev_backend;
 mod doc;
 mod emit;
 mod expand;
@@ -89,6 +90,8 @@ pub(crate) struct Args {
     /// `--release`: the `release` profile. Kept alongside `profile` because a few link and PGO decisions still
     /// ask whether the build is the optimized `release` one.
     pub(crate) release: bool,
+    pub(crate) backend: Option<dev_backend::Backend>,
+    pub(crate) jit: bool,
     /// `--profile <name>`: the requested profile name, resolved against the package's manifest into `profile`.
     pub(crate) profile_name: Option<String>,
     /// `-O<n>`: the optimization level that replaces the profile's `opt-level` (`spec/profiles.md`, BP4).
@@ -329,6 +332,13 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         };
         match a {
             "--release" => args.release = flag_without_value(a, inline)?,
+            "--backend" if matches!(args.command.as_str(), "build" | "run") => {
+                let name = option_value(&mut it, inline, a, "a backend name")?;
+                if args.backend.replace(dev_backend::Backend::parse(&name)?).is_some() {
+                    return Err("`--backend` takes one backend".to_string());
+                }
+            }
+            "--jit" if args.command == "run" => args.jit = flag_without_value(a, inline)?,
             "--profile" => args.profile_name = Some(option_value(&mut it, inline, a, "a profile name")?),
             "-O" => {
                 let value = option_value(&mut it, inline, a, "an optimization level from 0 to 3")?;
@@ -1034,6 +1044,10 @@ fn driver_main() -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    let jit_child = argv.first().is_some_and(|arg| arg == dev_backend::JIT_CHILD);
+    if jit_child {
+        argv[0] = "run".to_string();
+    }
     let command = match cli::route(&argv) {
         cli::Route::Exit(code) => return code,
         cli::Route::Command(command) => command,
@@ -1184,6 +1198,9 @@ fn driver_main() -> ExitCode {
         fuzz_target: None,
         verbose: args.verbose && matches!(args.command.as_str(), "build" | "run"),
     };
+    if jit_child || args.jit || args.backend == Some(dev_backend::Backend::Cranelift) {
+        return dev_backend::dispatch(&args, &options, &argv, jit_child);
+    }
     match args.command.as_str() {
         "build" => build(&args, &options),
         "run" => run(&args, &options),

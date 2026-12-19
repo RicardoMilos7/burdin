@@ -28,6 +28,9 @@
 //! Every function starts with an `entry` block that holds only stack slots and their initialization, and branches to
 //! the body. After a terminator (`return`, `break`, a panic, ...) code generation continues in a fresh block without
 //! predecessors, so the rest of the tree can be generated without special cases.
+#[cfg(feature = "cranelift")]
+pub mod cranelift;
+
 mod cache;
 mod emit;
 mod legalize;
