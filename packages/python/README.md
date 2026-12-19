@@ -38,9 +38,13 @@ adapter reports `PythonError.TimedOut`, terminates the owned subprocess group
 or job, and reaps the direct worker before removing the temporary transfer files.
 This is not containment for processes that escape the group. The original
 `call` and `call_text` methods have no timeout. Interpreter isolation disables
-user/site startup and
-ambient import paths for the entry point; this API doesn't install dependencies,
-evaluate Python expressions or expose live Python object pointers. To convert
+user/site startup and ambient import paths for the entry point. If your adapter
+imports sibling modules or a local package, explicitly opt in with
+`upper.set_import_root("/home/me/python-deps")?` on a mutable `Function`.
+This appends one existing absolute directory to the worker's import path;
+`clear_import_root()` removes it. No `.pth` files are processed. Install any
+dependencies yourself and preserve their expected package layout. This API
+doesn't evaluate Python expressions or expose live Python object pointers. To convert
 other application types, write a local adapter that translates the agreed
 byte payload. Annotations in the example are ordinary Python annotations;
 there is no automatic ABI derivation from them.
@@ -65,8 +69,17 @@ Carrot free function even if Python allocation fails. The shim maps an
 oversize Carrot status to `ValueError` without crossing the ABI with an exception.
 No interpreter internals or objects are passed to Carrot.
 
-From the repository root, with local CPython headers, C compiler, setuptools,
-wheel and pip already installed:
+From the repository root, with a local C compiler, the first CPython's headers,
+setuptools, wheel and pip (22.3+) already installed, you can build one local
+wheel and verify it against any supplied interpreters. The script uses a new
+temporary directory, does not install into the interpreters themselves, and
+does not fetch dependencies:
+
+```sh
+packages/python/examples/abi3-wheel/verify.sh /absolute/path/to/python3.12 /absolute/path/to/python3.13
+```
+
+For a manual single-interpreter build:
 
 ```sh
 example="$PWD/packages/python/examples/abi3-wheel"
@@ -82,6 +95,9 @@ cp "$example/"{adapter.c,setup.py} "$work/"
 )
 ```
 
-The example was verified by installing one wheel offline into separate
-CPython 3.12 and 3.13 targets and running the smoke program on each. Its wheel
-is host-specific, not tagged for manylinux or cross-platform distribution.
+The same Linux x86-64 wheel was installed offline into fresh CPython 3.12 and
+3.13 targets; each exercised the exact size limit, invalid types, embedded NUL
+and non-UTF-8 data, and hundreds of repeated allocations. The wheel is
+host-specific, not tagged for manylinux or cross-platform distribution.
+The Carrot-to-Python smoke tests also passed on both interpreters on Linux.
+Windows and macOS have not been verified.

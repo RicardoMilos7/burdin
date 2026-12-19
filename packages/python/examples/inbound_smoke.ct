@@ -21,7 +21,8 @@ fn main(): Result<()> {
     let interpreter = args[1].as_str()
     roundtrip(interpreter)?
     cleanup(interpreter)?
-    println("Python inbound roundtrip, typed failure, timeout and cleanup checks passed")
+    imports(interpreter)?
+    println("Python inbound roundtrip, typed failure, timeout, cleanup and import checks passed")
     Result.Ok(())
 }
 
@@ -85,5 +86,23 @@ priv fn cleanup(interpreter: str): Result<()> {
     assert_eq(expired.downcast<PythonError>().unwrap(), PythonError.TimedOut)
     assert(!fs.exists(marker_path(marker.as_str())?.as_str()))
     assert_eq(record.call_text("again")?, "again".to_string())
+    Result.Ok(())
+}
+
+priv fn imports(interpreter: str): Result<()> {
+    let dir = TempDir.new()?
+    let path = fixture(&dir)
+    let helper = dir.join("carrot_fixture_helper.py")
+    fs.write(path.as_str(), "from carrot_fixture_helper import convert\n".as_bytes())?
+    fs.write(helper.as_str(), "def convert(data): return b'local:' + data\n".as_bytes())?
+    let mut convert = Function.open(interpreter, path.as_str(), "convert")?
+    assert_eq(convert.call_text("ok").unwrap_err().downcast<PythonError>().unwrap(), PythonError.Raised)
+    assert_eq(convert.set_import_root(".").unwrap_err().downcast<PythonError>().unwrap(), PythonError.InvalidImportRoot)
+    convert.set_import_root(dir.path())?
+    assert_eq(convert.call_text("ok")?, "local:ok".to_string())
+    convert.clear_import_root()
+    assert_eq(convert.call_text("ok").unwrap_err().downcast<PythonError>().unwrap(), PythonError.Raised)
+    fs.remove_file(path.as_str())?
+    assert_eq(convert.call_text("ok").unwrap_err().downcast<PythonError>().unwrap(), PythonError.MissingCallable)
     Result.Ok(())
 }

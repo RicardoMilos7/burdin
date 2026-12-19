@@ -3,10 +3,13 @@ import importlib.util
 import pathlib
 import sys
 
-module_path, name, request, response = sys.argv[1:]
+module_path, name, request, response, *import_root = sys.argv[1:]
 limit = 1024 * 1024
 if not name.isascii() or not name.isidentifier() or name.startswith("_"):
     sys.exit(21)
+if not pathlib.Path(module_path).is_file():
+    sys.exit(21)
+sys.path.extend(import_root)
 try:
     spec = importlib.util.spec_from_file_location("_carrot_python_module", module_path)
     if spec is None or spec.loader is None:
