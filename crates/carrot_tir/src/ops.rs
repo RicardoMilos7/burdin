@@ -47,6 +47,9 @@ impl AssertKind {
     }
 }
 
+/// Internal namespace for explicit browser guest exports. A source identifier cannot contain `.`.
+pub const BROWSER_EXPORT_PREFIX: &str = "carrot.js.export.";
+
 /// Fixed operations of the browser host's bounded request protocol, not arbitrary host imports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowserOp {

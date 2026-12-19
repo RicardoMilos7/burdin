@@ -89,7 +89,7 @@ pub fn check(program: &tir::Program, modules: &[Module], sources: &SourceMap, ta
     }
     // C ABI exports are roots in code generation even when main does not call them.
     for (i, f) in program.functions.made().filter(|(_, f)| f.exported) {
-        if matches!(walk.module(f.span), Module::Entry) {
+        if matches!(walk.module(f.span), Module::Entry) && !f.name.starts_with(tir::BROWSER_EXPORT_PREFIX) {
             // The declaration check supplies E0314 on this source span.
             continue;
         }
@@ -158,7 +158,7 @@ impl Walk<'_> {
             Module::Reactor if matches!(f.name.as_str(), "std.reactor.wait_ready" | "std.reactor.set_nonblocking") => {
                 Some(Feature::Concurrency)
             }
-            _ if f.exported => Some(Feature::NativeFfi),
+            _ if f.exported && !f.name.starts_with(tir::BROWSER_EXPORT_PREFIX) => Some(Feature::NativeFfi),
             _ => None,
         };
         if let Some(feature) = refused {

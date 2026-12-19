@@ -567,12 +567,21 @@ impl<'t> Sema<'t> {
                             );
                             continue;
                         }
-                        let id = self.push_fn(FnItem::plain(&e.decl, name.clone(), module, None));
+                        // This internal symbol is not expressible as a source identifier. Native C linkage
+                        // never acquires the WebAssembly export attribute, including in dependencies.
+                        let symbol = if e.abi == "js" {
+                            format!("{}{name}", tir::BROWSER_EXPORT_PREFIX)
+                        } else {
+                            name.clone()
+                        };
+                        let id = self.push_fn(FnItem::plain(&e.decl, symbol, module, None));
                         // A `priv` one has no C symbol: `priv` hides it from C as from other packages (`spec/library.md`, LB5).
                         self.fn_items[id.0].is_exported = !e.decl.is_priv;
                         self.globals.modules[module].values.insert(name.clone(), Global::Func(id));
                         self.globals.modules[module].value_priv.insert(name.clone(), e.decl.is_priv);
-                        self.globals.c_functions.insert(id);
+                        if e.abi != "js" {
+                            self.globals.c_functions.insert(id);
+                        }
                         self.export_srcs.push((id, e));
                     }
                     ast::Item::Annotation(a) => self.declare_annotation_defaults(module, a),
