@@ -1,0 +1,212 @@
+// Music player with play/pause, seek and volume sliders, and an explicit
+// click-to-start microphone meter. Uses the Radish audio runtime.
+use audio.{AudioBuffer, SampleFormat, encode_wav_with}
+
+use radish.{
+    App,
+    AudioBus,
+    AudioConfig,
+    AudioEvent,
+    AudioService,
+    Effect,
+    Element,
+    button,
+    column,
+    progress,
+    slider,
+    text,
+}
+
+enum Message : Clone {
+    Audio(AudioEvent),
+    Play,
+    Pause,
+    Stop,
+    Seek(f64),
+    Volume(f64),
+    Loop(bool),
+    StartMic,
+    StopMic,
+}
+
+struct PlayerApp {
+    audio: AudioService,
+    song: List<u8>,
+    duration_frames: usize,
+    position_frames: usize,
+    volume: f64,
+    looping: bool,
+    recording: bool,
+    level: f32,
+    status: String,
+}
+
+PlayerApp {
+    fn new(): PlayerApp {
+        let tone = AudioBuffer.sine(330.0, 2.0, 48000, 2, 0.2)
+        let wav = encode_wav_with(&tone, SampleFormat.I16, false).unwrap()
+        PlayerApp {
+            audio: AudioService.new(AudioConfig.new()),
+            song: wav,
+            duration_frames: 0,
+            position_frames: 0,
+            volume: 0.8,
+            looping: false,
+            recording: false,
+            level: 0.0,
+            status: String.from("Loading music..."),
+        }
+    }
+
+    priv fn seek_fraction(&self): f64 {
+        if self.duration_frames == 0 {
+            0.0
+        } else {
+            (self.position_frames as f64) / (self.duration_frames as f64)
+        }
+    }
+}
+
+PlayerApp : App<Message> {
+    fn view(&self): Element<Message> {
+        let fraction = self.seek_fraction().clamp(0.0, 1.0)
+        column([
+            text<Message>("Audio player"),
+            text<Message>("{self.status}  {self.position_frames}/{self.duration_frames} frames"),
+            button("Play").on_press(Message.Play).key("play"),
+            button("Pause").on_press(Message.Pause).key("pause"),
+            button("Stop").on_press(Message.Stop).key("stop"),
+            button(if self.looping { "Looping on" } else { "Loop off" })
+                .on_press(Message.Loop(!self.looping))
+                .key("loop"),
+            slider<Message>("Seek", fraction).on_change(|value| Message.Seek(value)).key("seek"),
+            slider<Message>("Volume", self.volume).on_change(|value| Message.Volume(value)).key("volume"),
+            text<Message>("Microphone (starts only on click)"),
+            button("Start microphone").on_press(Message.StartMic).key("start_mic"),
+            button("Stop microphone").on_press(Message.StopMic).key("stop_mic"),
+            progress<Message>((self.level.clamp(0.0, 1.0) as f64), "Microphone level"),
+        ]).spacing(8.0).padding(16.0)
+    }
+
+    fn init_effect(&mut self): Effect<Message> {
+        Effect<Message>.batch([
+            self.audio.events("audio", |event: AudioEvent| Message.Audio(event)),
+            self.audio.load_bytes("music", self.song.clone()),
+        ])
+    }
+
+    fn update_effect(&mut self, message: Message): Effect<Message> {
+        match message {
+            Message.Audio(event) => {
+                match event {
+                    AudioEvent.Loaded { key, frames, .. } => {
+                        if key.as_str() == "music" {
+                            self.duration_frames = frames
+                            self.status = String.from("Loaded")
+                        }
+                    }
+                    AudioEvent.Position { key, frame, duration_frames } => {
+                        if key.as_str() == "music" {
+                            self.position_frames = frame
+                            self.duration_frames = duration_frames
+                        }
+                    }
+                    AudioEvent.Finished { key, .. } => {
+                        if key.as_str() == "music" {
+                            self.status = String.from("Finished")
+                        }
+                    }
+                    AudioEvent.Stopped { key } => {
+                        if key.as_str() == "music" {
+                            self.position_frames = 0
+                            self.status = String.from("Stopped")
+                        }
+                    }
+                    AudioEvent.Failed { key, message } => {
+                        self.status = if key.is_empty() {
+                            format("Audio error: {message}")
+                        } else {
+                            format("Audio error ({key}): {message}")
+                        }
+                    }
+                    AudioEvent.DeviceLost { key, message } => {
+                        self.status = format("Device lost ({key}): {message}")
+                        if key.as_str() == "mic" {
+                            self.recording = false
+                            self.level = 0.0
+                        }
+                    }
+                    AudioEvent.RecordingStarted { key, .. } => {
+                        if key.as_str() == "mic" {
+                            self.recording = true
+                            self.status = String.from("Recording microphone")
+                        }
+                    }
+                    AudioEvent.RecordingLevel { key, level, .. } => {
+                        if key.as_str() == "mic" {
+                            self.level = level
+                        }
+                    }
+                    AudioEvent.RecordingBlock { .. } => {}
+                    AudioEvent.RecordingStopped { key } => {
+                        if key.as_str() == "mic" {
+                            self.recording = false
+                            self.level = 0.0
+                        }
+                    }
+                    AudioEvent.RecordingFailed { key, message } => {
+                        self.recording = false
+                        self.status = format("Microphone error ({key}): {message}")
+                    }
+                    AudioEvent.Devices { .. } | AudioEvent.DevicesChanged { .. } => {}
+                }
+                Effect<Message>.none()
+            }
+            Message.Play => {
+                self.status = String.from("Playing")
+                Effect<Message>.batch([
+                    self.audio.set_looping("music", self.looping),
+                    self.audio.set_volume("music", self.volume as f32),
+                    self.audio.play_on("music", AudioBus.Music),
+                ])
+            }
+            Message.Pause => {
+                self.status = String.from("Paused")
+                self.audio.pause("music")
+            }
+            Message.Stop => {
+                self.status = String.from("Stopped")
+                self.audio.stop("music")
+            }
+            Message.Seek(fraction) => {
+                let frame = (fraction.clamp(0.0, 1.0) * (self.duration_frames as f64)) as usize
+                self.position_frames = frame
+                self.audio.seek("music", frame)
+            }
+            Message.Volume(value) => {
+                self.volume = value.clamp(0.0, 1.0)
+                self.audio.set_volume("music", self.volume as f32)
+            }
+            Message.Loop(enabled) => {
+                self.looping = enabled
+                self.audio.set_looping("music", enabled)
+            }
+            Message.StartMic => {
+                if !self.recording {
+                    self.audio.start_recording("mic")
+                } else {
+                    Effect<Message>.none()
+                }
+            }
+            Message.StopMic => {
+                self.recording = false
+                self.level = 0.0
+                self.audio.stop_recording("mic")
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    radish.run<PlayerApp, Message>(PlayerApp.new(), "Radish audio player", 480, 520)
+}

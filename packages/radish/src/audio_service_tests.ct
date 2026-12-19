@@ -1,0 +1,401 @@
+priv use std.target.{Os, os}
+priv use std.time.{Duration, sleep}
+
+priv use audio.{AudioBuffer, BackendKind, SampleFormat, encode_wav_with}
+
+priv use app.{App, Effect}
+priv use audio_service.{AudioBus, AudioConfig, AudioEvent, AudioService}
+priv use driver.Driver
+priv use tree.{Element, text}
+
+priv enum AudioMsg : Clone {
+    Audio(AudioEvent),
+    LoadSong,
+    LoadOther,
+    PlaySong,
+    PlayMusic,
+    PauseSong,
+    ResumeSong,
+    StopSong,
+    SeekSong(usize),
+    SeekSeconds(f64),
+    LoopSong(bool),
+    Volume(f32),
+    BusVolume(AudioBus, f32),
+    SetInterval(u64),
+    ListDevices,
+    WatchDevices(bool),
+    SelectNullOutput,
+    SelectMissingOutput,
+    StartRecording,
+    StartRecordingSmall,
+    StopRecording,
+    LossSong,
+    LossRecording,
+    UnloadSong,
+    StartRecordingStream,
+    CancelRecordingStream,
+}
+
+priv struct AudioModel {
+    audio: AudioService,
+    song: List<u8>,
+    other: List<u8>,
+    events: List<AudioEvent>,
+}
+
+AudioModel {
+    priv fn new(): AudioModel {
+        AudioModel.with_config(AudioConfig.headless())
+    }
+
+    priv fn with_config(config: AudioConfig): AudioModel {
+        let song = encode_wav_with(
+            &AudioBuffer.sine(440.0, 0.25, 48000, 1, 0.2),
+            SampleFormat.F32,
+            false,
+        ).unwrap()
+        let mut other_samples = List<f32>.with_capacity(4800)
+        for i in 0..4800 {
+            other_samples.push(if i % 2 == 0 { 0.25 } else { -0.25 })
+        }
+        let other = encode_wav_with(
+            &AudioBuffer.from_samples(48000, 1, other_samples).unwrap(),
+            SampleFormat.F32,
+            false,
+        ).unwrap()
+        AudioModel {
+            audio: AudioService.new(config),
+            song: song,
+            other: other,
+            events: List<AudioEvent>.new(),
+        }
+    }
+
+    priv fn count_events(&self, kind: str): usize {
+        let mut n: usize = 0
+        for event in self.events.iter() {
+            let matches = match event {
+                AudioEvent.Loaded { .. } => kind == "loaded",
+                AudioEvent.Position { .. } => kind == "position",
+                AudioEvent.Finished { .. } => kind == "finished",
+                AudioEvent.Stopped { .. } => kind == "stopped",
+                AudioEvent.Failed { .. } => kind == "failed",
+                AudioEvent.DeviceLost { .. } => kind == "lost",
+                AudioEvent.Devices { .. } => kind == "devices",
+                AudioEvent.DevicesChanged { .. } => kind == "changed",
+                AudioEvent.RecordingStarted { .. } => kind == "recording_started",
+                AudioEvent.RecordingBlock { .. } => kind == "recording_block",
+                AudioEvent.RecordingLevel { .. } => kind == "recording_level",
+                AudioEvent.RecordingStopped { .. } => kind == "recording_stopped",
+                AudioEvent.RecordingFailed { .. } => kind == "recording_failed",
+            }
+            if matches {
+                n = n + 1
+            }
+        }
+        n
+    }
+
+    priv fn has_finished(&self, key: str): bool {
+        for event in self.events.iter() {
+            match event {
+                AudioEvent.Finished { key: k, .. } => {
+                    if k.as_str() == key {
+                        return true
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    priv fn has_position_at_least(&self, key: str, frame: usize): bool {
+        for event in self.events.iter() {
+            match event {
+                AudioEvent.Position { key: k, frame: f, .. } => {
+                    if k.as_str() == key && f >= frame {
+                        return true
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+AudioModel : App<AudioMsg> {
+    fn view(&self): Element<AudioMsg> {
+        text<AudioMsg>("{self.events.len()}")
+    }
+
+    fn init_effect(&mut self): Effect<AudioMsg> {
+        self.audio.events("audio", |event: AudioEvent| AudioMsg.Audio(event))
+    }
+
+    fn update_effect(&mut self, message: AudioMsg): Effect<AudioMsg> {
+        match message {
+            AudioMsg.Audio(event) => { self.events.push(event) }
+            AudioMsg.LoadSong => { return self.audio.load_bytes("song", self.song.clone()) }
+            AudioMsg.LoadOther => { return self.audio.load_bytes("other", self.other.clone()) }
+            AudioMsg.PlaySong => { return self.audio.play_on("song", AudioBus.Music) }
+            AudioMsg.PlayMusic => { return self.audio.play_on("other", AudioBus.Sfx) }
+            AudioMsg.PauseSong => { return self.audio.pause("song") }
+            AudioMsg.ResumeSong => { return self.audio.resume("song") }
+            AudioMsg.StopSong => { return self.audio.stop("song") }
+            AudioMsg.SeekSong(frame) => { return self.audio.seek("song", frame) }
+            AudioMsg.SeekSeconds(seconds) => { return self.audio.seek_seconds("song", seconds) }
+            AudioMsg.LoopSong(enabled) => { return self.audio.set_looping("song", enabled) }
+            AudioMsg.Volume(volume) => { return self.audio.set_volume("song", volume) }
+            AudioMsg.BusVolume(bus, volume) => { return self.audio.set_bus_volume(bus, volume) }
+            AudioMsg.SetInterval(ms) => { return self.audio.set_position_interval(ms) }
+            AudioMsg.ListDevices => { return self.audio.list_devices() }
+            AudioMsg.WatchDevices(enabled) => { return self.audio.watch_devices(enabled) }
+            AudioMsg.SelectNullOutput => { return self.audio.select_output(Option.Some("null:out".to_string())) }
+            AudioMsg.SelectMissingOutput => { return self.audio.select_output(Option.Some("missing:out".to_string())) }
+            AudioMsg.StartRecording => { return self.audio.start_recording("mic") }
+            AudioMsg.StartRecordingSmall => { return self.audio.start_recording_with("mic", 48000, 1, 128) }
+            AudioMsg.StopRecording => { return self.audio.stop_recording("mic") }
+            AudioMsg.LossSong => { return self.audio.simulate_device_lost("song") }
+            AudioMsg.LossRecording => { return self.audio.simulate_recording_device_lost("mic") }
+            AudioMsg.UnloadSong => { return self.audio.unload("song") }
+            AudioMsg.StartRecordingStream => {
+                return self.audio.recording_with("mic-stream", 48000, 1, 128, |event: AudioEvent| {
+                    AudioMsg.Audio(event)
+                })
+            }
+            AudioMsg.CancelRecordingStream => { return Effect<AudioMsg>.cancel_task("mic-stream") }
+        }
+        Effect<AudioMsg>.none()
+    }
+}
+
+priv fn wait_until<F: Fn(&AudioModel): bool>(
+    driver: &mut Driver<AudioModel, AudioMsg>,
+    max_ms: u64,
+    condition: F,
+): bool {
+    let mut waited: u64 = 0
+    while waited <= max_ms {
+        driver.advance(10)
+        if condition(&driver.program.model) {
+            return true
+        }
+        sleep(Duration.from_millis(5))
+        waited = waited + 5
+    }
+    false
+}
+
+priv fn idle(driver: &mut Driver<AudioModel, AudioMsg>, ms: u64) {
+    let mut waited: u64 = 0
+    while waited < ms {
+        driver.advance(10)
+        sleep(Duration.from_millis(5))
+        waited = waited + 5
+    }
+}
+
+test "Radish audio loads, plays, pauses, seeks, loops, finishes, mixes, and reports loss" {
+    let mut driver = Driver<AudioModel, AudioMsg>.new(AudioModel.new(), 200.0, 100.0)
+    driver.program.send(AudioMsg.LoadSong)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("loaded") >= 1))?
+
+    driver.program.send(AudioMsg.PlaySong)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("position") >= 1))?
+    let position_before_pause = driver.program.model.count_events("position")
+
+    driver.program.send(AudioMsg.PauseSong)
+    idle(&mut driver, 80)
+    let paused_count = driver.program.model.count_events("position")
+    idle(&mut driver, 80)
+    assert(driver.program.model.count_events("position") == paused_count)?
+    assert(paused_count >= position_before_pause)?
+
+    driver.program.send(AudioMsg.SeekSong(2000))
+    driver.program.send(AudioMsg.ResumeSong)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.has_position_at_least("song", 2000)))?
+
+    // Invalid control values and seeks report Failed without stopping the app.
+    driver.program.send(AudioMsg.Volume(2.0))
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("failed") >= 1))?
+    driver.program.send(AudioMsg.BusVolume(AudioBus.Music, 0.5))
+    idle(&mut driver, 40)
+
+    // A second sound plays simultaneously with its own key and bus.
+    driver.program.send(AudioMsg.LoadOther)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("loaded") >= 2))?
+    driver.program.send(AudioMsg.PlayMusic)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| {
+            let mut saw_other = false
+            for event in m.events.iter() {
+                match event {
+                    AudioEvent.Position { key, .. } if key.as_str() == "other" => { saw_other = true }
+                    _ => {}
+                }
+            }
+            saw_other
+        }))?
+
+    // Looping keeps the sound alive across its end; disabling it and seeking near the end finishes.
+    driver.program.send(AudioMsg.LoopSong(true))
+    driver.program.send(AudioMsg.SeekSong(0))
+    idle(&mut driver, 350)
+    assert(!driver.program.model.has_finished("song"))?
+    driver.program.send(AudioMsg.LoopSong(false))
+    driver.program.send(AudioMsg.SeekSong(11900))
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.has_finished("song")))?
+
+    // Device loss stops the stream and delivers a message instead of crashing.
+    driver.program.send(AudioMsg.SeekSong(0))
+    driver.program.send(AudioMsg.ResumeSong)
+    idle(&mut driver, 20)
+    driver.program.send(AudioMsg.LossSong)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("lost") >= 1))?
+
+    driver.program.send(AudioMsg.StopSong)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("stopped") >= 1))?
+
+    // A missing selected output produces a clear Failed message.
+    driver.program.send(AudioMsg.SelectMissingOutput)
+    driver.program.send(AudioMsg.PlaySong)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("failed") >= 2))?
+    driver.program.send(AudioMsg.SelectNullOutput)
+    driver.program.send(AudioMsg.PlaySong)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.has_position_at_least("song", 1)))?
+    driver.program.send(AudioMsg.UnloadSong)
+    idle(&mut driver, 30)
+}
+
+test "Radish audio records only on an explicit effect with bounded blocks and stops on loss" {
+    let mut driver = Driver<AudioModel, AudioMsg>.new(AudioModel.new(), 200.0, 100.0)
+    idle(&mut driver, 40)
+    assert(driver.program.model.count_events("recording_started") == 0)?
+    assert(driver.program.model.count_events("recording_block") == 0)?
+
+    driver.program.send(AudioMsg.StartRecordingSmall)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_started") >= 1))?
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_block") >= 1))?
+    assert(driver.program.model.count_events("recording_level") >= 1)?
+    let mut checked_block = false
+    for event in driver.program.model.events.iter() {
+        match event {
+            AudioEvent.RecordingBlock { key: k, frames: fr, channels: ch, samples: samples, .. } => {
+                assert_eq(k.as_str(), "mic")?
+                assert(ch == 1)?
+                assert(fr <= 128)?
+                assert_eq(samples.len(), fr)?
+                checked_block = true
+            }
+            _ => {}
+        }
+    }
+    assert(checked_block)?
+
+    driver.program.send(AudioMsg.StopRecording)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_stopped") >= 1))?
+    let stopped_count = driver.program.model.count_events("recording_block")
+    idle(&mut driver, 50)
+    assert(driver.program.model.count_events("recording_block") == stopped_count)?
+
+    driver.program.send(AudioMsg.StartRecordingSmall)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_started") >= 2))?
+    driver.program.send(AudioMsg.LossRecording)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("lost") >= 1))?
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_stopped") >= 2))?
+    // A second start after loss works; dropping the driver/service releases it.
+    driver.program.send(AudioMsg.StartRecording)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_started") >= 3))?
+}
+
+test "Radish audio enumerates devices with capabilities and reports watched changes initially" {
+    let mut driver = Driver<AudioModel, AudioMsg>.new(AudioModel.new(), 200.0, 100.0)
+    driver.program.send(AudioMsg.ListDevices)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("devices") >= 1))?
+    let mut saw_device = false
+    for event in driver.program.model.events.iter() {
+        match event {
+            AudioEvent.Devices { outputs: outs, inputs: ins } => {
+                assert(!outs.is_empty())?
+                assert(!ins.is_empty())?
+                for device in outs.iter() {
+                    assert(!device.id.is_empty())?
+                    assert(!device.name.is_empty())?
+                    assert(device.max_channels >= device.min_channels)?
+                    assert(device.default_sample_rate > 0)?
+                    assert(!device.supported_formats.is_empty())?
+                    if device.id.as_str() == "null:out" {
+                        saw_device = true
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    assert(saw_device)?
+
+    driver.program.send(AudioMsg.WatchDevices(true))
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("devices") >= 2))?
+    let changes_before = driver.program.model.count_events("changed")
+    idle(&mut driver, 80)
+    assert(driver.program.model.count_events("changed") == changes_before)?
+
+    // Selecting the explicitly listed Null output works for playback.
+    driver.program.send(AudioMsg.SelectNullOutput)
+    driver.program.send(AudioMsg.LoadOther)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("loaded") >= 1))?
+    driver.program.send(AudioMsg.PlayMusic)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("position") >= 1))?
+    driver.program.send(AudioMsg.WatchDevices(false))
+}
+
+test "Dropping a Radish audio service closes active playback and recording without leaks" {
+    {
+        let mut driver = Driver<AudioModel, AudioMsg>.new(AudioModel.new(), 200.0, 100.0)
+        driver.program.send(AudioMsg.LoadSong)
+        assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("loaded") >= 1))?
+        driver.program.send(AudioMsg.PlaySong)
+        assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("position") >= 1))?
+        driver.program.send(AudioMsg.StartRecordingSmall)
+        assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_started") >= 1))?
+        idle(&mut driver, 20)
+    }
+}
+
+test "Dropping a recording stream effect stops the recording input" {
+    let mut driver = Driver<AudioModel, AudioMsg>.new(AudioModel.new(), 200.0, 100.0)
+    driver.program.send(AudioMsg.StartRecordingStream)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_started") >= 1))?
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_block") >= 1))?
+    driver.program.send(AudioMsg.CancelRecordingStream)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_stopped") >= 1))?
+    let stopped_blocks = driver.program.model.count_events("recording_block")
+    idle(&mut driver, 60)
+    assert(driver.program.model.count_events("recording_block") == stopped_blocks)?
+}
+
+test "Radish audio reports a clear Failed message when no backend is available" {
+    let unsupported = if os == Os.Linux {
+        BackendKind.CoreAudio
+    } else if os == Os.MacOs {
+        BackendKind.Wasapi
+    } else {
+        BackendKind.Alsa
+    }
+    let mut config = AudioConfig.headless()
+    config.backend = Option.Some(unsupported)
+    let mut driver = Driver<AudioModel, AudioMsg>.with_options(
+        AudioModel.with_config(config),
+        200.0,
+        100.0,
+        radish.DriverOptions.new(),
+    )
+    driver.program.send(AudioMsg.LoadOther)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("loaded") >= 1))?
+    driver.program.send(AudioMsg.PlayMusic)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("failed") >= 1))?
+    driver.program.send(AudioMsg.StartRecordingSmall)
+    assert(wait_until(&mut driver, 3000, |m: &AudioModel| m.count_events("recording_failed") >= 1))?
+}

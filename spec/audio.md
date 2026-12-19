@@ -68,10 +68,29 @@ the `windows`, `linux`, and `macos` platform binding packages.
   navigation, and classic canonical 16-bit little-endian WAVE encoding/decoding (max 16 MiB, 4096 chunks, 16384 frames
   per block).
 
+- **AUD12 (High-level playback, mixing, recording, and device monitoring):**
+  - `Mixer` is a polyphonic sample mixer with pre-allocated voice slots, independent `MixBus.Sfx` and
+    `MixBus.Music` gains, master gain, per-voice pause/resume/stop/seek/looping/volume, generation-safe `VoiceId`
+    handles, offline `mix(frames)` and zero-allocation `mix_into_rt`. `add_sound` resamples and remixes a buffer to the
+    mixer format once during loading; mixing sums voices and clips each sample to `[-1, 1]`.
+  - `Player` wraps one `AudioBuffer` on an output stream: `play`, `pause`, `resume`, `stop`, `seek`, `set_looping`,
+    `set_volume`, `state`, `position`, `frame_count`, `duration_secs`, `finished_count`, `device_lost` and
+    `simulate_device_lost`. Its callback reads preloaded samples and atomics only, without allocating or calling
+    application code. Device invalidation (`AUDCLNT_E_DEVICE_INVALIDATED`, ALSA recovery failure) sets a sticky
+    `StreamStats.device_lost` flag and `OutputStream.device_lost` / `InputStream.device_lost`.
+  - `AudioRecorder` wraps capture with a bounded lock-free ring: `open(config, ring_frames)`, `set_block_frames`,
+    `read(max_frames)` / `read_block()` returning whole-frame `RecordedBlock`s (max 16384 frames) with a sticky
+    overrun flag, `level` / `level_dbfs` for the last block, `buffered_frames`, `stats`, `device_lost`, and `stop`.
+  - `DeviceMonitor` compares consecutive `list_devices` snapshots and reports `Added`, `Removed`, and `Changed`
+    endpoints; `list_output_devices` and `list_input_devices` filter by direction. The Null backend rejects an unknown
+    explicit `device_id` with `AudioError.DeviceError`.
+  - `Player`, `AudioRecorder`, `Mixer`, `StreamConfig`, and `BackendKind.Null` provide deterministic known-signal,
+    looping, seek, finish, loss, capture, and mixing tests without hardware.
+
 ## Tests
 
-- Unit and doc tests: `packages/audio/src/tests.ct` and inline `///` doc examples (`carrot test packages/audio` in
-  debug and release, including leak checking).
+- Unit and doc tests: `packages/audio/src/tests.ct`, `packages/audio/src/engine_tests.ct`, and inline `///` doc examples (`carrot test packages/audio` in
+  debug and release, including leak checking). Runnable examples: `packages/audio/examples/tone.ct` (`--list-devices`, `--play`, `--offline`, `--record`) and `mic_meter.ct --record`.
 - Platform binding tests: `carrot test packages/windows`, `carrot test packages/linux`, `carrot test packages/macos`.
 - Reference media fixtures: `tests/audio/expected.tsv` (14 WAV, FLAC, Ogg Vorbis, and MP3 CBR/VBR fixtures generated
   with `ffmpeg`) verified by `tests/driver/src/programs/audio.txt` via `target/carrot_test_driver check_audio`.

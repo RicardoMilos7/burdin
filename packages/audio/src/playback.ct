@@ -1,0 +1,471 @@
+// High-level playback controller: pause/resume/seek/loop/volume/finished/device-loss
+// on top of the zero-allocation OutputStream callback backend.
+
+use std.atomic.{AtomicBool, AtomicU32, AtomicU64, AtomicUsize}
+use std.sync.Shared
+
+use backends.OutputStream
+use errors.AudioError
+use realtime.{BackendKind, CallbackContext, RtBuffer, StreamConfig, StreamState}
+use types.{AudioBuffer, AudioSpec}
+
+priv const STATE_STOPPED: u32 = 0
+priv const STATE_PAUSED: u32 = 1
+priv const STATE_PLAYING: u32 = 2
+priv const STATE_FINISHED: u32 = 3
+priv const NO_SEEK: u64 = 18446744073709551615
+
+/// Observable state of a high-level `Player`.
+/// ```carrot
+/// use audio.PlaybackState
+/// assert(PlaybackState.Playing != PlaybackState.Finished)
+/// ```
+enum PlaybackState : Copy, Clone, Eq, Debug {
+    Playing,
+    Paused,
+    Stopped,
+    Finished,
+}
+
+priv struct PlaybackControl {
+    state: AtomicU32,
+    position: AtomicUsize,
+    seek_target: AtomicU64,
+    looping: AtomicBool,
+    volume_bits: AtomicU32,
+    finished_events: AtomicUsize,
+}
+
+unsafe PlaybackControl : Send {}
+unsafe PlaybackControl : Sync {}
+
+priv struct PlayerSound {
+    buffer: AudioBuffer,
+}
+
+unsafe PlayerSound : Send {}
+unsafe PlayerSound : Sync {}
+
+priv struct PlayerCallback {
+    sound: Shared<PlayerSound>,
+    control: Shared<PlaybackControl>,
+}
+
+unsafe PlayerCallback : Send {}
+
+/// An owned playback controller for one decoded `AudioBuffer`.
+///
+/// `open` opens the output stream paused. Playback happens on the backend's
+/// audio thread; the supplied callback reads preloaded samples and atomics
+/// only, never allocating or calling application code. Calling `play`, `pause`,
+/// `resume`, `seek`, or volume controls is nonblocking.
+///
+/// ```carrot
+/// use audio.{AudioBuffer, BackendKind, PlaybackState, Player}
+/// let buffer = AudioBuffer.sine(440.0, 0.05, 48000, 1, 0.1)
+/// let mut player = Player.open(buffer, Option.Some(BackendKind.Null)).unwrap()
+/// assert_eq(player.state(), PlaybackState.Paused)
+/// player.seek(0).unwrap()
+/// player.set_looping(true).unwrap()
+/// ```
+struct Player {
+    priv control: Shared<PlaybackControl>,
+    priv stream: OutputStream,
+    priv sample_rate_val: u32,
+    priv channels_val: u16,
+    priv frames_val: usize,
+    priv looping_val: bool,
+    priv volume_val: f32,
+}
+
+Player {
+    /// Opens a playback stream for `buffer` on an explicit backend or the host default.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert_eq(p.frame_count(), 16)
+    /// ```
+    fn open(buffer: AudioBuffer, backend: Option<BackendKind> = Option.None): Result<Player, AudioError> {
+        let mut cfg = StreamConfig.new(buffer.sample_rate, buffer.channels, 512)
+        cfg.backend = backend
+        Player.open_configured(buffer, cfg)
+    }
+
+    /// Opens playback with an explicit `StreamConfig` (device selection, buffer size, backend).
+    /// Sample rate and channels are taken from the buffer and must be valid.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 64)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let p = Player.open_configured(AudioBuffer.silence(48000, 1, 16), cfg).unwrap()
+    /// assert_eq(p.channels(), 1)
+    /// ```
+    fn open_configured(buffer: AudioBuffer, config: StreamConfig): Result<Player, AudioError> {
+        let spec = AudioSpec.new(buffer.sample_rate, buffer.channels, types.SampleFormat.F32)
+        spec.validate()?
+        let mut cfg = config
+        cfg.sample_rate = buffer.sample_rate
+        cfg.channels = buffer.channels
+        cfg.format = types.SampleFormat.F32
+        cfg.validate()?
+        let frames = buffer.frame_count()
+        let sample_rate = buffer.sample_rate
+        let channels = buffer.channels
+        let control = Shared.new(
+            PlaybackControl {
+                state: AtomicU32.new(STATE_PAUSED),
+                position: AtomicUsize.new(0),
+                seek_target: AtomicU64.new(NO_SEEK),
+                looping: AtomicBool.new(false),
+                volume_bits: AtomicU32.new((1.0 as f32).to_bits()),
+                finished_events: AtomicUsize.new(0),
+            },
+        )
+        let sound = Shared.new(PlayerSound { buffer: buffer })
+        let state = PlayerCallback { sound: sound.clone(), control: control.clone() }
+        let stream = OutputStream.open_with(
+            cfg,
+            state,
+            |st: &mut PlayerCallback, out: &mut RtBuffer, _ctx: CallbackContext| {
+                let ctrl = st.control.get()
+                if ctrl.state.load() != STATE_PLAYING {
+                    return
+                }
+                let snd = st.sound.get()
+                let total = snd.buffer.frame_count()
+                let ch = snd.buffer.channels as usize
+                let out_ch = out.channels() as usize
+                let mut pos = ctrl.position.load()
+                let seek = ctrl.seek_target.swap(NO_SEEK)
+                if seek != NO_SEEK {
+                    pos = seek as usize
+                }
+                if total == 0 {
+                    out.clear()
+                    ctrl.position.store(0)
+                    ctrl.state.store(STATE_FINISHED)
+                    let _ = ctrl.finished_events.fetch_add(1)
+                    return
+                }
+                let looping = ctrl.looping.load()
+                let vol = f32.from_bits(ctrl.volume_bits.load())
+                let frames = out.frames()
+                let mut wrote: usize = 0
+                let mut finished = false
+                while wrote < frames {
+                    if pos >= total {
+                        if looping {
+                            pos = 0
+                        } else {
+                            finished = true
+                            break
+                        }
+                    }
+                    let mut c: usize = 0
+                    while c < out_ch {
+                        let source_ch = if c < ch { c } else { 0 }
+                        let sample = snd.buffer.samples[pos * ch + source_ch] * vol
+                        out.set_frame(wrote, c as u16, sample)
+                        c = c + 1
+                    }
+                    pos = pos + 1
+                    wrote = wrote + 1
+                }
+                if finished {
+                    if ctrl.state.load() == STATE_PLAYING {
+                        ctrl.position.store(total)
+                        ctrl.state.store(STATE_FINISHED)
+                        let _ = ctrl.finished_events.fetch_add(1)
+                    }
+                } else if ctrl.state.load() == STATE_PLAYING {
+                    ctrl.position.store(pos)
+                }
+            },
+        )?
+        stream.pause()
+        Result.Ok(
+            Player {
+                control: control,
+                stream: stream,
+                sample_rate_val: sample_rate,
+                channels_val: channels,
+                frames_val: frames,
+                looping_val: false,
+                volume_val: 1.0,
+            },
+        )
+    }
+
+    /// Starts or restarts playback from frame zero, or resumes a paused stream from its current position.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, PlaybackState, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// p.play().unwrap()
+    /// assert_eq(p.state(), PlaybackState.Playing)
+    /// ```
+    fn play(&self): Result<(), AudioError> {
+        if self.stream.state() == StreamState.Closed {
+            return Result.Err(AudioError.InvalidState("cannot play a stopped stream".to_string()))
+        }
+        let st = self.control.get().state.load()
+        if st == STATE_STOPPED || st == STATE_FINISHED || self.control.get().position.load() >= self.frames_val {
+            self.control.get().position.store(0)
+            self.control.get().seek_target.store(0)
+        }
+        self.control.get().state.store(STATE_PLAYING)
+        self.stream.resume()
+        Result.Ok(())
+    }
+
+    /// Pauses playback, preserving the current position and queued/pending frame.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, PlaybackState, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// p.play().unwrap()
+    /// p.pause().unwrap()
+    /// assert_eq(p.state(), PlaybackState.Paused)
+    /// ```
+    fn pause(&self): Result<(), AudioError> {
+        if self.stream.state() == StreamState.Closed {
+            return Result.Err(AudioError.InvalidState("cannot pause a stopped stream".to_string()))
+        }
+        if self.control.get().state.load() == STATE_PLAYING || self.control.get().state.load() == STATE_PAUSED {
+            self.control.get().state.store(STATE_PAUSED)
+            self.stream.pause()
+        }
+        Result.Ok(())
+    }
+
+    /// Resumes a paused stream without restarting a finished sound.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, PlaybackState, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// p.play().unwrap()
+    /// p.pause().unwrap()
+    /// p.resume().unwrap()
+    /// assert_eq(p.state(), PlaybackState.Playing)
+    /// ```
+    fn resume(&self): Result<(), AudioError> {
+        if self.stream.state() == StreamState.Closed {
+            return Result.Err(AudioError.InvalidState("cannot resume a stopped stream".to_string()))
+        }
+        let st = self.control.get().state.load()
+        if st == STATE_PAUSED {
+            if self.control.get().position.load() >= self.frames_val && self.frames_val > 0 {
+                self.control.get().position.store(0)
+                self.control.get().seek_target.store(0)
+            }
+            self.control.get().state.store(STATE_PLAYING)
+            self.stream.resume()
+        }
+        Result.Ok(())
+    }
+
+    /// Stops playback and closes the output stream. The player cannot be restarted after stop.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, PlaybackState, Player}
+    /// let mut p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// p.stop()
+    /// assert_eq(p.state(), PlaybackState.Stopped)
+    /// ```
+    fn stop(&mut self) {
+        self.control.get().state.store(STATE_STOPPED)
+        self.stream.stop()
+    }
+
+    /// Seeks to an absolute frame in `0..=frame_count`. Seeking to the end finishes a non-looping sound.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// p.seek(8).unwrap()
+    /// assert_eq(p.position(), 8)
+    /// ```
+    fn seek(&self, frame: usize): Result<(), AudioError> {
+        if self.stream.state() == StreamState.Closed {
+            return Result.Err(AudioError.InvalidState("cannot seek a stopped stream".to_string()))
+        }
+        if frame > self.frames_val {
+            return Result.Err(AudioError.InvalidParameter(format("seek {} exceeds {} frames", frame, self.frames_val)))
+        }
+        self.control.get().position.store(frame)
+        self.control.get().seek_target.store(frame as u64)
+        let looping = self.control.get().looping.load()
+        if frame >= self.frames_val && !looping {
+            self.control.get().state.store(STATE_FINISHED)
+        } else if self.control.get().state.load() == STATE_FINISHED {
+            self.control.get().state.store(STATE_PAUSED)
+        }
+        Result.Ok(())
+    }
+
+    /// Enables or disables whole-sound looping.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let mut p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// p.set_looping(true).unwrap()
+    /// assert(p.looping())
+    /// ```
+    fn set_looping(&mut self, looping: bool): Result<(), AudioError> {
+        self.looping_val = looping
+        self.control.get().looping.store(looping)
+        if looping && self.control.get().position.load() >= self.frames_val && self.frames_val > 0 {
+            self.control.get().position.store(0)
+            self.control.get().seek_target.store(0)
+            if self.control.get().state.load() == STATE_FINISHED {
+                self.control.get().state.store(STATE_PAUSED)
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// Whether looping is enabled.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert(!p.looping())
+    /// ```
+    fn looping(&self): bool {
+        self.control.get().looping.load()
+    }
+
+    /// Sets linear playback gain in `[0.0, 1.0]`.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let mut p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// p.set_volume(0.5).unwrap()
+    /// assert((p.volume() - 0.5).abs() < 0.001)
+    /// ```
+    fn set_volume(&mut self, volume: f32): Result<(), AudioError> {
+        if !volume.is_finite() || volume < 0.0 || volume > 1.0 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid playback volume: {}", volume)))
+        }
+        self.volume_val = volume
+        self.control.get().volume_bits.store(volume.to_bits())
+        Result.Ok(())
+    }
+
+    /// Current linear playback gain.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert_eq(p.volume(), 1.0)
+    /// ```
+    fn volume(&self): f32 {
+        f32.from_bits(self.control.get().volume_bits.load())
+    }
+
+    /// Current playback state.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, PlaybackState, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert_eq(p.state(), PlaybackState.Paused)
+    /// ```
+    fn state(&self): PlaybackState {
+        let code = self.control.get().state.load()
+        if code == STATE_PLAYING {
+            return PlaybackState.Playing
+        }
+        if code == STATE_PAUSED {
+            return PlaybackState.Paused
+        }
+        if code == STATE_FINISHED {
+            return PlaybackState.Finished
+        }
+        PlaybackState.Stopped
+    }
+
+    /// Current source frame position.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert_eq(p.position(), 0)
+    /// ```
+    fn position(&self): usize {
+        self.control.get().position.load()
+    }
+
+    /// Source sample rate in Hz.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(44100, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert_eq(p.sample_rate(), 44100)
+    /// ```
+    fn sample_rate(&self): u32 {
+        self.sample_rate_val
+    }
+
+    /// Source channel count.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 2, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert_eq(p.channels(), 2)
+    /// ```
+    fn channels(&self): u16 {
+        self.channels_val
+    }
+
+    /// Total source frame count.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert_eq(p.frame_count(), 16)
+    /// ```
+    fn frame_count(&self): usize {
+        self.frames_val
+    }
+
+    /// Total source duration in seconds.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 48000), Option.Some(BackendKind.Null)).unwrap()
+    /// assert((p.duration_secs() - 1.0).abs() < 0.001)
+    /// ```
+    fn duration_secs(&self): f64 {
+        if self.sample_rate_val == 0 {
+            0.0
+        } else {
+            (self.frames_val as f64) / (self.sample_rate_val as f64)
+        }
+    }
+
+    /// Number of times this player reached the end since opening.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert_eq(p.finished_count(), 0)
+    /// ```
+    fn finished_count(&self): usize {
+        self.control.get().finished_events.load()
+    }
+
+    /// Whether the underlying device was invalidated or disconnected.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert(!p.device_lost())
+    /// ```
+    fn device_lost(&self): bool {
+        self.stream.device_lost()
+    }
+
+    /// Marks the stream device-lost for deterministic tests and diagnostics.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// p.simulate_device_lost()
+    /// assert(p.device_lost())
+    /// ```
+    fn simulate_device_lost(&self) {
+        self.stream.simulate_device_lost()
+    }
+
+    /// Returns the active backend kind.
+    /// ```carrot
+    /// use audio.{AudioBuffer, BackendKind, Player}
+    /// let p = Player.open(AudioBuffer.silence(48000, 1, 16), Option.Some(BackendKind.Null)).unwrap()
+    /// assert(p.backend() == BackendKind.Null)
+    /// ```
+    fn backend(&self): BackendKind {
+        self.stream.backend()
+    }
+}

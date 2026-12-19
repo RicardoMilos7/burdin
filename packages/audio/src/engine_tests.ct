@@ -1,0 +1,257 @@
+use std.time.{Duration, sleep}
+
+use audio.{
+    AudioBuffer,
+    AudioError,
+    AudioRecorder,
+    BackendKind,
+    DeviceMonitor,
+    MixBus,
+    Mixer,
+    PlaybackState,
+    Player,
+    RingBuffer,
+    RtBuffer,
+    StreamConfig,
+    VoiceState,
+    drain_recording,
+    list_input_devices,
+    list_output_devices,
+}
+
+test "Mixer mixes known sine/stereo signals, clips sums, and honors buses and voices" {
+    let mut m = Mixer.new(48000, 2, 4)?
+    let a = AudioBuffer.from_samples(48000, 1, List<f32>.from([0.5, -0.5]))?
+    let b = AudioBuffer.from_samples(48000, 2, List<f32>.from([0.25, 0.25, 0.25, 0.25]))?
+    let ia = m.add_sound(&a)?
+    let ib = m.add_sound(&b)?
+    assert_eq(m.sound_count(), 2)?
+    m.set_bus_volume(MixBus.Music, 0.5)?
+    let va = m.play_on(ia, MixBus.Sfx)?
+    let vb = m.play_on(ib, MixBus.Music)?
+    assert_eq(m.voice_state(va)?, VoiceState.Playing)?
+    let block = m.mix(2)
+    assert_eq(block.channels, 2)?
+    assert_eq(block.frame_count(), 2)?
+    // frame 0: left 0.5 + 0.25*0.5 = 0.625, right 0.5 + 0.125 = 0.625
+    assert((block.samples[0] - 0.625).abs() < 0.0001)?
+    assert((block.samples[1] - 0.625).abs() < 0.0001)?
+    // frame 1: left -0.5 + 0.125 = -0.375
+    assert((block.samples[2] + 0.375).abs() < 0.0001)?
+    assert_eq(m.voice_state(va)?, VoiceState.Finished)?
+    assert_eq(m.voice_state(vb)?, VoiceState.Finished)?
+    assert_eq(m.voice_position(va)?, 2)?
+
+    // Clipping is applied per sample after summing.
+    let loud_a = m.add_sound(&AudioBuffer.from_samples(48000, 2, List<f32>.from([1.0, 1.0]))?)?
+    let loud_b = m.add_sound(&AudioBuffer.from_samples(48000, 2, List<f32>.from([1.0, -1.0]))?)?
+    m.set_bus_volume(MixBus.Music, 1.0)?
+    let l1 = m.play_on(loud_a, MixBus.Sfx)?
+    let l2 = m.play_on(loud_b, MixBus.Music)?
+    let clipped = m.mix(1)
+    assert_eq(clipped.samples[0], 1.0)?
+    assert_eq(clipped.samples[1], 0.0)?
+    m.stop_all()
+    assert_eq(m.voice_state(l1)?, VoiceState.Stopped)?
+    assert_eq(m.voice_state(l2)?, VoiceState.Stopped)?
+}
+
+test "Mixer voices support pause, seek, loop, gain, generation safety, and zero-allocation RT blocks" {
+    let mut m = Mixer.new(48000, 1, 2)?
+    let sound = m.add_sound(&AudioBuffer.from_samples(48000, 1, List<f32>.from([0.1, 0.2, 0.3]))?)?
+    let v = m.play(sound)?
+    m.pause_voice(v)?
+    let paused = m.mix(2)
+    assert_eq(paused.samples[0], 0.0)?
+    assert_eq(m.voice_state(v)?, VoiceState.Paused)?
+    m.resume_voice(v)?
+    m.seek_voice(v, 1)?
+    m.set_voice_looping(v, true)?
+    m.set_voice_volume(v, 0.5)?
+    let looped = m.mix(5)
+    // positions 1,2,0,1,2 scaled by 0.5
+    assert((looped.samples[0] - 0.1).abs() < 0.0001)?
+    assert((looped.samples[1] - 0.15).abs() < 0.0001)?
+    assert((looped.samples[2] - 0.05).abs() < 0.0001)?
+    assert((looped.samples[3] - 0.1).abs() < 0.0001)?
+    assert((looped.samples[4] - 0.15).abs() < 0.0001)?
+    assert_eq(m.voice_state(v)?, VoiceState.Playing)?
+
+    // RT buffer rendering matches the offline path and allocates nothing in the callback shape.
+    let mut rt = RtBuffer.new(48000, 1, 2)
+    m.mix_into_rt(&mut rt)
+    assert((rt.get(0) - 0.05).abs() < 0.0001)?
+    assert((rt.get(1) - 0.1).abs() < 0.0001)?
+
+    m.stop_voice(v)?
+    let v2 = m.play(sound)?
+    assert(v != v2)?
+    // Old handle is rejected; new handle controls the reused slot.
+    assert(m.pause_voice(v).is_err())?
+    assert(m.pause_voice(v2).is_ok())?
+    assert(m.seek_voice(v2, 99).is_err())?
+    assert(m.set_voice_volume(v2, -1.0).is_err())?
+    assert(m.set_bus_volume(MixBus.Sfx, 3.0).is_err())?
+    m.stop_all()
+}
+
+test "Mixer converts loaded sounds to its sample rate and channel layout" {
+    let mut m = Mixer.new(48000, 2, 2)?
+    let mono24 = AudioBuffer.sine(440.0, 0.02, 24000, 1, 0.4)
+    let id = m.add_sound(&mono24)?
+    let v = m.play(id)?
+    let out = m.mix(4)
+    assert_eq(out.sample_rate, 48000)?
+    assert_eq(out.channels, 2)?
+    // The converted sound should contain about 960 frames at 48 kHz, not 480.
+    let full = m.mix(2000)
+    assert_eq(m.voice_state(v)?, VoiceState.Finished)?
+    assert(full.peak() > 0.3)?
+    assert(full.frame_count() == 2000)?
+}
+
+test "Player supports pause, resume, seek, loop, volume, finish, and device loss on the Null backend" {
+    let frames: usize = 2400
+    let mut samples = List<f32>.with_capacity(frames)
+    for _ in 0..frames {
+        samples.push(0.25)
+    }
+    let buffer = AudioBuffer.from_samples(48000, 1, samples)?
+    let mut player = Player.open(buffer, Option.Some(BackendKind.Null))?
+    assert_eq(player.state(), PlaybackState.Paused)?
+    assert_eq(player.frame_count(), frames)?
+    assert_eq(player.channels(), 1)?
+    assert_eq(player.sample_rate(), 48000)?
+    assert(player.backend() == BackendKind.Null)?
+    assert(player.set_volume(0.5).is_ok())?
+    assert((player.volume() - 0.5).abs() < 0.0001)?
+    assert(player.set_volume(2.0).is_err())?
+    assert(player.seek(frames + 1).is_err())?
+    player.seek(100)?
+    assert_eq(player.position(), 100)?
+    player.play()?
+    assert_eq(player.state(), PlaybackState.Playing)?
+
+    let mut waited: usize = 0
+    while waited < 3000 && player.position() <= 100 {
+        sleep(Duration.from_millis(5))
+        waited = waited + 5
+    }
+    assert(player.position() > 100)?
+    player.pause()?
+    assert_eq(player.state(), PlaybackState.Paused)?
+    let paused_at = player.position()
+    sleep(Duration.from_millis(30))
+    assert(player.position() == paused_at)?
+    player.seek(0)?
+    assert_eq(player.position(), 0)?
+    player.set_looping(true)?
+    player.resume()?
+    assert_eq(player.state(), PlaybackState.Playing)?
+    waited = 0
+    while waited < 3000 && player.position() < 500 {
+        sleep(Duration.from_millis(5))
+        waited = waited + 5
+    }
+    assert(player.position() >= 500)?
+    // Looping never finishes while it runs past total frames.
+    sleep(Duration.from_millis(120))
+    assert_eq(player.state(), PlaybackState.Playing)?
+    assert_eq(player.finished_count(), 0)?
+    player.set_looping(false)?
+    player.seek(frames - 64)?
+    waited = 0
+    while waited < 3000 && player.state() != PlaybackState.Finished {
+        sleep(Duration.from_millis(5))
+        waited = waited + 5
+    }
+    assert_eq(player.state(), PlaybackState.Finished)?
+    assert_eq(player.position(), frames)?
+    assert(player.finished_count() >= 1)?
+    assert(!player.device_lost())?
+    player.simulate_device_lost()
+    assert(player.device_lost())?
+    player.stop()
+    assert_eq(player.state(), PlaybackState.Stopped)?
+}
+
+test "AudioRecorder returns bounded whole-frame blocks, tracks level, and rejects use after stop" {
+    let mut cfg = StreamConfig.new(48000, 1, 128)
+    cfg.backend = Option.Some(BackendKind.Null)
+    let mut rec = AudioRecorder.open(cfg, 4096)?
+    assert_eq(rec.backend(), BackendKind.Null)?
+    assert(rec.is_open())?
+    rec.set_block_frames(256)?
+    let mut waited: usize = 0
+    while waited < 3000 && rec.buffered_frames() == 0 {
+        sleep(Duration.from_millis(5))
+        waited = waited + 5
+    }
+    assert(rec.buffered_frames() > 0)?
+    let block = rec.read_block()?
+    assert(block.frames > 0 && block.frames <= 256)?
+    assert_eq(block.samples.len(), block.frames)?
+    assert(rec.level() >= 0.0)?
+    assert(rec.level_dbfs() <= 0.0)?
+    assert(rec.read(0).is_err())?
+    assert(rec.read(16385).is_err())?
+    let mut small = AudioRecorder.open(
+        {
+            let mut c = StreamConfig.new(48000, 2, 128)
+            c.backend = Option.Some(BackendKind.Null)
+            c
+        },
+        1024,
+    )?
+    let mut w2: usize = 0
+    while w2 < 3000 && small.buffered_frames() == 0 {
+        sleep(Duration.from_millis(5))
+        w2 = w2 + 5
+    }
+    let drained = drain_recording(&mut small, 128)?
+    assert_eq(drained.channels, 2)?
+    assert(drained.frame_count() <= 128)?
+    small.stop()
+    assert(!small.is_open())?
+    assert(small.read(16).is_err())?
+    rec.stop()
+    assert(!rec.is_open())?
+    assert_eq(rec.read(16).err(), Option.Some(AudioError.InvalidState("recording stream is stopped".to_string())))?
+}
+
+test "Device helpers, monitor baseline, and device-lost stats are deterministic" {
+    let outputs = list_output_devices()
+    let inputs = list_input_devices()
+    assert(!outputs.is_empty())?
+    assert(!inputs.is_empty())?
+    assert(outputs.iter().any(|d| d.backend == BackendKind.Null))?
+    let mut monitor = DeviceMonitor.new()
+    assert(monitor.refresh().is_empty())?
+    assert(monitor.snapshot().len() >= 2)?
+    assert(monitor.refresh().is_empty())?
+
+    let mut cfg = StreamConfig.new(48000, 1, 64)
+    cfg.backend = Option.Some(BackendKind.Null)
+    let mut out = audio.OutputStream.open_ring(cfg.clone(), RingBuffer.new(256))?
+    assert(!out.device_lost())?
+    assert(!out.stats().device_lost)?
+    out.simulate_device_lost()
+    assert(out.device_lost())?
+    assert(out.stats().device_lost)?
+    out.stop()
+    let mut inp = audio.InputStream.open_ring(cfg, RingBuffer.new(256))?
+    assert(!inp.device_lost())?
+    inp.simulate_device_lost()
+    assert(inp.device_lost())?
+    inp.stop()
+}
+
+test "Null streams reject an unknown explicit device id" {
+    let mut cfg = StreamConfig.new(48000, 1, 64)
+    cfg.backend = Option.Some(BackendKind.Null)
+    cfg.device_id = Option.Some("missing:out".to_string())
+    assert(Player.open(AudioBuffer.silence(48000, 1, 64), Option.Some(BackendKind.Null)).is_ok())?
+    assert(AudioRecorder.open(cfg.clone(), 256).is_err())?
+    cfg.device_id = Option.Some("null:in".to_string())
+    assert(AudioRecorder.open(cfg, 256).is_ok())?
+}

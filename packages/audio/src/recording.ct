@@ -1,0 +1,333 @@
+// High-level bounded capture wrapper over InputStream + lock-free RingBuffer.
+
+use std.atomic.AtomicBool
+use std.sync.Shared
+
+use backends.InputStream
+use errors.AudioError
+use realtime.{BackendKind, CallbackContext, RingBuffer, RtBuffer, StreamConfig, StreamStats}
+use types.{AudioBuffer, AudioMetadata}
+
+/// One bounded block of captured interleaved `f32` samples.
+/// ```carrot
+/// use audio.RecordedBlock
+/// let b = RecordedBlock { frames: 1, samples: List<f32>.from([0.0]), overrun: false }
+/// assert_eq(b.frames, 1)
+/// ```
+struct RecordedBlock : Clone, Debug {
+    frames: usize,
+    samples: List<f32>,
+    overrun: bool,
+}
+
+priv struct RecorderCallback {
+    ring: RingBuffer,
+    overrun: Shared<AtomicBool>,
+}
+
+unsafe RecorderCallback : Send {}
+
+/// High-level capture controller. The input backend delivers frames into a
+/// pre-allocated lock-free ring; `read` returns bounded whole-frame blocks.
+///
+/// ```carrot
+/// use audio.{AudioRecorder, BackendKind, StreamConfig}
+/// let mut cfg = StreamConfig.new(48000, 1, 128)
+/// cfg.backend = Option.Some(BackendKind.Null)
+/// let mut rec = AudioRecorder.open(cfg, 4096).unwrap()
+/// let block = rec.read(256).unwrap()
+/// assert(block.frames <= 256)
+/// rec.stop()
+/// ```
+struct AudioRecorder {
+    priv config_val: StreamConfig,
+    priv stream: Option<InputStream>,
+    priv ring: RingBuffer,
+    priv overrun: Shared<AtomicBool>,
+    priv block_frames: usize,
+    priv last_level: f32,
+}
+
+AudioRecorder {
+    /// Opens capture on the configured backend and starts capturing immediately.
+    /// `ring_frames` bounds unread frames held for the caller.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// assert(rec.is_open())
+    /// ```
+    fn open(config: StreamConfig, ring_frames: usize = 8192): Result<AudioRecorder, AudioError> {
+        config.validate()?
+        if ring_frames == 0 || ring_frames > 65536 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid capture ring frames: {}", ring_frames)))
+        }
+        let sample_capacity = ring_frames * (config.channels as usize)
+        let ring = RingBuffer.new(sample_capacity)
+        let overrun = Shared.new(AtomicBool.new(false))
+        let cb_state = RecorderCallback { ring: ring.clone(), overrun: overrun.clone() }
+        let stream = InputStream.open_with(
+            config.clone(),
+            cb_state,
+            |st: &mut RecorderCallback, input: &RtBuffer, _ctx: CallbackContext| {
+                let pushed = st.ring.push_from_rt(input)
+                if pushed < input.len() {
+                    st.overrun.get().store(true)
+                }
+            },
+        )?
+        Result.Ok(
+            AudioRecorder {
+                config_val: config,
+                stream: Option.Some(stream),
+                ring: ring,
+                overrun: overrun,
+                block_frames: 1024,
+                last_level: 0.0,
+            },
+        )
+    }
+
+    /// Sets the default maximum number of frames returned by `read_block`.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let mut rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// rec.set_block_frames(256).unwrap()
+    /// rec.stop()
+    /// ```
+    fn set_block_frames(&mut self, frames: usize): Result<(), AudioError> {
+        if frames == 0 || frames > 16384 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid recording block: {}", frames)))
+        }
+        self.block_frames = frames
+        Result.Ok(())
+    }
+
+    /// Pulls up to `max_frames` whole frames, never more than 16384. Does not wait.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let mut rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// let block = rec.read(64).unwrap()
+    /// assert(block.frames <= 64)
+    /// rec.stop()
+    /// ```
+    fn read(&mut self, max_frames: usize): Result<RecordedBlock, AudioError> {
+        if max_frames == 0 || max_frames > 16384 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid recording read size: {}", max_frames)))
+        }
+        if self.stream.is_none() {
+            return Result.Err(AudioError.InvalidState("recording stream is stopped".to_string()))
+        }
+        let max_samples = max_frames * (self.config_val.channels as usize)
+        let samples = self.ring.pop_to_list(max_samples)
+        let frames = samples.len() / (self.config_val.channels as usize)
+        let overrun = self.overrun.get().swap(false)
+        let mut peak: f32 = 0.0
+        for s in samples.iter() {
+            let a = s.abs()
+            if a > peak {
+                peak = a
+            }
+        }
+        self.last_level = if frames > 0 { peak } else { 0.0 }
+        Result.Ok(RecordedBlock { frames: frames, samples: samples, overrun: overrun })
+    }
+
+    /// Pulls one block capped at the configured `block_frames`.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let mut rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// let block = rec.read_block().unwrap()
+    /// assert(block.frames <= 1024)
+    /// rec.stop()
+    /// ```
+    fn read_block(&mut self): Result<RecordedBlock, AudioError> {
+        let n = self.block_frames
+        self.read(n)
+    }
+
+    /// Peak absolute amplitude of the most recently read block (`0.0` when empty).
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let mut rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// let _ = rec.read(64)
+    /// assert(rec.level() >= 0.0)
+    /// rec.stop()
+    /// ```
+    fn level(&self): f32 {
+        self.last_level
+    }
+
+    /// Most recently read block peak in dBFS (clamped at -144 for silence).
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let mut rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// let _ = rec.read(64)
+    /// assert(rec.level_dbfs() <= 0.0)
+    /// rec.stop()
+    /// ```
+    fn level_dbfs(&self): f32 {
+        let p = self.last_level as f64
+        if p <= 0.000000063 {
+            -144.0
+        } else {
+            (20.0 * p.log(10.0)) as f32
+        }
+    }
+
+    /// Number of frames currently waiting in the capture ring.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// assert(rec.buffered_frames() <= 4096)
+    /// ```
+    fn buffered_frames(&self): usize {
+        self.ring.available_read() / (self.config_val.channels as usize)
+    }
+
+    /// Whether the capture device was invalidated or disconnected.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// assert(!rec.device_lost())
+    /// ```
+    fn device_lost(&self): bool {
+        match self.stream {
+            Option.Some(s) => s.device_lost(),
+            Option.None => false,
+        }
+    }
+
+    /// Marks the capture stream device-lost for deterministic tests.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// rec.simulate_device_lost()
+    /// assert(rec.device_lost())
+    /// ```
+    fn simulate_device_lost(&self) {
+        match self.stream {
+            Option.Some(s) => s.simulate_device_lost(),
+            Option.None => {}
+        }
+    }
+
+    /// Runtime capture counters.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let mut rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// let _ = rec.stats()
+    /// rec.stop()
+    /// ```
+    fn stats(&self): StreamStats {
+        match self.stream {
+            Option.Some(s) => s.stats(),
+            Option.None => StreamStats {
+                frames_processed: 0,
+                callback_count: 0,
+                xrun_count: 0,
+                peak_level: 0.0,
+                latency_ms: 0.0,
+                device_lost: false,
+            },
+        }
+    }
+
+    /// Returns the capture backend kind.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// assert(rec.backend() == BackendKind.Null)
+    /// ```
+    fn backend(&self): BackendKind {
+        match self.stream {
+            Option.Some(s) => s.backend(),
+            Option.None => BackendKind.Null,
+        }
+    }
+
+    /// Capture configuration.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// assert_eq(rec.config().sample_rate, 48000)
+    /// ```
+    fn config(&self): &StreamConfig {
+        &self.config_val
+    }
+
+    /// Whether capture is still open.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// assert(rec.is_open())
+    /// ```
+    fn is_open(&self): bool {
+        self.stream.is_some()
+    }
+
+    /// Stops capture and releases the input device. Unread frames are discarded.
+    /// ```carrot
+    /// use audio.{AudioRecorder, BackendKind, StreamConfig}
+    /// let mut cfg = StreamConfig.new(48000, 1, 128)
+    /// cfg.backend = Option.Some(BackendKind.Null)
+    /// let mut rec = AudioRecorder.open(cfg, 4096).unwrap()
+    /// rec.stop()
+    /// assert(!rec.is_open())
+    /// ```
+    fn stop(&mut self) {
+        match self.stream.take() {
+            Option.Some(mut s) => s.stop(),
+            Option.None => {}
+        }
+    }
+}
+
+AudioRecorder : Drop {
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
+
+/// Pulls captured samples into an `AudioBuffer` using the same bounded read path.
+/// ```carrot
+/// use audio.{AudioRecorder, BackendKind, StreamConfig, drain_recording}
+/// let mut cfg = StreamConfig.new(48000, 1, 128)
+/// cfg.backend = Option.Some(BackendKind.Null)
+/// let mut rec = AudioRecorder.open(cfg, 4096).unwrap()
+/// let block = drain_recording(&mut rec, 64).unwrap()
+/// assert(block.frame_count() <= 64)
+/// rec.stop()
+/// ```
+fn drain_recording(recorder: &mut AudioRecorder, max_frames: usize): Result<AudioBuffer, AudioError> {
+    let block = recorder.read(max_frames)?
+    let cfg = recorder.config()
+    let mut b = AudioBuffer.from_samples(cfg.sample_rate, cfg.channels, block.samples)?
+    b.metadata = AudioMetadata.empty()
+    Result.Ok(b)
+}

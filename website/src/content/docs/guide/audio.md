@@ -69,6 +69,44 @@ fn main() {
 }
 ```
 
+## High-level player, mixer, recorder, and devices
+
+`Player` controls one decoded buffer with pause/resume/seek/looping/volume and reports finished and device-loss state.
+`Mixer` mixes multiple sounds with separate SFX and music buses and renders both offline and zero-allocation RT blocks.
+`AudioRecorder` returns bounded whole-frame blocks with a sticky overrun flag and level metering. `DeviceMonitor`
+compares device snapshots to report added, removed, and changed endpoints.
+
+```carrot
+use audio.{AudioBuffer, AudioRecorder, BackendKind, MixBus, Mixer, PlaybackState, Player, StreamConfig}
+
+fn main() {
+    let tone = AudioBuffer.sine(440.0, 0.05, 48000, 1, 0.2)
+    let mut player = Player.open(tone, Option.Some(BackendKind.Null)).unwrap()
+    player.set_looping(true).unwrap()
+    player.play().unwrap()
+    assert(player.state() == PlaybackState.Playing)
+
+    let mut mixer = Mixer.new(48000, 1, 4).unwrap()
+    let sound = mixer.add_sound(&AudioBuffer.sine(880.0, 0.01, 48000, 1, 0.2)).unwrap()
+    let _voice = mixer.play_on(sound, MixBus.Music).unwrap()
+    let block = mixer.mix(32)
+    assert_eq(block.frame_count(), 32)
+
+    let mut cfg = StreamConfig.new(48000, 1, 128)
+    cfg.backend = Option.Some(BackendKind.Null)
+    let mut recorder = AudioRecorder.open(cfg, 4096).unwrap()
+    let chunk = recorder.read_block().unwrap()
+    assert(chunk.frames <= 1024)
+    recorder.stop()
+}
+```
+
+Radish wraps the same package in an app-owned `AudioService` for music players, games, and explicit microphone
+recording. Effects load, play, pause, resume, stop, seek, loop, and set volumes or recording; `AudioEvent` messages
+return rate-limited positions, finished/stopped/failed/device-lost results, device lists/changes, and bounded
+recording blocks/levels. `AudioConfig.headless()` selects the Null backend for tests. See the
+[Radish audio guide](../../radish/docs/audio/) and `packages/radish/examples/audio_player.ct`.
+
 ## Backends and platform support
 
 `detect_backend()` selects the host's live pure-Carrot backend:

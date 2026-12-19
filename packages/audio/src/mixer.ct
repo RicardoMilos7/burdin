@@ -1,0 +1,580 @@
+// Offline and real-time-safe polyphonic mixer with independent SFX and music buses.
+
+use convert.remix_channels
+use errors.AudioError
+use realtime.RtBuffer
+use resample.{ResampleQuality, resample}
+use types.{AudioBuffer, AudioMetadata, AudioSpec}
+
+/// Logical mix bus for grouping sound effects and music with separate gain.
+/// ```carrot
+/// use audio.MixBus
+/// assert(MixBus.Sfx != MixBus.Music)
+/// ```
+enum MixBus : Copy, Clone, Eq, Debug {
+    Sfx,
+    Music,
+}
+
+/// Lifecycle state of one mixer voice.
+/// ```carrot
+/// use audio.VoiceState
+/// assert(VoiceState.Playing != VoiceState.Finished)
+/// ```
+enum VoiceState : Copy, Clone, Eq, Debug {
+    Stopped,
+    Playing,
+    Paused,
+    Finished,
+}
+
+/// Stable handle to one voice slot in a `Mixer`. A reused slot gets a new generation,
+/// so an old handle never controls a newer sound.
+/// ```carrot
+/// use audio.{AudioBuffer, Mixer}
+/// let mut m = Mixer.new(48000, 1, 2).unwrap()
+/// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+/// let voice = m.play(id).unwrap()
+/// assert(m.voice_state(voice).is_ok())
+/// ```
+struct VoiceId : Copy, Clone, Eq, Debug {
+    priv index: usize,
+    priv generation: u32,
+}
+
+priv struct MixVoice {
+    sound: usize,
+    bus: MixBus,
+    gain: f32,
+    position: usize,
+    looping: bool,
+    state: VoiceState,
+    generation: u32,
+}
+
+/// Polyphonic sample mixer with pre-allocated voice slots and no allocation in
+/// `mix_into_rt`. Sounds are converted to the mixer's rate and channel count when added.
+///
+/// ```carrot
+/// use audio.{AudioBuffer, Mixer, MixBus}
+/// let mut m = Mixer.new(48000, 1, 4).unwrap()
+/// let id = m.add_sound(&AudioBuffer.sine(440.0, 0.01, 48000, 1, 0.25)).unwrap()
+/// ```
+struct Mixer {
+    priv sample_rate_val: u32,
+    priv channels_val: u16,
+    priv sounds: List<AudioBuffer>,
+    priv voices: List<MixVoice>,
+    priv sfx_volume: f32,
+    priv music_volume: f32,
+    priv master_volume: f32,
+}
+
+Mixer {
+    /// Creates a mixer with `max_voices` pre-allocated slots.
+    /// ```carrot
+    /// use audio.Mixer
+    /// let m = Mixer.new(48000, 2, 2).unwrap()
+    /// assert_eq(m.channels(), 2)
+    /// ```
+    fn new(sample_rate: u32, channels: u16, max_voices: usize): Result<Mixer, AudioError> {
+        AudioSpec.new(sample_rate, channels, types.SampleFormat.F32).validate()?
+        if max_voices == 0 || max_voices > 1024 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid mixer voice count: {}", max_voices)))
+        }
+        let mut voices = List<MixVoice>.with_capacity(max_voices)
+        let mut i: usize = 0
+        while i < max_voices {
+            voices.push(MixVoice {
+                sound: 0,
+                bus: MixBus.Sfx,
+                gain: 1.0,
+                position: 0,
+                looping: false,
+                state: VoiceState.Stopped,
+                generation: 0,
+            })
+            i = i + 1
+        }
+        Result.Ok(
+            Mixer {
+                sample_rate_val: sample_rate,
+                channels_val: channels,
+                sounds: List<AudioBuffer>.new(),
+                voices: voices,
+                sfx_volume: 1.0,
+                music_volume: 1.0,
+                master_volume: 1.0,
+            },
+        )
+    }
+
+    /// Mixer output sample rate.
+    /// ```carrot
+    /// use audio.Mixer
+    /// let m = Mixer.new(44100, 1, 1).unwrap()
+    /// assert_eq(m.sample_rate(), 44100)
+    /// ```
+    fn sample_rate(&self): u32 {
+        self.sample_rate_val
+    }
+
+    /// Mixer output channel count.
+    /// ```carrot
+    /// use audio.Mixer
+    /// let m = Mixer.new(48000, 2, 1).unwrap()
+    /// assert_eq(m.channels(), 2)
+    /// ```
+    fn channels(&self): u16 {
+        self.channels_val
+    }
+
+    /// Maximum number of simultaneous voices.
+    /// ```carrot
+    /// use audio.Mixer
+    /// let m = Mixer.new(48000, 1, 3).unwrap()
+    /// assert_eq(m.max_voices(), 3)
+    /// ```
+    fn max_voices(&self): usize {
+        self.voices.len()
+    }
+
+    /// Number of sounds loaded into the mixer.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// assert_eq(m.sound_count(), 0)
+    /// m.add_sound(&AudioBuffer.silence(48000, 1, 4)).unwrap()
+    /// assert_eq(m.sound_count(), 1)
+    /// ```
+    fn sound_count(&self): usize {
+        self.sounds.len()
+    }
+
+    /// Adds a sound, resampling and remixing it to the mixer's format when needed.
+    /// Returns the sound index used by `play_on`.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer}
+    /// let mut m = Mixer.new(48000, 2, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.sine(440.0, 0.01, 44100, 1, 0.1)).unwrap()
+    /// assert_eq(id, 0)
+    /// ```
+    fn add_sound(&mut self, buffer: &AudioBuffer): Result<usize, AudioError> {
+        if buffer.sample_rate == 0 || buffer.channels == 0 {
+            return Result.Err(AudioError.InvalidParameter("cannot add an invalid audio buffer".to_string()))
+        }
+        let rated = if buffer.sample_rate != self.sample_rate_val {
+            resample(buffer, self.sample_rate_val, ResampleQuality.Linear)?
+        } else {
+            (*buffer).clone()
+        }
+        let mixed = if rated.channels != self.channels_val { remix_channels(&rated, self.channels_val)? } else { rated }
+        let index = self.sounds.len()
+        self.sounds.push(mixed)
+        Result.Ok(index)
+    }
+
+    /// Starts a sound on the SFX bus, looping disabled and gain 1.0.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play(id).unwrap()
+    /// assert(m.voice_state(v).is_ok())
+    /// ```
+    fn play(&mut self, sound: usize): Result<VoiceId, AudioError> {
+        self.play_on(sound, MixBus.Sfx)
+    }
+
+    /// Starts a sound on a selected bus. Reuses a stopped or finished voice slot.
+    /// ```carrot
+    /// use audio.{AudioBuffer, MixBus, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play_on(id, MixBus.Music).unwrap()
+    /// assert(m.voice_state(v).is_ok())
+    /// ```
+    fn play_on(&mut self, sound: usize, bus: MixBus): Result<VoiceId, AudioError> {
+        if sound >= self.sounds.len() {
+            return Result.Err(AudioError.InvalidParameter(format("unknown mixer sound: {}", sound)))
+        }
+        let mut slot: usize = self.voices.len()
+        for i in 0..self.voices.len() {
+            if self.voices[i].state == VoiceState.Stopped || self.voices[i].state == VoiceState.Finished {
+                slot = i
+                break
+            }
+        }
+        if slot == self.voices.len() {
+            return Result.Err(AudioError.InvalidState("no free mixer voices".to_string()))
+        }
+        let next_gen = self.voices[slot].generation.wrapping_add(1)
+        if next_gen == 0 {
+            self.voices[slot].generation = 1
+        } else {
+            self.voices[slot].generation = next_gen
+        }
+        self.voices[slot].sound = sound
+        self.voices[slot].bus = bus
+        self.voices[slot].gain = 1.0
+        self.voices[slot].position = 0
+        self.voices[slot].looping = false
+        self.voices[slot].state = VoiceState.Playing
+        Result.Ok(VoiceId { index: slot, generation: self.voices[slot].generation })
+    }
+
+    priv fn find_voice(&self, id: VoiceId): Result<usize, AudioError> {
+        if id.index >= self.voices.len() || self.voices[id.index].generation != id.generation {
+            return Result.Err(AudioError.InvalidParameter("unknown mixer voice".to_string()))
+        }
+        Result.Ok(id.index)
+    }
+
+    /// Pauses a playing voice. Other voices keep mixing.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer, VoiceState}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play(id).unwrap()
+    /// m.pause_voice(v).unwrap()
+    /// assert_eq(m.voice_state(v).unwrap(), VoiceState.Paused)
+    /// ```
+    fn pause_voice(&mut self, id: VoiceId): Result<(), AudioError> {
+        let i = self.find_voice(id)?
+        if self.voices[i].state == VoiceState.Playing {
+            self.voices[i].state = VoiceState.Paused
+        }
+        Result.Ok(())
+    }
+
+    /// Resumes a paused voice.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer, VoiceState}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play(id).unwrap()
+    /// m.pause_voice(v).unwrap()
+    /// m.resume_voice(v).unwrap()
+    /// assert_eq(m.voice_state(v).unwrap(), VoiceState.Playing)
+    /// ```
+    fn resume_voice(&mut self, id: VoiceId): Result<(), AudioError> {
+        let i = self.find_voice(id)?
+        if self.voices[i].state == VoiceState.Paused {
+            self.voices[i].state = VoiceState.Playing
+        }
+        Result.Ok(())
+    }
+
+    /// Stops a voice immediately and returns its slot to the idle pool.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer, VoiceState}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play(id).unwrap()
+    /// m.stop_voice(v).unwrap()
+    /// assert_eq(m.voice_state(v).unwrap(), VoiceState.Stopped)
+    /// ```
+    fn stop_voice(&mut self, id: VoiceId): Result<(), AudioError> {
+        let i = self.find_voice(id)?
+        self.voices[i].state = VoiceState.Stopped
+        self.voices[i].position = 0
+        Result.Ok(())
+    }
+
+    /// Seeks a voice to an absolute frame. Seeking the exact end finishes a non-looping voice.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play(id).unwrap()
+    /// m.seek_voice(v, 4).unwrap()
+    /// assert_eq(m.voice_position(v).unwrap(), 4)
+    /// ```
+    fn seek_voice(&mut self, id: VoiceId, frame: usize): Result<(), AudioError> {
+        let i = self.find_voice(id)?
+        let sound = self.voices[i].sound
+        let total = self.sounds[sound].frame_count()
+        if frame > total {
+            return Result.Err(AudioError.InvalidParameter(format("seek {} exceeds {} frames", frame, total)))
+        }
+        self.voices[i].position = frame
+        if frame >= total && !self.voices[i].looping {
+            self.voices[i].state = VoiceState.Finished
+        } else if self.voices[i].state == VoiceState.Finished {
+            self.voices[i].state = VoiceState.Paused
+        }
+        Result.Ok(())
+    }
+
+    /// Enables or disables whole-sound looping for one voice.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play(id).unwrap()
+    /// m.set_voice_looping(v, true).unwrap()
+    /// ```
+    fn set_voice_looping(&mut self, id: VoiceId, looping: bool): Result<(), AudioError> {
+        let i = self.find_voice(id)?
+        self.voices[i].looping = looping
+        let sound = self.voices[i].sound
+        let total = self.sounds[sound].frame_count()
+        if looping && self.voices[i].position >= total && total > 0 {
+            self.voices[i].position = 0
+            if self.voices[i].state == VoiceState.Finished {
+                self.voices[i].state = VoiceState.Paused
+            }
+        }
+        Result.Ok(())
+    }
+
+    /// Sets one voice's linear gain in `[0.0, 2.0]`.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play(id).unwrap()
+    /// m.set_voice_volume(v, 0.5).unwrap()
+    /// assert((m.voice_volume(v).unwrap() - 0.5).abs() < 0.001)
+    /// ```
+    fn set_voice_volume(&mut self, id: VoiceId, volume: f32): Result<(), AudioError> {
+        let i = self.find_voice(id)?
+        if !volume.is_finite() || volume < 0.0 || volume > 2.0 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid voice volume: {}", volume)))
+        }
+        self.voices[i].gain = volume
+        Result.Ok(())
+    }
+
+    /// Current gain of one voice.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play(id).unwrap()
+    /// assert_eq(m.voice_volume(v).unwrap(), 1.0)
+    /// ```
+    fn voice_volume(&self, id: VoiceId): Result<f32, AudioError> {
+        Result.Ok(self.voices[self.find_voice(id)?].gain)
+    }
+
+    /// Whether one voice is currently playing, paused, finished or stopped.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer, VoiceState}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play(id).unwrap()
+    /// assert_eq(m.voice_state(v).unwrap(), VoiceState.Playing)
+    /// ```
+    fn voice_state(&self, id: VoiceId): Result<VoiceState, AudioError> {
+        Result.Ok(self.voices[self.find_voice(id)?].state)
+    }
+
+    /// Current source frame position of one voice.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.silence(48000, 1, 8)).unwrap()
+    /// let v = m.play(id).unwrap()
+    /// assert_eq(m.voice_position(v).unwrap(), 0)
+    /// ```
+    fn voice_position(&self, id: VoiceId): Result<usize, AudioError> {
+        let i = self.find_voice(id)?
+        Result.Ok(self.voices[i].position)
+    }
+
+    /// Sets independent linear gain for a bus in `[0.0, 2.0]`.
+    /// ```carrot
+    /// use audio.{MixBus, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// m.set_bus_volume(MixBus.Music, 0.25).unwrap()
+    /// assert((m.bus_volume(MixBus.Music) - 0.25).abs() < 0.001)
+    /// ```
+    fn set_bus_volume(&mut self, bus: MixBus, volume: f32): Result<(), AudioError> {
+        if !volume.is_finite() || volume < 0.0 || volume > 2.0 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid bus volume: {}", volume)))
+        }
+        match bus {
+            MixBus.Sfx => { self.sfx_volume = volume }
+            MixBus.Music => { self.music_volume = volume }
+        }
+        Result.Ok(())
+    }
+
+    /// Current gain of a bus.
+    /// ```carrot
+    /// use audio.{MixBus, Mixer}
+    /// let m = Mixer.new(48000, 1, 1).unwrap()
+    /// assert_eq(m.bus_volume(MixBus.Sfx), 1.0)
+    /// ```
+    fn bus_volume(&self, bus: MixBus): f32 {
+        match bus {
+            MixBus.Sfx => self.sfx_volume,
+            MixBus.Music => self.music_volume,
+        }
+    }
+
+    /// Sets master linear gain in `[0.0, 2.0]`.
+    /// ```carrot
+    /// use audio.Mixer
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// m.set_master_volume(0.5).unwrap()
+    /// assert_eq(m.master_volume(), 0.5)
+    /// ```
+    fn set_master_volume(&mut self, volume: f32): Result<(), AudioError> {
+        if !volume.is_finite() || volume < 0.0 || volume > 2.0 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid master volume: {}", volume)))
+        }
+        self.master_volume = volume
+        Result.Ok(())
+    }
+
+    /// Current master gain.
+    /// ```carrot
+    /// use audio.Mixer
+    /// let m = Mixer.new(48000, 1, 1).unwrap()
+    /// assert_eq(m.master_volume(), 1.0)
+    /// ```
+    fn master_volume(&self): f32 {
+        self.master_volume
+    }
+
+    /// Stops every active voice.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.sine(440.0, 0.01, 48000, 1, 0.2)).unwrap()
+    /// let _ = m.play(id).unwrap()
+    /// m.stop_all()
+    /// assert_eq(m.mix(1).peak(), 0.0)
+    /// ```
+    fn stop_all(&mut self) {
+        for i in 0..self.voices.len() {
+            if self.voices[i].state != VoiceState.Stopped {
+                self.voices[i].state = VoiceState.Stopped
+                self.voices[i].position = 0
+            }
+        }
+    }
+
+    /// Renders `frames` frames offline into a new `AudioBuffer`, summing voices and clipping each sample once.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.from_samples(48000, 1, List<f32>.from([0.25, 0.25])).unwrap()).unwrap()
+    /// let _ = m.play(id).unwrap()
+    /// let out = m.mix(2)
+    /// assert((out.samples[0] - 0.25).abs() < 0.001)
+    /// ```
+    fn mix(&mut self, frames: usize): AudioBuffer {
+        let ch = self.channels_val as usize
+        let mut samples = List<f32>.new()
+        samples.resize(frames * ch, 0.0)
+        if frames > 0 && ch > 0 {
+            unsafe {
+                let dst = (&mut samples[0]) as CPtr<f32>
+                self.mix_block_to_ptr(dst, frames)
+            }
+        }
+        AudioBuffer {
+            sample_rate: self.sample_rate_val,
+            channels: self.channels_val,
+            samples: samples,
+            metadata: AudioMetadata.empty(),
+        }
+    }
+
+    /// Renders one block into an `RtBuffer` with zero heap allocation and zero locking.
+    /// ```carrot
+    /// use audio.{AudioBuffer, Mixer, RtBuffer}
+    /// let mut m = Mixer.new(48000, 1, 1).unwrap()
+    /// let id = m.add_sound(&AudioBuffer.sine(440.0, 0.01, 48000, 1, 0.2)).unwrap()
+    /// let _ = m.play(id).unwrap()
+    /// let mut rt = RtBuffer.new(48000, 1, 8)
+    /// m.mix_into_rt(&mut rt)
+    /// assert_eq(rt.frames(), 8)
+    /// ```
+    fn mix_into_rt(&mut self, out: &mut RtBuffer) {
+        out.clear()
+        let frames = out.frames()
+        if frames == 0 || self.channels_val == 0 {
+            return
+        }
+        unsafe {
+            let dst = out.as_ptr()
+            self.mix_block_to_ptr(dst, frames)
+        }
+    }
+
+    priv fn mix_block_to_ptr(&mut self, dst: CPtr<f32>, frames: usize) {
+        let ch = self.channels_val as usize
+        if ch == 0 {
+            return
+        }
+        let total_samples = frames * ch
+        unsafe {
+            let mut z: usize = 0
+            while z < total_samples {
+                *(dst + z) = 0.0
+                z = z + 1
+            }
+        }
+        for vi in 0..self.voices.len() {
+            let state = self.voices[vi].state
+            if state != VoiceState.Playing && state != VoiceState.Paused {
+                continue
+            }
+            let si = self.voices[vi].sound
+            if si >= self.sounds.len() {
+                self.voices[vi].state = VoiceState.Finished
+                continue
+            }
+            if state == VoiceState.Paused {
+                continue
+            }
+            let bus_gain = match self.voices[vi].bus {
+                MixBus.Sfx => self.sfx_volume,
+                MixBus.Music => self.music_volume,
+            }
+            let gain = self.voices[vi].gain * bus_gain * self.master_volume
+            let total = self.sounds[si].frame_count()
+            if total == 0 {
+                self.voices[vi].state = VoiceState.Finished
+                continue
+            }
+            let mut pos = self.voices[vi].position
+            let looping = self.voices[vi].looping
+            let mut wrote_frame: usize = 0
+            while wrote_frame < frames {
+                if pos >= total {
+                    if looping {
+                        pos = 0
+                    } else {
+                        self.voices[vi].position = total
+                        self.voices[vi].state = VoiceState.Finished
+                        break
+                    }
+                }
+                let mut c: usize = 0
+                while c < ch {
+                    let sample = self.sounds[si].samples[pos * ch + c] * gain
+                    unsafe {
+                        let idx = wrote_frame * ch + c
+                        *(dst + idx) = (*(dst + idx) + sample).clamp(-1.0, 1.0)
+                    }
+                    c = c + 1
+                }
+                pos = pos + 1
+                wrote_frame = wrote_frame + 1
+            }
+            if self.voices[vi].state == VoiceState.Playing {
+                if pos >= total && !looping {
+                    self.voices[vi].position = total
+                    self.voices[vi].state = VoiceState.Finished
+                } else {
+                    self.voices[vi].position = pos
+                }
+            }
+        }
+    }
+}

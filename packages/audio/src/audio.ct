@@ -40,6 +40,7 @@ use convert.{
     remix_channels,
 }
 use cursor.{PcmCursor, PcmCursorError}
+use devices.{DeviceChange, DeviceChangeKind, DeviceMonitor, list_input_devices, list_output_devices}
 use dsp.{
     AdsrEnvelope,
     AdsrStage,
@@ -54,9 +55,11 @@ use dsp.{
 }
 use errors.AudioError
 use flac.{FlacSeekPoint, FlacStreamInfo, decode_flac, parse_flac_headers, parse_vorbis_comment}
+use mixer.{MixBus, Mixer, VoiceId, VoiceState}
 use mp3.decode_mp3
 use ogg.{OggPacket, demux_ogg}
 use pcm.{PcmSpec, pcm16}
+use playback.{PlaybackState, Player}
 use pulse_proto.{
     MemoryPulseTransport,
     PulseByteStream,
@@ -84,6 +87,7 @@ use realtime.{
     StreamState,
     StreamStats,
 }
+use recording.{AudioRecorder, RecordedBlock, drain_recording}
 use resample.{ResampleQuality, Resampler, resample}
 use types.{AudioBuffer, AudioFormat, AudioMetadata, AudioSpec, ChannelLayout, SampleFormat}
 use vorbis.{decode_ogg_vorbis, vorbis_imdct}

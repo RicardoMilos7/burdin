@@ -1,0 +1,136 @@
+// Device enumeration helpers and polling-based device change monitoring.
+
+use backends.{DeviceInfo, list_devices}
+use realtime.StreamDirection
+
+/// Kind of device-list change detected since the previous refresh.
+/// ```carrot
+/// use audio.DeviceChangeKind
+/// assert(DeviceChangeKind.Added != DeviceChangeKind.Removed)
+/// ```
+enum DeviceChangeKind : Copy, Clone, Eq, Debug {
+    Added,
+    Removed,
+    Changed,
+}
+
+/// One added, removed, or altered audio endpoint.
+/// ```carrot
+/// use audio.DeviceChangeKind
+/// assert(DeviceChangeKind.Changed != DeviceChangeKind.Added)
+/// ```
+struct DeviceChange : Clone, Eq, Debug {
+    kind: DeviceChangeKind,
+    device: DeviceInfo,
+}
+
+/// Lists playback endpoints reported by the platform (plus the Null fallback).
+/// ```carrot
+/// use audio.list_output_devices
+/// assert(!list_output_devices().is_empty())
+/// ```
+fn list_output_devices(): List<DeviceInfo> {
+    let mut out = List<DeviceInfo>.new()
+    for d in list_devices().into_iter() {
+        if d.direction == StreamDirection.Output {
+            out.push(d)
+        }
+    }
+    out
+}
+
+/// Lists capture endpoints reported by the platform (plus the Null fallback).
+/// ```carrot
+/// use audio.list_input_devices
+/// assert(!list_input_devices().is_empty())
+/// ```
+fn list_input_devices(): List<DeviceInfo> {
+    let mut out = List<DeviceInfo>.new()
+    for d in list_devices().into_iter() {
+        if d.direction == StreamDirection.Input {
+            out.push(d)
+        }
+    }
+    out
+}
+
+/// Polling monitor that compares consecutive `list_devices` snapshots. The
+/// first refresh records a baseline and reports no changes.
+/// ```carrot
+/// use audio.DeviceMonitor
+/// let mut monitor = DeviceMonitor.new()
+/// let _ = monitor.refresh()
+/// ```
+struct DeviceMonitor {
+    priv previous: List<DeviceInfo>,
+    priv initialized: bool,
+}
+
+DeviceMonitor {
+    /// Creates an empty monitor; call `refresh` once to establish the baseline.
+    /// ```carrot
+    /// use audio.DeviceMonitor
+    /// let monitor = DeviceMonitor.new()
+    /// assert(monitor.snapshot().is_empty())
+    /// ```
+    fn new(): DeviceMonitor {
+        DeviceMonitor { previous: List<DeviceInfo>.new(), initialized: false }
+    }
+
+    /// Refreshes the snapshot and returns added, removed, and changed endpoints.
+    /// ```carrot
+    /// use audio.DeviceMonitor
+    /// let mut monitor = DeviceMonitor.new()
+    /// let _ = monitor.refresh()
+    /// let changes = monitor.refresh()
+    /// assert(changes.is_empty())
+    /// ```
+    fn refresh(&mut self): List<DeviceChange> {
+        let current = list_devices()
+        let mut changes = List<DeviceChange>.new()
+        if !self.initialized {
+            self.previous = current
+            self.initialized = true
+            return changes
+        }
+        for now in current.iter() {
+            let mut matched = false
+            for before in self.previous.iter() {
+                if before.id == now.id && before.direction == now.direction {
+                    matched = true
+                    if before != now {
+                        changes.push(DeviceChange { kind: DeviceChangeKind.Changed, device: now.clone() })
+                    }
+                    break
+                }
+            }
+            if !matched {
+                changes.push(DeviceChange { kind: DeviceChangeKind.Added, device: now.clone() })
+            }
+        }
+        for before in self.previous.iter() {
+            let mut still = false
+            for now in current.iter() {
+                if before.id == now.id && before.direction == now.direction {
+                    still = true
+                    break
+                }
+            }
+            if !still {
+                changes.push(DeviceChange { kind: DeviceChangeKind.Removed, device: before.clone() })
+            }
+        }
+        self.previous = current
+        changes
+    }
+
+    /// Current cached snapshot without scanning the device list.
+    /// ```carrot
+    /// use audio.DeviceMonitor
+    /// let monitor = DeviceMonitor.new()
+    /// assert(monitor.snapshot().is_empty())
+    /// ```
+    fn snapshot(&self): [DeviceInfo] {
+        self.previous.as_slice()
+    }
+}
