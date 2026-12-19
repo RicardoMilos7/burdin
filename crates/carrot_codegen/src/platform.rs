@@ -127,6 +127,17 @@ impl SysLayout {
         }
     }
 
+    /// wasi-libc's wasm32 Preview 1 structures (verified with WASI SDK's C headers).
+    pub(crate) fn wasi() -> SysLayout {
+        SysLayout {
+            dirent_name_offset: 9,
+            dirent_type_offset: 8,
+            // stat's fields used by the runtime match Linux x86_64 in this ABI. Network
+            // constants are never read because the WASI tier does not emit socket functions.
+            ..Self::new(false, false, false)
+        }
+    }
+
     /// The layout of the machine the compiler runs on.
     #[cfg(test)]
     pub(crate) fn host() -> SysLayout {

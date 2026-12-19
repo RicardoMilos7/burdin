@@ -306,7 +306,11 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let windows = triple.contains("windows");
         let darwin = triple.contains("darwin") || triple.contains("apple");
         let aarch64 = triple.starts_with("aarch64") || triple.starts_with("arm64");
-        let platform = tir::ioerror::platform(windows, darwin);
+        let platform = if triple.starts_with("wasm32-") {
+            tir::ioerror::Platform::Wasi
+        } else {
+            tir::ioerror::platform(windows, darwin)
+        };
         // The checking allocator is a `carrot test` build's (`spec/allocators.md`, AL9): a bench build measures the
         // plain C heap, so its numbers are not the allocator's bookkeeping.
         // A library has no test entry point either, so it is not a `carrot test` build (`spec/library.md`, LB6).

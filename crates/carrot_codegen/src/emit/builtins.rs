@@ -12,6 +12,11 @@ use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FloatValue, Functi
 use inkwell::{FloatPredicate, IntPredicate};
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
+    /// The front end normally rejects these operations before code generation.
+    fn subprocess_runtime(&self) -> GenResult<&crate::runtime::SubprocessRuntime<'ctx>> {
+        self.rt.subprocess.as_ref().ok_or_else(|| "child processes and pipes are not available on WASI".into())
+    }
+
     /// Converts what a built-in built in the scratch `Option`/`Result` layout into the value of its type `ty`.
     fn finish_scratch(
         &mut self,
@@ -424,7 +429,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let err_slot = self.alloca(self.cx.i32_type().into(), "run.err")?;
                 let call = self
                     .builder
-                    .build_call(self.rt.run, &[ptr.into(), len.into(), err_slot.into()], "")
+                    .build_call(self.subprocess_runtime()?.run, &[ptr.into(), len.into(), err_slot.into()], "")
                     .map_err(llvm_err)?;
                 let status = call.try_as_basic_value().basic().expect("run returns a status").into_int_value();
                 let failed = self
@@ -488,7 +493,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     values.push(self.need_int(value, &Ty::Int(int_ty)).into());
                 }
                 values.push(raw.into());
-                let call = self.builder.build_call(self.rt.process_spawn, &values, "").map_err(llvm_err)?;
+                let call =
+                    self.builder.build_call(self.subprocess_runtime()?.process_spawn, &values, "").map_err(llvm_err)?;
                 let status =
                     call.try_as_basic_value().basic().expect("process_spawn returns a status").into_int_value();
                 let zero = self.cx.i32_type().const_zero();
@@ -538,11 +544,15 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             Builtin::ProcessPipe => {
                 let ptr = self.expr_mode(&args[0], Mode::Use)?;
                 let ptr = self.need(ptr, &args[0].ty).into_pointer_value();
-                let call = self.builder.build_call(self.rt.process_pipe, &[ptr.into()], "pipe").map_err(llvm_err)?;
+                let call = self
+                    .builder
+                    .build_call(self.subprocess_runtime()?.process_pipe, &[ptr.into()], "pipe")
+                    .map_err(llvm_err)?;
                 return Ok(call.try_as_basic_value().basic());
             }
             Builtin::ProcessFork => {
-                let call = self.builder.build_call(self.rt.process_fork, &[], "fork").map_err(llvm_err)?;
+                let call =
+                    self.builder.build_call(self.subprocess_runtime()?.process_fork, &[], "fork").map_err(llvm_err)?;
                 return Ok(call.try_as_basic_value().basic());
             }
             Builtin::ProcessWait => {
@@ -552,14 +562,16 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let process = self.need_int(process, &Ty::Int(carrot_tir::IntTy::Usize));
                 let call = self
                     .builder
-                    .build_call(self.rt.process_wait, &[pid.into(), process.into()], "wait")
+                    .build_call(self.subprocess_runtime()?.process_wait, &[pid.into(), process.into()], "wait")
                     .map_err(llvm_err)?;
                 return Ok(call.try_as_basic_value().basic());
             }
             Builtin::ProcessClose => {
                 let process = self.expr_mode(&args[0], Mode::Use)?;
                 let process = self.need_int(process, &Ty::Int(carrot_tir::IntTy::Usize));
-                self.builder.build_call(self.rt.process_close, &[process.into()], "").map_err(llvm_err)?;
+                self.builder
+                    .build_call(self.subprocess_runtime()?.process_close, &[process.into()], "")
+                    .map_err(llvm_err)?;
                 return Ok(None);
             }
             Builtin::PipeReadToString => {
@@ -569,7 +581,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.builder.build_call(self.rt.string_new, &[out.into()], "").map_err(llvm_err)?;
                 let call = self
                     .builder
-                    .build_call(self.rt.pipe_read_to_string, &[handle.into(), out.into()], "")
+                    .build_call(self.subprocess_runtime()?.pipe_read_to_string, &[handle.into(), out.into()], "")
                     .map_err(llvm_err)?;
                 let status = call.try_as_basic_value().basic().expect("a pipe read returns a status").into_int_value();
                 let zero = self.cx.i32_type().const_zero();
@@ -606,7 +618,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.builder.build_call(self.rt.string_new, &[out.into()], "").map_err(llvm_err)?;
                 let status = self
                     .builder
-                    .build_call(self.rt.pipe_read_line, &[handle.into(), out.into()], "")
+                    .build_call(self.subprocess_runtime()?.pipe_read_line, &[handle.into(), out.into()], "")
                     .map_err(llvm_err)?
                     .try_as_basic_value()
                     .basic()
@@ -682,7 +694,11 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.builder.build_call(self.rt.string_new, &[second_slot.into()], "").map_err(llvm_err)?;
                 let status = self
                     .builder
-                    .build_call(self.rt.pipe_read_both, &[first.into(), second.into(), out.into()], "")
+                    .build_call(
+                        self.subprocess_runtime()?.pipe_read_both,
+                        &[first.into(), second.into(), out.into()],
+                        "",
+                    )
                     .map_err(llvm_err)?
                     .try_as_basic_value()
                     .basic()
@@ -729,14 +745,16 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let (ptr, len) = self.str_parts(&args[1])?;
                 let call = self
                     .builder
-                    .build_call(self.rt.pipe_write, &[handle.into(), ptr.into(), len.into()], "")
+                    .build_call(self.subprocess_runtime()?.pipe_write, &[handle.into(), ptr.into(), len.into()], "")
                     .map_err(llvm_err)?;
                 return Ok(call.try_as_basic_value().basic());
             }
             Builtin::PipeClose => {
                 let handle = self.expr_mode(&args[0], Mode::Use)?;
                 let handle = self.need_int(handle, &Ty::Int(carrot_tir::IntTy::Usize));
-                self.builder.build_call(self.rt.pipe_close, &[handle.into()], "").map_err(llvm_err)?;
+                self.builder
+                    .build_call(self.subprocess_runtime()?.pipe_close, &[handle.into()], "")
+                    .map_err(llvm_err)?;
                 return Ok(None);
             }
             Builtin::IntParse(int_ty) => {

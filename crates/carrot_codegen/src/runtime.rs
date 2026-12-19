@@ -356,6 +356,24 @@ pub(crate) struct Runtime<'ctx> {
     pub env_list: FunctionValue<'ctx>,
     /// `(program, program_len, args, args_len, env, env_len, cwd, cwd_len, command_line, command_line_len,
     /// stdin, stdout, stderr, out: *[i64; 5]) -> i32`: starts a child without a shell. The tuple is
+    /// Child process and pipe operations exist only on native targets.
+    pub subprocess: Option<SubprocessRuntime<'ctx>>,
+    /// `(name, name_len, out: *List<u8>) -> i32`: the raw bytes of an environment variable; 1 when found.
+    pub env_get: FunctionValue<'ctx>,
+    /// `(name, name_len, value, value_len) -> i32`: 0 on success, 1 for an invalid name, 2 for an invalid value,
+    /// and 3 for an operating-system failure.
+    pub env_set: FunctionValue<'ctx>,
+    /// `(name, name_len) -> i32`: 0 on success, 1 for an invalid name, and 3 for an operating-system failure.
+    pub env_remove: FunctionValue<'ctx>,
+    /// `(out: *List<u8>) -> i32`: the raw bytes of the working directory; 1 when read.
+    pub current_dir: FunctionValue<'ctx>,
+    /// `(path, path_len) -> i32`: 0 on success, 1 for an invalid path, and 3 for an operating-system failure.
+    pub set_current_dir: FunctionValue<'ctx>,
+    /// `(code: i32)`: ends the process.
+    pub exit: FunctionValue<'ctx>,
+}
+
+pub(crate) struct SubprocessRuntime<'ctx> {
     /// `(pid, process, stdin, stdout, stderr)`; `process` is the Windows process handle and 0 on Unix, and each
     /// pipe handle is 0 when the stream is not piped.
     pub process_spawn: FunctionValue<'ctx>,
@@ -376,19 +394,6 @@ pub(crate) struct Runtime<'ctx> {
     pub pipe_write: FunctionValue<'ctx>,
     /// `(handle: usize)`: closes a pipe end; a no-op for handle 0.
     pub pipe_close: FunctionValue<'ctx>,
-    /// `(name, name_len, out: *List<u8>) -> i32`: the raw bytes of an environment variable; 1 when found.
-    pub env_get: FunctionValue<'ctx>,
-    /// `(name, name_len, value, value_len) -> i32`: 0 on success, 1 for an invalid name, 2 for an invalid value,
-    /// and 3 for an operating-system failure.
-    pub env_set: FunctionValue<'ctx>,
-    /// `(name, name_len) -> i32`: 0 on success, 1 for an invalid name, and 3 for an operating-system failure.
-    pub env_remove: FunctionValue<'ctx>,
-    /// `(out: *List<u8>) -> i32`: the raw bytes of the working directory; 1 when read.
-    pub current_dir: FunctionValue<'ctx>,
-    /// `(path, path_len) -> i32`: 0 on success, 1 for an invalid path, and 3 for an operating-system failure.
-    pub set_current_dir: FunctionValue<'ctx>,
-    /// `(code: i32)`: ends the process.
-    pub exit: FunctionValue<'ctx>,
     /// `(command, command_len, err: *i32) -> i32`: runs a shell command; -1 on failure with the OS error code
     /// in `err`, and the exit code otherwise.
     pub run: FunctionValue<'ctx>,
@@ -499,7 +504,8 @@ pub(crate) fn define_main<'ctx>(
 ) -> GenResult<()> {
     let i32_ty = cx.i32_type();
     let ptr_ty = cx.ptr_type(AddressSpace::default());
-    let f = module.add_function("main", i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
+    let f =
+        module.add_function(process_entry_name(module), i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
     let b = cx.create_builder();
     b.position_at_end(cx.append_basic_block(f, "entry"));
     prepare_main(&b, module, f, statics, sanitized)?;
@@ -731,7 +737,8 @@ pub(crate) fn define_test_main<'ctx>(
 ) -> GenResult<()> {
     let i32_ty = cx.i32_type();
     let ptr_ty = cx.ptr_type(AddressSpace::default());
-    let f = module.add_function("main", i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
+    let f =
+        module.add_function(process_entry_name(module), i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
     let b = cx.create_builder();
     b.position_at_end(cx.append_basic_block(f, "entry"));
     prepare_main(&b, module, f, statics, sanitized)?;
@@ -896,7 +903,8 @@ pub(crate) fn define_bench_main<'ctx>(
         (cx.i32_type(), cx.i64_type(), cx.ptr_type(AddressSpace::default()), cx.void_type());
     let run_for = bench_run_for(cx, module, rt.clock)?;
     let sample = bench_sample(cx, module, rt.clock)?;
-    let f = module.add_function("main", i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
+    let f =
+        module.add_function(process_entry_name(module), i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
     let b = cx.create_builder();
     b.position_at_end(cx.append_basic_block(f, "entry"));
     prepare_main(&b, module, f, statics, sanitized)?;
@@ -1384,6 +1392,17 @@ fn prepare_process<'ctx>(
     Ok(())
 }
 
+/// wasi-libc's command startup calls the argc/argv form under this ABI symbol, not a native C main.
+fn process_entry_name(module: &Module<'_>) -> &'static str {
+    if is_wasi(module) { "__main_argc_argv" } else { "main" }
+}
+
+fn is_wasi(module: &Module<'_>) -> bool {
+    let triple = module.get_triple();
+    let triple = triple.as_str().to_bytes();
+    triple.starts_with(b"wasm32-") && (triple.ends_with(b"-wasi") || triple.ends_with(b"-wasip1"))
+}
+
 /// The libc function `name`, declared on first use.
 fn libc<'ctx>(module: &Module<'ctx>, name: &str, ty: FunctionType<'ctx>) -> FunctionValue<'ctx> {
     module.get_function(name).unwrap_or_else(|| module.add_function(name, ty, Some(Linkage::External)))
@@ -1395,6 +1414,7 @@ struct Gen<'ctx, 'a> {
     b: Builder<'ctx>,
     windows: bool,
     darwin: bool,
+    wasi: bool,
     /// The platform's C structure offsets and system constants (`platform.rs`).
     sys: SysLayout,
     /// Arm64 rather than x86-64, for the few places where the two differ on one operating system.
@@ -1474,13 +1494,15 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         checking: bool,
         profile_alloc: bool,
     ) -> Self {
+        let wasi = is_wasi(module);
         Gen {
             cx,
             module,
             b: cx.create_builder(),
             windows,
             darwin,
-            sys: SysLayout::new(windows, darwin, aarch64),
+            wasi,
+            sys: if wasi { SysLayout::wasi() } else { SysLayout::new(windows, darwin, aarch64) },
             aarch64,
             usize_ty,
             ptr_ty: cx.ptr_type(AddressSpace::default()),
@@ -1525,20 +1547,24 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             let live = self.module.add_global(self.ptr_ty, None, "carrot_rt_live");
             live.set_initializer(&self.ptr_ty.const_null());
             live.set_linkage(Linkage::Internal);
-            let lock = self.module.add_global(self.i32(), None, "carrot_rt_live_lock");
-            lock.set_initializer(&self.i32().const_zero());
-            lock.set_linkage(Linkage::Internal);
+            if !self.wasi {
+                let lock = self.module.add_global(self.i32(), None, "carrot_rt_live_lock");
+                lock.set_initializer(&self.i32().const_zero());
+                lock.set_linkage(Linkage::Internal);
+            }
             let count = self.module.add_global(self.i64(), None, "carrot_rt_alloc_count");
             count.set_initializer(&self.i64().const_zero());
             count.set_linkage(Linkage::Internal);
         }
-        self.define_output_lock()?;
+        if !self.wasi {
+            self.define_output_lock()?;
+        }
         if self.darwin {
             let lock = self.module.add_global(self.i32(), None, "carrot_rt_process_fd_lock");
             lock.set_initializer(&self.i32().const_zero());
             lock.set_linkage(Linkage::Internal);
         }
-        let h0 = self.base_helpers(true)?;
+        let h0 = self.base_helpers(!self.wasi)?;
         if self.profile_alloc {
             self.init_alloc_profiler()?;
         }
@@ -1573,25 +1599,44 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let file_error_ptr = file_error.as_pointer_value();
         // The socket layer's per-thread results: the system code of the last failure and the address of the last
         // datagram a `recv_from` returned (`spec/io.md`, IO5).
-        let net_error = self.module.add_global(argc_ty, None, "carrot_rt_net_err");
-        net_error.set_initializer(&argc_ty.const_zero());
-        net_error.set_thread_local(true);
-        net_error.set_linkage(Linkage::Internal);
-        let net_peer = self.module.add_global(self.i64(), None, "carrot_rt_net_peer");
-        net_peer.set_initializer(&self.i64().const_zero());
-        net_peer.set_thread_local(true);
-        net_peer.set_linkage(Linkage::Internal);
-        let wsa = self.module.add_global(self.i32(), None, "carrot_rt_wsa");
-        wsa.set_initializer(&self.i32().const_zero());
-        wsa.set_linkage(Linkage::Internal);
+        if !self.wasi {
+            let net_error = self.module.add_global(argc_ty, None, "carrot_rt_net_err");
+            net_error.set_initializer(&argc_ty.const_zero());
+            net_error.set_thread_local(true);
+            net_error.set_linkage(Linkage::Internal);
+            let net_peer = self.module.add_global(self.i64(), None, "carrot_rt_net_peer");
+            net_peer.set_initializer(&self.i64().const_zero());
+            net_peer.set_thread_local(true);
+            net_peer.set_linkage(Linkage::Internal);
+            let wsa = self.module.add_global(self.i32(), None, "carrot_rt_wsa");
+            wsa.set_initializer(&self.i32().const_zero());
+            wsa.set_linkage(Linkage::Internal);
+            self.net_functions(string_push_str, string_push_char)?;
+        }
         let clock = self.clock()?;
-        self.net_functions(string_push_str, string_push_char)?;
         let udivrem128 = self.divrem128(false)?;
         let sdivrem128 = self.divrem128(true)?;
         let i128_to_string = self.int128_to_string(&h, udivrem128, true)?;
         let u128_to_string = self.int128_to_string(&h, udivrem128, false)?;
-        let process_pipe = self.process_pipe()?;
-        let process_fork = self.process_fork()?;
+        let subprocess = if self.wasi {
+            None
+        } else {
+            let process_pipe = self.process_pipe()?;
+            let process_fork = self.process_fork()?;
+            Some(SubprocessRuntime {
+                process_spawn: self.process_spawn(process_pipe, process_fork)?,
+                process_pipe,
+                process_fork,
+                process_wait: self.process_wait()?,
+                process_close: self.process_close()?,
+                pipe_read_to_string: self.pipe_read_to_string(string_push_str)?,
+                pipe_read_line: self.pipe_read_line(string_push_str)?,
+                pipe_read_both: self.pipe_read_both(string_push_str)?,
+                pipe_write: self.pipe_write()?,
+                pipe_close: self.pipe_close()?,
+                run: self.run_command()?,
+            })
+        };
         if self.windows {
             self.windows_fs_path()?;
         }
@@ -1667,23 +1712,13 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             entropy: self.entropy(clock)?,
             sleep: self.sleep()?,
             env_list: self.env_list(alloc_string)?,
-            process_spawn: self.process_spawn(process_pipe, process_fork)?,
-            process_pipe,
-            process_fork,
-            process_wait: self.process_wait()?,
-            process_close: self.process_close()?,
-            pipe_read_to_string: self.pipe_read_to_string(string_push_str)?,
-            pipe_read_line: self.pipe_read_line(string_push_str)?,
-            pipe_read_both: self.pipe_read_both(string_push_str)?,
-            pipe_write: self.pipe_write()?,
-            pipe_close: self.pipe_close()?,
+            subprocess,
             env_get: self.env_get()?,
             env_set: self.env_set()?,
             env_remove: self.env_remove()?,
             current_dir: self.current_dir()?,
             set_current_dir: self.set_current_dir()?,
             exit: self.exit()?,
-            run: self.run_command()?,
         })
     }
 
@@ -1732,6 +1767,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 
     /// Takes the spin lock stored in the global `name`.
     fn lock_global(&mut self, name: &str) -> GenResult<()> {
+        if self.wasi {
+            return Ok(());
+        }
         let lock = self.module.get_global(name).expect("the lock exists").as_pointer_value();
         let (acquire, _) = self.spin.expect("the spin functions exist");
         self.call(acquire, &[lock.into()])?;
@@ -1740,6 +1778,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 
     /// Releases the spin lock stored in the global `name`.
     fn unlock_global(&mut self, name: &str) -> GenResult<()> {
+        if self.wasi {
+            return Ok(());
+        }
         let lock = self.module.get_global(name).expect("the lock exists").as_pointer_value();
         let (_, release) = self.spin.expect("the spin functions exist");
         self.call(release, &[lock.into()])?;
@@ -1761,7 +1802,9 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let _out_write = self.out_write(flush, globals)?;
         let die = self.die(flush)?;
         let panic_begin = self.panic_begin()?;
-        self.install_stack_guard(flush, panic_begin)?;
+        if !self.wasi {
+            self.install_stack_guard(flush, panic_begin)?;
+        }
         let digits = self.digits()?;
         let write_u64 = self.write_u64(write_all, digits)?;
         let hex_digits = self.hex_digits()?;
@@ -1854,6 +1897,23 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
     /// Hands `p` to an empty inline assembly block that may read and write memory. LLVM cannot see what the block does
     /// with the pointer, so it keeps the code that produced `p` and the null check on it.
     fn escape_pointer(&self, p: PointerValue<'ctx>) -> GenResult<()> {
+        if self.wasi {
+            // WebAssembly does not support the native empty inline-asm barrier. A volatile write
+            // keeps the allocation and its failure check observable without reading the allocation
+            // or importing another host symbol. The private sink is never read.
+            let sink = self.module.get_global("carrot_rt_alloc_escape").unwrap_or_else(|| {
+                let slot = self.module.add_global(self.ptr_ty, None, "carrot_rt_alloc_escape");
+                slot.set_linkage(Linkage::Internal);
+                slot.set_initializer(&self.ptr_ty.const_null());
+                slot
+            });
+            self.b
+                .build_store(sink.as_pointer_value(), p)
+                .map_err(llvm_err)?
+                .set_volatile(true)
+                .map_err(|e| format!("LLVM builder error: {e}"))?;
+            return Ok(());
+        }
         let ty = self.cx.void_type().fn_type(&[self.ptr_ty.into()], false);
         let asm = self.cx.create_inline_asm(ty, String::new(), "r,~{memory}".to_string(), true, false, None, false);
         self.b.build_indirect_call(ty, asm, &[p.into()], "").map_err(llvm_err)?;
@@ -1909,7 +1969,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             let at = self.errno_ptr()?;
             let code = self.b.build_load(i32_ty, at, "errno").map_err(llvm_err)?.into_int_value();
             let unset = self.b.build_int_compare(IntPredicate::EQ, code, zero, "no.errno").map_err(llvm_err)?;
-            let eio = i32_ty.const_int(libc::EIO as u64, false);
+            let eio = i32_ty.const_int(if self.wasi { 29 } else { libc::EIO as u64 }, false);
             Ok(self.b.build_select(unset, eio, code, "os.error").map_err(llvm_err)?.into_int_value())
         }
     }
@@ -5313,7 +5373,22 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let f = self.function("carrot_rt_file_open", i32_ty.fn_type(&params, false));
         let (path, plen) = (Self::ptr_param(f, 0), Self::int_param(f, 1));
         let options: Vec<IntValue<'ctx>> = (2..8).map(|i| Self::int_param(f, i)).collect();
-        let c = open_flag_constants(self.windows, self.darwin);
+        let c = if self.wasi {
+            // wasi-libc uses POSIX open modes layered over WASI Preview 1 fd flags.
+            // Values are asserted by the SDK-backed runtime test.
+            OpenFlagConstants {
+                read_only: 0x0400_0000,
+                write_only: 0x1000_0000,
+                read_write: 0x1400_0000,
+                append: 0x1,
+                truncate: 0x8000,
+                create: 0x1000,
+                exclusive: 0x4000,
+                binary: 0,
+            }
+        } else {
+            open_flag_constants(self.windows, self.darwin)
+        };
         let zero = i32_ty.const_zero();
         let flag = |v: u32| i32_ty.const_int(u64::from(v), false);
         let nonzero = |v: IntValue<'ctx>| -> GenResult<IntValue<'ctx>> {
@@ -5347,6 +5422,8 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         flags = self.b.build_or(flags, created, "").map_err(llvm_err)?;
         let private = if self.windows {
             c.binary | 0x0080 // _O_NOINHERIT
+        } else if self.wasi {
+            0 // No inherited descriptors on this target (wasi-libc's O_CLOEXEC is zero).
         } else if self.darwin {
             0x1000000 // O_CLOEXEC
         } else {
@@ -6733,6 +6810,27 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             let part = self.b.build_int_unsigned_div(scaled, frequency, "").map_err(llvm_err)?;
             let nanos = self.b.build_int_add(whole, part, "").map_err(llvm_err)?;
             self.b.build_return(Some(&nanos)).map_err(llvm_err)?;
+        } else if self.wasi {
+            // WASI clockid_t is a pointer to a libc-owned clock selector. The native
+            // integer clock IDs are not valid WebAssembly addresses.
+            let real = self.module.add_global(self.i8(), None, "_CLOCK_REALTIME");
+            let mono = self.module.add_global(self.i8(), None, "_CLOCK_MONOTONIC");
+            let id = self
+                .b
+                .build_select(is_real, real.as_pointer_value(), mono.as_pointer_value(), "clock.id")
+                .map_err(llvm_err)?;
+            let clock_gettime =
+                libc(self.module, "clock_gettime", i32_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false));
+            // An unsupported clock must not leave the result reading uninitialized storage.
+            self.b.build_store(buf, i64_ty.array_type(2).const_zero()).map_err(llvm_err)?;
+            self.call(clock_gettime, &[id.into(), buf.into()])?;
+            let seconds = self.b.build_load(i64_ty, buf, "").map_err(llvm_err)?.into_int_value();
+            let at = self.offset(buf, self.usize_ty.const_int(8, false))?;
+            let fraction = self.b.build_load(i32_ty, at, "").map_err(llvm_err)?.into_int_value();
+            let fraction = self.b.build_int_z_extend(fraction, i64_ty, "").map_err(llvm_err)?;
+            let whole = self.b.build_int_mul(seconds, nanos_per_second, "").map_err(llvm_err)?;
+            let nanos = self.b.build_int_add(whole, fraction, "").map_err(llvm_err)?;
+            self.b.build_return(Some(&nanos)).map_err(llvm_err)?;
         } else {
             #[cfg(unix)]
             let monotonic = libc::CLOCK_MONOTONIC as u64;
@@ -6809,7 +6907,13 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             let fraction = self.b.build_int_unsigned_rem(nanos, per_second, "").map_err(llvm_err)?;
             self.b.build_store(buf, seconds).map_err(llvm_err)?;
             let at = self.offset(buf, self.usize_ty.const_int(8, false))?;
-            self.b.build_store(at, fraction).map_err(llvm_err)?;
+            if self.wasi {
+                // tv_sec is time_t (i64); tv_nsec is C long (i32), followed by padding.
+                let fraction = self.b.build_int_truncate(fraction, i32_ty, "").map_err(llvm_err)?;
+                self.b.build_store(at, fraction).map_err(llvm_err)?;
+            } else {
+                self.b.build_store(at, fraction).map_err(llvm_err)?;
+            }
             let nanosleep = libc(self.module, "nanosleep", i32_ty.fn_type(&[ptr_ty.into(), ptr_ty.into()], false));
             self.call(nanosleep, &[buf.into(), ptr_ty.const_null().into()])?;
         }
@@ -10945,6 +11049,49 @@ mod tests {
                     remainder = right;
                 }
             }
+        }
+    }
+
+    #[test]
+    fn wasi_runtime_has_no_native_host_dependencies_and_uses_wasm32_sizes() {
+        use inkwell::OptimizationLevel;
+        use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetTriple};
+
+        Target::initialize_webassembly(&InitializationConfig::default());
+        let triple = TargetTriple::create("wasm32-wasip1");
+        let target = Target::from_triple(&triple).unwrap();
+        let machine = target
+            .create_target_machine(
+                &triple,
+                "generic",
+                "",
+                OptimizationLevel::None,
+                RelocMode::Static,
+                CodeModel::Default,
+            )
+            .unwrap();
+        let data = machine.get_target_data();
+        for checking in [false, true] {
+            let cx = Context::create();
+            let module = cx.create_module("wasi-runtime");
+            module.set_triple(&triple);
+            module.set_data_layout(&data.get_data_layout());
+            let ptr = cx.ptr_type(AddressSpace::default());
+            let usize_ty = cx.ptr_sized_int_type(&data, None);
+            assert_eq!(usize_ty.get_bit_width(), 32);
+            let string_ty = cx.struct_type(&[ptr.into(), usize_ty.into(), usize_ty.into()], false);
+            let rt = generate(&cx, &module, usize_ty, string_ty, false, false, false, checking, false).unwrap();
+            assert!(rt.subprocess.is_none());
+            assert_eq!(process_entry_name(&module), "__main_argc_argv");
+            assert_eq!(rt.leak_check.is_some(), checking);
+            for symbol in ["fork", "pipe", "socket", "pthread_create", "sigaction", "sched_yield", "backtrace"] {
+                assert!(module.get_function(symbol).is_none(), "{symbol}");
+            }
+            for symbol in ["malloc", "realloc", "write", "read"] {
+                let function = module.get_function(symbol).unwrap();
+                assert_eq!(function.get_type().get_param_types().last().unwrap().into_int_type().get_bit_width(), 32);
+            }
+            module.verify().unwrap();
         }
     }
 

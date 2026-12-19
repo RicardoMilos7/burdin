@@ -331,12 +331,16 @@ pub fn llvm_version() -> String {
 }
 
 /// The triple of the platform being built for: the one `--target` named (`carrot_tir::target`), or the host's own.
-/// Every LLVM target the compiler links is initialized, since a cross build needs the other architecture's backend.
+/// Native cross builds initialize the linked backends, while wasm can initialize only its own backend.
 fn target_triple() -> Result<TargetTriple, String> {
     let config = InitializationConfig::default();
     match carrot_tir::target::explicit() {
         Some(target) => {
-            Target::initialize_all(&config);
+            if target.is_wasm() {
+                Target::initialize_webassembly(&config);
+            } else {
+                Target::initialize_all(&config);
+            }
             Ok(TargetTriple::create(target.triple()))
         }
         None => {
@@ -346,7 +350,7 @@ fn target_triple() -> Result<TargetTriple, String> {
     }
 }
 
-/// The target machine at the optimization level of the profile, for the platform being built for. PIC on every platform, including COFF: a
+/// The target machine at the profile's optimization level. Native uses PIC, including COFF: a
 /// static relocation model makes LLVM address string constants with 32-bit absolute relocations
 /// (`IMAGE_REL_AMD64_ADDR32`), which the MSVC linker rejects without `/LARGEADDRESSAWARE:NO`.
 fn target_machine(level: OptLevel) -> Result<TargetMachine, String> {
@@ -358,8 +362,11 @@ fn target_machine(level: OptLevel) -> Result<TargetMachine, String> {
         OptLevel::O2 => OptimizationLevel::Default,
         OptLevel::O3 => OptimizationLevel::Aggressive,
     };
+    // A standalone WebAssembly module is linked statically. PIC would request the dynamic-linking
+    // memory/table base convention, which a WASI command does not use.
+    let reloc = if triple.as_str().to_bytes().starts_with(b"wasm32-") { RelocMode::Static } else { RelocMode::PIC };
     target
-        .create_target_machine(&triple, "generic", "", level, RelocMode::PIC, CodeModel::Default)
+        .create_target_machine(&triple, "generic", "", level, reloc, CodeModel::Default)
         .ok_or_else(|| format!("LLVM cannot create a target machine for {}", triple.as_str().to_string_lossy()))
 }
 

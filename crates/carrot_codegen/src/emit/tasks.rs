@@ -8,6 +8,9 @@ use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, FunctionValue};
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// The runtime function behind a primitive, linking the task runtime in the first time.
     pub(super) fn rt_function(&mut self, name: &str) -> GenResult<FunctionValue<'ctx>> {
+        if self.triple.starts_with("wasm32-") {
+            return Err(format!("the native task/socket runtime primitive `{name}` is not available on WASI"));
+        }
         if !self.tasks_linked {
             // The functions the linked-in IR defines are recorded for the `-g` frame table (`spec/debug.md`,
             // DBG2): they are internal, so the table's sweep over the module's external functions cannot find

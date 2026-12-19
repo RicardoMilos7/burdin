@@ -15,6 +15,7 @@ pub enum Platform {
     Linux,
     MacOs,
     Windows,
+    Wasi,
 }
 
 /// The portable kinds, in the order `std.io.IoErrorKind` declares them (`spec/errors.md`, ERR11).
@@ -74,6 +75,7 @@ pub fn table(platform: Platform) -> &'static [(i32, &'static str)] {
         Platform::Linux => LINUX,
         Platform::MacOs => MACOS,
         Platform::Windows => WINDOWS,
+        Platform::Wasi => WASI,
     }
 }
 
@@ -138,6 +140,31 @@ const MACOS: &[(i32, &str)] = &[
     (65, "HostUnreachable"),    // EHOSTUNREACH
     (66, "DirectoryNotEmpty"),  // ENOTEMPTY
     (92, "InvalidData"),        // EILSEQ
+];
+
+/// WASI Preview 1 errno values, also returned by wasi-libc.
+const WASI: &[(i32, &str)] = &[
+    (2, "PermissionDenied"),   // EACCES
+    (6, "WouldBlock"),         // EAGAIN
+    (10, "ResourceBusy"),      // EBUSY
+    (20, "AlreadyExists"),     // EEXIST
+    (25, "InvalidData"),       // EILSEQ
+    (27, "Interrupted"),       // EINTR
+    (28, "InvalidInput"),      // EINVAL
+    (31, "IsADirectory"),      // EISDIR
+    (32, "InvalidInput"),      // ELOOP
+    (37, "InvalidInput"),      // ENAMETOOLONG
+    (44, "NotFound"),          // ENOENT
+    (45, "InvalidData"),       // ENOEXEC
+    (52, "Unsupported"),       // ENOSYS
+    (54, "NotADirectory"),     // ENOTDIR
+    (55, "DirectoryNotEmpty"), // ENOTEMPTY
+    (58, "Unsupported"),       // ENOTSUP
+    (63, "PermissionDenied"),  // EPERM
+    (64, "BrokenPipe"),        // EPIPE
+    (69, "PermissionDenied"),  // EROFS
+    (73, "TimedOut"),          // ETIMEDOUT
+    (76, "PermissionDenied"),  // ENOTCAPABLE
 ];
 
 /// The Windows error codes (`GetLastError`) the runtime can meet. Windows has no code for "is a directory";
@@ -206,7 +233,7 @@ mod tests {
 
     #[test]
     fn every_table_names_a_real_kind_and_no_code_twice() {
-        for platform in [Platform::Linux, Platform::MacOs, Platform::Windows] {
+        for platform in [Platform::Linux, Platform::MacOs, Platform::Windows, Platform::Wasi] {
             let mut seen = Vec::new();
             for (code, name) in table(platform) {
                 assert!(KINDS.contains(name), "{platform:?}: {code} names the unknown kind {name}");
