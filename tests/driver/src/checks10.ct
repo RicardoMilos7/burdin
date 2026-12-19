@@ -216,28 +216,37 @@ fn check_csv(_args: &List<String>): i32 {
                 } else {
                     fixture_path
                 }
-                let result = run_mode_of(&mut c, spec.1, source.as_str())
                 let wanted = read_text(expected_path.as_str())
-                c.check(
-                    result.code == Option.Some(0),
-                    format(
-                        "{}/{} ended with status {}: {}",
-                        spec.0,
-                        fixture,
-                        code_of2(result.code),
-                        head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
-                    ).as_str(),
-                )
-                c.check(
-                    strip_cr(result.stdout.as_str()).as_str() == wanted.as_str(),
-                    format(
-                        "{}/{} printed {}, expected {}",
-                        spec.0,
-                        fixture,
-                        strip_cr(result.stdout.as_str()),
-                        wanted,
-                    ).as_str(),
-                )
+                // The in-memory `Reader`, then the `StreamReader` over a source that hands over 1, 5, and 8192 bytes
+                // per read: every fixture must give the same output as its golden each way (issue #1785).
+                for chunk in ["", "1", "5", "8192"] {
+                    let mut args = List<String>.from([spec.1.to_string(), source.clone()])
+                    if chunk.len() > 0 {
+                        args.push(chunk.to_string())
+                    }
+                    let result = c.run_driver(&args)
+                    let how = if chunk.len() > 0 { format("{} (chunk {})", fixture, chunk) } else { fixture.clone() }
+                    c.check(
+                        result.code == Option.Some(0),
+                        format(
+                            "{}/{} ended with status {}: {}",
+                            spec.0,
+                            how,
+                            code_of2(result.code),
+                            head_text(strip_cr(result.stderr.as_str()).as_str(), 300),
+                        ).as_str(),
+                    )
+                    c.check(
+                        strip_cr(result.stdout.as_str()).as_str() == wanted.as_str(),
+                        format(
+                            "{}/{} printed {}, expected {}",
+                            spec.0,
+                            how,
+                            strip_cr(result.stdout.as_str()),
+                            wanted,
+                        ).as_str(),
+                    )
+                }
             }
         }
     }

@@ -123,25 +123,32 @@ fn collect_graph(
                 let child = collect_graph(&dep_dir, lock, edges, false, nodes, visiting)?;
                 dep_names.push(child);
             }
-            DepSource::Git { url, reference } => {
-                let pinned = lock.and_then(|l| l.git_package(url, reference));
+            DepSource::Git { url, reference, subdir } => {
+                let pinned = lock.and_then(|l| l.git_package(url, reference, subdir.as_deref()));
                 if let Some(pkg) = pinned
                     && let Some(ref g) = pkg.git
                     && let Ok(checkout) = lockfile::git_checkout_dir(url, &g.commit)
-                    && checkout.is_dir()
+                    && let Ok(pkg_dir) = lockfile::git_package_dir(&checkout, subdir.as_deref())
                 {
-                    let child = collect_graph(&checkout, lock, edges, false, nodes, visiting)?;
+                    let child = collect_graph(&pkg_dir, lock, edges, false, nodes, visiting)?;
                     if let Some(node) = nodes.get_mut(&child) {
                         let short = &g.commit[..g.commit.len().min(12)];
-                        node.source = format!("git {url}#{short}");
+                        node.source = match subdir {
+                            Some(sub) => format!("git {url}#{short} (subdir {sub})"),
+                            None => format!("git {url}#{short}"),
+                        };
                     }
                     dep_names.push(child);
                 } else {
                     let child_name = pinned.map(|p| p.name.clone()).unwrap_or_else(|| dep.name.clone());
+                    let source = match subdir {
+                        Some(sub) => format!("git {url} (subdir {sub})"),
+                        None => format!("git {url}"),
+                    };
                     nodes.entry(child_name.clone()).or_insert_with(|| Node {
                         name: child_name.clone(),
                         version: pinned.and_then(|p| p.version.clone()),
-                        source: format!("git {url}"),
+                        source,
                         deps: Vec::new(),
                     });
                     dep_names.push(child_name);

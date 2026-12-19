@@ -1,0 +1,1102 @@
+// Bounded owned JSON document values and RFC 6901 read-only pointers (issue #1790).
+//
+// A document is parsed into an owned tree of `Value`s. Unlike the typed helpers in `json.ct`, document parsing never
+// chooses a Carrot type: numbers keep their exact JSON text, objects preserve member order, and duplicate keys are
+// rejected. Parsing enforces byte, nesting-depth, and node-count limits (`Limits`), and pointers are read-only.
+
+use std.serialize.DeError
+
+/// Resource limits for parsing a JSON document.
+///
+/// `max_bytes` is the input length in UTF-8 bytes, `max_depth` is the nesting depth of arrays and objects (the root
+/// container is depth 1), and `max_nodes` is the number of value nodes, scalars and containers alike, the root
+/// included.
+///
+/// ```
+/// # use json
+/// let limits = json.Limits.default()
+/// assert_eq(limits.max_depth, 100)
+/// assert_eq(limits.max_nodes, 100000)
+/// ```
+struct Limits : Copy, Clone, Eq, Debug {
+    /// Maximum input length in UTF-8 bytes.
+    max_bytes: usize,
+    /// Maximum nesting depth of arrays and objects.
+    max_depth: usize,
+    /// Maximum number of value nodes in the document.
+    max_nodes: usize,
+}
+
+Limits {
+    /// The default limits: 4 MiB of input, nesting depth 100, and 100000 nodes.
+    ///
+    /// ```
+    /// # use json
+    /// let limits = json.Limits.default()
+    /// assert_eq(limits.max_bytes, 4194304)
+    /// ```
+    fn default(): Limits {
+        Limits { max_bytes: 4194304, max_depth: 100, max_nodes: 100000 }
+    }
+
+    /// Custom limits.
+    ///
+    /// ```
+    /// # use json
+    /// let limits = json.Limits.new(1024, 16, 1000)
+    /// assert_eq(limits.max_bytes, 1024)
+    /// ```
+    fn new(max_bytes: usize, max_depth: usize, max_nodes: usize): Limits {
+        Limits { max_bytes: max_bytes, max_depth: max_depth, max_nodes: max_nodes }
+    }
+}
+
+/// A JSON number, kept as its exact source lexeme so document parsing never coerces every number to `f64`.
+///
+/// `1`, `1.0`, and `1e0` are three different numbers, and an integer wider than 64 bits is kept without loss.
+///
+/// ```
+/// # use json
+/// let doc = json.Document.parse("1.50").unwrap()
+/// let number = doc.root().as_number().unwrap()
+/// assert_eq(number.text(), "1.50")
+/// ```
+struct Number : Clone, Eq, Debug {
+    priv text: String,
+}
+
+Number {
+    /// The number as it appeared in the JSON text.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse("123456789012345678901234567890").unwrap()
+    /// assert_eq(doc.root().as_number().unwrap().text(), "123456789012345678901234567890")
+    /// ```
+    fn text(&self): str {
+        self.text.as_str()
+    }
+
+    /// The number as an `i64`, when it is a plain integer token (no fraction or exponent) that fits.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse("[42, 1.0, 18446744073709551615]").unwrap()
+    /// let items = doc.root().as_array().unwrap()
+    /// assert_eq(items[0].as_number().unwrap().as_i64(), Option.Some(42))
+    /// assert_eq(items[1].as_number().unwrap().as_i64(), Option.None)
+    /// assert_eq(items[2].as_number().unwrap().as_i64(), Option.None)
+    /// ```
+    fn as_i64(&self): Option<i64> {
+        if !__is_integer_text(self.text.as_str()) {
+            return Option.None
+        }
+        match i64.parse(self.text.as_str()) {
+            Result.Ok(value) => Option.Some(value),
+            Result.Err(_) => Option.None,
+        }
+    }
+
+    /// The number as a `u64`, when it is a non-negative plain integer token that fits.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse("18446744073709551615").unwrap()
+    /// assert_eq(doc.root().as_number().unwrap().as_u64(), Option.Some(18446744073709551615))
+    /// ```
+    fn as_u64(&self): Option<u64> {
+        if !__is_integer_text(self.text.as_str()) || self.text.starts_with("-") {
+            return Option.None
+        }
+        match u64.parse(self.text.as_str()) {
+            Result.Ok(value) => Option.Some(value),
+            Result.Err(_) => Option.None,
+        }
+    }
+
+    /// The number as a finite `f64`, or `None` when it does not fit a finite double.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse("1.5e2").unwrap()
+    /// assert_eq(doc.root().as_number().unwrap().as_f64(), Option.Some(150.0))
+    /// let huge = json.Document.parse("1e999").unwrap()
+    /// assert_eq(huge.root().as_number().unwrap().as_f64(), Option.None)
+    /// ```
+    fn as_f64(&self): Option<f64> {
+        match f64.parse(self.text.as_str()) {
+            Result.Ok(value) => {
+                if value.is_finite() {
+                    Option.Some(value)
+                } else {
+                    Option.None
+                }
+            }
+            Result.Err(_) => Option.None,
+        }
+    }
+}
+
+/// The kind of a JSON document value.
+enum ValueKind : Copy, Clone, Eq, Debug {
+    /// JSON `null`.
+    Null,
+    /// `true` or `false`.
+    Bool,
+    /// A number, kept as its exact text.
+    Number,
+    /// A string.
+    String,
+    /// An array, in source order.
+    Array,
+    /// An object, its members in source order.
+    Object,
+}
+
+/// One owned JSON document value.
+enum Value : Clone, Eq, Debug {
+    /// JSON `null`.
+    Null,
+    /// `true` or `false`.
+    Bool(bool),
+    /// A number, kept as its exact source text.
+    Number(Number),
+    /// A string.
+    String(String),
+    /// An array, in source order.
+    Array(List<Value>),
+    /// An object as `(name, value)` pairs in source order.
+    Object(List<(String, Value)>),
+}
+
+Value {
+    /// The kind of this value.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse("true").unwrap()
+    /// assert_eq(doc.root().kind(), json.ValueKind.Bool)
+    /// ```
+    fn kind(&self): ValueKind {
+        match *self {
+            Value.Null => ValueKind.Null,
+            Value.Bool(_) => ValueKind.Bool,
+            Value.Number(_) => ValueKind.Number,
+            Value.String(_) => ValueKind.String,
+            Value.Array(_) => ValueKind.Array,
+            Value.Object(_) => ValueKind.Object,
+        }
+    }
+
+    /// Whether this value is JSON `null`.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse("null").unwrap()
+    /// assert(doc.root().is_null())
+    /// ```
+    fn is_null(&self): bool {
+        match *self {
+            Value.Null => true,
+            _ => false,
+        }
+    }
+
+    /// The boolean, or `None` for any other kind.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse("false").unwrap()
+    /// assert_eq(doc.root().as_bool(), Option.Some(false))
+    /// ```
+    fn as_bool(&self): Option<bool> {
+        match *self {
+            Value.Bool(value) => Option.Some(value),
+            _ => Option.None,
+        }
+    }
+
+    /// A `str` view of the string, or `None` for any other kind.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse(r#"{"name": "Ada"}"#).unwrap()
+    /// let name = doc.pointer("/name").unwrap().unwrap()
+    /// assert_eq(name.as_str(), Option.Some("Ada"))
+    /// ```
+    fn as_str(&self): Option<str> {
+        match *self {
+            Value.String(text) => Option.Some(text.as_str()),
+            _ => Option.None,
+        }
+    }
+
+    /// The number, or `None` for any other kind.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse("7").unwrap()
+    /// assert_eq(doc.root().as_number().unwrap().as_i64(), Option.Some(7))
+    /// ```
+    fn as_number(&self): Option<Number> {
+        match *self {
+            Value.Number(number) => Option.Some(number.clone()),
+            _ => Option.None,
+        }
+    }
+
+    /// The array elements, or `None` for any other kind.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse("[1, 2]").unwrap()
+    /// assert_eq(doc.root().as_array().unwrap().len(), 2)
+    /// ```
+    fn as_array(&self): Option<List<Value>> {
+        match *self {
+            Value.Array(items) => Option.Some(items.clone()),
+            _ => Option.None,
+        }
+    }
+
+    /// The object members in source order, or `None` for any other kind.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse(r#"{"a": 1, "b": 2}"#).unwrap()
+    /// let members = doc.root().as_object().unwrap()
+    /// assert_eq(members[0].0.as_str(), "a")
+    /// ```
+    fn as_object(&self): Option<List<(String, Value)>> {
+        match *self {
+            Value.Object(entries) => Option.Some(entries.clone()),
+            _ => Option.None,
+        }
+    }
+
+    /// The member named `key` of an object, or `None` when this is not an object or the key is missing. A member
+    /// whose value is JSON `null` is `Option.Some(Value.Null)`.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse(r#"{"a": null}"#).unwrap()
+    /// assert_eq(doc.root().get("a"), Option.Some(json.Value.Null))
+    /// assert_eq(doc.root().get("b"), Option.None)
+    /// ```
+    fn get(&self, key: str): Option<Value> {
+        match *self {
+            Value.Object(entries) => {
+                let mut i: usize = 0
+                while i < entries.len() {
+                    if entries[i].0.as_str() == key {
+                        return Option.Some(entries[i].1.clone())
+                    }
+                    i = i + 1
+                }
+                Option.None
+            }
+            _ => Option.None,
+        }
+    }
+
+    /// Resolves an RFC 6901 JSON Pointer from this value. `""` is this value itself; a missing path is `Ok(None)`,
+    /// while a path that reaches JSON `null` is `Ok(Some(Value.Null))`.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse(r#"{"a": [10, null]}"#).unwrap()
+    /// let value = doc.root().pointer("/a/0").unwrap().unwrap()
+    /// assert_eq(value.as_number().unwrap().as_i64(), Option.Some(10))
+    /// assert_eq(doc.root().pointer("/a/1").unwrap(), Option.Some(json.Value.Null))
+    /// assert_eq(doc.root().pointer("/a/2").unwrap(), Option.None)
+    /// ```
+    fn pointer(&self, pointer: str): Result<Option<Value>, PointerError> {
+        let tokens = pointer_tokens(pointer)?
+        let mut current = (*self).clone()
+        for token in tokens.iter() {
+            match current {
+                Value.Object(entries) => {
+                    let mut next: Option<Value> = Option.None
+                    let mut i: usize = 0
+                    while i < entries.len() {
+                        if entries[i].0.as_str() == token.as_str() {
+                            next = Option.Some(entries[i].1.clone())
+                            break
+                        }
+                        i = i + 1
+                    }
+                    match next {
+                        Option.Some(value) => { current = value }
+                        Option.None => { return Result.Ok(Option.None) }
+                    }
+                }
+                Value.Array(items) => {
+                    match __parse_index(token.as_str())? {
+                        Option.Some(index) => {
+                            if index >= items.len() {
+                                return Result.Ok(Option.None)
+                            }
+                            current = items[index].clone()
+                        }
+                        Option.None => { return Result.Ok(Option.None) }
+                    }
+                }
+                _ => { return Result.Ok(Option.None) }
+            }
+        }
+        Result.Ok(Option.Some(current))
+    }
+}
+
+/// An owned JSON document: one root value parsed with the document limits and duplicate-key policy.
+///
+/// ```
+/// # use json
+/// let doc = json.Document.parse(r#"{"servers": [{"port": 8080}]}"#).unwrap()
+/// assert_eq(doc.pointer("/servers/0/port").unwrap().unwrap().as_number().unwrap().as_i64(), Option.Some(8080))
+/// ```
+struct Document : Clone, Eq, Debug {
+    priv root: Value,
+}
+
+Document {
+    /// Parses one JSON document with the default `Limits`.
+    ///
+    /// The whole text must be consumed. Duplicate object keys are rejected with their line and column; numbers keep
+    /// their exact text.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse(r#"{"a": 1}"#).unwrap()
+    /// assert_eq(doc.root().kind(), json.ValueKind.Object)
+    /// assert(json.Document.parse(r#"{"a": 1, "a": 2}"#).is_err())
+    /// ```
+    fn parse(text: str): Result<Document, DeError> {
+        Document.parse_with_limits(text, Limits.default())
+    }
+
+    /// Parses one JSON document with custom `Limits`.
+    ///
+    /// ```
+    /// # use json
+    /// let limits = json.Limits.new(1024, 8, 100)
+    /// let doc = json.Document.parse_with_limits("[1, 2]", limits).unwrap()
+    /// assert_eq(doc.pointer("/1").unwrap().unwrap().as_number().unwrap().as_i64(), Option.Some(2))
+    /// ```
+    fn parse_with_limits(text: str, limits: Limits): Result<Document, DeError> {
+        if text.len() > limits.max_bytes {
+            return Result.Err(DeError.new(format("document byte limit {} exceeded", limits.max_bytes)))
+        }
+        let mut parser = DocumentParser.new(text, limits)
+        let root = parser.parse_value(0)?
+        parser.skip_ws()
+        if parser.pos < parser.text.len() {
+            return Result.Err(parser.fail("trailing characters"))
+        }
+        Result.Ok(Document { root: root })
+    }
+
+    /// The document's root value.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse("[]").unwrap()
+    /// assert_eq(doc.root().kind(), json.ValueKind.Array)
+    /// ```
+    fn root(&self): &Value {
+        &self.root
+    }
+
+    /// Resolves an RFC 6901 JSON Pointer from the root. `""` returns the root, a missing path is `Ok(None)`, and a
+    /// path to JSON `null` is `Ok(Some(Value.Null))`.
+    ///
+    /// A non-empty pointer must start with `/`; `~1` is `/`, `~0` is `~`, and any other `~` escape is an error. Array
+    /// indices are `0` or a non-zero digit followed by digits (leading zeros are invalid), and `-` is missing.
+    ///
+    /// ```
+    /// # use json
+    /// let doc = json.Document.parse(r#"{"a/b": {"~": 1}, "empty": {"": 2}}"#).unwrap()
+    /// assert_eq(doc.pointer("/a~1b/~0").unwrap().unwrap().as_number().unwrap().as_i64(), Option.Some(1))
+    /// assert_eq(doc.pointer("/empty/").unwrap().unwrap().as_number().unwrap().as_i64(), Option.Some(2))
+    /// assert(doc.pointer("/~2").is_err())
+    /// ```
+    fn pointer(&self, pointer: str): Result<Option<Value>, PointerError> {
+        self.root.pointer(pointer)
+    }
+}
+
+/// Parses one JSON document with the default `Limits`: a root value, duplicate object keys rejected, and numbers
+/// kept as their exact text. This is the free-function form of `Document.parse`.
+///
+/// ```
+/// # use json
+/// let doc = json.parse_document(r#"{"ok": true}"#).unwrap()
+/// assert_eq(doc.pointer("/ok").unwrap().unwrap().as_bool(), Option.Some(true))
+/// ```
+fn parse_document(text: str): Result<Document, DeError> {
+    Document.parse(text)
+}
+
+/// Parses one JSON document with custom `Limits`. This is the free-function form of
+/// `Document.parse_with_limits`.
+///
+/// ```
+/// # use json
+/// let limits = json.Limits.new(1024, 8, 100)
+/// let doc = json.parse_document_with_limits("null", limits).unwrap()
+/// assert(doc.root().is_null())
+/// ```
+fn parse_document_with_limits(text: str, limits: Limits): Result<Document, DeError> {
+    Document.parse_with_limits(text, limits)
+}
+
+/// An error from parsing or evaluating an RFC 6901 JSON Pointer.
+///
+/// ```
+/// # use json
+/// let doc = json.Document.parse(r#"{}"#).unwrap()
+/// assert(doc.pointer("a").is_err())
+/// ```
+error enum PointerError : Clone, Eq, Debug {
+    /// A non-empty pointer did not start with `/`.
+    InvalidPointer(String) "invalid JSON pointer: {0}",
+    /// A `~` was not followed by `0` or `1`.
+    InvalidEscape(String) "invalid JSON pointer escape: {0}",
+    /// An array token was not a valid RFC 6901 array index.
+    InvalidIndex(String) "invalid array index in JSON pointer: {0}",
+}
+
+/// Splits an RFC 6901 JSON Pointer into its unescaped reference tokens. `""` has no tokens; `"/"` has one empty
+/// token.
+///
+/// ```
+/// # use json
+/// let tokens = json.pointer_tokens("/a~1b/0").unwrap()
+/// assert_eq(tokens[0].as_str(), "a/b")
+/// assert_eq(tokens[1].as_str(), "0")
+/// ```
+fn pointer_tokens(pointer: str): Result<List<String>, PointerError> {
+    let mut tokens = List<String>.new()
+    if pointer.len() == 0 {
+        return Result.Ok(tokens)
+    }
+    let bytes = pointer.as_bytes()
+    if bytes[0] != 47 {
+        return Result.Err(
+            PointerError.InvalidPointer(String.from("a non-empty JSON pointer must start with '/'")),
+        )
+    }
+    let mut start: usize = 1
+    let mut i: usize = 1
+    loop {
+        if i == pointer.len() {
+            tokens.push(__decode_token(pointer[start..i])?)
+            break
+        }
+        if bytes[i] == 47 {
+            tokens.push(__decode_token(pointer[start..i])?)
+            start = i + 1
+        }
+        i = i + 1
+    }
+    Result.Ok(tokens)
+}
+
+/// Decodes one pointer token: `~1` becomes `/` and `~0` becomes `~`, in a single left-to-right pass.
+priv fn __decode_token(raw: str): Result<String, PointerError> {
+    let mut out = String.new()
+    let mut pending = false
+    for c in raw.chars() {
+        if pending {
+            if c == '0' {
+                out.push('~')
+            } else if c == '1' {
+                out.push('/')
+            } else {
+                return Result.Err(PointerError.InvalidEscape(format("~{c}")))
+            }
+            pending = false
+        } else if c == '~' {
+            pending = true
+        } else {
+            out.push(c)
+        }
+    }
+    if pending {
+        return Result.Err(PointerError.InvalidEscape(String.from("~")))
+    }
+    Result.Ok(out)
+}
+
+/// Parses an RFC 6901 array index token. `-` (the element after the last one) and an index too large for `usize`
+/// return `Ok(None)`; a leading zero or any other non-digit is an error.
+priv fn __parse_index(token: str): Result<Option<usize>, PointerError> {
+    if token.len() == 0 {
+        return Result.Err(PointerError.InvalidIndex(String.new()))
+    }
+    if token == "-" {
+        return Result.Ok(Option.None)
+    }
+    let bytes = token.as_bytes()
+    let first = bytes[0]
+    if first == 48 {
+        if token.len() == 1 {
+            return Result.Ok(Option.Some(0))
+        }
+        return Result.Err(PointerError.InvalidIndex(token.to_string()))
+    }
+    if first < 49 || first > 57 {
+        return Result.Err(PointerError.InvalidIndex(token.to_string()))
+    }
+    let mut value: usize = 0
+    let mut overflow = false
+    let mut i: usize = 0
+    while i < token.len() {
+        let b = bytes[i]
+        if b < 48 || b > 57 {
+            return Result.Err(PointerError.InvalidIndex(token.to_string()))
+        }
+        let digit = (b - 48) as usize
+        if !overflow {
+            if value > (usize.MAX - digit) / 10 {
+                overflow = true
+            } else {
+                value = value * 10 + digit
+            }
+        }
+        i = i + 1
+    }
+    if overflow {
+        Result.Ok(Option.None)
+    } else {
+        Result.Ok(Option.Some(value))
+    }
+}
+
+/// Whether the number text is a plain integer (no fraction and no exponent).
+priv fn __is_integer_text(text: str): bool {
+    text.find_str(".").is_none() && text.find_str("e").is_none() && text.find_str("E").is_none()
+}
+
+/// Whether `names` already holds `name`.
+priv fn __contains_name(names: &List<String>, name: str): bool {
+    let mut i: usize = 0
+    while i < names.len() {
+        if names[i].as_str() == name {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+/// The recursive-descent reader for a document value.
+priv struct DocumentParser {
+    priv text: String,
+    priv pos: usize,
+    priv nodes: usize,
+    priv limits: Limits,
+}
+
+DocumentParser {
+    priv fn new(text: str, limits: Limits): DocumentParser {
+        DocumentParser { text: text.to_string(), pos: 0, nodes: 0, limits: limits }
+    }
+
+    priv fn at_end(&self): bool {
+        self.pos >= self.text.len()
+    }
+
+    priv fn peek(&self): u8 {
+        if self.pos >= self.text.len() {
+            0
+        } else {
+            let bytes = self.text.as_bytes()
+            bytes[self.pos]
+        }
+    }
+
+    priv fn skip_ws(&mut self) {
+        while self.pos < self.text.len() {
+            let b = self.peek()
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                self.pos = self.pos + 1
+            } else {
+                break
+            }
+        }
+    }
+
+    priv fn starts_with_at(&self, literal: str): bool {
+        let hay = self.text.as_bytes()
+        let needle = literal.as_bytes()
+        if self.pos + needle.len() > self.text.len() {
+            return false
+        }
+        let mut i: usize = 0
+        while i < needle.len() {
+            if hay[self.pos + i] != needle[i] {
+                return false
+            }
+            i = i + 1
+        }
+        true
+    }
+
+    priv fn fail(&self, message: str): DeError {
+        self.fail_at(message, self.pos)
+    }
+
+    priv fn fail_at(&self, message: str, position: usize): DeError {
+        let bytes = self.text.as_bytes()
+        let mut line: i32 = 1
+        let mut col: i32 = 1
+        let mut i: usize = 0
+        while i < position {
+            let b = bytes[i]
+            if b == 10 {
+                line = line + 1
+                col = 1
+            } else if b >= 128 && b < 192 {
+                // A UTF-8 continuation byte: still the same character.
+            } else {
+                col = col + 1
+            }
+            i = i + 1
+        }
+        DeError.syntax(message, line, col)
+    }
+
+    priv fn expect_byte(&mut self, b: u8, message: str): Result<(), DeError> {
+        self.skip_ws()
+        if self.pos < self.text.len() && self.peek() == b {
+            self.pos = self.pos + 1
+            Result.Ok(())
+        } else {
+            Result.Err(self.fail(message))
+        }
+    }
+
+    priv fn read_literal(&mut self, literal: str, message: str): Result<(), DeError> {
+        self.skip_ws()
+        if self.starts_with_at(literal) {
+            self.pos = self.pos + literal.len()
+            Result.Ok(())
+        } else {
+            Result.Err(self.fail(message))
+        }
+    }
+
+    priv fn read_number_text(&mut self): Result<String, DeError> {
+        self.skip_ws()
+        if self.pos >= self.text.len() {
+            return Result.Err(self.fail("unexpected end of input"))
+        }
+        let start = self.pos
+        if self.peek() == 45 {
+            self.pos = self.pos + 1
+        }
+        if self.pos >= self.text.len() {
+            return Result.Err(self.fail("expected a number"))
+        }
+        let first = self.peek()
+        if first == 48 {
+            self.pos = self.pos + 1
+            if self.pos < self.text.len() && __is_digit(self.peek()) {
+                return Result.Err(self.fail("leading zeros are not allowed"))
+            }
+        } else if first >= 49 && first <= 57 {
+            self.pos = self.pos + 1
+            while self.pos < self.text.len() && __is_digit(self.peek()) {
+                self.pos = self.pos + 1
+            }
+        } else {
+            return Result.Err(self.fail("expected a number"))
+        }
+        if self.pos < self.text.len() && self.peek() == 46 {
+            self.pos = self.pos + 1
+            if self.pos >= self.text.len() || !__is_digit(self.peek()) {
+                return Result.Err(self.fail("expected a digit after the decimal point"))
+            }
+            while self.pos < self.text.len() && __is_digit(self.peek()) {
+                self.pos = self.pos + 1
+            }
+        }
+        if self.pos < self.text.len() {
+            let marker = self.peek()
+            if marker == 101 || marker == 69 {
+                self.pos = self.pos + 1
+                if self.pos < self.text.len() {
+                    let sign = self.peek()
+                    if sign == 43 || sign == 45 {
+                        self.pos = self.pos + 1
+                    }
+                }
+                if self.pos >= self.text.len() || !__is_digit(self.peek()) {
+                    return Result.Err(self.fail("expected a digit in the exponent"))
+                }
+                while self.pos < self.text.len() && __is_digit(self.peek()) {
+                    self.pos = self.pos + 1
+                }
+            }
+        }
+        Result.Ok(self.text[start..self.pos].to_string())
+    }
+
+    priv fn read_string(&mut self): Result<String, DeError> {
+        self.skip_ws()
+        if self.pos >= self.text.len() {
+            return Result.Err(self.fail("unexpected end of input"))
+        }
+        if self.peek() != 34 {
+            return Result.Err(self.fail("expected a string"))
+        }
+        self.pos = self.pos + 1
+        let mut out = String.new()
+        let mut chunk = self.pos
+        while self.pos < self.text.len() {
+            let b = self.peek()
+            if b == 34 {
+                let piece = self.text[chunk..self.pos].to_string()
+                out.push_str(piece.as_str())
+                self.pos = self.pos + 1
+                return Result.Ok(out)
+            }
+            if b < 32 {
+                return Result.Err(self.fail("control character in a string"))
+            }
+            if b == 92 {
+                let escape_at = self.pos
+                let piece = self.text[chunk..self.pos].to_string()
+                out.push_str(piece.as_str())
+                self.pos = self.pos + 1
+                if self.pos >= self.text.len() {
+                    return Result.Err(self.fail("unexpected end of input"))
+                }
+                let e = self.peek()
+                self.pos = self.pos + 1
+                if e == 34 {
+                    out.push('"')
+                } else if e == 92 {
+                    out.push('\\')
+                } else if e == 47 {
+                    out.push('/')
+                } else if e == 98 {
+                    out.push((8 as u8) as char)
+                } else if e == 102 {
+                    out.push((12 as u8) as char)
+                } else if e == 110 {
+                    out.push('\n')
+                } else if e == 114 {
+                    out.push('\r')
+                } else if e == 116 {
+                    out.push('\t')
+                } else if e == 117 {
+                    let code = self.read_unicode_escape()?
+                    let decoded = match code.to_char() {
+                        Option.Some(c) => c,
+                        Option.None => return Result.Err(self.fail("invalid unicode escape")),
+                    }
+                    out.push(decoded)
+                } else {
+                    return Result.Err(self.fail_at("invalid escape", escape_at))
+                }
+                chunk = self.pos
+            } else {
+                self.pos = self.pos + 1
+            }
+        }
+        Result.Err(self.fail("unterminated string"))
+    }
+
+    priv fn read_unicode_escape(&mut self): Result<u32, DeError> {
+        let high = self.read_hex4()?
+        if high >= 55296 && high <= 56319 {
+            if !self.starts_with_at("\\u") {
+                return Result.Err(self.fail("invalid unicode escape"))
+            }
+            self.pos = self.pos + 2
+            let low = self.read_hex4()?
+            if low < 56320 || low > 57343 {
+                return Result.Err(self.fail("invalid unicode escape"))
+            }
+            return Result.Ok(65536 + ((high - 55296) << 10) + (low - 56320))
+        }
+        if high >= 56320 && high <= 57343 {
+            return Result.Err(self.fail("invalid unicode escape"))
+        }
+        Result.Ok(high)
+    }
+
+    priv fn read_hex4(&mut self): Result<u32, DeError> {
+        let mut value: u32 = 0
+        let mut i: usize = 0
+        while i < 4 {
+            if self.pos >= self.text.len() {
+                return Result.Err(self.fail("unexpected end of input"))
+            }
+            let digit = __hex_value(self.peek())
+            if digit < 0 {
+                return Result.Err(self.fail("invalid unicode escape"))
+            }
+            value = value * 16 + (digit as u32)
+            self.pos = self.pos + 1
+            i = i + 1
+        }
+        Result.Ok(value)
+    }
+
+    priv fn enter_node(&mut self): Result<(), DeError> {
+        self.nodes = self.nodes + 1
+        if self.nodes > self.limits.max_nodes {
+            return Result.Err(self.fail(format("maximum node count {} exceeded", self.limits.max_nodes)))
+        }
+        Result.Ok(())
+    }
+
+    priv fn parse_value(&mut self, depth: usize): Result<Value, DeError> {
+        self.skip_ws()
+        if self.at_end() {
+            return Result.Err(self.fail("unexpected end of input"))
+        }
+        self.enter_node()?
+        let b = self.peek()
+        if b == 123 {
+            self.parse_object(depth)
+        } else if b == 91 {
+            self.parse_array(depth)
+        } else if b == 34 {
+            let text = self.read_string()?
+            Result.Ok(Value.String(text))
+        } else if b == 116 {
+            self.read_literal("true", "expected a boolean")?
+            Result.Ok(Value.Bool(true))
+        } else if b == 102 {
+            self.read_literal("false", "expected a boolean")?
+            Result.Ok(Value.Bool(false))
+        } else if b == 110 {
+            self.read_literal("null", "expected null")?
+            Result.Ok(Value.Null)
+        } else if b == 45 || (b >= 48 && b <= 57) {
+            let text = self.read_number_text()?
+            Result.Ok(Value.Number(Number { text: text }))
+        } else {
+            Result.Err(self.fail("expected a value"))
+        }
+    }
+
+    priv fn parse_object(&mut self, depth: usize): Result<Value, DeError> {
+        let nested = depth + 1
+        if nested > self.limits.max_depth {
+            return Result.Err(self.fail(format("maximum nesting depth {} exceeded", self.limits.max_depth)))
+        }
+        self.pos = self.pos + 1
+        let mut entries = List<(String, Value)>.new()
+        let mut names = List<String>.new()
+        self.skip_ws()
+        if self.at_end() {
+            return Result.Err(self.fail("unexpected end of input"))
+        }
+        if self.peek() == 125 {
+            self.pos = self.pos + 1
+            return Result.Ok(Value.Object(entries))
+        }
+        loop {
+            self.skip_ws()
+            if self.at_end() {
+                return Result.Err(self.fail("unexpected end of input"))
+            }
+            let key_at = self.pos
+            let key = self.read_string()?
+            if __contains_name(&names, key.as_str()) {
+                return Result.Err(self.fail_at(format("duplicate key '{key}'"), key_at))
+            }
+            names.push(key.clone())
+            self.expect_byte(58, "expected ':'")?
+            let value = self.parse_value(nested)?
+            entries.push((key, value))
+            self.skip_ws()
+            if self.at_end() {
+                return Result.Err(self.fail("unexpected end of input"))
+            }
+            let b = self.peek()
+            if b == 125 {
+                self.pos = self.pos + 1
+                return Result.Ok(Value.Object(entries))
+            }
+            if b == 44 {
+                self.pos = self.pos + 1
+                self.skip_ws()
+                if self.at_end() {
+                    return Result.Err(self.fail("unexpected end of input"))
+                }
+                if self.peek() == 125 {
+                    return Result.Err(self.fail("trailing comma"))
+                }
+                continue
+            }
+            return Result.Err(self.fail("expected ',' or '}}'"))
+        }
+    }
+
+    priv fn parse_array(&mut self, depth: usize): Result<Value, DeError> {
+        let nested = depth + 1
+        if nested > self.limits.max_depth {
+            return Result.Err(self.fail(format("maximum nesting depth {} exceeded", self.limits.max_depth)))
+        }
+        self.pos = self.pos + 1
+        let mut items = List<Value>.new()
+        self.skip_ws()
+        if self.at_end() {
+            return Result.Err(self.fail("unexpected end of input"))
+        }
+        if self.peek() == 93 {
+            self.pos = self.pos + 1
+            return Result.Ok(Value.Array(items))
+        }
+        loop {
+            let value = self.parse_value(nested)?
+            items.push(value)
+            self.skip_ws()
+            if self.at_end() {
+                return Result.Err(self.fail("unexpected end of input"))
+            }
+            let b = self.peek()
+            if b == 93 {
+                self.pos = self.pos + 1
+                return Result.Ok(Value.Array(items))
+            }
+            if b == 44 {
+                self.pos = self.pos + 1
+                self.skip_ws()
+                if self.at_end() {
+                    return Result.Err(self.fail("unexpected end of input"))
+                }
+                if self.peek() == 93 {
+                    return Result.Err(self.fail("trailing comma"))
+                }
+                continue
+            }
+            return Result.Err(self.fail("expected ',' or ']'"))
+        }
+    }
+}
+
+/// Whether `b` is a decimal digit.
+priv fn __is_digit(b: u8): bool {
+    b >= 48 && b <= 57
+}
+
+/// The value of a hexadecimal digit, or -1 when `b` is not one.
+priv fn __hex_value(b: u8): i32 {
+    if b >= 48 && b <= 57 {
+        (b - 48) as i32
+    } else if b >= 97 && b <= 102 {
+        (b - 87) as i32
+    } else if b >= 65 && b <= 70 {
+        (b - 55) as i32
+    } else {
+        -1
+    }
+}
+
+// Tests for the document value and JSON Pointer API (issue #1790).
+
+test "document pointers: root, empty key, escapes, and missing versus null" {
+    let doc = Document.parse(r#"{"": {"": 7}, "a/b": {"m~n": 8, "~1": 9}, "a": [10, null]}"#).unwrap()
+    assert_eq(doc.pointer("").unwrap(), Option.Some((*doc.root()).clone()))?
+    assert_eq(doc.pointer("/").unwrap().unwrap().kind(), ValueKind.Object)?
+    assert_eq(doc.pointer("/").unwrap().unwrap().get("").unwrap().as_number().unwrap().text(), "7")?
+    assert_eq(doc.pointer("//").unwrap().unwrap().as_number().unwrap().text(), "7")?
+    assert_eq(doc.pointer("/a~1b/m~0n").unwrap().unwrap().as_number().unwrap().text(), "8")?
+    // `~01` decodes to `~1`, not `/`: `~0` is decoded as a single pass.
+    assert_eq(doc.pointer("/a~1b/~01").unwrap().unwrap().as_number().unwrap().text(), "9")?
+    assert_eq(doc.pointer("/a/0").unwrap().unwrap().as_number().unwrap().as_i64(), Option.Some(10))?
+    assert_eq(doc.pointer("/a/1").unwrap(), Option.Some(Value.Null))?
+    assert_eq(doc.pointer("/a/2").unwrap(), Option.None)?
+    assert_eq(doc.pointer("/absent").unwrap(), Option.None)?
+    assert_eq(doc.pointer("/a/1/x").unwrap(), Option.None)?
+    assert_eq(doc.pointer("/").unwrap().unwrap().kind(), ValueKind.Object)?
+}
+
+test "document pointer errors and array index rules" {
+    let doc = Document.parse(r#"[10, 20]"#).unwrap()
+    assert_eq(doc.pointer("/0").unwrap().unwrap().as_number().unwrap().as_i64(), Option.Some(10))?
+    assert_eq(doc.pointer("/1").unwrap().unwrap().as_number().unwrap().as_i64(), Option.Some(20))?
+    assert_eq(doc.pointer("/2").unwrap(), Option.None)?
+    assert_eq(doc.pointer("/-").unwrap(), Option.None)?
+    assert_eq(doc.pointer("/99999999999999999999999999999999999999").unwrap(), Option.None)?
+    assert(doc.pointer("/01").is_err())?
+    assert(doc.pointer("/00").is_err())?
+    assert(doc.pointer("/-1").is_err())?
+    assert(doc.pointer("/+1").is_err())?
+    assert(doc.pointer("/one").is_err())?
+    let object = Document.parse(r#"{}"#).unwrap()
+    assert(object.pointer("a").is_err())?
+    assert(object.pointer("/~2").is_err())?
+    assert(object.pointer("/~").is_err())?
+    assert(object.pointer("/a~").is_err())?
+    assert_eq(pointer_tokens("/~0/~1").unwrap(), List<String>.from(["~".to_string(), "/".to_string()]))?
+}
+
+test "document duplicate keys and numeric representation" {
+    let duplicate = Document.parse(r#"{"a": 1, "a": 2}"#)
+    assert(duplicate.is_err())?
+    assert_eq(format("{}", duplicate.unwrap_err()).as_str(), "line 1, column 10: duplicate key 'a'")?
+
+    let doc = Document
+        .parse(
+            r#"{"int": -42, "uint": 18446744073709551615, "big": 123456789012345678901234567890, "f": 1.0, "e": 1e999}"#,
+        )
+        .unwrap()
+    let int = doc.pointer("/int").unwrap().unwrap().as_number().unwrap()
+    assert_eq(int.text(), "-42")?
+    assert_eq(int.as_i64(), Option.Some(-42))?
+    assert_eq(int.as_u64(), Option.None)?
+    let uint = doc.pointer("/uint").unwrap().unwrap().as_number().unwrap()
+    assert_eq(uint.as_u64(), Option.Some(18446744073709551615))?
+    assert_eq(uint.as_i64(), Option.None)?
+    let big = doc.pointer("/big").unwrap().unwrap().as_number().unwrap()
+    assert_eq(big.text(), "123456789012345678901234567890")?
+    assert_eq(big.as_i64(), Option.None)?
+    let frac = doc.pointer("/f").unwrap().unwrap().as_number().unwrap()
+    assert_eq(frac.text(), "1.0")?
+    assert_eq(frac.as_i64(), Option.None)?
+    assert_eq(frac.as_f64(), Option.Some(1.0))?
+    let huge = doc.pointer("/e").unwrap().unwrap().as_number().unwrap()
+    assert_eq(huge.text(), "1e999")?
+    assert_eq(huge.as_f64(), Option.None)?
+}
+
+test "document limits bound bytes, depth, and nodes" {
+    let bytes = Document.parse_with_limits("1234567890", Limits.new(9, 10, 10))
+    assert(bytes.is_err())?
+    assert(format("{}", bytes.unwrap_err()).as_str() == "document byte limit 9 exceeded")?
+    assert(Document.parse_with_limits("1234567890", Limits.new(10, 10, 10)).is_ok())?
+
+    let depth_ok = Document.parse_with_limits("[[1, 2]]", Limits.new(1000, 2, 100))
+    assert(depth_ok.is_ok())?
+    let depth = Document.parse_with_limits("[[[1]]]", Limits.new(1000, 2, 100))
+    assert(depth.is_err())?
+    assert(format("{}", depth.unwrap_err()).contains("maximum nesting depth 2 exceeded"))?
+
+    let nodes_ok = Document.parse_with_limits("[1, 2]", Limits.new(1000, 100, 3))
+    assert(nodes_ok.is_ok())?
+    let nodes = Document.parse_with_limits("[1, 2, 3]", Limits.new(1000, 100, 3))
+    assert(nodes.is_err())?
+    assert(format("{}", nodes.unwrap_err()).contains("maximum node count 3 exceeded"))?
+}
+
+test "document syntax errors keep line and column" {
+    assert_eq(format("{}", Document.parse("[1,]").unwrap_err()).as_str(), "line 1, column 4: trailing comma")?
+    assert_eq(
+        format("{}", Document.parse("01").unwrap_err()).as_str(),
+        "line 1, column 2: leading zeros are not allowed",
+    )?
+    assert(Document.parse("true false").is_err())?
+    assert_eq(
+        format("{}", Document.parse(r#"{"a": "\q"}"#).unwrap_err()).as_str(),
+        "line 1, column 8: invalid escape",
+    )?
+    assert(Document.parse(r#"{"a": 1}"#).unwrap().root().kind() == ValueKind.Object)?
+}

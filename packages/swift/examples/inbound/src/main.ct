@@ -1,0 +1,75 @@
+use std.env
+
+use swift.{Bridge, JsonBridge, MAX_BYTES, SwiftError, transform}
+
+struct Reading : Serialize {
+    label: String,
+    values: List<i32>,
+    trusted: bool,
+}
+
+struct Summary : Deserialize {
+    label: String,
+    values: List<i32>,
+    sum: i32,
+    trusted: bool,
+}
+
+struct Query : Serialize {
+    text: String,
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    assert(args.len() == 2 || args.len() == 3)
+    if args.len() == 3 {
+        assert(Bridge.open(args[2].as_str()).is_err())
+    }
+    let path = args[1].as_str()
+    let bridge = Bridge.open(path)?
+    let bytes: [u8; 3] = [0, 1, 255]
+    let saved = bridge.call(bytes[0..3])?
+    for _ in 0..128 {
+        assert_eq(bridge.call(bytes[0..3])?, saved.clone())
+    }
+    assert_eq(saved, List<u8>.from([255 as u8, 1, 0]))
+    assert_eq(bridge.call(bytes[0..0])?.len(), 0)
+    assert_eq(transform(path, bytes[0..3])?, saved)
+    match bridge.call(bytes[2..3]) {
+        Result.Err(SwiftError.Foreign { status }) => { assert_eq(status, 2) }
+        _ => { assert(false) }
+    }
+    let mut full = List<u8>.with_capacity(MAX_BYTES + 1)
+    for i in 0..MAX_BYTES {
+        full.push((i % 256) as u8)
+    }
+    let output = bridge.call(full.as_slice())?
+    assert_eq(output.len(), MAX_BYTES)
+    for i in 0..MAX_BYTES {
+        assert_eq(output[i], full[MAX_BYTES - 1 - i])
+    }
+    full.push(0)
+    match bridge.call(full.as_slice()) {
+        Result.Err(SwiftError.TooLarge) => {}
+        _ => { assert(false) }
+    }
+    let typed = JsonBridge.open(path)?
+    let result = typed.invoke<Reading, Summary>("summarize", Reading {
+        label: "raíces\0🌱".to_string(),
+        values: List<i32>.from([5, -2, 8]),
+        trusted: true,
+    })?
+    assert_eq(result.label, "raíces\0🌱".to_string())
+    assert_eq(result.values, List<i32>.from([5, -2, 8]))
+    assert_eq(result.sum, 11)
+    assert(result.trusted)
+    let upper = typed.invoke<Query, String>("uppercase", Query { text: "rábano".to_string() })?
+    assert_eq(upper, "RÁBANO".to_string())
+    assert(typed.invoke<Query, String>("not_present", Query { text: "x".to_string() }).is_err())
+    assert(typed.invoke<Query, Summary>("summarize", Query { text: "not a reading".to_string() }).is_err())
+    assert(typed.invoke<Query, String>("uppercase", Query { text: "".to_string() }).is_err())
+    assert(typed.invoke<Query, bool>("uppercase", Query { text: "x".to_string() }).is_err())
+    let small = JsonBridge.open(path, response_capacity: 1)?
+    assert(small.invoke<Query, String>("uppercase", Query { text: "cannot fit".to_string() }).is_err())
+    Result.Ok(())
+}

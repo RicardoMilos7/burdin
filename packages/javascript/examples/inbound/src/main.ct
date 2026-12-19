@@ -1,0 +1,109 @@
+use std.env
+use std.time.Duration
+
+use javascript.{Arguments, JavascriptError, LocalModule, Module}
+
+fn expect_error<T>(result: Result<T>, description: str) {
+    match result {
+        Result.Ok(_) => panic("expected JavaScript error"),
+        Result.Err(err) => {
+            let actual = err.downcast<JavascriptError>().unwrap()
+            assert_eq(actual.to_string().as_str(), description)
+        }
+    }
+}
+
+struct Greeting : Serialize, Deserialize {
+    greeting: String,
+    name: String,
+}
+
+struct Combined : Deserialize {
+    message: String,
+    total: f64,
+    active: bool,
+    original: Greeting,
+    scores: List<f64>,
+}
+
+fn typed(runtime: str, path: str): Result<()> {
+    let module = Module.new(runtime, path)?
+    let mut args = Arguments.new()
+    let greeting = Greeting { greeting: "Hola".to_string(), name: "café".to_string() }
+    let scores: List<f64> = List.from([1.25, 2.5])
+    args.push(&greeting)?
+    args.push(&scores)?
+    args.push(&true)?
+    let response = module.call<Combined>("combine", &args)?
+    assert_eq(response.message.as_str(), "Hola, café")
+    assert_eq(response.total, 3.75)
+    assert(response.active)
+    assert_eq(response.original.greeting.as_str(), "Hola")
+    assert_eq(response.scores, scores)
+    let empty = Arguments.new()
+    assert(module.call<bool>("ready", &empty)?)
+    assert(module.call<Option<String>>("optionalValue", &empty)?.is_none())
+    expect_error(module.call<String>("ready", &empty), "the JavaScript result does not match the requested Carrot type")
+    for name in ["missingValue", "infinite", "circular", "exotic", "unsafe"] {
+        expect_error(module.call<String>(name, &empty), "the JavaScript result is not supported JSON")
+    }
+    expect_error(module.call<String>("bigText", &empty), "JavaScript output is larger than 1 MiB")
+    expect_error(module.call<String>("rejects", &empty), "the JavaScript module could not be loaded or the call failed")
+    expect_error(
+        module.call_timeout<String>("spin", &empty, Duration.from_millis(250)),
+        "the JavaScript subprocess exceeded the call deadline",
+    )
+    let mut invalid = Arguments.new()
+    let large: u64 = 9007199254740992
+    invalid.push(&large)?
+    expect_error(module.call<bool>("ready", &invalid), "JavaScript arguments must serialize to supported JSON values")
+    let mut many = Arguments.new()
+    for _ in 0..64 {
+        many.push(&true)?
+    }
+    assert(many.push(&true).is_err())
+    assert(module.call<bool>("ready", &many)?)
+    Result.Ok(())
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    assert_eq(args.len(), 3)
+    let empty = List<u8>.new()
+    let runtime = args[1].as_str()
+    let path = args[2].as_str()
+    let bytes: List<u8> = List.from([0, 65, 195, 169, 255])
+    let call = LocalModule.new(runtime, path, "echo")?
+    assert_eq(call.call(bytes.as_slice())?, bytes)
+    assert_eq(call.call(empty.as_slice())?.len(), 0)
+    let mut limit = List<u8>.new()
+    for _ in 0..1048576 {
+        limit.push(42)
+    }
+    assert_eq(call.call(limit.as_slice())?, limit)
+    limit.push(42)
+    expect_error(call.call(limit.as_slice()), "JavaScript input is larger than 1 MiB")
+    let view = LocalModule.new(runtime, path, "subview")?
+    assert_eq(view.call(bytes.as_slice())?, bytes)
+    let missing = LocalModule.new(runtime, path, "missing")?
+    expect_error(missing.call(empty.as_slice()), "the local module does not export the requested function")
+    let bad = LocalModule.new(runtime, path, "badResult")?
+    expect_error(bad.call(empty.as_slice()), "the JavaScript function must return Uint8Array")
+    let big = LocalModule.new(runtime, path, "tooBig")?
+    expect_error(big.call(empty.as_slice()), "JavaScript output is larger than 1 MiB")
+    for name in ["rejects", "throws", "exits"] {
+        let rejected = LocalModule.new(runtime, path, name)?
+        expect_error(rejected.call(empty.as_slice()), "the JavaScript module could not be loaded or the call failed")
+    }
+    for name in ["spin", "handles"] {
+        let stuck = LocalModule.new(runtime, path, name)?
+        expect_error(
+            stuck.call_timeout(empty.as_slice(), Duration.from_millis(250)),
+            "the JavaScript subprocess exceeded the call deadline",
+        )
+    }
+    assert_eq(call.call(bytes.as_slice())?, bytes)
+    typed(runtime, path)?
+    println("Local JavaScript byte and typed adapters passed")
+    Result.Ok(())
+}

@@ -182,6 +182,30 @@ fn main() {
 TCP sockets and their addresses. Inside a task, socket operations wait without blocking a thread. See
 [concurrency](/guide/concurrency/).
 
+`std.net` also has pure value types for IPv4 and IPv6 addresses and CIDR prefixes: `Ipv4Addr`, `Ipv6Addr`, `IpAddr`,
+`Ipv4Prefix`, `Ipv6Prefix`, and `IpPrefix`. They parse and format addresses (canonical RFC 5952 IPv6), construct
+prefixes strictly or with explicit normalization, and test containment and overlap without any OS or DNS access.
+`Ipv4Prefix.new(addr, len)` and `Ipv4Prefix.parse("addr/len")` reject nonzero host bits; `new_normalized` and
+`parse_normalized` clear them. `IpPrefix` checks across IPv4 and IPv6 return false. See the
+[standard library specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/stdlib.md).
+
+```carrot
+use std.net.{IpAddr, IpPrefix, Ipv4Addr, Ipv4Prefix, Ipv6Prefix}
+
+fn main() {
+    let host = Ipv4Addr.parse("192.0.2.1").unwrap()
+    let prefix = Ipv4Prefix.parse_normalized("192.0.2.1/24").unwrap()
+    assert(prefix.contains(host))
+    assert_eq(prefix.to_text().as_str(), "192.0.2.0/24")
+
+    let v6 = Ipv6Prefix.parse("2001:0db8:0000:0000::/32").unwrap()
+    let mixed = IpPrefix.parse("2001:db8::/32").unwrap()
+    println("{}", v6)
+    println("{}", mixed.contains(IpAddr.parse("2001:db8:1::1").unwrap()))
+    println("{}", mixed.overlaps(IpPrefix.parse("192.0.2.128/25").unwrap()))
+}
+```
+
 ## Tasks, channels, and shared state
 
 - **Tasks and threads.** Use `task.spawn` and `task.scope` to run work on the task pool, and `task.workers` to
@@ -205,7 +229,8 @@ TCP sockets and their addresses. Inside a task, socket operations wait without b
 
 The serialization framework (`std.serialize`): `Serialize` and `Deserialize`, derives for structs and enums, and the
 format-side serializers. The `json` and `toml` official packages build on it. See
-[packages and modules](/guide/packages-and-modules/).
+[packages and modules](/guide/packages-and-modules/). For unknown-shape JSON, `json.Document` and `json.Value` provide
+a bounded owned tree with exact number text and read-only RFC 6901 pointers; see [working with JSON](/guide/json/).
 
 Derived `Serialize` and `Deserialize` impls read annotations from `std.serialize`:
 
@@ -303,6 +328,56 @@ Use [audio](/guide/audio/) to mix signed PCM16, read and write WAVE bytes, and s
 For exact fractions and arbitrary-precision integer and decimal calculations, see the [bignum guide](/guide/bignum/).
 
 Use [tui](/guide/tui/) for interactive terminal applications. The [package specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/tui.md) describes the layout, rendering and event rules.
+
+### CSV from files and pipes
+
+`csv.from_str` and `csv.Reader` start from the whole text. For a large file or a pipe, use `csv.StreamReader` over any
+`Read`: it keeps one chunk of the source and the record being collected, so memory follows the largest record, not the
+input. The rules are `Reader`'s (quoting, `\n`, `\r\n`, and lone `\r` line endings, blank lines, a byte order mark,
+header names, typed and raw records, and the line and column of an error); the chunk size never changes the records.
+
+A field, a record, and the number of fields each have a limit, checked before the reader holds one more byte
+(`set_limits`; the defaults are 1 MiB, 4 MiB, and 10,000). A read returns `Result<Option<T>, csv.StreamError>`: `None` is
+the end of the input, `StreamError.Data` is text that is not valid CSV, not UTF-8, or does not fit the type,
+`StreamError.Limit` is a limit exceeded, and `StreamError.Io` is the source failing. After a syntax, UTF-8, or limit
+error the input ends.
+
+```carrot
+use csv
+use csv.{StreamError, StreamReader}
+
+struct Sale: Deserialize {
+    item: String
+    qty: u32
+}
+
+fn main() {
+    let source = Cursor.from_text("item,qty\nInk,12\n\"Pen, blue\",3\n")
+    let mut reader = StreamReader.new(source)
+    reader.set_limits(1024, 4096, 16)
+    let mut total: u32 = 0
+    loop {
+        match reader.read<Sale>() {
+            Result.Ok(Option.Some(sale)) => {
+                println("{}: {}", sale.item, sale.qty)
+                total = total + sale.qty
+            }
+            Result.Ok(Option.None) => break,
+            Result.Err(StreamError.Io(e)) => {
+                println("cannot read: {}", e)
+                break
+            }
+            Result.Err(e) => {
+                println("bad input: {}", e)
+                break
+            }
+        }
+    }
+    println("total {}", total)
+}
+```
+
+The package README has the full rules: [csv](https://github.com/RicardoMilos7/carrot/blob/main/packages/csv/README.md).
 
 ### Parsing text and binary data
 

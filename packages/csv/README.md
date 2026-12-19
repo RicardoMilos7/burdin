@@ -50,8 +50,56 @@ reader.read_row(): Result<Option<List<String>>, DeError>             // the next
 
 "Streaming" means one record at a time: `read` parses one record and keeps no record after it, and `write` buffers one
 record and appends it to the output, which `take` hands over after every record so a caller never holds the whole
-table. The reader keeps a copy of the input text (the framework's v1 zero-copy story, SER11), so it is not an
-incremental reader of a file.
+table. `Reader` keeps a copy of the input text (the framework's v1 zero-copy story, SER11), so it is not an
+incremental reader of a file; `StreamReader` is (see "Streaming input").
+
+## Streaming input
+
+`StreamReader<R: Read>` reads CSV from any `std.io` `Read`: a file, a pipe, a socket, or a decompressor. The decision
+(issue #1785) is a `Read`-backed reader that shares `Reader`'s parser, not a push-chunk decoder: a caller that already
+has the bytes in a `Read` needs no loop of its own, and the chunk boundaries are the reader's business, not the
+caller's.
+
+```
+StreamReader.new(source: R): StreamReader<R>                              // commas, a header row
+StreamReader.with_options(source: R, delimiter: char, has_headers: bool): Result<StreamReader<R>, DeError>
+reader.set_limits(max_field_bytes: usize, max_record_bytes: usize, max_columns: usize)
+reader.set_chunk_size(bytes: usize)                                       // how much one read asks for (8 KiB; at least 1)
+reader.set_headers(names: List<String>)
+reader.headers(): Result<List<String>, StreamError>
+reader.read<T: Deserialize>(): Result<Option<T>, StreamError>            // the next record; None at the end
+reader.read_row(): Result<Option<List<String>>, StreamError>             // the next record as text
+
+error enum StreamError {
+    Io(IoError)                                              // the source failed
+    Data(DeError)                                            // not valid CSV, not UTF-8, or does not fit the type
+    Limit { what: String, limit: usize, line: i32, column: i32 }   // a limit was exceeded
+}
+```
+
+- **CS1. One parser.** A record is found by a small scanner (where a field starts, whether a quote is open, and the
+  line ending), and its text is then parsed and deserialized by `Reader`. Quoting, the three line endings, blank
+  lines, the byte order mark, headers and `set_headers`, `T` and raw rows, the strict number rules, and the text of
+  every error are `Reader`'s, not a copy of them. The same input gives the same records and the same error message at
+  every chunk size, down to one byte per read, and the same as `Reader` and `from_str` give.
+- **CS2. Positions count from the start of the source.** The line and column of an error are those `Reader` would give
+  for the whole text: a column counts Unicode scalar values, and a line ends at `\n`, `\r\n`, or a lone `\r`.
+- **CS3. Bounded state.** The reader holds one chunk of the source, the bytes of the record being collected, and that
+  record's fields, and nothing of an earlier record but the header row. A read that would take a record past a limit
+  fails first: the size of a field and of a record are counted in bytes of the text as written (quotes, doubled quotes,
+  and delimiters count, and so do line endings inside quotes), and the number of fields in a record. The defaults are
+  1 MiB, 4 MiB, and 10,000; the reported line and column are those of the byte that would have crossed the limit.
+  A quote that is never closed therefore ends in a `Limit` error on a source with no end, not a read of the whole
+  source (on a source that ends, it is `unterminated quoted field`, as for `Reader`).
+- **CS4. Three kinds of failure, and the end.** The end of the source is `Ok(Option.None)`, every time it is asked. A
+  failure of the source is `StreamError.Io`, whatever its kind (an `UnexpectedEof` from the source is a failure, not a
+  clean end), and a read the system interrupted is retried. Text that is not valid CSV, a record that is not valid
+  UTF-8 (reported at the first bad byte), a ragged record, and a value that does not parse are `StreamError.Data`
+  with the `DeError` `Reader` gives. A limit is `StreamError.Limit`.
+- **CS5. After an error.** A syntax error, invalid UTF-8, or a limit ends the input: the next read is `Ok(Option.None)`
+  (as for `Reader`). A ragged record or a value error leaves the reader at the next record. An `Io` error leaves the
+  reader as it was, so the same read can be tried again.
+- **CS6. The byte order mark.** A leading `EF BB BF` is skipped however the source splits it.
 
 ## Records
 
@@ -120,7 +168,11 @@ back as it is read, and compare with writing the whole list), `semicolon`, `nohe
 `\r\n` by the script), `raw` and `crlf_raw` and `cr_raw` (the text fields of every record), and `bad` and `bad_raw`
 (malformed input, one document per file), each with an `.expected` golden. It also checks the implicit `use csv` load and
 the official pin in `carrot.lock`. The `test` items in
-`src/csv.ct` run the writer errors and the hand-written sequence record (`carrot_test_driver check_source_tests`).
+`src/csv.ct` run the writer errors, the hand-written sequence record, and the stream reader (CS1-CS6: equal records and
+errors at nine chunk sizes, a CRLF, a doubled quote, and a byte order mark split across reads, the limits, a source that
+never ends, and the three kinds of failure) (`carrot_test_driver check_source_tests`). The same fixtures run a second
+time through `StreamReader` over a source that gives 1, 5, and 8192 bytes per read, and each must print its `.expected`
+file (`check_csv`).
 
 
 ## Parallel encoding and decoding

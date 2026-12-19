@@ -1,0 +1,7 @@
+[
+  {
+    "name": "transform",
+    "args": [{"name": "input", "type": "bytes"}, {"name": "key", "type": "byte"}],
+    "returns": "bytes"
+  }
+]

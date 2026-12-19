@@ -1249,7 +1249,7 @@ fn add() -> Command {
         .about("Add a path or git dependency to carrot.toml")
         .override_usage(
             "carrot add [<name>] --path <dir> [--manifest-path <path>]\n       \
-             carrot add [<name>] --git <url> [--branch <branch> | --tag <tag> | --rev <commit>] [--manifest-path <path>]",
+             carrot add [<name>] --git <url> [--subdir <dir>] [--branch <branch> | --tag <tag> | --rev <commit>] [--manifest-path <path>]",
         )
         .arg(
             Arg::new("name")
@@ -1258,7 +1258,8 @@ fn add() -> Command {
         )
         .args([
             option("path", "dir", "A package directory, relative to the working directory"),
-            option("git", "url", "A git repository whose root is a package"),
+            option("git", "url", "A git repository containing a package (at its root unless --subdir is set)"),
+            option("subdir", "dir", "With --git: a repository-relative subdirectory containing carrot.toml"),
             option("branch", "branch", "With --git: the branch to pin (default: the repository's default branch)"),
             option("tag", "tag", "With --git: the tag to pin"),
             option("rev", "commit", "With --git: the commit to pin"),

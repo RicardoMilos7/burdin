@@ -110,7 +110,11 @@ A test block can sit anywhere in a file, and a file can hold many tests. Tests c
 each test close to the function it checks, so a reader sees the rule and its check together.
 
 Doc comments can also hold examples. A code block in a `///` comment is compiled and run as a test, so an example in the
-documentation cannot go out of date.
+documentation cannot go out of date. Doc tests reuse the package's pinned dependency resolution: a git dependency stays
+on the commit in `carrot.lock` even if the branch moves, and `--locked`, `--offline`, and `--frozen` apply to doc tests
+the same way as to ordinary tests. Under `--offline`/`--frozen`, a missing cached dependency is a setup failure rather
+than a compile error that a `compile_fail` example could accept. The project's `carrot.lock` is never rewritten by a
+doc test.
 
 When testing the native `fonts`, `gpu`, or `radish` package directly, its doc examples keep the same bundled native
 bridge as its test blocks. This also works for a copied source-test package: there is no need to point

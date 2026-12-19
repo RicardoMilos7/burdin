@@ -140,3 +140,78 @@ test "wheel hover transfers notice timer protection under a stationary pointer" 
     assert(queue.activate(first).is_none())?
     assert_eq(queue.activate(last), Option.Some(2))?
 }
+
+test "wheel remainder reaches ancestors near either edge on each axis" {
+    for horizontal in [false, true] {
+        for reverse in [false, true] {
+            let content = button("Content").on_press(1).width(300.0).height(240.0)
+            let inner = scroll(content).width(80.0).height(40.0).at(40.0, 40.0).key("inner")
+            let mut tree = Tree<i32>.new(120.0, 100.0)
+            tree.rebuild(scroll(stack([inner]).width(400.0).height(400.0)))
+            let pane = tree.find_key("inner").unwrap()
+            let limit = if horizontal { 220.0 } else { 200.0 }
+            let start = if reverse { 4.0 } else { limit - 4.0 }
+            let outer = if reverse { 30.0 } else { 0.0 }
+            let delta = if reverse { -30.0 } else { 30.0 }
+            assert(tree.scroll_by(pane, if horizontal { start } else { 0.0 }, if horizontal { 0.0 } else { start }))?
+            if reverse {
+                assert(tree.scroll_by(0, if horizontal { outer } else { 0.0 }, if horizontal { 0.0 } else { outer }))?
+            }
+            let bounds = tree.nodes[pane].bounds
+            let _ = tree.dispatch(
+                Input.Scroll(
+                    bounds.x + 12.0,
+                    bounds.y + 12.0,
+                    if horizontal { delta } else { 0.0 },
+                    if horizontal { 0.0 } else { delta },
+                ),
+            )
+            assert_eq(tree.nodes[pane].scroll_x, if horizontal && !reverse { limit } else { 0.0 })?
+            assert_eq(tree.nodes[pane].scroll_y, if !horizontal && !reverse { limit } else { 0.0 })?
+            let expected_outer = if reverse { 4.0 } else { 26.0 }
+            assert_eq(tree.nodes[0].scroll_x, if horizontal { expected_outer } else { 0.0 })?
+            assert_eq(tree.nodes[0].scroll_y, if horizontal { 0.0 } else { expected_outer })?
+        }
+    }
+}
+
+test "wheel remainder preserves fractional diagonal movement across orthogonal views" {
+    for horizontal in [false, true] {
+        let content = button("Content")
+            .on_press(1)
+            .width(if horizontal { 300.0 } else { 80.0 })
+            .height(if horizontal { 40.0 } else { 240.0 })
+        let inner = scroll(content).width(80.0).height(40.0).key("inner")
+        let mut tree = Tree<i32>.new(120.0, 100.0)
+        tree.rebuild(
+            scroll(
+                stack([inner])
+                    .width(if horizontal { 120.0 } else { 400.0 })
+                    .height(if horizontal { 400.0 } else { 100.0 }),
+            ),
+        )
+        let pane = tree.find_key("inner").unwrap()
+        let _ = tree.dispatch(Input.Scroll(12.0, 12.0, 7.25, 12.5))
+        assert_eq(tree.nodes[pane].scroll_x, if horizontal { 7.25 } else { 0.0 })?
+        assert_eq(tree.nodes[pane].scroll_y, if horizontal { 0.0 } else { 12.5 })?
+        assert_eq(tree.nodes[0].scroll_x, if horizontal { 0.0 } else { 7.25 })?
+        assert_eq(tree.nodes[0].scroll_y, if horizontal { 12.5 } else { 0.0 })?
+    }
+}
+
+test "wheel remainder stops after partial consumption at an explicit boundary" {
+    let inner = scroll(button("Content").on_press(1).width(300.0).height(240.0))
+        .width(80.0)
+        .height(40.0)
+        .stop_bubbling()
+        .key("inner")
+    let mut tree = Tree<i32>.new(120.0, 100.0)
+    tree.rebuild(scroll(stack([inner]).width(400.0).height(400.0)))
+    let pane = tree.find_key("inner").unwrap()
+    assert(tree.scroll_by(pane, 216.0, 196.0))?
+    let _ = tree.dispatch(Input.Scroll(12.0, 12.0, 30.25, 30.5))
+    assert_eq(tree.nodes[pane].scroll_x, 220.0)?
+    assert_eq(tree.nodes[pane].scroll_y, 200.0)?
+    assert_eq(tree.nodes[0].scroll_x, 0.0)?
+    assert_eq(tree.nodes[0].scroll_y, 0.0)?
+}

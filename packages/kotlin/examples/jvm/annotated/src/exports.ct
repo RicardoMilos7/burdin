@@ -1,0 +1,45 @@
+annotation kotlin on fn
+
+error enum ScoreError {
+    BelowZero "scores must not be negative",
+}
+
+struct ScoreInput : Serialize, Deserialize {
+    scores: List<i64>,
+}
+
+struct ScoreReport : Serialize, Deserialize {
+    total: i64,
+    count: i64,
+}
+
+#[kotlin]
+fn add(left: i64, right: i64): i64 {
+    left + right
+}
+
+#[kotlin]
+fn greet(name: String): String {
+    format("Hello, {}!", name)
+}
+
+#[kotlin]
+fn summarize(input: ScoreInput): Result<ScoreReport, ScoreError> {
+    let mut total: i64 = 0
+    for score in input.scores.as_slice() {
+        if score < 0 {
+            return Result.Err(ScoreError.BelowZero)
+        }
+        total = total + score
+    }
+    Result.Ok(ScoreReport { total, count: input.scores.len() as i64 })
+}
+
+#[kotlin]
+fn alias(name: Option<String>): Option<String> {
+    name
+}
+
+fn not_exported(): i32 {
+    42
+}

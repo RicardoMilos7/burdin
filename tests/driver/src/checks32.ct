@@ -887,7 +887,7 @@ fn error_docs_example(
                 }
                 linked = linked + 1
                 checker.bump()
-                let expected_url = format("https://ricardomilos7.github.io/burdin/errors/{}", code)
+                let expected_url = format("https://ricardomilos7.github.io/carrot/errors/{}", code)
                 let mut url_ok = false
                 let mut url_shown = "None".to_string()
                 match obj.get("url") {
@@ -1005,9 +1005,9 @@ fn check_error_docs(_args: &List<String>): i32 {
     }
 
     checker.bump()
-    if !docs_text.contains("https://ricardomilos7.github.io/burdin/errors/E") {
+    if !docs_text.contains("https://ricardomilos7.github.io/carrot/errors/E") {
         checker.problems.push(
-            "docs/error-codes.md: does not document the link scheme https://ricardomilos7.github.io/burdin/errors/<code>".to_string(),
+            "docs/error-codes.md: does not document the link scheme https://ricardomilos7.github.io/carrot/errors/<code>".to_string(),
         )
     }
     checker.bump()
@@ -1215,10 +1215,10 @@ fn check_error_docs(_args: &List<String>): i32 {
         if !explained_out.contains(format("//~ {}", code).as_str()) {
             checker.problems.push(format("carrot explain {} does not print its example", code))
         }
-        if !explained_out.contains(format("Online: https://ricardomilos7.github.io/burdin/errors/{}", code).as_str()) {
+        if !explained_out.contains(format("Online: https://ricardomilos7.github.io/carrot/errors/{}", code).as_str()) {
             checker.problems.push(
                 format(
-                    "carrot explain {} does not print its link https://ricardomilos7.github.io/burdin/errors/{}",
+                    "carrot explain {} does not print its link https://ricardomilos7.github.io/carrot/errors/{}",
                     code,
                     code,
                 ),

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "language": "javascript",
+  "module": "fixture",
+  "functions": [{
+    "name": "repeat",
+    "parameters": [{"name": "text", "type": "String"}, {"name": "count", "type": "i32"}],
+    "result": "Repeated"
+  }],
+  "types": [{
+    "name": "Repeated",
+    "fields": [{"name": "words", "type": "List<String>"}, {"name": "repeated", "type": "bool"}]
+  }]
+}

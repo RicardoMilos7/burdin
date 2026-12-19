@@ -39,6 +39,10 @@ Read these chapters in order if you are new to Carrot:
 18. [Platform bindings](/guide/platform-bindings/) — OS-specific bindings (`linux`, `macos`, `windows`) and `extern "C"`.
 19. [Testing](/guide/testing/) — `test` items, `carrot test`, fuzzing, and mutation testing.
 
+## Work with other languages
+
+[Language interop](/guide/language-interop/) explains how to call Python, JavaScript (Node and Bun), C#, Swift, or Kotlin from Carrot, and how to call back into Carrot.
+
 ## Where to go next
 
 - Prefer learning from complete programs? Browse the [examples](/examples/).

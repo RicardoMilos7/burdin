@@ -36,7 +36,7 @@ pub use sarif::{Rule, SARIF_SCHEMA, SARIF_VERSION, Tool};
 /// The root of the hosted error reference and lint reference. A code's page is `<URL_BASE>/errors/<code>` (and
 /// `<URL_BASE>/lints/<code>` for a lint), so every link ends in the code. The scheme is stable across versions:
 /// `carrot_test_driver check_error_docs` pins it (`spec/diagnostics.md`, DG12).
-pub const URL_BASE: &str = "https://ricardomilos7.github.io/burdin";
+pub const URL_BASE: &str = "https://ricardomilos7.github.io/carrot";
 
 /// Index of a file in a [`SourceMap`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -2273,7 +2273,7 @@ mod tests {
         assert_eq!(text.lines().count(), 1);
         let keys = [
             "\"type\":\"diagnostic\",\"version\":1,\"severity\":\"error\",\"code\":\"E0114\",\"message\":",
-            ",\"url\":\"https://ricardomilos7.github.io/burdin/errors/E0114\",\"span\":{\"file\":\"a.ct\",\"line\":1,",
+            ",\"url\":\"https://ricardomilos7.github.io/carrot/errors/E0114\",\"span\":{\"file\":\"a.ct\",\"line\":1,",
             ",\"labels\":[],\"notes\":[{\"message\":\"declared here\",\"span\":{\"file\":\"a.ct\"",
             ",\"help\":[],\"related\":[{\"span\":{\"file\":\"a.ct\"",
             ",\"children\":[],\"suggestions\":[{\"message\":\"add `mut` before this argument\",\"applicability\":\"manual\",",
@@ -2430,11 +2430,42 @@ mod tests {
 
     #[test]
     fn codes_link_to_the_reference_except_those_it_does_not_explain() {
-        assert_eq!(Code::TYPE_MISMATCH.url().as_deref(), Some("https://ricardomilos7.github.io/burdin/errors/E0003"));
-        assert_eq!(Code("L0007").url().as_deref(), Some("https://ricardomilos7.github.io/burdin/lints/L0007"));
+        assert_eq!(Code::TYPE_MISMATCH.url().as_deref(), Some("https://ricardomilos7.github.io/carrot/errors/E0003"));
+        assert_eq!(Code("L0007").url().as_deref(), Some("https://ricardomilos7.github.io/carrot/lints/L0007"));
         assert_eq!(Code("E9000").url(), None);
         assert_eq!(Code("X1").url(), None);
         assert_eq!(Code("E00AB").url(), None);
+    }
+
+    #[test]
+    fn e9000_has_no_link_in_json_sarif_or_human_output() {
+        let mut sources = SourceMap::default();
+        let file = sources.add("a.ct".into(), "x\n".into());
+        let mut d = Diagnostics::default();
+        d.error(Code("E9000"), Span::new(file, 0, 1), "not yet");
+        let json = json_of(&d, &sources);
+        assert!(json.contains("\"code\":\"E9000\""), "{json}");
+        assert!(json.contains("\"url\":null"), "{json}");
+        assert!(!json.contains("github.io/carrot/errors/E9000"), "{json}");
+        let human =
+            d.render_with(&sources, &RenderOptions { color: true, hyperlinks: true, ..RenderOptions::default() }).text;
+        assert!(!human.contains("\x1b]8"), "{human}");
+        let tool = Tool {
+            name: "carrot".into(),
+            version: "1.2.3".into(),
+            information_uri: URL_BASE.into(),
+            rules: Vec::new(),
+        };
+        let sarif = d
+            .render_with(&sources, &RenderOptions { format: DiagnosticFormat::Sarif, tool, ..RenderOptions::default() })
+            .text;
+        assert!(sarif.contains("\"informationUri\":\"https://ricardomilos7.github.io/carrot\""), "{sarif}");
+        assert!(
+            sarif.contains("{\"id\":\"E9000\",\"name\":\"E9000\",\"shortDescription\":{\"text\":\"E9000\"}}"),
+            "{sarif}"
+        );
+        assert!(!sarif.contains("helpUri"), "{sarif}");
+        assert!(!sarif.contains("github.io/carrot/errors/E9000"), "{sarif}");
     }
 
     #[test]
@@ -2447,7 +2478,7 @@ mod tests {
             d.render_with(&sources, &RenderOptions { color, hyperlinks, width: 0, ..RenderOptions::default() }).text
         };
         let link =
-            "\x1b]8;;https://ricardomilos7.github.io/burdin/errors/E0003\x1b\\\x1b[1;31mE0003\x1b[0m\x1b]8;;\x1b\\";
+            "\x1b]8;;https://ricardomilos7.github.io/carrot/errors/E0003\x1b\\\x1b[1;31mE0003\x1b[0m\x1b]8;;\x1b\\";
         assert!(render(true, true).contains(&format!("[{link}]")), "{}", render(true, true));
         assert!(!render(true, false).contains("\x1b]8"));
         // Without color there is no styling at all, links included.
@@ -2524,7 +2555,7 @@ mod tests {
         ));
         assert!(text.contains("\"tool\":{\"driver\":{\"name\":\"carrot\",\"version\":\"1.2.3\""), "{text}");
         assert!(text.contains("\"rules\":[{\"id\":\"E0114\",\"name\":\"Missing mut marker\""), "{text}");
-        assert!(text.contains("\"helpUri\":\"https://ricardomilos7.github.io/burdin/errors/E0114\""), "{text}");
+        assert!(text.contains("\"helpUri\":\"https://ricardomilos7.github.io/carrot/errors/E0114\""), "{text}");
         // A code the registry does not list gets a rule of its own, so every result can point at one.
         assert!(text.contains("{\"id\":\"L0007\",\"name\":\"L0007\""), "{text}");
         assert!(text.contains("\"ruleId\":\"E0114\",\"ruleIndex\":0,\"level\":\"error\""), "{text}");
