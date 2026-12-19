@@ -2712,16 +2712,27 @@ fn msvc_lib_tool() -> PathBuf {
 
 /// Copies a built executable to where the user asked for it, under the name the linker would have given it. The MSVC
 /// linker appends `.exe` to an output name with no extension, so `-o app` is `app.exe` on Windows. Copying a file onto
-/// itself is nothing to do.
+/// itself is nothing to do. A sibling temporary copy is renamed over the destination so the destination gets a fresh
+/// inode: overwriting a signed macOS executable in place invalidates the kernel's code-signing cache and the next
+/// launch is killed with SIGKILL.
 fn copy_executable(from: &Path, to: &Path) -> Result<(), ExitCode> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let to = if platform::windows() && to.extension().is_none() { to.with_extension("exe") } else { to.to_path_buf() };
     if from == to {
         return Ok(());
     }
-    std::fs::copy(from, &to).map(|_| ()).map_err(|e| {
+    let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let name = to.file_name().map(|n| n.to_string_lossy()).unwrap_or_else(|| "output".into());
+    let temporary =
+        parent.join(format!(".{name}.carrot-tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let result = std::fs::copy(from, &temporary).and_then(|_| std::fs::rename(&temporary, &to));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temporary);
         eprintln!("error: cannot write {}: {e}", to.display());
-        ExitCode::from(2)
-    })
+        return Err(ExitCode::from(2));
+    }
+    Ok(())
 }
 
 /// Writes one artifact file, reporting a failure the way the driver reports every I/O error.
@@ -3996,6 +4007,23 @@ mod tests {
 
     fn as_strings(args: Vec<OsString>) -> Vec<String> {
         args.into_iter().map(|arg| arg.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn copy_executable_replaces_the_destination() {
+        let dir = TempDir::new().unwrap();
+        let from = dir.path.join("from");
+        let to = dir.path.join("to");
+        std::fs::write(&from, b"new program").unwrap();
+        std::fs::write(&to, b"old program").unwrap();
+        copy_executable(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new program");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir.path)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".carrot-tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary executables left behind: {leftovers:?}");
     }
 
     #[test]

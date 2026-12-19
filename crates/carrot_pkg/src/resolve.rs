@@ -88,10 +88,23 @@ pub fn sync_with(dir: &Path, mode: Mode) -> Result<Synced, String> {
     Ok(Synced::Wrote)
 }
 
-/// Writes `carrot.lock` in `dir`.
+/// Writes `carrot.lock` in `dir` atomically: a concurrent reader sees either the old file or the complete new one.
 pub fn write(dir: &Path, lock: &Lockfile) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = dir.join(lockfile::FILE_NAME);
-    std::fs::write(&path, lock.render()).map_err(|e| format!("cannot write {}: {e}", source_path_text(&path)))
+    let temporary = dir.join(format!(
+        ".{}.tmp-{}-{}",
+        lockfile::FILE_NAME,
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = std::fs::write(&temporary, lock.render()).and_then(|()| std::fs::rename(&temporary, &path));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("cannot write {}: {e}", source_path_text(&path)));
+    }
+    Ok(())
 }
 
 /// The `--locked`/`--frozen` failure: the lockfile and the manifests disagree (PKG8, PKG52, PKG58).
@@ -829,6 +842,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn writing_a_lockfile_replaces_it_atomically() {
+        let s = Scratch::new("lockwrite");
+        let app = s.package("app", "[package]\nname = \"app\"\nversion = \"1.0.0\"\n");
+        let first = resolve(&app, None, None, false).unwrap().lock;
+        write(&app, &first).unwrap();
+        assert_eq!(fs::read_to_string(app.join("carrot.lock")).unwrap(), first.render());
+        let mut second = first.clone();
+        second.packages[0].version = Some("2.0.0".to_string());
+        write(&app, &second).unwrap();
+        assert_eq!(fs::read_to_string(app.join("carrot.lock")).unwrap(), second.render());
+        let leftovers: Vec<_> = fs::read_dir(&app)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary lockfiles left behind: {leftovers:?}");
     }
 
     #[test]
