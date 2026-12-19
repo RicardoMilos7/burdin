@@ -599,6 +599,20 @@ pub(crate) fn prepare_module(
     }
     if units > 1 || library && !single {
         let plan = split::prepare(&module, units, &opts.local_prefix);
+        if plan.units == 1 {
+            // Small library archives still need the split policy (symbol naming, inliner imports and per-function
+            // sections), but have no independent unit to send to another worker. Reuse this worker's module and
+            // target machine, avoiding an otherwise redundant whole-module bitcode write/parse/context allocation.
+            let started = std::time::Instant::now();
+            split::isolate_unit(&module, &plan, 0, opts.opt_level, opts.library_code, &machine)?;
+            let key = split::compile_unit(&module, &machine, opts.opt_level, object, opts.object_cache.as_ref())?;
+            if let Some(cache) = &opts.object_cache {
+                cache.prune(&key.into_iter().collect());
+            }
+            emitted.objects = vec![object.to_path_buf()];
+            emitted.unit_times = vec![started.elapsed()];
+            return Ok(PreparedModule::Done(emitted));
+        }
         let bitcode = module.write_bitcode_to_memory().as_slice().to_vec();
         let paths = (0..plan.units).map(|index| split::unit_path(object, index)).collect();
         return Ok(PreparedModule::Split {

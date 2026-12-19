@@ -42,15 +42,29 @@ def run_build(argv, env, log):
     }
 
 
-def sample(compiler, flags, source, output_expected, jobs, run_dir):
+def sample(compiler, flags, source, output_expected, jobs, run_dir, seed=None, expected_archives=None):
     run_dir.mkdir()
     env = dict(os.environ, CARROT_HOME=str(run_dir / "home"), CARROT_TARGET_DIR=str(run_dir / "target"),
                CARROT_JOBS=str(jobs))
     executable = run_dir / "program"
+    if seed is not None:
+        run_build([str(compiler), "build", "--offline", "-v", *flags, str(seed), "-o", str(run_dir / "seed")],
+                  env, run_dir / "seed.log")
     argv = [str(compiler), "build", "--offline", "-v", *flags, str(source), "-o", str(executable)]
     results = {}
     for name in ("cold", "warm"):
         results[name] = run_build(argv, env, run_dir / f"{name}.log")
+        if expected_archives is not None and name == "cold":
+            if "library code `std`" in results[name]["phases_ms"]:
+                raise RuntimeError("std was rebuilt after prewarming")
+            archives = sorted((run_dir / "home/cache/std/libraries").glob("perf_archive_*.a"))
+            if len(archives) != expected_archives:
+                raise RuntimeError(f"expected {expected_archives} local archives, found {len(archives)}")
+            for archive in archives:
+                members = subprocess.check_output(["ar", "t", archive], text=True).splitlines()
+                if len(members) != 1:
+                    raise RuntimeError(f"{archive.name} has {len(members)} members")
+            results[name]["one_member_archives"] = len(archives)
         actual = subprocess.run([executable], env=env, capture_output=True, check=True)
         if actual.stdout != output_expected or actual.stderr:
             raise RuntimeError(f"{compiler} {name} executable output mismatch: stdout={actual.stdout!r}, "
@@ -94,10 +108,16 @@ def main():
     parser.add_argument("--profile", choices=["debug", "release"], default="release")
     parser.add_argument("--jobs", type=int, default=1, help="CARROT_JOBS for every build")
     parser.add_argument("--pairs", type=int, default=5, help="paired runs, alternating AB/BA")
+    parser.add_argument("--prewarm-source", type=Path, help="build this file outside timing in each sample's cache")
+    parser.add_argument("--expect-small-archives", type=int,
+                        help="check the seeded fixture kept std warm and produced this many one-member archives")
     parser.add_argument("--output", type=Path, required=True, help="new file for JSON results")
     args = parser.parse_args()
     if sys.platform != "linux" or args.pairs < 1 or args.jobs < 1:
         parser.error("Linux is required; --pairs and --jobs must be positive")
+    if args.expect_small_archives is not None and (args.expect_small_archives < 1 or args.prewarm_source is None):
+        parser.error("--expect-small-archives requires a positive count and --prewarm-source")
+    seed = args.prewarm_source.resolve(strict=True) if args.prewarm_source else None
     compilers = {name: getattr(args, name).resolve(strict=True) for name in ("baseline", "candidate")}
     source = args.source.resolve(strict=True)
     expected = args.expected.read_bytes()
@@ -108,6 +128,7 @@ def main():
         "jobs": args.jobs,
         "profile": args.profile,
         "source": str(source),
+        "prewarm_source": str(seed) if seed is not None else None,
         "compilers": {name: {"path": str(path),
                              "version": subprocess.check_output([path, "--version"], text=True).strip()}
                       for name, path in compilers.items()},
@@ -121,7 +142,8 @@ def main():
         pair = {"order": order}
         for name in order:
             with tempfile.TemporaryDirectory(prefix="carrot-driver-perf-") as directory:
-                pair[name] = sample(compilers[name], flags, source, expected, args.jobs, Path(directory) / "build")
+                pair[name] = sample(compilers[name], flags, source, expected, args.jobs, Path(directory) / "build",
+                                    seed, args.expect_small_archives)
         report["pairs"].append(pair)
     report["summary"] = summarize(report["pairs"])
     with args.output.open("x", encoding="utf-8") as result:

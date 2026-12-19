@@ -301,6 +301,20 @@ pub(crate) fn emit_unit(
     let buffer = MemoryBuffer::create_from_memory_range(bitcode, "carrot-unit");
     let module = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|e| e.to_string())?;
     let machine = crate::target_machine(level)?;
+    isolate_unit(&module, plan, index, level, library_code, &machine)?;
+    compile_unit(&module, &machine, level, path, cache)
+}
+
+/// Applies the split policy to an already lowered module. A one-unit library can apply the same policy in its
+/// original context rather than serializing and immediately parsing that module on another worker.
+pub(crate) fn isolate_unit(
+    module: &Module<'_>,
+    plan: &Plan,
+    index: usize,
+    level: OptLevel,
+    library_code: LibraryCode,
+    machine: &inkwell::targets::TargetMachine,
+) -> Result<(), String> {
     let mut imports = Vec::new();
     for function in module.get_functions() {
         if function.count_basic_blocks() == 0 {
@@ -343,7 +357,7 @@ pub(crate) fn emit_unit(
     }
     // What another unit defines becomes a declaration, and what this unit no longer uses goes.
     module
-        .run_passes("elim-avail-extern,globaldce", &machine, PassBuilderOptions::create())
+        .run_passes("elim-avail-extern,globaldce", machine, PassBuilderOptions::create())
         .map_err(|e| e.to_string_lossy().to_string())?;
     if level.optimized() {
         for function in imports {
@@ -358,7 +372,7 @@ pub(crate) fn emit_unit(
             .verify()
             .map_err(|e| format!("LLVM verification of codegen unit {index} failed:\n{}", e.to_string_lossy()))?;
     }
-    compile_unit(&module, &machine, level, path, cache)
+    Ok(())
 }
 
 /// Optimizes a finished unit and writes its object to `path`. With a cache, the object is fetched when the unit's
@@ -398,6 +412,49 @@ pub(crate) fn compile_unit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_unit_original_context_has_the_same_cache_input_as_bitcode_roundtrip() {
+        let ir = b"source_filename = \"one-unit\"\n\
+            @state = internal global i64 7\n\
+            @text = private unnamed_addr constant [4 x i8] c\"abc\\00\"\n\
+            @llvm.global_ctors = appending global [1 x {i32, ptr, ptr}] [{i32, ptr, ptr} {i32 65535, ptr @init, ptr null}]\n\
+            define internal void @init() { store i64 9, ptr @state ret void }\n\
+            define available_externally i64 @inliner(i64 %v) { %r = add i64 %v, 3 ret i64 %r }\n\
+            define internal ptr @literal() { ret ptr @text }\n\
+            define i64 @answer() { %s = load i64, ptr @state %r = call i64 @inliner(i64 %s) %p = call ptr @literal() ret i64 %r }\n";
+        for level in [OptLevel::None, OptLevel::O1, OptLevel::O3] {
+            for library_code in [
+                LibraryCode::Inline,
+                LibraryCode::Build { checking: false, layer: 0 },
+                LibraryCode::Build { checking: true, layer: 2 },
+            ] {
+                let context = Context::create();
+                let module =
+                    context.create_module_from_ir(MemoryBuffer::create_from_memory_range_copy(ir, "one-unit")).unwrap();
+                let machine = crate::target_machine(level).unwrap();
+                module.set_triple(&crate::target_triple().unwrap());
+                module.set_data_layout(&machine.get_target_data().get_data_layout());
+                let plan = prepare(&module, 1, "carrot.cgu");
+                assert_eq!(plan.units, 1);
+                let bitcode = module.write_bitcode_to_memory();
+                let copied_context = Context::create();
+                let parsed = Module::parse_bitcode_from_buffer(&bitcode, &copied_context).unwrap();
+                isolate_unit(&module, &plan, 0, level, library_code, &machine).unwrap();
+                isolate_unit(&parsed, &plan, 0, level, library_code, &machine).unwrap();
+                module.verify().unwrap();
+                parsed.verify().unwrap();
+                assert_eq!(
+                    module.write_bitcode_to_memory().as_slice(),
+                    parsed.write_bitcode_to_memory().as_slice(),
+                    "one-unit fast path must retain the exact object-cache input for {level:?}/{library_code:?}"
+                );
+                assert!(module.get_global("llvm.global_ctors").is_some());
+                assert!(module.get_function("carrot.cgu.init").is_some());
+                assert!(module.get_function("answer").is_some());
+            }
+        }
+    }
 
     #[test]
     fn small_programs_stay_in_one_unit() {
