@@ -1361,7 +1361,7 @@ fn run_one(
         std::fs::File::create(&stdout_path).map_err(|e| format!("cannot create {}: {e}", stdout_path.display()))?;
     let stderr_file =
         std::fs::File::create(&stderr_path).map_err(|e| format!("cannot create {}: {e}", stderr_path.display()))?;
-    let mut command = Command::new(exe);
+    let mut command = if crate::platform::browser() { crate::browser_wasm::program(exe)? } else { Command::new(exe) };
     isolate(&mut command, &work.path, display);
     if matches!(run, Run::Block { .. }) {
         command.env("CARROT_SNAPSHOTS", snapshots::record_path(capture_dir, slot));
@@ -1604,7 +1604,7 @@ fn update_doc_output_in_file(path: &str, start_line: u32, unordered: bool, actua
 
 /// Runs a `#[before_all]` or `#[after_all]` hook in its own process via negative dispatcher index `-(idx + 1)` (#1231).
 fn run_hook_process(exe: &Path, hook_idx: usize, name: &str, shared_dir: &Path) -> Result<(), String> {
-    let mut cmd = Command::new(exe);
+    let mut cmd = if crate::platform::browser() { crate::browser_wasm::program(exe)? } else { Command::new(exe) };
     cmd.env("CARROT_TEST_SHARED", shared_dir);
     let work = if crate::platform::wasi() {
         let work = TempDir::new().map_err(|error| format!("cannot create hook working directory: {error}"))?;

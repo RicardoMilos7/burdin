@@ -29,11 +29,21 @@ pub(crate) fn wasi() -> bool {
     target::current().os == Os::Wasi
 }
 
-/// The extension of a target executable: `exe` for Windows, `wasm` for WASI, none elsewhere.
+/// Whether the program targets the freestanding browser/worker ABI rather than WASI.
+pub(crate) fn browser() -> bool {
+    target::current().is_browser()
+}
+
+/// Whether the artifact is any WebAssembly module (including WASI).
+pub(crate) fn webassembly() -> bool {
+    target::current().is_wasm()
+}
+
+/// The extension of a target executable: `exe` for Windows, `wasm` for WebAssembly, none elsewhere.
 pub(crate) fn exe_extension() -> &'static str {
     if windows() {
         "exe"
-    } else if wasi() {
+    } else if webassembly() {
         "wasm"
     } else {
         ""

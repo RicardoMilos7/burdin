@@ -11,6 +11,7 @@ mod asm;
 mod bench_runner;
 mod bindgen;
 mod bloat;
+mod browser_wasm;
 mod build;
 mod check;
 mod clean;
@@ -1728,7 +1729,13 @@ fn run_example(args: &Args, options: &CompileOptions, name: &str) -> ExitCode {
 }
 
 pub(crate) fn program_command(exe: &Path) -> Result<Command, String> {
-    if platform::wasi() { wasm::program(exe) } else { Ok(Command::new(exe)) }
+    if platform::wasi() {
+        wasm::program(exe)
+    } else if platform::browser() {
+        browser_wasm::program(exe)
+    } else {
+        Ok(Command::new(exe))
+    }
 }
 
 pub(crate) fn exit_code_of(status: std::process::ExitStatus) -> u8 {
@@ -2113,7 +2120,7 @@ fn open_front_end_impl(
         }
     };
     phases.mark("load");
-    if platform::wasi() {
+    if platform::webassembly() {
         for package in &loaded.packages {
             if !package.link_libs.is_empty() || rust_build::has_crates(package) {
                 let (feature, sections): (_, &[_]) = if !package.link_libs.is_empty() {
@@ -2123,7 +2130,11 @@ fn open_front_end_impl(
                 };
                 let mut failure = build::Failure::new(
                     Code::WASM_NATIVE_FFI,
-                    format!("WASI cannot link {feature} (required by package `{}`)", package.name),
+                    format!(
+                        "target `{}` cannot link {feature} (required by package `{}`)",
+                        carrot_tir::target::current().triple(),
+                        package.name
+                    ),
                 );
                 if let Some((path, line)) = package.dir.as_deref().and_then(|dir| build::manifest_line(dir, sections)) {
                     failure = failure.with_manifest(path, line, "native link requested here");
@@ -2439,10 +2450,10 @@ fn compile_bin_with_policy(
             return Err(ExitCode::from(1));
         }
     };
-    if platform::wasi() && library.is_some() {
+    if platform::webassembly() && library.is_some() {
         report_build_failure(
             &loaded,
-            build::Failure::new(Code::WASM_NATIVE_FFI, "WASI builds command modules, not native library artifacts"),
+            build::Failure::new(Code::WASM_NATIVE_FFI, "WebAssembly targets do not produce native library artifacts"),
             options,
         );
         return Err(ExitCode::from(1));
@@ -3011,7 +3022,7 @@ fn emit_program_cached(
     };
     // Reachable host foreign interfaces have already been diagnosed. Do not try to build the host
     // shims of merely imported packages with the WASI SDK.
-    if !platform::wasi() {
+    if !platform::webassembly() {
         native::append_objects(&mut objects, loaded, &dir.path, doc_test_entry).map_err(fail)?;
     }
     let program_options = LinkOptions::program(options);
@@ -3437,11 +3448,15 @@ fn write_version_script(
 
 /// Links the object files (which define `main` and the runtime) with libc into the executable `output`.
 fn link(objects: &[PathBuf], output: &Path, libs: &[String], opts: &LinkOptions) -> Result<(), String> {
-    if platform::wasi() {
+    if platform::webassembly() {
         if !libs.is_empty() || opts.shared {
-            return Err("WASI cannot link native libraries or produce a shared library".to_string());
+            return Err("WebAssembly cannot link native libraries or produce a shared library".to_string());
         }
-        return wasm::link(objects, output, opts);
+        return if platform::browser() {
+            browser_wasm::link(objects, output, opts)
+        } else {
+            wasm::link(objects, output, opts)
+        };
     }
     // `CARROT_LD` names the linker, or forces the compiler driver's own (`linker.rs`, issue #335).
     let carrot_ld = std::env::var("CARROT_LD").ok();

@@ -266,6 +266,8 @@ Environment:
   CARROT_SYSROOT_WASM32_WASI WASI SDK's sysroot (falls back to CARROT_SYSROOT or the driver's default)
   CARROT_WASI_RUNNER        Wasmtime-compatible executable for WASI run/test (default: wasmtime)
   CARROT_WASI_ENV           Comma-separated environment names to forward to a WASI program (default: none)
+  CARROT_WASM_LD            wasm-ld executable for the freestanding browser target (default: wasm-ld)
+  CARROT_BROWSER_NODE       Node executable for portable browser-target run/test (default: node)
   CARROT_LD             The linker: mold, wild, lld, a path, or platform (default: mold or lld if installed on
                         Linux, lld-link if installed on Windows; sanitizer builds keep the compiler's linker)
   CARROT_INCREMENTAL    0 does not keep what a build checked under target/ for the next build
@@ -543,16 +545,16 @@ fn link_lib() -> Arg {
 /// `--target`: the platform to build for (`spec/cross-compilation.md`, XC1).
 fn target_triple() -> Arg {
     Arg::new("triple").long("target").value_name("triple").help(
-        "Build for another platform: wasm32-wasi or x86_64/aarch64 with unknown-linux-gnu, apple-darwin, or \
-         pc-windows-msvc (spec/cross-compilation.md)",
+        "Build for another platform: wasm32-wasi, wasm32-unknown-unknown, or x86_64/aarch64 with unknown-linux-gnu, \
+         apple-darwin, or pc-windows-msvc (spec/cross-compilation.md)",
     )
 }
 
-fn wasi_execution_target() -> Arg {
+fn wasm_execution_target() -> Arg {
     Arg::new("triple")
         .long("target")
-        .value_name("wasm32-wasi")
-        .help("Build and execute a WASI command module using Wasmtime (spec/wasm.md)")
+        .value_name("triple")
+        .help("Execute wasm32-wasi using Wasmtime, or portable wasm32-unknown-unknown using Node")
 }
 
 fn sanitize() -> Arg {
@@ -691,7 +693,7 @@ fn run() -> Command {
                 all_features(),
                 offline(),
                 link_lib(),
-                wasi_execution_target(),
+                wasm_execution_target(),
                 sanitize(),
                 flag("profile-alloc", "Profile heap allocations and print a report at exit (implies -g)"),
                 option(
@@ -816,7 +818,7 @@ fn test() -> Command {
                     all_features(),
                     offline(),
                     sanitize(),
-                    wasi_execution_target(),
+                    wasm_execution_target(),
                     jobs("Run at most n tests at once, and compile on at most n threads (default: the number of CPUs)"),
                     const_steps(),
                 ]
