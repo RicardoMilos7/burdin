@@ -220,14 +220,14 @@ def run_wasm(wasmtime, artifact, case, cwd, env):
     return run([wasmtime, "run", *options, "--", artifact, *case.args], cwd=cwd, env=env, stdin=case.stdin)
 
 
-def assert_marked_refusal(carrot, source, cwd, env, *, target=WASI_TARGET):
+def assert_marked_refusal(carrot, source, cwd, env, *, project=None):
     expected = {(int(i), code) for i, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1)
                 for code in MARKER.findall(line)}
     require(expected, f"{source}: no //~ error markers")
     for command in ("check", "build"):
         output = cwd / "unexpected.wasm"
         options = ["-o", output] if command == "build" else []
-        result = run([carrot, command, "--offline", "--diagnostic-format", "json", *target, source, *options],
+        result = run([carrot, command, "--offline", "--diagnostic-format", "json", *WASI_TARGET, project or source, *options],
                      cwd=cwd, env=env)
         require(result.returncode > 0 and not output.exists(), f"{source}: expected pre-link refusal\n{describe(result)}")
         found = set()
@@ -236,11 +236,30 @@ def assert_marked_refusal(carrot, source, cwd, env, *, target=WASI_TARGET):
                 continue
             entry = json.loads(line)
             if entry.get("type") == "diagnostic" and entry.get("severity") == "error":
-                span = entry.get("span") or {}
-                file = span.get("file")
-                require(file and (cwd / file).resolve() == source, f"non-fixture diagnostic\n{describe(result)}")
-                found.add((span["line"], entry["code"]))
+                spans = [entry.get("span") or {}]
+                if project:
+                    # Build failures may anchor at main.ct and point to a
+                    # related manifest location for the rejected table.
+                    spans.extend(item.get("span") or {} for item in entry.get("related", ()))
+                marked_locations = [span for span in spans
+                                    if span.get("file") and (cwd / span["file"]).resolve() == source]
+                require(marked_locations, f"non-fixture diagnostic\n{describe(result)}")
+                found.update((span["line"], entry["code"]) for span in marked_locations)
         require(found == expected, f"{source}: expected markers {expected}, found {found}\n{describe(result)}")
+
+
+
+def manifest_refusal(carrot, cwd, env):
+    project = cwd / "native-link"
+    (project / "src").mkdir(parents=True)
+    (project / "src/main.ct").write_text("fn main() {}\n", encoding="utf-8")
+    manifest = project / "carrot.toml"
+    manifest.write_text(
+        '[package]\nname = "native_link"\nversion = "0.1.0"\n'
+        '[link] # //~ E0314\nlibs = ["not-a-wasi-library"]\n',
+        encoding="utf-8",
+    )
+    assert_marked_refusal(carrot, manifest, cwd, env, project=project)
 
 
 def tests_summary(carrot, path, selection, count, profile, target, cwd, env):
@@ -431,7 +450,8 @@ def main():
             for source in refusals:
                 assert_marked_refusal(carrot, source, cwd, env)
             assert_marked_refusal(carrot, ROOT / "tests/m03_typecheck/assign_immutable.ct", cwd, env)
-            print(f"{len(refusals)} WASI refusal fixtures and one shared frontend error checked in build and check")
+            manifest_refusal(carrot, cwd, env)
+            print(f"{len(refusals)} WASI refusal fixtures plus native manifest linkage and a shared frontend error checked in build and check")
     return 0
 
 
