@@ -236,10 +236,14 @@ fn refs_in(
     closures: &mut Vec<usize>,
     seen: &mut HashSet<(bool, usize)>,
 ) {
-    let mut walk = Walker { program, out: calls, closures, seen };
-    // A local is dropped at the end of its scope whether or not an expression of its type appears.
+    let wasm = tir::target::current().is_wasm();
+    let mut walk = Walker { program, out: calls, closures, seen, bindings: Vec::new(), locals: wasm.then_some(locals) };
+    // Keep the conservative native walk. In WASM, a compile-time branch can leave native-only locals in this slot
+    // table even after its statements are erased. Visit parameters here and surviving local bindings in the body.
     for local in locals {
-        walk.note_ty(&local.ty);
+        if !wasm || matches!(local.kind, tir::LocalKind::BorrowedParam | tir::LocalKind::OwnParam) {
+            walk.note_ty(&local.ty);
+        }
     }
     walk.block(b);
 }
@@ -251,14 +255,18 @@ struct Walker<'a> {
     /// The structs and enums whose values a reachable body mentions; their hand-written `eq` and `lt` are reachable,
     /// because the built-in comparisons (`==` on a list, `contains`, `sort`, map keys) call them (issue #918).
     seen: &'a mut HashSet<(bool, usize)>,
+    /// On WASM, the types of lexical bindings are reachable only in the surviving block.
+    locals: Option<&'a [tir::Local]>,
+    bindings: Vec<tir::LocalId>,
 }
 
 impl Walker<'_> {
     fn block(&mut self, b: &tir::Block) {
         for stmt in &b.stmts {
             match stmt {
-                tir::Stmt::Let(_, init, else_block) => {
+                tir::Stmt::Let(pat, init, else_block) => {
                     self.expr(init);
+                    self.note_pat(pat);
                     if let Some(b) = else_block {
                         self.block(b);
                     }
@@ -268,6 +276,15 @@ impl Walker<'_> {
         }
         if let Some(tail) = &b.tail {
             self.expr(tail);
+        }
+    }
+
+    fn note_pat(&mut self, pat: &tir::Pat) {
+        if let Some(locals) = self.locals {
+            tir::visit::pat_locals(pat, &mut self.bindings);
+            while let Some(id) = self.bindings.pop() {
+                self.note_ty(&locals[id.0].ty);
+            }
         }
     }
 
@@ -333,7 +350,15 @@ impl Walker<'_> {
                 self.out.push(*f);
                 self.all(args);
             }
-            K::Closure { closure, .. } => self.closures.push(*closure),
+            K::Closure { closure, captures } => {
+                if self.locals.is_some() {
+                    for capture in captures {
+                        self.note_ty(&capture.ty);
+                    }
+                }
+                self.closures.push(*closure);
+            }
+
             K::Block(b) => self.block(b),
             K::If(cond, then_block, else_expr) => {
                 self.expr(cond);
@@ -357,15 +382,17 @@ impl Walker<'_> {
                 self.expr(range);
                 self.block(body);
             }
-            K::ForArray { array, body, .. }
-            | K::ForSlice { slice: array, body, .. }
-            | K::ForMap { map: array, body, .. } => {
+            K::ForArray { pat, array, body }
+            | K::ForSlice { pat, slice: array, body }
+            | K::ForMap { pat, map: array, body } => {
                 self.expr(array);
+                self.note_pat(pat);
                 self.block(body);
             }
             K::Match(scrutinee, arms) => {
                 self.expr(scrutinee);
                 for arm in arms {
+                    self.note_pat(&arm.pat);
                     if let Some(guard) = &arm.guard {
                         self.expr(guard);
                     }
