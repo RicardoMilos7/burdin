@@ -32,6 +32,20 @@ impl Default for CraneliftOptions {
     }
 }
 
+fn native_linux() -> bool {
+    cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))
+        && !tir::target::is_cross()
+        && tir::target::current().os == tir::target::Os::Linux
+}
+
+/// The unbundled alternate object path only. This does not select Apple automatically or enable JIT,
+/// richer runtime support, foreign targets, release, or package compilation there.
+fn native_apple_aot() -> bool {
+    cfg!(all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")))
+        && !tir::target::is_cross()
+        && tir::target::current().os == tir::target::Os::MacOs
+}
+
 /// Validates the reachable scalar subset without executing code or touching the requested output.
 /// Returns the exact source-function ids that will be compiled, in deterministic order.
 pub fn validate(program: &Program, options: &CraneliftOptions) -> Result<Vec<usize>, String> {
@@ -43,8 +57,8 @@ fn validate_for_runtime(
     options: &CraneliftOptions,
     canonical_bounds: bool,
 ) -> Result<Vec<usize>, String> {
-    if tir::target::is_cross() || tir::target::current().os != tir::target::Os::Linux {
-        return Err("the experimental Cranelift backend currently supports the native Linux host only".into());
+    if !native_linux() && (canonical_bounds || !native_apple_aot()) {
+        return Err("experimental bare Cranelift AOT requires native Linux or macOS x86-64/ARM64".into());
     }
     if !program.tests.is_empty() || program.fuzz_target.is_some() || !program.benches.is_empty() {
         return Err("Cranelift does not yet support test/bench/fuzz entry points; use LLVM".into());
@@ -462,10 +476,22 @@ fn native_isa(output: Output) -> Result<cranelift_codegen::isa::OwnedTargetIsa, 
     flags.set("is_pic", is_pic).map_err(|e| e.to_string())?;
     flags.set("use_colocated_libcalls", "false").map_err(|e| e.to_string())?;
     // A cached or copied object must not assume this machine's optional SIMD features. JIT code never leaves it.
-    cranelift_native::builder_with_options(matches!(output, Output::Jit))
+    let isa = cranelift_native::builder_with_options(matches!(output, Output::Jit))
         .map_err(str::to_string)?
         .finish(settings::Flags::new(flags))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if matches!(output, Output::Object) && native_apple_aot() {
+        // Host ISA chooses Mach-O and Darwin's C calling convention. Reject disagreement with the
+        // checked TIR target before assembling any object, including its 64-bit pointer assumptions.
+        let requested = tir::target::current().triple();
+        if isa.triple().to_string() != requested || isa.frontend_config().pointer_type() != types::I64 {
+            return Err(format!(
+                "Cranelift Apple ISA `{}` does not match the Carrot target `{requested}`",
+                isa.triple()
+            ));
+        }
+    }
+    Ok(isa)
 }
 
 /// Emits a real Cranelift object (not LLVM fallback). No object is written if validation/lowering fails.
@@ -488,6 +514,9 @@ pub fn emit_automatic_object(
     output: &Path,
     options: &CraneliftOptions,
 ) -> Result<(), String> {
+    if !native_linux() {
+        return Err("automatic experimental Cranelift AOT requires native Linux".into());
+    }
     let ids = validate(program, options)?;
     check_automatic(program, options, &ids)?;
     emit_validated_object(program, sources, output, options, &ids, false)
@@ -542,7 +571,7 @@ fn emit_validated_object(
     let builder = ObjectBuilder::new(native_isa(Output::Object)?, "carrot-cranelift", default_libcall_names())
         .map_err(|e| e.to_string())?;
     let mut module = ObjectModule::new(builder);
-    compile(program, sources, options, ids, &mut module, canonical_runtime)?;
+    compile(program, sources, options, ids, &mut module, canonical_runtime, Output::Object)?;
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;
     std::fs::write(output, bytes).map_err(|e| format!("cannot write `{}`: {e}", output.display()))
 }
@@ -554,13 +583,16 @@ fn emit_validated_object(
 /// `program` must be produced by the checked Carrot front end, including memory checks and const evaluation.
 /// The backend subset validator does not replace those checks. Use an isolated child for code that can panic.
 pub unsafe fn run_jit(program: &Program, sources: &SourceMap, options: &CraneliftOptions) -> Result<i32, String> {
+    if !native_linux() {
+        return Err("experimental Cranelift JIT requires native Linux".into());
+    }
     let ids = validate(program, options)?;
     let mut builder = JITBuilder::with_isa(native_isa(Output::Jit)?, default_libcall_names());
     builder.symbol("write", libc::write as *const u8);
     builder.symbol("abort", libc::abort as *const u8);
     builder.symbol("memcpy", libc::memcpy as *const u8);
     let mut module = JITModule::new(builder);
-    let entry = compile(program, sources, options, &ids, &mut module, false)?;
+    let entry = compile(program, sources, options, &ids, &mut module, false, Output::Jit)?;
     module.finalize_definitions().map_err(|e| e.to_string())?;
     let address = module.get_finalized_function(entry);
     // The backend owns both declaration and definition of this exact no-argument, i32-returning entry ABI.
@@ -618,6 +650,7 @@ fn compile<M: Module>(
     ids: &[usize],
     module: &mut M,
     canonical_runtime: bool,
+    output: Output,
 ) -> Result<FuncId, String> {
     let ptr = module.target_config().pointer_type();
     let runtime = if canonical_runtime {
@@ -629,6 +662,8 @@ fn compile<M: Module>(
             bounds: import_procedure(module, &PANIC_BOUNDS)?,
         }
     } else {
+        // Linux and Darwin use the same POSIX int/ptr/size_t -> ssize_t signature. Use the host
+        // C convention and the unmangled spelling; the Mach-O object writer prefixes global names.
         let mut write_sig = module.make_signature();
         write_sig.params = vec![AbiParam::new(types::I32), AbiParam::new(ptr), AbiParam::new(ptr)];
         write_sig.returns.push(AbiParam::new(ptr));
@@ -713,7 +748,10 @@ fn compile<M: Module>(
         module.clear_context(&mut context);
     }
     let mut sig = module.make_signature();
-    if canonical_runtime {
+    if canonical_runtime || matches!(output, Output::Object) && module.isa().triple().operating_system.is_like_darwin()
+    {
+        // The native Apple CRT supplies `argc, argv`, even though the bare scalar preview cannot
+        // observe them. Keep the existing Linux scalar and no-argument JIT entry ABIs unchanged.
         sig.params.extend([AbiParam::new(types::I32), AbiParam::new(ptr)]);
     }
     sig.returns.push(AbiParam::new(types::I32));
@@ -1396,7 +1434,8 @@ impl<M: Module> Emitter<'_, '_, M> {
     }
 }
 
-#[cfg(test)]
+// This suite invokes the Linux JIT directly. Apple has a separate native AOT-only driver fixture.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use carrot_diag::Diagnostics;
@@ -1522,6 +1561,91 @@ fn main() {
     #[test]
     fn scalar_object_matches_llvm() {
         compare_aot_with_llvm(SCALARS, b"scalar parity\n");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn test_apple_x64_isa() -> cranelift_codegen::isa::OwnedTargetIsa {
+        // The driver still rejects cross builds. Tests may use the x86 backend to emit another object
+        // format without changing the checked target or calling a foreign linker. Match bare AOT flags.
+        let triple = "x86_64-apple-darwin".parse().unwrap();
+        let mut flags = settings::builder();
+        flags.set("opt_level", "none").unwrap();
+        flags.set("is_pic", "true").unwrap();
+        flags.set("use_colocated_libcalls", "false").unwrap();
+        cranelift_codegen::isa::lookup(triple).unwrap().finish(settings::Flags::new(flags)).unwrap()
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn bare_apple_x64_macho_has_expected_symbols_and_relocations() {
+        use inkwell::memory_buffer::MemoryBuffer;
+        use inkwell::object_file::LLVMBinaryType;
+
+        let (program, sources) = checked(SCALARS);
+        let options = CraneliftOptions::default();
+        let ids = validate(&program, &options).unwrap();
+        let builder = ObjectBuilder::new(test_apple_x64_isa(), "carrot-test-macho", default_libcall_names()).unwrap();
+        let mut module = ObjectModule::new(builder);
+        let entry = compile(&program, &sources, &options, &ids, &mut module, false, Output::Object).unwrap();
+        let signature = &module.declarations().get_function_decl(entry).signature;
+        assert_eq!(signature.params, [AbiParam::new(types::I32), AbiParam::new(types::I64)]);
+        assert_eq!(signature.returns, [AbiParam::new(types::I32)]);
+        let bytes = module.finish().emit().unwrap();
+        let header = bytes.get(..32).expect("Mach-O64 header");
+        let field = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+        assert_eq!(field(0), 0xfeed_facf, "Mach-O64 little-endian magic");
+        assert_eq!(field(4), 0x0100_0007, "CPU_TYPE_X86_64");
+        assert_eq!(field(12), 1, "MH_OBJECT, not an executable");
+
+        // Parse the serialized object with the already-pinned LLVM object reader, not the writer's
+        // in-memory symbol table. This exercises the actual names and relocations a linker would see.
+        let buffer = MemoryBuffer::create_from_memory_range_copy(&bytes, "carrot-test-macho");
+        let object = buffer.create_binary_file(None).expect("parse Mach-O object");
+        assert!(matches!(object.get_binary_type(), LLVMBinaryType::LLVMBinaryTypeMachO64L));
+        let mut symbols = object.get_symbols().expect("Mach-O symbols");
+        let mut names = BTreeSet::new();
+        while let Some(symbol) = symbols.next_symbol() {
+            if let Some(name) = symbol.get_name() {
+                names.insert(name.to_bytes().to_vec());
+            }
+        }
+        for name in [b"_main".as_slice(), b"_write", b"_abort"] {
+            assert!(names.contains(name), "missing Mach-O symbol {}", String::from_utf8_lossy(name));
+        }
+        assert!(!names.contains(b"carrot_rt_prepare_process_io".as_slice()));
+        assert!(!names.contains(b"_carrot_rt_prepare_process_io".as_slice()));
+
+        let mut sections = object.get_sections().expect("Mach-O sections");
+        let (mut text, mut data_reference) = (false, false);
+        let literal = bytes.windows(b"scalar parity\n".len()).any(|window| window == b"scalar parity\n");
+        let mut call_targets = BTreeSet::new();
+        while let Some(section) = sections.next_section() {
+            let is_text = section.get_name().is_some_and(|name| name.to_bytes() == b"__text");
+            if !is_text {
+                continue;
+            }
+            text = true;
+            let mut relocations = section.get_relocations();
+            while let Some(relocation) = relocations.next_relocation() {
+                assert!(relocation.get_offset() < section.get_size(), "relocation outside __text");
+                let (kind, _) = relocation.get_type();
+                // PIC may use a direct branch (2) or a symbol-based GOT load/reference (3/4).
+                if matches!(kind, 2 | 3 | 4) {
+                    let symbol = relocation.get_symbol();
+                    if let Some(name) = symbol.get_name() {
+                        let name = name.to_bytes();
+                        data_reference |= name.starts_with(b"carrot.cranelift.literal.")
+                            || name.starts_with(b"_carrot.cranelift.literal.");
+                        call_targets.insert(name.to_vec());
+                    }
+                } else {
+                    data_reference = true;
+                }
+            }
+        }
+        assert!(text && literal && data_reference, "missing text, literal or relocation: {call_targets:?}");
+        assert!(call_targets.contains(b"_write".as_slice()), "missing Darwin write relocation: {call_targets:?}");
+        assert!(call_targets.contains(b"_abort".as_slice()), "missing Darwin abort relocation: {call_targets:?}");
     }
 
     const LOCAL_ARRAYS: &str = r#"
@@ -1700,7 +1824,7 @@ fn main() {
             builder.symbol("write", short_write as *const u8);
             builder.symbol("abort", libc::abort as *const u8);
             let mut module = JITModule::new(builder);
-            let entry = compile(&program, &sources, &options, &ids, &mut module, false).unwrap();
+            let entry = compile(&program, &sources, &options, &ids, &mut module, false, Output::Jit).unwrap();
             module.finalize_definitions().unwrap();
             // Exactly the private entry ABI defined above, called while its JIT allocation is live.
             let entry: extern "C" fn() -> i32 = unsafe { std::mem::transmute(module.get_finalized_function(entry)) };

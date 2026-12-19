@@ -18,7 +18,7 @@ Cranelift rejects programs outside the checked subset. Automatic selection falls
 within the same checked frontend and uses a separate executable cache key. It is narrower than
 explicit mode: local arrays, potentially trapping integer operations, assertions, early or repeated
 output, and deep or recursive calls use LLVM to preserve runtime behaviour. Package builds, broad runtime and FFI coverage, full panic
-backtraces, non-Linux targets, and `carrot test --jit` are not implemented here.
+backtraces and `carrot test --jit` are not implemented here. Native macOS bare AOT is a separate preview below.
 
 ## Explicit-mode measurements
 
@@ -172,3 +172,18 @@ measured **80.07 ms LLVM versus 49.73 ms canonical Cranelift AOT** (median paire
 −39.8%, with exact output and backend checks). Median peak RSS was 87.5 and 88.3 MiB
 respectively. This measures the new coverage of a small program, not the throughput
 of heavier array workloads. The benchmark command above includes this fixture.
+
+## Native macOS bare AOT preview
+
+A feature-enabled source build accepts explicit `--backend cranelift` for a
+standalone dev source on native x86-64 or ARM64 macOS. It emits Mach-O using the
+host Darwin calling convention and uses the existing native linker. The bare
+preview has the same restricted source coverage as the Linux bare AOT path.
+Cranelift JIT and the canonical-runtime probe remain Linux-only, and automatic
+selection and release packaging are unchanged.
+
+The existing macOS CI unit job checks that LLVM and explicit Cranelift both
+produce linked native Mach-O executables with equal outputs. The Linux object
+test is not a native macOS run; it checks serialized x86-64 Mach-O object headers,
+entry ABI, imports and relocations. Native Apple linking and execution are
+pending the CI run.
