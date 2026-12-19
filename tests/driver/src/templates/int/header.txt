@@ -11,6 +11,8 @@ use anyerror.Error
 use fmt.{Debug, Display, Formatter, radix_text}
 use target.pointer_width
 
+priv const POINTER_BYTES: usize = usize.size()
+
 /// The error type of `i32.parse` and the other integer parsers.
 ///
 /// ```

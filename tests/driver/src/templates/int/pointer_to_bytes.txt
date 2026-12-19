@@ -1,0 +1,6 @@
+let v: usize = @to_u@
+let mut bytes = [0 as u8; POINTER_BYTES]
+for i in 0..POINTER_BYTES {
+    bytes[@byte_index@] = ((v >> (8 * i)) & 255) as u8
+}
+bytes

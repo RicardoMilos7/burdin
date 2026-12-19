@@ -20,9 +20,13 @@ fn subst_type(text: str, t: str, u: str, bits: i64, nbytes: i64): String {
     let mut out = text.to_string()
     out = out.replace("@t@", t)
     out = out.replace("@u@", u)
-    out = out.replace("@bits@", format("{}", bits).as_str())
-    out = out.replace("@nbytes@", format("{}", nbytes).as_str())
-    out = out.replace("@nb@", format("{}", nbytes).as_str())
+    let pointer = t == "isize" || t == "usize"
+    let type_bits = if pointer { format("{}.BITS", t) } else { format("{}", bits) }
+    let type_bytes = if pointer { "POINTER_BYTES".to_string() } else { format("{}", nbytes) }
+    let example_bytes = if pointer { "usize.size()".to_string() } else { type_bytes.clone() }
+    out = out.replace("@bits@", type_bits.as_str())
+    out = out.replace("@nbytes@", type_bytes.as_str())
+    out = out.replace("@nb@", example_bytes.as_str())
     out
 }
 
@@ -207,6 +211,7 @@ fn gen_int_type(t: str, bits: i64, signed: bool): String {
     let mut g = IntGen.new(t, bits, signed)
     let u = g.u.clone()
     let nbytes = g.nbytes
+    let pointer = t == "isize" || t == "usize"
     g.w(format("// ---- {} ----", t).as_str())
     g.w("")
     if t == "isize" {
@@ -404,11 +409,9 @@ fn gen_int_type(t: str, bits: i64, signed: bool): String {
         g.emit("swap_bytes(self): @t@", "The bytes in the opposite order. A type of one byte is unchanged.", b38)
     } else {
         let b39: str = embed("templates/int/bodies/b39.txt")
-        g.emit(
-            "swap_bytes(self): @t@",
-            "The bytes in the opposite order.",
-            b39.replace("@to_u@", to_u.as_str()).as_str(),
-        )
+        let swap = b39.replace("@to_u@", to_u.as_str())
+        let swap = if pointer { swap.replace("@nbytes@", "pointer_width / 8") } else { swap }
+        g.emit("swap_bytes(self): @t@", "The bytes in the opposite order.", swap.as_str())
     }
     let b40: str = embed("templates/int/bodies/b40.txt")
     g.emit("reverse_bits(self): @t@", "The bits in the opposite order.", b40.replace("@to_u@", to_u.as_str()).as_str())
@@ -436,7 +439,8 @@ fn gen_int_type(t: str, bits: i64, signed: bool): String {
     let tail_cast = if signed { format(" as {}", t) } else { String.new() }
     let mut sqrt_text = replace_first(sqrt_base, "@cond_expr@", self_as_u.as_str())
     sqrt_text = replace_first(sqrt_text.as_str(), "@cond_expr@", tail_cast.as_str())
-    sqrt_text = sqrt_text.replace("@arg@", format("{}", bits - 2).as_str())
+    let sqrt_shift = if pointer { "(pointer_width - 2)".to_string() } else { format("{}", bits - 2) }
+    sqrt_text = sqrt_text.replace("@arg@", sqrt_shift.as_str())
     let sqrt_body = if signed {
         let wrapped: str = embed("templates/int/sqrt_body_s.txt")
         wrapped.replace("@sqrt_body@", sqrt_text.as_str())
@@ -452,10 +456,11 @@ fn gen_int_type(t: str, bits: i64, signed: bool): String {
     let b45: str = embed("templates/int/bodies/b45.txt")
     let b46: str = embed("templates/int/bodies/b46.txt")
     let neg_note = if signed { " or negative" } else { "" }
+    let ilog_top = if pointer { "(pointer_width - 1)".to_string() } else { format("{}", bits - 1) }
     g.emit(
         "ilog2(self): u32",
         format("The base 2 logarithm rounded down. A `self` that is 0{} panics.", neg_note).as_str(),
-        b45.replace("@arg@", format("{}", bits - 1).as_str()).as_str(),
+        b45.replace("@arg@", ilog_top.as_str()).as_str(),
     )
     g.emit(
         "ilog10(self): u32",
@@ -488,6 +493,42 @@ fn gen_int_type(t: str, bits: i64, signed: bool): String {
         "The number written in base `radix` (2 to 36, lowercase digits; any other radix panics), with a leading `-` when negative.",
         b48.replace("@to_string_args@", to_string_args).as_str(),
     )
+
+    // A pointer integer's byte count belongs to the target, not to the machine running this generator.
+    if pointer {
+        let to_bytes: str = embed("templates/int/pointer_to_bytes.txt")
+        let from_bytes: str = embed("templates/int/pointer_from_bytes.txt")
+        let indices = ["i", "POINTER_BYTES - 1 - i"]
+        let orders = ["le", "be"]
+        let names = ["little", "big"]
+        for i in 0..indices.len() {
+            let body = to_bytes.replace("@to_u@", to_u.as_str()).replace("@byte_index@", indices[i])
+            g.emit(
+                format("to_{}_bytes(self): [u8; @nbytes@]", orders[i]).as_str(),
+                format("The bytes in {}-endian order.", names[i]).as_str(),
+                body.as_str(),
+            )
+        }
+        let b51: str = embed("templates/int/bodies/b51.txt")
+        g.emit(
+            "to_ne_bytes(self): [u8; @nbytes@]",
+            "The bytes in the byte order of the target, which is little-endian on every supported platform.",
+            b51,
+        )
+        for i in 0..indices.len() {
+            let body = from_bytes.replace("@byte_index@", indices[i])
+            g.emit_sfn(
+                format("from_{}_bytes", orders[i]).as_str(),
+                "b: [u8; @nbytes@]",
+                "@t@",
+                format("The value whose {}-endian bytes are `b`.", names[i]).as_str(),
+                body.as_str(),
+            )
+        }
+        let b54: str = embed("templates/int/bodies/b54.txt")
+        g.emit_sfn("from_ne_bytes", "b: [u8; @nbytes@]", "@t@", "The value whose native-endian bytes are `b`.", b54)
+        return g.lines.join("\n")
+    }
 
     let mut le_items_list = List<String>.new()
     let mut be_items_list = List<String>.new()

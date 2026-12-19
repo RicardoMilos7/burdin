@@ -57,7 +57,26 @@ fn main() {
     let found = check(portable);
     assert!(found.is_empty(), "{found:?}");
 
+    let pointer_bytes = |bytes| {
+        format!(
+            r#"
+fn main() {{
+    let a: [u8; {bytes}] = (1 as usize).to_be_bytes()
+    let b: [u8; {bytes}] = (-1 as isize).to_le_bytes()
+    assert_eq(usize.from_be_bytes(a), 1 as usize)
+    assert_eq(isize.from_le_bytes(b), -1 as isize)
+    assert_eq((4 as isize).isqrt(), 2 as isize)
+    assert_eq((1 as usize).rotate_left(2), 4 as usize)
+}}
+"#
+        )
+    };
+    let wasm_bytes = check(&pointer_bytes(4));
+    assert!(wasm_bytes.is_empty(), "{wasm_bytes:?}");
+
     target::set(None);
+    let native_bytes = check(&pointer_bytes(8));
+    assert!(native_bytes.is_empty(), "{native_bytes:?}");
     let native = check(cases[0].0);
     assert!(native.is_empty(), "{native:?}");
 }

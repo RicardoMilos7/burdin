@@ -129,6 +129,20 @@ impl Globals {
                     )),
                 }
             }
+            // The sizes of builtin integers are target facts, not user-defined function calls. Resolving this
+            // here lets the standard pointer integers return [u8; usize.size()] before ordinary const evaluation.
+            K::Call(callee, args)
+                if args.is_empty()
+                    && let K::Field(receiver, method) = &callee.kind
+                    && method.name == "size"
+                    && let K::Name { name, args } = &receiver.kind
+                    && args.is_empty()
+                    && !subst.iter().any(|(param, _)| param == &name.name)
+                    && self.value(module, &name.name).is_none()
+                    && let Some(ty) = crate::builtins::int_ty(&name.name) =>
+            {
+                Some(ConstExpr::Lit(i128::from(ty.bits() / 8)))
+            }
             K::Unary(ast::UnOp::Neg, a) => {
                 Some(ConstExpr::Neg(Box::new(self.lower_const(a, subst, module, depth, diags)?)))
             }

@@ -37,9 +37,12 @@ are different types, and `Matrix<i32, 2, 3>` is the type of every `Matrix` made 
 ## CG3. Const expressions
 
 Array lengths and `{ ... }` arguments are const expressions: integer, `bool`, and `char` literals, const
-parameters, constants (`const SIZE: usize = 4`, including constants built from constants), unary `-`, and the binary
+parameters, constants (`const SIZE: usize = 4`, including constants built from constants), built-in integer sizes such as
+`usize.size()`, unary `-`, and the binary
 operators `+ - * / % << >> & | ^`. They are computed by the compiler, in 128-bit arithmetic, before type checking
-continues. A name that is none of those, a call, an overflow, a division by zero, or an out-of-range shift is E0251.
+continues. A name that is none of those, an ordinary function call, an overflow, a division by zero, or an out-of-range
+shift is E0251. Built-in integer sizes follow the compilation target, so `[u8; usize.size()]` has four elements on
+wasm32 and eight on the native 64-bit targets.
 A constant that refers to itself is E0251 as well. A string is a const expression only on its own (a string literal,
 a `str` constant, or a `str` const parameter): an operator applied to one is E0251. The predicates of CG11 are not
 const expressions in this sense; they run on the const evaluator (`const-eval.md`).

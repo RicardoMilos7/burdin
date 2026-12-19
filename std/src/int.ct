@@ -15,6 +15,8 @@ use set.Set
 use target.pointer_width
 use unicode.to_uppercase
 
+priv const POINTER_BYTES: usize = usize.size()
+
 /// The error type of `i32.parse` and the other integer parsers.
 ///
 /// ```
@@ -3448,7 +3450,7 @@ fn isize.wrapping_neg(self): isize {
 /// assert(x.checked_shl(200).is_none())
 /// ```
 fn isize.checked_shl(self, n: u32): Option<isize> {
-    if n >= 64 {
+    if n >= isize.BITS {
         return Option.None
     }
     Option.Some(self << n)
@@ -3462,7 +3464,7 @@ fn isize.checked_shl(self, n: u32): Option<isize> {
 /// assert(x.checked_shr(200).is_none())
 /// ```
 fn isize.checked_shr(self, n: u32): Option<isize> {
-    if n >= 64 {
+    if n >= isize.BITS {
         return Option.None
     }
     Option.Some(self >> n)
@@ -3475,7 +3477,7 @@ fn isize.checked_shr(self, n: u32): Option<isize> {
 /// assert_eq(x.wrapping_shl(3), 8)
 /// ```
 fn isize.wrapping_shl(self, n: u32): isize {
-    self << (n % 64)
+    self << (n % isize.BITS)
 }
 
 /// `self >> (n % bits)`.
@@ -3485,7 +3487,7 @@ fn isize.wrapping_shl(self, n: u32): isize {
 /// assert_eq(x.wrapping_shr(2), 4)
 /// ```
 fn isize.wrapping_shr(self, n: u32): isize {
-    self >> (n % 64)
+    self >> (n % isize.BITS)
 }
 
 /// `self + other`, clamped to the range of the type.
@@ -3706,20 +3708,20 @@ fn isize.count_ones(self): u32 {
 ///
 /// ```
 /// let x: isize = 7
-/// assert_eq(x.count_zeros(), 64 - 3)
+/// assert_eq(x.count_zeros(), isize.BITS - 3)
 /// ```
 fn isize.count_zeros(self): u32 {
-    64 - self.count_ones()
+    isize.BITS - self.count_ones()
 }
 
 /// The number of 0 bits before the first 1 bit, from the top.
 ///
 /// ```
 /// let x: isize = 1
-/// assert_eq(x.leading_zeros(), 64 - 1)
+/// assert_eq(x.leading_zeros(), isize.BITS - 1)
 /// ```
 fn isize.leading_zeros(self): u32 {
-    64 - int_bit_width((self as usize) as u128)
+    isize.BITS - int_bit_width((self as usize) as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -3729,7 +3731,7 @@ fn isize.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn isize.trailing_zeros(self): u32 {
-    int_trailing_zeros((self as usize) as u128, 64)
+    int_trailing_zeros((self as usize) as u128, isize.BITS)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -3740,11 +3742,11 @@ fn isize.trailing_zeros(self): u32 {
 /// ```
 fn isize.rotate_left(self, n: u32): isize {
     let v: usize = self as usize
-    let k = n % 64
+    let k = n % isize.BITS
     if k == 0 {
         return self
     }
-    let back: u32 = 64 - k
+    let back: u32 = isize.BITS - k
     ((v << k) | (v >> back)) as isize
 }
 
@@ -3756,11 +3758,11 @@ fn isize.rotate_left(self, n: u32): isize {
 /// ```
 fn isize.rotate_right(self, n: u32): isize {
     let v: usize = self as usize
-    let k = n % 64
+    let k = n % isize.BITS
     if k == 0 {
         return self
     }
-    let back: u32 = 64 - k
+    let back: u32 = isize.BITS - k
     ((v >> k) | (v << back)) as isize
 }
 
@@ -3774,7 +3776,7 @@ fn isize.swap_bytes(self): isize {
     let v: usize = self as usize
     let mut r: usize = 0
     let mut i: u32 = 0
-    while i < 8 {
+    while i < pointer_width / 8 {
         let shift: u32 = 8 * i
         r = (r << 8) | ((v >> shift) & 255)
         i = i + 1
@@ -3792,7 +3794,7 @@ fn isize.reverse_bits(self): isize {
     let v: usize = self as usize
     let mut r: usize = 0
     let mut i: u32 = 0
-    while i < 64 {
+    while i < isize.BITS {
         r = (r << 1) | ((v >> i) & 1)
         i = i + 1
     }
@@ -3811,7 +3813,7 @@ fn isize.isqrt(self): isize {
     }
     let mut n: usize = self as usize
     let mut result: usize = 0
-    let mut bit: usize = 1 << 62
+    let mut bit: usize = 1 << (pointer_width - 2)
     while bit > n {
         bit = bit >> 2
     }
@@ -3837,7 +3839,7 @@ fn isize.ilog2(self): u32 {
     if self <= 0 {
         panic("ilog2 of a number that is not positive")
     }
-    63 - self.leading_zeros()
+    (pointer_width - 1) - self.leading_zeros()
 }
 
 /// The base 10 logarithm rounded down. A `self` that is 0 or negative panics.
@@ -3883,38 +3885,28 @@ fn isize.to_string_radix(self, radix: u32): String {
 /// let x: isize = 1
 /// assert_eq(x.to_le_bytes()[0], 1)
 /// ```
-fn isize.to_le_bytes(self): [u8; 8] {
+fn isize.to_le_bytes(self): [u8; POINTER_BYTES] {
     let v: usize = self as usize
-    [
-        ((v >> 0) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 56) & 255) as u8,
-    ]
+    let mut bytes = [0 as u8; POINTER_BYTES]
+    for i in 0..POINTER_BYTES {
+        bytes[i] = ((v >> (8 * i)) & 255) as u8
+    }
+    bytes
 }
 
 /// The bytes in big-endian order.
 ///
 /// ```
 /// let x: isize = 1
-/// assert_eq(x.to_be_bytes()[8 - 1], 1)
+/// assert_eq(x.to_be_bytes()[usize.size() - 1], 1)
 /// ```
-fn isize.to_be_bytes(self): [u8; 8] {
+fn isize.to_be_bytes(self): [u8; POINTER_BYTES] {
     let v: usize = self as usize
-    [
-        ((v >> 56) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 0) & 255) as u8,
-    ]
+    let mut bytes = [0 as u8; POINTER_BYTES]
+    for i in 0..POINTER_BYTES {
+        bytes[POINTER_BYTES - 1 - i] = ((v >> (8 * i)) & 255) as u8
+    }
+    bytes
 }
 
 /// The bytes in the byte order of the target, which is little-endian on every supported platform.
@@ -3923,40 +3915,30 @@ fn isize.to_be_bytes(self): [u8; 8] {
 /// let x: isize = 1
 /// assert_eq(x.to_ne_bytes()[0], 1)
 /// ```
-fn isize.to_ne_bytes(self): [u8; 8] {
+fn isize.to_ne_bytes(self): [u8; POINTER_BYTES] {
     self.to_le_bytes()
 }
 
 /// The value whose little-endian bytes are `b`.
-priv fn isize_from_le_bytes(b: [u8; 8]): isize {
-    let v: usize =
-        ((b[0] as usize) << 0) |
-        ((b[1] as usize) << 8) |
-        ((b[2] as usize) << 16) |
-        ((b[3] as usize) << 24) |
-        ((b[4] as usize) << 32) |
-        ((b[5] as usize) << 40) |
-        ((b[6] as usize) << 48) |
-        ((b[7] as usize) << 56)
+priv fn isize_from_le_bytes(b: [u8; POINTER_BYTES]): isize {
+    let mut v: usize = 0
+    for i in 0..POINTER_BYTES {
+        v = v | ((b[i] as usize) << (8 * i))
+    }
     v as isize
 }
 
 /// The value whose big-endian bytes are `b`.
-priv fn isize_from_be_bytes(b: [u8; 8]): isize {
-    let v: usize =
-        ((b[0] as usize) << 56) |
-        ((b[1] as usize) << 48) |
-        ((b[2] as usize) << 40) |
-        ((b[3] as usize) << 32) |
-        ((b[4] as usize) << 24) |
-        ((b[5] as usize) << 16) |
-        ((b[6] as usize) << 8) |
-        ((b[7] as usize) << 0)
+priv fn isize_from_be_bytes(b: [u8; POINTER_BYTES]): isize {
+    let mut v: usize = 0
+    for i in 0..POINTER_BYTES {
+        v = v | ((b[POINTER_BYTES - 1 - i] as usize) << (8 * i))
+    }
     v as isize
 }
 
 /// The value whose native-endian bytes are `b`.
-priv fn isize_from_ne_bytes(b: [u8; 8]): isize {
+priv fn isize_from_ne_bytes(b: [u8; POINTER_BYTES]): isize {
     isize_from_le_bytes(b)
 }
 
@@ -7018,7 +7000,7 @@ fn usize.wrapping_neg(self): usize {
 /// assert(x.checked_shl(200).is_none())
 /// ```
 fn usize.checked_shl(self, n: u32): Option<usize> {
-    if n >= 64 {
+    if n >= usize.BITS {
         return Option.None
     }
     Option.Some(self << n)
@@ -7032,7 +7014,7 @@ fn usize.checked_shl(self, n: u32): Option<usize> {
 /// assert(x.checked_shr(200).is_none())
 /// ```
 fn usize.checked_shr(self, n: u32): Option<usize> {
-    if n >= 64 {
+    if n >= usize.BITS {
         return Option.None
     }
     Option.Some(self >> n)
@@ -7045,7 +7027,7 @@ fn usize.checked_shr(self, n: u32): Option<usize> {
 /// assert_eq(x.wrapping_shl(3), 8)
 /// ```
 fn usize.wrapping_shl(self, n: u32): usize {
-    self << (n % 64)
+    self << (n % usize.BITS)
 }
 
 /// `self >> (n % bits)`.
@@ -7055,7 +7037,7 @@ fn usize.wrapping_shl(self, n: u32): usize {
 /// assert_eq(x.wrapping_shr(2), 4)
 /// ```
 fn usize.wrapping_shr(self, n: u32): usize {
-    self >> (n % 64)
+    self >> (n % usize.BITS)
 }
 
 /// `self + other`, clamped to the range of the type.
@@ -7187,20 +7169,20 @@ fn usize.count_ones(self): u32 {
 ///
 /// ```
 /// let x: usize = 7
-/// assert_eq(x.count_zeros(), 64 - 3)
+/// assert_eq(x.count_zeros(), usize.BITS - 3)
 /// ```
 fn usize.count_zeros(self): u32 {
-    64 - self.count_ones()
+    usize.BITS - self.count_ones()
 }
 
 /// The number of 0 bits before the first 1 bit, from the top.
 ///
 /// ```
 /// let x: usize = 1
-/// assert_eq(x.leading_zeros(), 64 - 1)
+/// assert_eq(x.leading_zeros(), usize.BITS - 1)
 /// ```
 fn usize.leading_zeros(self): u32 {
-    64 - int_bit_width(self as u128)
+    usize.BITS - int_bit_width(self as u128)
 }
 
 /// The number of 0 bits after the last 1 bit, from the bottom.
@@ -7210,7 +7192,7 @@ fn usize.leading_zeros(self): u32 {
 /// assert_eq(x.trailing_zeros(), 3)
 /// ```
 fn usize.trailing_zeros(self): u32 {
-    int_trailing_zeros(self as u128, 64)
+    int_trailing_zeros(self as u128, usize.BITS)
 }
 
 /// The bits rotated left by `n % bits` places.
@@ -7221,11 +7203,11 @@ fn usize.trailing_zeros(self): u32 {
 /// ```
 fn usize.rotate_left(self, n: u32): usize {
     let v: usize = self
-    let k = n % 64
+    let k = n % usize.BITS
     if k == 0 {
         return self
     }
-    let back: u32 = 64 - k
+    let back: u32 = usize.BITS - k
     ((v << k) | (v >> back)) as usize
 }
 
@@ -7237,11 +7219,11 @@ fn usize.rotate_left(self, n: u32): usize {
 /// ```
 fn usize.rotate_right(self, n: u32): usize {
     let v: usize = self
-    let k = n % 64
+    let k = n % usize.BITS
     if k == 0 {
         return self
     }
-    let back: u32 = 64 - k
+    let back: u32 = usize.BITS - k
     ((v >> k) | (v << back)) as usize
 }
 
@@ -7255,7 +7237,7 @@ fn usize.swap_bytes(self): usize {
     let v: usize = self
     let mut r: usize = 0
     let mut i: u32 = 0
-    while i < 8 {
+    while i < pointer_width / 8 {
         let shift: u32 = 8 * i
         r = (r << 8) | ((v >> shift) & 255)
         i = i + 1
@@ -7273,7 +7255,7 @@ fn usize.reverse_bits(self): usize {
     let v: usize = self
     let mut r: usize = 0
     let mut i: u32 = 0
-    while i < 64 {
+    while i < usize.BITS {
         r = (r << 1) | ((v >> i) & 1)
         i = i + 1
     }
@@ -7302,8 +7284,8 @@ fn usize.checked_next_power_of_two(self): Option<usize> {
     if self <= 1 {
         return Option.Some(1)
     }
-    let top = 64 - (self - 1).leading_zeros()
-    if top >= 64 {
+    let top = usize.BITS - (self - 1).leading_zeros()
+    if top >= usize.BITS {
         return Option.None
     }
     Option.Some(1 << top)
@@ -7331,7 +7313,7 @@ fn usize.next_power_of_two(self): usize {
 fn usize.isqrt(self): usize {
     let mut n: usize = self
     let mut result: usize = 0
-    let mut bit: usize = 1 << 62
+    let mut bit: usize = 1 << (pointer_width - 2)
     while bit > n {
         bit = bit >> 2
     }
@@ -7357,7 +7339,7 @@ fn usize.ilog2(self): u32 {
     if self <= 0 {
         panic("ilog2 of a number that is not positive")
     }
-    63 - self.leading_zeros()
+    (pointer_width - 1) - self.leading_zeros()
 }
 
 /// The base 10 logarithm rounded down. A `self` that is 0 panics.
@@ -7403,38 +7385,28 @@ fn usize.to_string_radix(self, radix: u32): String {
 /// let x: usize = 1
 /// assert_eq(x.to_le_bytes()[0], 1)
 /// ```
-fn usize.to_le_bytes(self): [u8; 8] {
+fn usize.to_le_bytes(self): [u8; POINTER_BYTES] {
     let v: usize = self
-    [
-        ((v >> 0) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 56) & 255) as u8,
-    ]
+    let mut bytes = [0 as u8; POINTER_BYTES]
+    for i in 0..POINTER_BYTES {
+        bytes[i] = ((v >> (8 * i)) & 255) as u8
+    }
+    bytes
 }
 
 /// The bytes in big-endian order.
 ///
 /// ```
 /// let x: usize = 1
-/// assert_eq(x.to_be_bytes()[8 - 1], 1)
+/// assert_eq(x.to_be_bytes()[usize.size() - 1], 1)
 /// ```
-fn usize.to_be_bytes(self): [u8; 8] {
+fn usize.to_be_bytes(self): [u8; POINTER_BYTES] {
     let v: usize = self
-    [
-        ((v >> 56) & 255) as u8,
-        ((v >> 48) & 255) as u8,
-        ((v >> 40) & 255) as u8,
-        ((v >> 32) & 255) as u8,
-        ((v >> 24) & 255) as u8,
-        ((v >> 16) & 255) as u8,
-        ((v >> 8) & 255) as u8,
-        ((v >> 0) & 255) as u8,
-    ]
+    let mut bytes = [0 as u8; POINTER_BYTES]
+    for i in 0..POINTER_BYTES {
+        bytes[POINTER_BYTES - 1 - i] = ((v >> (8 * i)) & 255) as u8
+    }
+    bytes
 }
 
 /// The bytes in the byte order of the target, which is little-endian on every supported platform.
@@ -7443,36 +7415,30 @@ fn usize.to_be_bytes(self): [u8; 8] {
 /// let x: usize = 1
 /// assert_eq(x.to_ne_bytes()[0], 1)
 /// ```
-fn usize.to_ne_bytes(self): [u8; 8] {
+fn usize.to_ne_bytes(self): [u8; POINTER_BYTES] {
     self.to_le_bytes()
 }
 
 /// The value whose little-endian bytes are `b`.
-priv fn usize_from_le_bytes(b: [u8; 8]): usize {
-    ((b[0] as usize) << 0) |
-        ((b[1] as usize) << 8) |
-        ((b[2] as usize) << 16) |
-        ((b[3] as usize) << 24) |
-        ((b[4] as usize) << 32) |
-        ((b[5] as usize) << 40) |
-        ((b[6] as usize) << 48) |
-        ((b[7] as usize) << 56)
+priv fn usize_from_le_bytes(b: [u8; POINTER_BYTES]): usize {
+    let mut v: usize = 0
+    for i in 0..POINTER_BYTES {
+        v = v | ((b[i] as usize) << (8 * i))
+    }
+    v as usize
 }
 
 /// The value whose big-endian bytes are `b`.
-priv fn usize_from_be_bytes(b: [u8; 8]): usize {
-    ((b[0] as usize) << 56) |
-        ((b[1] as usize) << 48) |
-        ((b[2] as usize) << 40) |
-        ((b[3] as usize) << 32) |
-        ((b[4] as usize) << 24) |
-        ((b[5] as usize) << 16) |
-        ((b[6] as usize) << 8) |
-        ((b[7] as usize) << 0)
+priv fn usize_from_be_bytes(b: [u8; POINTER_BYTES]): usize {
+    let mut v: usize = 0
+    for i in 0..POINTER_BYTES {
+        v = v | ((b[POINTER_BYTES - 1 - i] as usize) << (8 * i))
+    }
+    v as usize
 }
 
 /// The value whose native-endian bytes are `b`.
-priv fn usize_from_ne_bytes(b: [u8; 8]): usize {
+priv fn usize_from_ne_bytes(b: [u8; POINTER_BYTES]): usize {
     usize_from_le_bytes(b)
 }
 

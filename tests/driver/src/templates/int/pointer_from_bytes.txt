@@ -1,0 +1,5 @@
+let mut v: usize = 0
+for i in 0..POINTER_BYTES {
+    v = v | ((b[@byte_index@] as usize) << (8 * i))
+}
+v as @t@
