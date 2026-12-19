@@ -16,6 +16,7 @@
 // (or the unit value), and an empty quoted field is the empty string.
 
 use std.atomic.AtomicUsize
+use std.encoding.{DecodeError, from_utf8}
 use std.marker.{Send, Sync}
 use std.sort.sort_by
 use std.sync.Mutex
@@ -546,6 +547,10 @@ struct Reader {
     priv depth: i32,
     priv enums: List<EnumFrame>,
     priv records: usize,
+    // Lines before the first line of `text`: nonzero only for the record a `StreamReader` hands over.
+    priv line_base: i32,
+    // Set when a syntax error ended the input.
+    priv broken: bool,
 }
 
 Reader {
@@ -579,6 +584,8 @@ Reader {
             depth: 0,
             enums: List<EnumFrame>.new(),
             records: 0,
+            line_base: 0,
+            broken: false,
         }
     }
 
@@ -722,6 +729,16 @@ Reader {
         Result.Ok(())
     }
 
+    /// Replaces the text with one record handed over by a `StreamReader`, which starts `line_base` lines into the
+    /// input. The headers, the width, and the record count stay.
+    priv fn load(&mut self, text: String, line_base: i32) {
+        self.text = text
+        self.pos = 0
+        self.start = 0
+        self.line_base = line_base
+        self.broken = false
+    }
+
     /// The byte at the current position, or 0 at the end (callers check the length first).
     priv fn peek(&self): u8 {
         if self.pos >= self.text.len() {
@@ -736,7 +753,7 @@ Reader {
     /// `\n`, `\r\n`, or a lone `\r` (SER10).
     priv fn fail_at(&self, message: str, position: usize): DeError {
         let bytes = self.text.as_bytes()
-        let mut line: i32 = 1
+        let mut line: i32 = 1 + self.line_base
         let mut col: i32 = 1
         let mut i: usize = self.start
         while i < position && i < bytes.len() {
@@ -795,6 +812,7 @@ Reader {
                 Result.Ok(cell) => cell,
                 Result.Err(e) => {
                     self.pos = self.text.len()
+                    self.broken = true
                     return Result.Err(e)
                 }
             }
@@ -1208,6 +1226,466 @@ Reader : Deserializer {
         }
         let _ = self.enums.pop()
         Result.Ok(())
+    }
+}
+
+// ----- the stream reader ---------------------------------------------------------------------------------------
+
+/// What a `StreamReader` reports. The three kinds are different things for a caller to do about: `Io` is the source
+/// failing (a retry or a report), `Data` is text that is not valid CSV, not valid UTF-8, or does not fit the type
+/// (a bad input), and `Limit` is a field, a record, or a column count past a configured limit (an input the reader
+/// refuses to hold). The end of the input is not an error: `read` and `read_row` give `Option.None` there.
+///
+/// ```
+/// # use csv
+/// # use csv.{StreamReader, StreamError}
+/// let mut reader = StreamReader.new(Cursor.from_text("a,b\n\"never closed\n"))
+/// let first = reader.read_row()
+/// match first {
+///     Result.Err(StreamError.Data(e)) => assert(e.to_string().contains("unterminated quoted field")),
+///     _ => assert(false),
+/// }
+/// ```
+error enum StreamError {
+    Io(IoError) from "cannot read the CSV input: {0}",
+    Data(DeError) from "{0}",
+    Limit {
+        what: String,
+        limit: usize,
+        line: i32,
+        column: i32,
+    } "line {line}, column {column}: the {what} limit of {limit} was exceeded",
+}
+
+// The states of the record scanner, which finds where a record ends without reading its fields: the start of a
+// field, an unquoted field, inside quotes, just after a quote inside quotes (a closing quote or the first of a
+// doubled one), and after a closing quote.
+priv const S_START: u8 = 0
+priv const S_BARE: u8 = 1
+priv const S_QUOTED: u8 = 2
+priv const S_QUOTE: u8 = 3
+priv const S_AFTER: u8 = 4
+
+/// The default limit on the size of one field, in bytes of the text as written (quotes and doubled quotes count).
+priv const DEFAULT_MAX_FIELD: usize = 1048576
+/// The default limit on the size of one record, in bytes of the text as written.
+priv const DEFAULT_MAX_RECORD: usize = 4194304
+/// The default limit on the number of fields in a record.
+priv const DEFAULT_MAX_COLUMNS: usize = 10000
+/// The default size of one read from the source.
+priv const DEFAULT_CHUNK: usize = 8192
+
+/// A CSV reader over any `Read`: a file, a pipe, a socket, or a decompressor. It holds one chunk of the source, the
+/// bytes of the record it is collecting, and nothing else, so a table of any length is read in the space of its
+/// largest record. The rules are the rules of `Reader`, because a finished record is parsed by a `Reader`: quoting,
+/// line endings, blank lines, the byte order mark, headers, typed and raw records, and the text of every error
+/// are the same, and the line and column of an error count from the start of the source.
+///
+/// A record is limited before it grows: a field, a record, and the number of fields each have a limit
+/// (`set_limits`), and a record past one is `StreamError.Limit`, not an allocation. The input may arrive in
+/// chunks of any size, down to one byte, and the records are the same.
+///
+/// ```
+/// # use csv
+/// # use csv.StreamReader
+/// struct Item: Deserialize {
+///     name: String,
+///     qty: u32,
+/// }
+/// let mut reader = StreamReader.new(Cursor.from_text("name,qty\nInk,12\nPen,3\n"))
+/// let mut total: u32 = 0
+/// while let Option.Some(item) = reader.read<Item>().unwrap() {
+///     total = total + item.qty
+/// }
+/// assert_eq(total, 15)
+/// ```
+struct StreamReader<R: Read> {
+    priv source: R,
+    // The bytes last read from the source, and the offset of the next one to scan.
+    priv chunk: List<u8>,
+    priv at: usize,
+    priv chunk_size: usize,
+    priv eof: bool,
+    // Whether the byte order mark has been looked for.
+    priv started: bool,
+    // Set after a syntax, UTF-8, or limit error: the input ends there.
+    priv done: bool,
+    // Parses the record that was collected, and keeps the headers, the width, and the record count.
+    priv inner: Reader,
+    // The scanner: the bytes of the record so far, where it stands, and the position of the next byte.
+    priv record: List<u8>,
+    priv state: u8,
+    priv skip_lf: bool,
+    priv prev_cr: bool,
+    priv line: i32,
+    priv col: i32,
+    priv rec_line: i32,
+    priv field_len: usize,
+    priv columns: usize,
+    priv max_field: usize,
+    priv max_record: usize,
+    priv max_columns: usize,
+}
+
+StreamReader<R> where R: Read {
+    /// A reader of the CSV in `source`, with commas and a header row.
+    ///
+    /// ```
+    /// # use csv
+    /// # use csv.StreamReader
+    /// let mut reader = StreamReader.new(Cursor.from_text("name,qty\nInk,12\n"))
+    /// let row = reader.read_row().unwrap().unwrap()
+    /// assert_eq(row[0].as_str(), "Ink")
+    /// assert(reader.read_row().unwrap().is_none())
+    /// ```
+    fn new(source: R): StreamReader<R> {
+        StreamReader {
+            source,
+            chunk: List<u8>.new(),
+            at: 0,
+            chunk_size: DEFAULT_CHUNK,
+            eof: false,
+            started: false,
+            done: false,
+            inner: Reader.new(""),
+            record: List<u8>.new(),
+            state: S_START,
+            skip_lf: false,
+            prev_cr: false,
+            line: 1,
+            col: 1,
+            rec_line: 1,
+            field_len: 0,
+            columns: 1,
+            max_field: DEFAULT_MAX_FIELD,
+            max_record: DEFAULT_MAX_RECORD,
+            max_columns: DEFAULT_MAX_COLUMNS,
+        }
+    }
+
+    /// A reader with the given delimiter (an ASCII character other than a quote or a line break) and whether the
+    /// first record is a header row.
+    ///
+    /// ```
+    /// # use csv
+    /// # use csv.StreamReader
+    /// let mut reader = StreamReader.with_options(Cursor.from_text("Ink;12\n"), ';', false).unwrap()
+    /// let row = reader.read_row().unwrap().unwrap()
+    /// assert_eq(row[1].as_str(), "12")
+    /// ```
+    fn with_options(source: R, delimiter: char, has_headers: bool): Result<StreamReader<R>, DeError> {
+        let inner = Reader.with_options("", delimiter, has_headers)?
+        let mut reader = StreamReader.new(source)
+        reader.inner = inner
+        Result.Ok(reader)
+    }
+
+    /// Sets the limits, each checked before the reader holds one more byte: the size of a field and of a record in
+    /// bytes of the text as written (quotes, doubled quotes, and delimiters count; line endings inside quotes
+    /// count), and the number of fields in a record. The defaults are 1 MiB, 4 MiB, and 10,000. A record past a
+    /// limit is `StreamError.Limit`, and the input ends there.
+    ///
+    /// ```
+    /// # use csv
+    /// # use csv.{StreamReader, StreamError}
+    /// let mut reader = StreamReader.new(Cursor.from_text("a,b\n0123456789,x\n"))
+    /// reader.set_limits(8, 64, 16)
+    /// match reader.read_row() {
+    ///     Result.Err(StreamError.Limit { what, limit, line, column }) => {
+    ///         assert_eq(what.as_str(), "field size")
+    ///         assert_eq(limit, 8)
+    ///         assert_eq(line, 2)
+    ///     }
+    ///     _ => assert(false),
+    /// }
+    /// ```
+    fn set_limits(&mut self, max_field_bytes: usize, max_record_bytes: usize, max_columns: usize) {
+        self.max_field = max_field_bytes
+        self.max_record = max_record_bytes
+        self.max_columns = max_columns
+    }
+
+    /// Sets how many bytes one read asks the source for (8 KiB by default; at least 1). It changes how often the
+    /// source is read, never what is read.
+    ///
+    /// ```
+    /// # use csv
+    /// # use csv.StreamReader
+    /// let mut reader = StreamReader.new(Cursor.from_text("a,b\n1,2\n"))
+    /// reader.set_chunk_size(1)
+    /// assert_eq(reader.read_row().unwrap().unwrap().len(), 2)
+    /// ```
+    fn set_chunk_size(&mut self, bytes: usize) {
+        self.chunk_size = if bytes == 0 { 1 } else { bytes }
+    }
+
+    /// Names the columns of an input that has no header row, so a struct can be read from it. Use it with
+    /// `has_headers` false.
+    ///
+    /// ```
+    /// # use csv
+    /// # use csv.StreamReader
+    /// struct Item: Deserialize {
+    ///     name: String,
+    ///     qty: u32,
+    /// }
+    /// let mut reader = StreamReader.with_options(Cursor.from_text("Ink,12\n"), ',', false).unwrap()
+    /// reader.set_headers(List<String>.from(["name".to_string(), "qty".to_string()]))
+    /// let item = reader.read<Item>().unwrap().unwrap()
+    /// assert_eq(item.qty, 12)
+    /// ```
+    fn set_headers(&mut self, names: List<String>) {
+        self.inner.set_headers(names)
+    }
+
+    /// The header row, reading it if nothing has been read yet. Empty when the reader has no header row.
+    ///
+    /// ```
+    /// # use csv
+    /// # use csv.StreamReader
+    /// let mut reader = StreamReader.new(Cursor.from_text("name,qty\nInk,12\n"))
+    /// let names = reader.headers().unwrap()
+    /// assert_eq(names[1].as_str(), "qty")
+    /// ```
+    fn headers(&mut self): Result<List<String>, StreamError> {
+        self.ensure_headers()?
+        Result.Ok(self.inner.headers.clone())
+    }
+
+    /// The next record as its text fields, or `None` at the end of the input. The header row is not a record.
+    ///
+    /// ```
+    /// # use csv
+    /// # use csv.StreamReader
+    /// let mut reader = StreamReader.new(Cursor.from_text("name,qty\nInk,12\n"))
+    /// assert_eq(reader.read_row().unwrap().unwrap().join("|").as_str(), "Ink|12")
+    /// assert(reader.read_row().unwrap().is_none())
+    /// ```
+    fn read_row(&mut self): Result<Option<List<String>>, StreamError> {
+        self.ensure_headers()?
+        if !self.load_record()? {
+            return Result.Ok(Option.None)
+        }
+        let result = self.inner.read_row()
+        self.settle(result)
+    }
+
+    /// The next record as a `T`, or `None` at the end of the input. An error that is about the record names its line
+    /// and column and carries the record's index, then the field, as its path, exactly as `Reader.read` does.
+    ///
+    /// ```
+    /// # use csv
+    /// # use csv.StreamReader
+    /// struct Item: Deserialize {
+    ///     name: String,
+    ///     qty: u32,
+    /// }
+    /// let mut reader = StreamReader.new(Cursor.from_text("name,qty\nInk,12\n"))
+    /// let item = reader.read<Item>().unwrap().unwrap()
+    /// assert_eq(item.name.as_str(), "Ink")
+    /// assert(reader.read<Item>().unwrap().is_none())
+    /// ```
+    fn read<T: Deserialize>(&mut self): Result<Option<T>, StreamError> {
+        self.ensure_headers()?
+        if !self.load_record()? {
+            return Result.Ok(Option.None)
+        }
+        let result = self.inner.read<T>()
+        self.settle(result)
+    }
+
+    /// Turns what the record parser reported into this reader's error, and ends the input after a syntax error.
+    priv fn settle<T>(&mut self, result: Result<T, DeError>): Result<T, StreamError> {
+        if self.inner.broken {
+            self.done = true
+        }
+        match result {
+            Result.Ok(value) => Result.Ok(value),
+            Result.Err(e) => Result.Err(StreamError.Data(e)),
+        }
+    }
+
+    /// Reads the header row once, when the reader has one.
+    priv fn ensure_headers(&mut self): Result<(), StreamError> {
+        if self.inner.headers_done {
+            return Result.Ok(())
+        }
+        if !self.inner.has_headers {
+            self.inner.headers_done = true
+            return Result.Ok(())
+        }
+        if self.load_record()? {
+            let result = self.inner.ensure_headers()
+            return self.settle(result)
+        }
+        self.inner.headers_done = true
+        Result.Ok(())
+    }
+
+    /// Reads from the source into `chunk`. A read the system interrupted is tried again; the end of the source sets
+    /// `eof`. With `keep` the bytes are appended to the chunk, and otherwise they replace it.
+    priv fn fill(&mut self, keep: bool): Result<(), StreamError> {
+        if !keep {
+            self.chunk.clear()
+            self.at = 0
+        }
+        loop {
+            match self.source.read(&mut self.chunk, self.chunk_size) {
+                Result.Ok(0) => {
+                    self.eof = true
+                    return Result.Ok(())
+                }
+                Result.Ok(_) => return Result.Ok(()),
+                Result.Err(e) => {
+                    if e.kind() != IoErrorKind.Interrupted {
+                        return Result.Err(StreamError.Io(e))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Looks for the byte order mark at the start of the source: it reads until it has three bytes or the end, and
+    /// skips the mark when they are one.
+    priv fn start(&mut self): Result<(), StreamError> {
+        if self.started {
+            return Result.Ok(())
+        }
+        while !self.eof && self.chunk.len() < 3 {
+            self.fill(true)?
+        }
+        if self.chunk.len() >= 3 && self.chunk[0] == 239 && self.chunk[1] == 187 && self.chunk[2] == 191 {
+            self.at = 3
+        }
+        self.started = true
+        Result.Ok(())
+    }
+
+    /// Advances the line and column by the byte `b`: a line ends at `\n`, `\r\n`, or a lone `\r`, and a column
+    /// counts Unicode scalar values.
+    priv fn track(&mut self, b: u8) {
+        if b == 13 {
+            self.line = self.line + 1
+            self.col = 1
+        } else if b == 10 {
+            if !self.prev_cr {
+                self.line = self.line + 1
+                self.col = 1
+            }
+        } else if b >= 128 && b < 192 {
+            // A UTF-8 continuation byte: still the same character.
+        } else {
+            self.col = self.col + 1
+        }
+        self.prev_cr = b == 13
+    }
+
+    priv fn limit_error(&mut self, what: str, limit: usize, line: i32, column: i32): StreamError {
+        self.done = true
+        StreamError.Limit { what: what.to_string(), limit, line, column }
+    }
+
+    /// Collects the bytes of the next record into `inner`. False at the end of the input. The scanner follows the
+    /// quoting rules of `Reader` only as far as it needs to find where the record ends; the fields, and every
+    /// error about them, are the `Reader`'s.
+    priv fn load_record(&mut self): Result<bool, StreamError> {
+        if self.done {
+            return Result.Ok(false)
+        }
+        self.start()?
+        loop {
+            if self.at >= self.chunk.len() {
+                if self.eof {
+                    if self.state == S_START && self.record.len() == 0 {
+                        return Result.Ok(false)
+                    }
+                    return self.finish_record()
+                }
+                self.fill(false)?
+                continue
+            }
+            let b = self.chunk[self.at]
+            self.at = self.at + 1
+            let at_line = self.line
+            let at_col = self.col
+            self.track(b)
+            if self.skip_lf {
+                self.skip_lf = false
+                if b == 10 {
+                    continue
+                }
+            }
+            if (b == 10 || b == 13) && self.state != S_QUOTED {
+                if b == 13 {
+                    self.skip_lf = true
+                }
+                if self.record.len() == 0 && self.state == S_START {
+                    // A blank line between records.
+                    continue
+                }
+                return self.finish_record()
+            }
+            if self.record.len() + 1 > self.max_record {
+                let limit = self.max_record
+                return Result.Err(self.limit_error("record size", limit, at_line, at_col))
+            }
+            let separator = b == self.inner.delim && self.state != S_QUOTED
+            if !separator {
+                if self.field_len + 1 > self.max_field {
+                    let limit = self.max_field
+                    return Result.Err(self.limit_error("field size", limit, at_line, at_col))
+                }
+                self.field_len = self.field_len + 1
+            } else if self.columns + 1 > self.max_columns {
+                let limit = self.max_columns
+                return Result.Err(self.limit_error("column count", limit, at_line, at_col))
+            }
+            if self.record.len() == 0 {
+                self.rec_line = at_line
+            }
+            self.record.push(b)
+            if separator {
+                self.state = S_START
+                self.field_len = 0
+                self.columns = self.columns + 1
+            } else if self.state == S_START {
+                self.state = if b == 34 { S_QUOTED } else { S_BARE }
+            } else if self.state == S_QUOTED {
+                if b == 34 {
+                    self.state = S_QUOTE
+                }
+            } else if self.state == S_QUOTE {
+                self.state = if b == 34 { S_QUOTED } else { S_AFTER }
+            }
+        }
+    }
+
+    /// Hands the collected record to the `Reader` as text, and resets the scanner for the next one. A record that is
+    /// not UTF-8 ends the input, with the line and column of its first bad byte.
+    priv fn finish_record(&mut self): Result<bool, StreamError> {
+        let base = self.rec_line - 1
+        match from_utf8(self.record.as_slice()) {
+            Result.Ok(text) => self.inner.load(text, base),
+            Result.Err(failure) => {
+                let index = match failure {
+                    DecodeError.InvalidUtf8 { index } => index,
+                    _ => 0,
+                }
+                let prefix = match from_utf8(self.record.as_slice()[0..index]) {
+                    Result.Ok(text) => text,
+                    Result.Err(_) => String.new(),
+                }
+                self.inner.load(prefix, base)
+                let located = self.inner.fail_at("the input is not valid UTF-8", index)
+                self.done = true
+                return Result.Err(StreamError.Data(located))
+            }
+        }
+        self.record.clear()
+        self.state = S_START
+        self.field_len = 0
+        self.columns = 1
+        Result.Ok(true)
     }
 }
 
@@ -2057,4 +2535,364 @@ test "parallel csv encode and decode matches sequential" {
 
     let decoded = from_str_par<TestPerson>(par.as_str()).unwrap()
     assert_eq(decoded, people)?
+}
+
+// ----- the stream reader's tests (issue #1785) -----------------------------------------------------------------
+
+/// A source that hands over at most `n` bytes per read.
+priv struct TestDrip {
+    data: List<u8>,
+    at: usize,
+    n: usize,
+}
+
+priv fn test_drip(text: str, n: usize): TestDrip {
+    TestDrip { data: text.to_string().to_utf8(), at: 0, n }
+}
+
+TestDrip : Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        let mut take = if max < self.n { max } else { self.n }
+        if take > self.data.len() - self.at {
+            take = self.data.len() - self.at
+        }
+        let mut i: usize = 0
+        while i < take {
+            buf.push(self.data[self.at + i])
+            i = i + 1
+        }
+        self.at = self.at + take
+        Result.Ok(take)
+    }
+}
+
+/// A source that is interrupted `interrupts` times, hands over `data`, and then fails.
+priv struct TestFlaky {
+    data: List<u8>,
+    at: usize,
+    interrupts: usize,
+    kind: IoErrorKind,
+}
+
+TestFlaky : Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if self.interrupts > 0 {
+            self.interrupts = self.interrupts - 1
+            return Result.Err(
+                IoError.Read { path: "flaky".to_string(), kind: IoErrorKind.Interrupted, os_code: Option.None },
+            )
+        }
+        if self.at >= self.data.len() {
+            return Result.Err(IoError.Read { path: "flaky".to_string(), kind: self.kind, os_code: Option.None })
+        }
+        let mut take = if max < 3 { max } else { 3 }
+        if take > self.data.len() - self.at {
+            take = self.data.len() - self.at
+        }
+        let mut i: usize = 0
+        while i < take {
+            buf.push(self.data[self.at + i])
+            i = i + 1
+        }
+        self.at = self.at + take
+        Result.Ok(take)
+    }
+}
+
+/// A source that never ends and never has a line ending: `a` forever.
+priv struct TestEndless {
+    given: usize,
+}
+
+TestEndless : Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        let mut i: usize = 0
+        while i < max {
+            buf.push(97)
+            i = i + 1
+        }
+        self.given = self.given + max
+        Result.Ok(max)
+    }
+}
+
+/// Every record of `text` as text, through a `StreamReader` that reads `n` bytes at a time; the last item is the
+/// error, if the input ends with one.
+priv fn test_stream_rows(text: str, n: usize, has_headers: bool): List<String> {
+    let mut reader = StreamReader.with_options(test_drip(text, n), ',', has_headers).unwrap()
+    let mut out = List<String>.new()
+    loop {
+        match reader.read_row() {
+            Result.Ok(Option.Some(row)) => out.push(row.join("|")),
+            Result.Ok(Option.None) => break,
+            Result.Err(e) => {
+                out.push(format("error: {}", e))
+                break
+            }
+        }
+    }
+    out
+}
+
+/// The same through the in-memory `Reader`.
+priv fn test_memory_rows(text: str, has_headers: bool): List<String> {
+    let mut reader = Reader.with_options(text, ',', has_headers).unwrap()
+    let mut out = List<String>.new()
+    loop {
+        match reader.read_row() {
+            Result.Ok(Option.Some(row)) => out.push(row.join("|")),
+            Result.Ok(Option.None) => break,
+            Result.Err(e) => {
+                out.push(format("error: {}", e))
+                break
+            }
+        }
+    }
+    out
+}
+
+test "a stream reader reads what a reader reads, whatever the chunk size" {
+    let mut text = String.new()
+    // A byte order mark, CRLF, a lone CR, blank lines, escaped quotes, quoted line breaks of every kind, and
+    // multi-byte characters of two, three, and four bytes.
+    text.push((65279 as u32) as char)
+    text.push_str("name,note\r\n")
+    text.push_str("plain,\"say \"\"hi\"\"\"\r\n")
+    text.push_str("\r\n")
+    text.push_str("caf\u{e9},\"two\nlines\"\r")
+    text.push_str("\u{65e5}\u{672c},\"crlf\r\ninside\"\n")
+    text.push_str("\n\n")
+    text.push_str("emoji \u{1f600},\"\"\r\n")
+    text.push_str("last,no ending")
+    let want = test_memory_rows(text.as_str(), true)
+    assert_eq(want.len(), 5)?
+    assert_eq(want[0].as_str(), "plain|say \"hi\"")?
+    assert_eq(want[1].as_str(), "caf\u{e9}|two\nlines")?
+    for n in [1, 2, 3, 4, 5, 7, 11, 64, 8192] {
+        let got = test_stream_rows(text.as_str(), n as usize, true)
+        assert_eq(got.join("\u{1}").as_str(), want.join("\u{1}").as_str())?
+    }
+    let people: List<TestPerson> = from_str<TestPerson>("name,age\n\"\u{1f600} a\"\"b\",7\nz\u{e9},9\n").unwrap()
+    let mut reader = StreamReader.new(test_drip("name,age\n\"\u{1f600} a\"\"b\",7\nz\u{e9},9\n", 1))
+    let mut streamed = List<TestPerson>.new()
+    while let Option.Some(person) = reader.read<TestPerson>().unwrap() {
+        streamed.push(person)
+    }
+    assert_eq(streamed, people)?
+}
+
+test "a stream reader splits a CRLF, a doubled quote, and a byte order mark across reads" {
+    // One byte per read puts a boundary inside each of them.
+    let rows = test_stream_rows("\u{feff}a,\"b\"\"c\"\r\nd,e\r\n", 1, false)
+    assert_eq(rows.join(" ").as_str(), "a|b\"c d|e")?
+    // A `\r` then a `\n` in the next read is one line ending, and the `\n` of a quoted `\r\n` is data.
+    let crlf = test_stream_rows("a,\"x\r\ny\"\r\nb,c\r\n", 1, false)
+    assert_eq(crlf.join(" ").as_str(), "a|x\r\ny b|c")?
+    // A lone `\r` ends a record, and a `\n` after a quote closing at the end of a read still does.
+    let cr = test_stream_rows("a,b\rc,\"d\"\ne,f", 2, false)
+    assert_eq(cr.join(" ").as_str(), "a|b c|d e|f")?
+}
+
+test "a stream reader reports the same error at the same line and column as a reader" {
+    let documents = [
+        "a,b\n1,2\n3\n",
+        "a,b\n\"x\ny\",2\n\"unterminated,3\n",
+        "a,b\n1,\"x\"y\n",
+        "a,b\n1,x\"y\n",
+        "a,b\n\n\n1,\u{e9}\"\n",
+        "a,b\r\n1,2\r\n\r\n3,4,5\r\n",
+    ]
+    for document in documents {
+        let want = test_memory_rows(document, true)
+        for n in [1, 3, 8192] {
+            let got = test_stream_rows(document, n as usize, true)
+            assert_eq(got.join("\u{1}").as_str(), want.join("\u{1}").as_str())?
+        }
+    }
+    let mut reader = StreamReader.new(test_drip("name,age\nx,1\ny,300\n", 2))
+    assert(reader.read<TestPerson>().unwrap().is_some())?
+    let failure = reader.read<TestPerson>().unwrap_err().to_string()
+    assert_eq(failure.as_str(), "line 3, column 3: a number that does not fit in u8 at [1].age")?
+}
+
+test "a stream reader enforces its limits before it grows" {
+    let mut field = StreamReader.new(test_drip("a,b\nxx,0123456789\n", 3))
+    field.set_limits(8, 100, 100)
+    match field.read_row() {
+        Result.Err(StreamError.Limit { what, limit, line, column }) => {
+            assert_eq(what.as_str(), "field size")?
+            assert_eq(limit, 8)?
+            assert_eq(line, 2)?
+            assert_eq(column, 12)?
+        }
+        _ => assert(false)?,
+    }
+    // The input ends at the error.
+    assert(field.read_row().unwrap().is_none())?
+
+    let mut record = StreamReader.with_options(test_drip("a,b\n1,2,3,4,5\n", 1), ',', false).unwrap()
+    record.set_limits(100, 6, 100)
+    assert_eq(record.read_row().unwrap().unwrap().len(), 2)?
+    assert(
+        match record.read_row() {
+            Result.Err(StreamError.Limit { what, limit, line: _line, column: _column }) =>
+                what.as_str() == "record size" && limit == 6,
+            _ => false,
+        },
+    )?
+
+    let mut columns = StreamReader.with_options(test_drip("1,2,3,4\n", 4), ',', false).unwrap()
+    columns.set_limits(100, 100, 3)
+    assert(
+        match columns.read_row() {
+            Result.Err(StreamError.Limit { what, limit: _limit, line: _line, column }) =>
+                what.as_str() == "column count" && column == 6,
+            _ => false,
+        },
+    )?
+
+    // A source that never ends a record is refused at the limit, not read forever or held.
+    let mut endless = StreamReader.with_options(TestEndless { given: 0 }, ',', false).unwrap()
+    endless.set_limits(1024, 4096, 10)
+    assert(endless.read_row().is_err())?
+    let message = endless.read_row().unwrap_or(Option.None)
+    assert(message.is_none())?
+    // A quoted field with a line break is bounded the same way.
+    let mut quoted = StreamReader.with_options(test_drip("\"aaaa\nbbbb\ncccc\n", 5), ',', false).unwrap()
+    quoted.set_limits(100, 8, 100)
+    assert(quoted.read_row().is_err())?
+    assert_eq(
+        format("{}", StreamError.Limit { what: "record size".to_string(), limit: 8, line: 1, column: 9 }).as_str(),
+        "line 1, column 9: the record size limit of 8 was exceeded",
+    )?
+}
+
+test "a stream reader tells the end of the input, bad text, and a failing source apart" {
+    // The end of the input is `None`, over and over.
+    let mut empty = StreamReader.new(test_drip("", 1))
+    assert(empty.read_row().unwrap().is_none())?
+    assert(empty.read_row().unwrap().is_none())?
+    let mut header_only = StreamReader.new(test_drip("a,b\n", 1))
+    assert(header_only.read_row().unwrap().is_none())?
+    assert_eq(header_only.headers().unwrap().len(), 2)?
+
+    // Text that is not valid CSV is `Data`, and the input ends there.
+    let mut bad = StreamReader.with_options(test_drip("a,b\nc\"d,e\nf,g\n", 2), ',', false).unwrap()
+    assert_eq(bad.read_row().unwrap().unwrap().len(), 2)?
+    match bad.read_row() {
+        Result.Err(StreamError.Data(e)) => assert_eq(
+            e.to_string().as_str(),
+            "line 2, column 2: unexpected quote in an unquoted field",
+        )?,
+        _ => assert(false)?,
+    }
+    assert(bad.read_row().unwrap().is_none())?
+
+    // Bytes that are not UTF-8 are `Data` too, at the byte's line and column.
+    let mut bytes = List<u8>.new()
+    bytes.extend_from_slice("a,b\nc,".as_bytes())
+    bytes.push(255)
+    bytes.extend_from_slice("\n".as_bytes())
+    let mut garbled = StreamReader.with_options(TestDrip { data: bytes, at: 0, n: 3 }, ',', false).unwrap()
+    assert_eq(garbled.read_row().unwrap().unwrap().len(), 2)?
+    match garbled.read_row() {
+        Result.Err(StreamError.Data(e)) => assert_eq(
+            e.to_string().as_str(),
+            "line 2, column 3: the input is not valid UTF-8",
+        )?,
+        _ => assert(false)?,
+    }
+
+    // A failing source is `Io`, whatever it fails with, after the records it did deliver. A read that was
+    // interrupted is tried again.
+    let flaky = TestFlaky {
+        data: "a,b\nc,d\ne".to_string().to_utf8(),
+        at: 0,
+        interrupts: 2,
+        kind: IoErrorKind.ConnectionReset,
+    }
+    let mut reader = StreamReader.with_options(flaky, ',', false).unwrap()
+    assert_eq(reader.read_row().unwrap().unwrap().join("|").as_str(), "a|b")?
+    assert_eq(reader.read_row().unwrap().unwrap().join("|").as_str(), "c|d")?
+    match reader.read_row() {
+        Result.Err(StreamError.Io(e)) => assert_eq(e.kind(), IoErrorKind.ConnectionReset)?,
+        _ => assert(false)?,
+    }
+    // A source that reports `UnexpectedEof` is a failure, not a clean end.
+    let cut = TestFlaky { data: "a,b\n".to_string().to_utf8(), at: 0, interrupts: 0, kind: IoErrorKind.UnexpectedEof }
+    let mut truncated = StreamReader.with_options(cut, ',', false).unwrap()
+    assert_eq(truncated.read_row().unwrap().unwrap().join("|").as_str(), "a|b")?
+    assert(
+        match truncated.read_row() {
+            Result.Err(StreamError.Io(e)) => e.kind() == IoErrorKind.UnexpectedEof,
+            _ => false,
+        },
+    )?
+    assert(StreamReader.with_options(test_drip("", 1), '"', true).is_err())?
+}
+
+test "a stream reader keeps one record, however long the input" {
+    // Two thousand records through small reads, under limits far smaller than the input: only the current record is held.
+    let mut text = String.new()
+    let mut i: usize = 0
+    while i < 2000 {
+        text.push_str(format("{},\"line {}\nsecond\"\n", i, i).as_str())
+        i = i + 1
+    }
+    let mut reader = StreamReader.with_options(test_drip(text.as_str(), 7), ',', false).unwrap()
+    reader.set_limits(64, 64, 2)
+    let mut count: usize = 0
+    let mut last = String.new()
+    while let Option.Some(row) = reader.read_row().unwrap() {
+        count = count + 1
+        last = row[0].clone()
+    }
+    assert_eq(count, 2000)?
+    assert_eq(last.as_str(), "1999")?
+}
+
+/// A source that fails once, after `fail_at` bytes, with a kind that is not `Interrupted`, and then goes on.
+priv struct TestBlip {
+    data: List<u8>,
+    at: usize,
+    fail_at: usize,
+    failed: bool,
+}
+
+TestBlip : Read {
+    fn read(&mut self, buf: &mut List<u8>, max: usize): Result<usize, IoError> {
+        if !self.failed && self.at >= self.fail_at {
+            self.failed = true
+            return Result.Err(
+                IoError.Read { path: "blip".to_string(), kind: IoErrorKind.WouldBlock, os_code: Option.None },
+            )
+        }
+        if self.at >= self.data.len() {
+            return Result.Ok(0)
+        }
+        buf.push(self.data[self.at])
+        self.at = self.at + 1
+        Result.Ok(1)
+    }
+}
+
+test "after an I/O error a stream reader can read again, and after a ragged record it goes on" {
+    let blip = TestBlip { data: "a,b\n\"c\nd\",e\nf,g\n".to_string().to_utf8(), at: 0, fail_at: 7, failed: false }
+    let mut reader = StreamReader.with_options(blip, ',', false).unwrap()
+    assert_eq(reader.read_row().unwrap().unwrap().join("|").as_str(), "a|b")?
+    // The source fails in the middle of the second record; nothing of it is lost.
+    assert(
+        match reader.read_row() {
+            Result.Err(StreamError.Io(e)) => e.kind() == IoErrorKind.WouldBlock,
+            _ => false,
+        },
+    )?
+    assert_eq(reader.read_row().unwrap().unwrap().join("|").as_str(), "c\nd|e")?
+    assert_eq(reader.read_row().unwrap().unwrap().join("|").as_str(), "f|g")?
+    assert(reader.read_row().unwrap().is_none())?
+
+    let mut ragged = StreamReader.new(test_drip("a,b\n1,2\n3\n4,5\n", 2))
+    assert_eq(ragged.read_row().unwrap().unwrap().join("|").as_str(), "1|2")?
+    assert(ragged.read_row().unwrap_err().to_string().starts_with("line 3, column 1: expected 2 fields but found 1"))?
+    assert_eq(ragged.read_row().unwrap().unwrap().join("|").as_str(), "4|5")?
 }

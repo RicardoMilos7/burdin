@@ -71,7 +71,8 @@ array is not yet a built-in shape (SER16). A struct or enum does not: it has an 
 calling the matching helper (SER14), and a derived impl calls the scalar helpers directly and writes the container
 shapes out itself (SER12). A format may narrow the mapping: JSON has no
 integer width (every integer is one JSON number) and no char (a char is a one-character JSON string); TOML has no unit
-and no top-level scalar; CSV has only flat records of scalars. Those choices belong to the format package and are
+and no top-level scalar; CSV has only flat records of scalars (`packages/csv/README.md` has its rules, including the
+incremental `StreamReader` over a `Read`). Those choices belong to the format package and are
 reported as a `DeError` when a value cannot be written.
 
 ## SER3. The two sides
