@@ -1,0 +1,6 @@
+use std.fs
+
+fn main() {
+    let bytes = fs.read("not-a-browser-file") //~ E0315
+    let _ = bytes
+}

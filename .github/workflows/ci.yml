@@ -399,6 +399,37 @@ jobs:
         if: matrix.part == 'tools-build' && runner.arch == 'X64'
         run: python3 tests/check_wasm.py --carrot target/ci/carrot
 
+      # Browser WebAssembly (#1530) uses the SDK's wasm-ld but no WASI sysroot.
+      - name: Install pinned Node for browser WebAssembly tests
+        if: matrix.part == 'tools-build' && runner.arch == 'X64'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+
+      - name: Install pinned Chrome Headless Shell
+        if: matrix.part == 'tools-build' && runner.arch == 'X64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome_version=159.0.8154.112
+          install_dir="$RUNNER_TEMP/carrot-browser"
+          mkdir -p "$install_dir"
+          cd "$install_dir"
+          curl --fail --location --silent --show-error --retry 5 --output chrome.zip \
+            "https://storage.googleapis.com/chrome-for-testing-public/$chrome_version/linux64/chrome-headless-shell-linux64.zip"
+          echo '698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802  chrome.zip' | sha256sum --check
+          unzip -q chrome.zip
+          {
+            echo "CHROMIUM=$install_dir/chrome-headless-shell-linux64/chrome-headless-shell"
+            echo "CARROT_WASM_LD=$(dirname "$CARROT_CC_WASM32_WASI")/wasm-ld"
+          } >> "$GITHUB_ENV"
+
+      - name: Verify the browser loader and compiled Carrot in Node and Chromium
+        if: matrix.part == 'tools-build' && runner.arch == 'X64'
+        run: |
+          python3 tests/check_wasm_browser.py
+          python3 tests/check_wasm_browser_compiler.py --carrot target/ci/carrot
+
       # `carrot bindgen` through libclang and `carrot bindgen --export` (issues #244-#248, #475, #476, #663):
       # the golden modules, the generated code compiled and run, the wrappers built with the system C compiler,
       # and the header a C library compiles and links against.

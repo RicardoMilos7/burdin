@@ -220,14 +220,14 @@ def run_wasm(wasmtime, artifact, case, cwd, env):
     return run([wasmtime, "run", *options, "--", artifact, *case.args], cwd=cwd, env=env, stdin=case.stdin)
 
 
-def assert_marked_refusal(carrot, source, cwd, env, *, project=None):
+def assert_marked_refusal(carrot, source, cwd, env, *, project=None, target=WASI_TARGET):
     expected = {(int(i), code) for i, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1)
                 for code in MARKER.findall(line)}
     require(expected, f"{source}: no //~ error markers")
     for command in ("check", "build"):
         output = cwd / "unexpected.wasm"
         options = ["-o", output] if command == "build" else []
-        result = run([carrot, command, "--offline", "--diagnostic-format", "json", *WASI_TARGET, project or source, *options],
+        result = run([carrot, command, "--offline", "--diagnostic-format", "json", *target, project or source, *options],
                      cwd=cwd, env=env)
         require(result.returncode > 0 and not output.exists(), f"{source}: expected pre-link refusal\n{describe(result)}")
         found = set()
