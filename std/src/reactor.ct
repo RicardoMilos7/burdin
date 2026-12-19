@@ -17,7 +17,7 @@ use fmt.{Debug, Formatter}
 use int.saturating_add
 use io.{IoError, IoErrorKind}
 use option.take
-use target.{Os, os}
+use target.{Arch, Os, arch, os}
 use task.{Waiter, current_worker, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_new, waiter_notify}
 use time.Duration
 
@@ -377,6 +377,16 @@ priv fn cancel_waiter_timer(handle: CPtr<u8>) {
 /// IO3). Outside a task there is no worker to keep free, and the calling thread would only wait for the helper, so
 /// `f` runs right here: the round trip through the pool and the reactor costs about 100 us (issue #1021).
 priv fn offload<T, F: FnMut(): T>(f: F): T {
+    // WebAssembly has no native helper pool. Fold away its entire implementation, not just the call to in_task.
+    if arch == Arch.Wasm32 {
+        let mut f = f
+        f()
+    } else {
+        offload_native(f)
+    }
+}
+
+priv fn offload_native<T, F: FnMut(): T>(f: F): T {
     if !in_task() {
         let mut f = f
         return f()
@@ -431,7 +441,11 @@ priv fn offload_raw(code: CPtr<u8>, env: CPtr<u8>) {
 
 /// Whether the calling code runs on a scheduler task, which is what decides between a park and a block.
 priv fn in_task(): bool {
-    unsafe { !current_worker().is_null() }
+    if arch == Arch.Wasm32 {
+        false
+    } else {
+        unsafe { !current_worker().is_null() }
+    }
 }
 
 /// Sleeps for `nanos` on the reactor's timer, so a task does not hold its worker while it waits. Outside a task it

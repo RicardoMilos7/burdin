@@ -14,6 +14,7 @@ use int.{abs_diff, div_euclid, rem_euclid}
 use ops.{Add, Sub}
 use random.Random
 use reactor.{in_task, sleep_async}
+use target.{Arch, arch}
 
 priv const NANOS_PER_SECOND: u64 = 1_000_000_000
 priv const SECONDS_PER_DAY: i64 = 86_400
@@ -1137,10 +1138,12 @@ fn sleep(d: Duration) {
             return
         }
     }
-    if in_task() {
-        // A task parks on the reactor's timer instead of holding its worker (`spec/io.md`, IO7).
-        sleep_async(d.nanos)
-        return
+    if arch != Arch.Wasm32 {
+        if in_task() {
+            // A task parks on the reactor's timer instead of holding its worker (`spec/io.md`, IO7).
+            sleep_async(d.nanos)
+            return
+        }
     }
     let mut remaining = d.nanos
     while remaining > 0 {
