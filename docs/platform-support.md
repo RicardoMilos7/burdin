@@ -21,11 +21,14 @@ links. When a platform, a check, or a gap changes, update this page in the same 
 | Linux | arm64 | `aarch64-unknown-linux-gnu` | Untested | The compiler uses the host triple and `carrot_test_driver check_platform` recognizes the host, but no CI job runs the suite there |
 | macOS | x86-64 | `x86_64-apple-darwin` | Untested | Same: the `macos` job runs on Apple Silicon, and no job runs the suite on Intel |
 | Windows | arm64 | `aarch64-pc-windows-msvc` | Untested | Same; the official LLVM 23 Windows archive that CI uses is x86-64, so a native arm64 LLVM build would come first |
+| WASI Preview 1 | wasm32 | `wasm32-wasi` | Preview target | [WASI conformance](../tests/wasm/README.md) runs portable programs and tests under Wasmtime in Linux CI; this is not a native host or full standard library port |
 | other OS or 32-bit | — | — | Unsupported | `carrot_test_driver check_platform` reports a skip, and nothing in the build or the suite exercises it |
 
 The compiler targets the host it runs on unless `--target <triple>` names another of the six platforms above
 (`spec/cross-compilation.md`): `carrot build --target` writes that platform's object file and links it with a clang
-driver and sysroot the user supplies, and no CI job runs the resulting program. "Tested" means the full conformance suite (m01-m24 and the stage 2 folders) passes in the
+driver and sysroot the user supplies, and no CI job runs those six native cross-target artifacts directly. The separate WASI Preview 1 suite runs
+the produced WebAssembly command under a WASI runtime; its capabilities and limitations are in
+[the WASI specification](../spec/wasm.md). "Tested" means the full conformance suite (m01-m24 and the stage 2 folders) passes in the
 debug and release profiles and every check script runs on that host in CI. "Untested" means the code path is expected to work because nothing
 in it is architecture-specific, but no job proves it, so a failure there is not a CI regression. "Unsupported" means
 no claim at all.
