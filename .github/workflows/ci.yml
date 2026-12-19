@@ -1743,6 +1743,10 @@ jobs:
         if: matrix.part == 'unit'
         run: cargo test --workspace --profile ci --exclude carrot_lsp -- --skip parity_shard_
 
+      - name: Check explicit Cranelift AOT on native Windows MSVC x64
+        if: matrix.part == 'unit' && runner.os == 'Windows' && runner.arch == 'X64'
+        run: cargo test --profile ci --locked -p carrot_driver --features cranelift --test cranelift_native_windows_aot
+
       - name: Parity and LSP integration tests
         if: matrix.part == 'parity'
         run: |

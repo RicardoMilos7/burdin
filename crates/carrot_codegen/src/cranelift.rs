@@ -46,6 +46,18 @@ fn native_apple_aot() -> bool {
         && tir::target::current().os == tir::target::Os::MacOs
 }
 
+/// Native MSVC x64 only: ARM64 COFF PIC GOT relocations are not supported by the pinned object writer.
+fn native_windows_aot() -> bool {
+    cfg!(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+        && !tir::target::is_cross()
+        && tir::target::current().os == tir::target::Os::Windows
+}
+
+/// Consult the actual module ISA, also used by the object-only COFF regression on Linux.
+fn msvc_x64<M: Module>(module: &M) -> bool {
+    module.isa().triple().to_string() == "x86_64-pc-windows-msvc"
+}
+
 /// Validates the reachable scalar subset without executing code or touching the requested output.
 /// Returns the exact source-function ids that will be compiled, in deterministic order.
 pub fn validate(program: &Program, options: &CraneliftOptions) -> Result<Vec<usize>, String> {
@@ -57,8 +69,8 @@ fn validate_for_runtime(
     options: &CraneliftOptions,
     canonical_bounds: bool,
 ) -> Result<Vec<usize>, String> {
-    if !native_linux() && (canonical_bounds || !native_apple_aot()) {
-        return Err("experimental bare Cranelift AOT requires native Linux or macOS x86-64/ARM64".into());
+    if !native_linux() && (canonical_bounds || !(native_apple_aot() || native_windows_aot())) {
+        return Err("experimental bare Cranelift AOT requires native Linux, macOS, or Windows MSVC x64".into());
     }
     if !program.tests.is_empty() || program.fuzz_target.is_some() || !program.benches.is_empty() {
         return Err("Cranelift does not yet support test/bench/fuzz entry points; use LLVM".into());
@@ -464,7 +476,7 @@ enum Output {
     Jit,
 }
 
-fn native_isa(output: Output) -> Result<cranelift_codegen::isa::OwnedTargetIsa, String> {
+fn object_flags(output: Output, windows: bool) -> Result<settings::Flags, String> {
     let mut flags = settings::builder();
     flags.set("opt_level", "none").map_err(|e| e.to_string())?;
     // Objects use PIC to work with the system linker's PIE default. The Cranelift JIT resolves its own
@@ -475,20 +487,27 @@ fn native_isa(output: Output) -> Result<cranelift_codegen::isa::OwnedTargetIsa, 
     };
     flags.set("is_pic", is_pic).map_err(|e| e.to_string())?;
     flags.set("use_colocated_libcalls", "false").map_err(|e| e.to_string())?;
+    if windows {
+        // Probe each skipped guard page without adding an unresolved __cranelift_probestack runtime import.
+        flags.set("enable_probestack", "true").map_err(|e| e.to_string())?;
+        flags.set("probestack_strategy", "inline").map_err(|e| e.to_string())?;
+    }
+    Ok(settings::Flags::new(flags))
+}
+
+fn native_isa(output: Output) -> Result<cranelift_codegen::isa::OwnedTargetIsa, String> {
     // A cached or copied object must not assume this machine's optional SIMD features. JIT code never leaves it.
     let isa = cranelift_native::builder_with_options(matches!(output, Output::Jit))
         .map_err(str::to_string)?
-        .finish(settings::Flags::new(flags))
+        .finish(object_flags(output, native_windows_aot())?)
         .map_err(|e| e.to_string())?;
-    if matches!(output, Output::Object) && native_apple_aot() {
-        // Host ISA chooses Mach-O and Darwin's C calling convention. Reject disagreement with the
-        // checked TIR target before assembling any object, including its 64-bit pointer assumptions.
-        let requested = tir::target::current().triple();
-        if isa.triple().to_string() != requested || isa.frontend_config().pointer_type() != types::I64 {
-            return Err(format!(
-                "Cranelift Apple ISA `{}` does not match the Carrot target `{requested}`",
-                isa.triple()
-            ));
+    if isa.frontend_config().pointer_type() != types::I64 {
+        return Err("Cranelift host ISA does not match the checked 64-bit target".into());
+    }
+    if matches!(output, Output::Object) && (native_apple_aot() || native_windows_aot()) {
+        let target = tir::target::current().triple();
+        if isa.triple().to_string() != target {
+            return Err(format!("Cranelift host ISA `{}` does not match the Carrot target `{target}`", isa.triple()));
         }
     }
     Ok(isa)
@@ -664,13 +683,17 @@ fn compile<M: Module>(
     } else {
         // Linux and Darwin use the same POSIX int/ptr/size_t -> ssize_t signature. Use the host
         // C convention and the unmangled spelling; the Mach-O object writer prefixes global names.
+        let windows = msvc_x64(module);
+        let raw_count = if windows { types::I32 } else { ptr };
         let mut write_sig = module.make_signature();
-        write_sig.params = vec![AbiParam::new(types::I32), AbiParam::new(ptr), AbiParam::new(ptr)];
-        write_sig.returns.push(AbiParam::new(ptr));
-        let raw_write = module.declare_function("write", Linkage::Import, &write_sig).map_err(|e| e.to_string())?;
+        write_sig.params = vec![AbiParam::new(types::I32), AbiParam::new(ptr), AbiParam::new(raw_count)];
+        write_sig.returns.push(AbiParam::new(raw_count));
+        let symbol = if windows { "_write" } else { "write" };
+        let raw_write = module.declare_function(symbol, Linkage::Import, &write_sig).map_err(|e| e.to_string())?;
         let write = define_write_all(module, raw_write)?;
         let abort =
             module.declare_function("abort", Linkage::Import, &module.make_signature()).map_err(|e| e.to_string())?;
+        let abort = if windows { define_windows_abort(module, abort)? } else { abort };
         RuntimeCalls::Scalar { write, abort }
     };
     let mut functions = vec![None; program.functions.len()];
@@ -748,10 +771,10 @@ fn compile<M: Module>(
         module.clear_context(&mut context);
     }
     let mut sig = module.make_signature();
-    if canonical_runtime || matches!(output, Output::Object) && module.isa().triple().operating_system.is_like_darwin()
-    {
-        // The native Apple CRT supplies `argc, argv`, even though the bare scalar preview cannot
-        // observe them. Keep the existing Linux scalar and no-argument JIT entry ABIs unchanged.
+    // Native Apple and Windows CRTs supply argc/argv; the bare preview cannot observe them.
+    let native_crt = matches!(output, Output::Object)
+        && (module.isa().triple().operating_system.is_like_darwin() || msvc_x64(module));
+    if canonical_runtime || native_crt {
         sig.params.extend([AbiParam::new(types::I32), AbiParam::new(ptr)]);
     }
     sig.returns.push(AbiParam::new(types::I32));
@@ -761,6 +784,19 @@ fn compile<M: Module>(
     let block = b.create_block();
     b.append_block_params_for_function_params(block);
     b.switch_to_block(block);
+    if msvc_x64(module) {
+        // Match ordinary Carrot's binary-safe redirected stdin/stdout/stderr contract.
+        let mut setmode_sig = module.make_signature();
+        setmode_sig.params = vec![AbiParam::new(types::I32), AbiParam::new(types::I32)];
+        setmode_sig.returns.push(AbiParam::new(types::I32));
+        let id = module.declare_function("_setmode", Linkage::Import, &setmode_sig).map_err(|e| e.to_string())?;
+        let setmode = module.declare_func_in_func(id, b.func);
+        let binary = b.ins().iconst(types::I32, 0x8000);
+        for fd in 0..3 {
+            let fd = b.ins().iconst(types::I32, fd);
+            b.ins().call(setmode, &[fd, binary]);
+        }
+    }
     if let RuntimeCalls::Canonical { prepare, install_stack_guard, .. } = runtime {
         let [argc, argv] = [b.block_params(block)[0], b.block_params(block)[1]];
         let prepare = module.declare_func_in_func(prepare, b.func);
@@ -812,8 +848,11 @@ fn define_write_all<M: Module>(module: &mut M, raw_write: FuncId) -> Result<Func
     let too_large = b.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThan, remaining, maximum);
     let count = b.ins().select(too_large, maximum, remaining);
     let raw = module.declare_func_in_func(raw_write, b.func);
-    let call = b.ins().call(raw, &[fd, address, count]);
+    // MSVC _write takes a 32-bit count and returns signed 32-bit progress, not ssize_t.
+    let argument = if msvc_x64(module) { b.ins().ireduce(types::I32, count) } else { count };
+    let call = b.ins().call(raw, &[fd, address, argument]);
     let written = b.inst_results(call)[0];
+    let written = if msvc_x64(module) { b.ins().sextend(ptr, written) } else { written };
     let progress = b.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, written, 0);
     b.ins().brif(progress, next, &[], done, &[]);
     b.switch_to_block(next);
@@ -826,6 +865,34 @@ fn define_write_all<M: Module>(module: &mut M, raw_write: FuncId) -> Result<Func
     b.finalize();
     module.define_function(function, &mut context).map_err(|e| e.to_string())?;
     Ok(function)
+}
+
+/// Avoid the CRT report-fault dialog and duplicate abort text, as the ordinary runtime does before abort.
+fn define_windows_abort<M: Module>(module: &mut M, abort: FuncId) -> Result<FuncId, String> {
+    let mut sig = module.make_signature();
+    sig.params = vec![AbiParam::new(types::I32), AbiParam::new(types::I32)];
+    sig.returns.push(AbiParam::new(types::I32));
+    let behavior = module.declare_function("_set_abort_behavior", Linkage::Import, &sig).map_err(|e| e.to_string())?;
+    let signature = module.make_signature();
+    let id =
+        module.declare_function("carrot.cranelift.abort", Linkage::Local, &signature).map_err(|e| e.to_string())?;
+    let mut context = module.make_context();
+    context.func.signature = signature;
+    let mut front = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut context.func, &mut front);
+    let entry = b.create_block();
+    b.switch_to_block(entry);
+    let zero = b.ins().iconst(types::I32, 0);
+    let mask = b.ins().iconst(types::I32, 3);
+    let behavior = module.declare_func_in_func(behavior, b.func);
+    b.ins().call(behavior, &[zero, mask]);
+    let abort = module.declare_func_in_func(abort, b.func);
+    b.ins().call(abort, &[]);
+    b.ins().trap(TrapCode::unwrap_user(1));
+    b.seal_all_blocks();
+    b.finalize();
+    module.define_function(id, &mut context).map_err(|e| e.to_string())?;
+    Ok(id)
 }
 
 fn scalar_slot(builder: &mut FunctionBuilder<'_>, pointer: ir::Type, ty: ir::Type) -> Value {
@@ -1467,6 +1534,61 @@ mod tests {
         carrot_interp::evaluate(&mut program, carrot_interp::Options::default(), &mut diags);
         assert!(!diags.has_errors(), "{}", diags.render(&sources));
         (program, sources)
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn windows_x64_coff_has_typed_crt_symbols_and_real_relocations() {
+        use inkwell::memory_buffer::MemoryBuffer;
+        use inkwell::object_file::LLVMBinaryType;
+
+        // The source is checked as ordinary Carrot, never supplied as raw IR or an object. This is only an
+        // object-format test: it deliberately doesn't link or execute foreign code or change cross-compilation.
+        let values = (0..512).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+        let source = format!(
+            "fn main() {{ let a: [u64; 512] = [{values}]; let b = a; if b[511] != 511 {{ panic(\"copy\") }}\nprintln(\"coff\") }}"
+        );
+        let (program, sources) = checked(&source);
+        let options = CraneliftOptions::default();
+        let ids = validate(&program, &options).unwrap();
+        let isa = cranelift_codegen::isa::lookup("x86_64-pc-windows-msvc".parse().unwrap())
+            .unwrap()
+            .finish(object_flags(Output::Object, true).unwrap())
+            .unwrap();
+        let mut module =
+            ObjectModule::new(ObjectBuilder::new(isa, "carrot-coff-test", default_libcall_names()).unwrap());
+        assert_eq!(module.make_signature().call_conv, cranelift_codegen::isa::CallConv::WindowsFastcall);
+        let entry = compile(&program, &sources, &options, &ids, &mut module, false, Output::Object).unwrap();
+        let signature = &module.declarations().get_function_decl(entry).signature;
+        assert_eq!(signature.params, [AbiParam::new(types::I32), AbiParam::new(types::I64)]);
+        assert_eq!(signature.returns, [AbiParam::new(types::I32)]);
+        let bytes = module.finish().emit().unwrap();
+        assert_eq!(u16::from_le_bytes(bytes[..2].try_into().unwrap()), 0x8664);
+        let buffer = MemoryBuffer::create_from_memory_range_copy(&bytes, "carrot-coff");
+        let binary = buffer.create_binary_file(None).unwrap();
+        assert!(matches!(binary.get_binary_type(), LLVMBinaryType::LLVMBinaryTypeCOFF));
+        let mut symbols = BTreeSet::new();
+        let mut emitted_symbols = binary.get_symbols().unwrap();
+        while let Some(symbol) = emitted_symbols.next_symbol() {
+            if let Some(name) = symbol.get_name() {
+                symbols.insert(name.to_string_lossy().into_owned());
+            }
+        }
+        for name in ["main", "_write", "_setmode", "_set_abort_behavior", "abort", "memcpy"] {
+            assert!(symbols.contains(name), "missing {name}: {symbols:?}");
+        }
+        assert!(!symbols.contains("write") && !symbols.contains("__cranelift_probestack"));
+        let mut relocations = Vec::new();
+        let mut sections = binary.get_sections().unwrap();
+        while let Some(section) = sections.next_section() {
+            let mut section_relocations = section.get_relocations();
+            while let Some(relocation) = section_relocations.next_relocation() {
+                relocations.push(relocation.get_type().0);
+            }
+        }
+        // IMAGE_REL_AMD64_REL32..REL32_5 and ADDR64 are produced by actual generated calls/data references.
+        assert!(relocations.iter().any(|r| (4..=9).contains(r)), "missing relative call/data relocations");
+        assert!(relocations.iter().all(|r| matches!(*r, 1..=11)), "unexpected x64 COFF relocation: {relocations:?}");
     }
 
     fn scratch() -> std::path::PathBuf {

@@ -18,7 +18,8 @@ Cranelift rejects programs outside the checked subset. Automatic selection falls
 within the same checked frontend and uses a separate executable cache key. It is narrower than
 explicit mode: local arrays, potentially trapping integer operations, assertions, early or repeated
 output, and deep or recursive calls use LLVM to preserve runtime behaviour. Package builds, broad runtime and FFI coverage, full panic
-backtraces and `carrot test --jit` are not implemented here. Native macOS bare AOT is a separate preview below.
+backtraces and `carrot test --jit` are not implemented here. See the native macOS preview below and the
+[Windows MSVC x64 preview](cranelift-windows-preview.md) for bare AOT on other hosts.
 
 ## Explicit-mode measurements
 

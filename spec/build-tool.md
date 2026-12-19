@@ -335,7 +335,7 @@ remain LLVM-only.
 
 The experiment accepts a standalone Carrot source file and the unoptimized native dev profile.
 Explicit bare AOT is available in feature-enabled builds on native Linux and is a preview on
-native x86-64 and ARM64 macOS. JIT remains Linux-only.
+native x86-64 and ARM64 macOS or native x86-64 Windows MSVC. JIT remains Linux-only.
 It supports scalar computation, structured control flow, scalar borrowing, direct calls and literal
 output. Explicit modes also support bounded local scalar arrays with literal indices, including copies
 and assignments between named locals of the same type. This does not add an aggregate calling

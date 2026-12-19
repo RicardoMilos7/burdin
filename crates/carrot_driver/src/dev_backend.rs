@@ -106,7 +106,7 @@ pub(crate) fn try_automatic(
         eprintln!("codegen backend: Cranelift (automatic)");
         eprintln!("phase codegen: {}", crate::format_ms(started.elapsed()));
     }
-    let exe = work.path.join("program");
+    let exe = work.path.join("program").with_extension(crate::platform::exe_extension());
     let started = std::time::Instant::now();
     crate::link(&[obj], &exe, &[], &crate::LinkOptions::program(options)).map_err(|message| {
         eprintln!("error: {message}");
@@ -272,7 +272,7 @@ fn execute(args: &Args, options: &CompileOptions) -> Result<ExitCode, ExitCode> 
     if options.verbose {
         eprintln!("phase Cranelift codegen: {}", crate::format_ms(started.elapsed()));
     }
-    let exe = work.path.join("program");
+    let exe = work.path.join("program").with_extension(crate::platform::exe_extension());
     let started = Instant::now();
     crate::link(&objects, &exe, &[], &link_options).map_err(fail)?;
     if options.verbose {
