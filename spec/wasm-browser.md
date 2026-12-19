@@ -43,6 +43,26 @@ register host functions that use DOM, canvas, fetch, or timers, subject
 to the browser's own permissions and policies. Neither direct C
 linkage nor a WASI import is a way to call JavaScript.
 
+An app exports a scalar function explicitly:
+
+```carrot
+extern "js" fn add(left: i32, right: i32): i32 {
+    left + right
+}
+
+fn main() {}
+```
+
+JavaScript uses `instantiate` from the generated ES module, starts the
+instance with `run()`, and invokes a declared export using
+`callExport("add", 40, 2)`. Scalars use WebAssembly's numeric ABI
+(JavaScript `BigInt` for 64-bit integers). Unsigned results have the same
+bits as the signed WebAssembly result; JavaScript can interpret them with
+`>>> 0` or `BigInt.asUintN(64, value)`. These exports are not C bindings and
+do not implicitly serialize Carrot strings, records, or memory references.
+The registered-function bridge handles UTF-8 strings and arbitrary bytes
+explicitly and provides a convenience codec for little-endian `f64`.
+
 WB5. A pending result or host object is identified by an opaque handle
 owned by one instance. A completion must not re-enter Carrot while the
 original call is still executing. The guest observes completion after
