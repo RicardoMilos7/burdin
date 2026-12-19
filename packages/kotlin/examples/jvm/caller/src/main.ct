@@ -1,0 +1,14 @@
+use std.env
+
+use kotlin.Module
+
+fn main(): Result<()> {
+    let args = env.args()
+    assert_eq(args.len(), 3)
+    let worker = Module.new(args[1].as_str(), args[2].as_str())?
+    let input: [u8; 3] = [0, 255, 17]
+    let output = worker.call(input[0..3])?
+    assert_eq(output, List<u8>.from([17, 255, 0]))
+    println("Carrot → Kotlin JVM checks passed")
+    Result.Ok(())
+}

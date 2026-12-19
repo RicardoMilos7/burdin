@@ -1,0 +1,7 @@
+[package]
+name = "kotlin_caller"
+version = "0.1.0"
+edition = "2027"
+
+[dependencies]
+kotlin = { path = "../../.." }

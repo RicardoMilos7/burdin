@@ -1,0 +1,50 @@
+# Kotlin / JVM interop
+
+This package lets Carrot call a trusted local Kotlin application; the included
+JNI example demonstrates the reverse direction without depending on JVM object
+layout or starting an implicit JVM.
+
+## Carrot → Kotlin
+
+From a Carrot project that depends on the `kotlin` package:
+
+```carrot
+use kotlin.Module
+
+fn reverse(java: str, jar: str): Result<List<u8>> {
+    let adapter = Module.new(java, jar)?
+    let payload: [u8; 3] = [0, 255, 17]
+    adapter.call(payload[0..3])
+}
+```
+
+Pass absolute paths to a locally installed Java executable and a trusted
+executable JAR. The call launches Java directly, without a shell or installer.
+The JAR receives one lowercase hex argument (maximum 4096 decoded bytes) and
+writes one lowercase hex line followed by LF (maximum 8192 decoded bytes).
+Reserve stdout for the reply; nonzero exit is a typed remote failure. This API
+is synchronous and not a sandbox or timeout mechanism. Bytes are passed in
+argv, so use it for non-secret data only. Don't point it at untrusted JARs.
+
+## Kotlin → Carrot
+
+See [the JVM fixture](examples/jvm/). Kotlin's `Session` owns the JNI adapter's
+opaque handle. Use Kotlin's `use` or call `close` explicitly; close is idempotent.
+Methods and close synchronize on the session. The adapter copies Java arrays,
+including embedded NUL, and doesn't retain Java references across calls.
+A nonzero Carrot validation status maps to Kotlin's `InvalidPayload`; no
+native result storage crosses the ABI or needs JVM cleanup. JNI calls enter on
+JVM-attached threads; the fixture doesn't create native threads.
+
+With Linux, an installed JDK 21, Kotlin 2.2, a C compiler and Carrot on PATH:
+
+```sh
+export JAVA_HOME=/absolute/path/to/jdk
+bash packages/kotlin/examples/jvm/smoke-linux.sh
+# Optional with a local Gradle installation; this fixture uses no external Gradle plugins:
+gradle --offline -p packages/kotlin/examples/jvm smoke
+```
+
+`CARROT`, `KOTLINC` and `CC` can select local tools; `JNI_HEADERS` can point to
+matching local JNI headers. No Android packaging, JVM embedding, automatic
+binding generation, or Gradle download is included.

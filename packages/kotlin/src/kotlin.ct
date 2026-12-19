@@ -1,7 +1,7 @@
 //! Call a trusted local Kotlin/JVM JAR through an explicit, bounded byte adapter.
 use std.encoding.{hex_decode, hex_encode}
 use std.path.Path
-use std.process.{Command, Stdio}
+use std.process.{ChildStdout, Command, Stdio}
 
 const MAX_REQUEST: usize = 4096
 const MAX_REPLY: usize = 8192
@@ -45,19 +45,9 @@ Module {
         command.stdout(Stdio.Piped)
         command.stderr(Stdio.Null)
         let mut child = command.spawn()?
-        let out = child.stdout().unwrap()
-        let mut reply = List<u8>.new()
-        loop {
-            let remaining = 2 * MAX_REPLY + 2 - reply.len()
-            let n = out.read(&mut reply, remaining)?
-            if n == 0 {
-                break
-            }
-            if reply.len() >= 2 * MAX_REPLY + 2 {
-                return Result.Err(CallError.TooLarge)
-            }
-        }
+        let reply = read_reply(child.stdout().unwrap())
         let status = child.wait()?
+        let reply = reply?
         if !status.success() {
             return match status.code() {
                 Option.Some(code) => Result.Err(CallError.Remote { code }),
@@ -79,6 +69,20 @@ Module {
             Result.Err(_) => Result.Err(CallError.Protocol),
         }
     }
+}
+
+priv fn read_reply(out: ChildStdout): Result<List<u8>> {
+    let mut reply = List<u8>.new()
+    loop {
+        let remaining = 2 * MAX_REPLY + 2 - reply.len()
+        if out.read(&mut reply, remaining)? == 0 {
+            break
+        }
+        if reply.len() >= 2 * MAX_REPLY + 2 {
+            return Result.Err(CallError.TooLarge)
+        }
+    }
+    Result.Ok(reply)
 }
 
 test "relative executables and JARs are rejected" {

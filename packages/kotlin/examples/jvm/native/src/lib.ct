@@ -1,0 +1,11 @@
+extern "C" fn kotlin_transform_byte(value: u8, key: u8): u8 {
+    value ^ key
+}
+
+extern "C" fn kotlin_validate_length(length: usize): i32 {
+    if length <= 4096 {
+        0
+    } else {
+        1
+    }
+}
