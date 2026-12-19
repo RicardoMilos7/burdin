@@ -152,7 +152,8 @@ The command records the URL, selected reference, and optional `subdir` in `carro
 SHA-256 checksum to `carrot.lock`. Commit the lockfile with the manifest. The checksum covers the package's source
 files, not its own top-level `carrot.lock`, the `.git` directory, or `target/`, so refreshing a package's lockfile
 does not change the checksum other lockfiles record for it. A normal build keeps the lockfile current;
-`--locked` makes a stale or missing lockfile an error without changing it. Git dependency tables may also include a
+`--locked` makes a stale or missing lockfile an error without changing it. `carrot test` uses the same pins for its
+ordinary tests and its doc tests, and honors `--locked`, `--offline`, and `--frozen` for both. Git dependency tables may also include a
 SemVer `version` requirement to check that the package's declared version is compatible:
 
 ```toml
