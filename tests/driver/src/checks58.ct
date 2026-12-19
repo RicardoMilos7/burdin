@@ -97,6 +97,7 @@ fn commands58(): List<String> {
         "uninstall".to_string(),
         "info".to_string(),
         "bindgen".to_string(),
+        "interop".to_string(),
         "lsp".to_string(),
         "dap".to_string(),
         "commands".to_string(),

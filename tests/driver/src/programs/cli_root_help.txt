@@ -46,6 +46,7 @@ Commands:
   uninstall    Remove a package's installed binaries
   info         Print the latest package information from a registry
   bindgen      Generate bindings: a module from a C header or Rust crate, or a C header for a package [alias: bg]
+  interop      Generate a typed JSON dispatcher for annotated Carrot functions
   lsp          Run the language server on standard input and output
   dap          Run the debug adapter on standard input and output
   commands     List every command, alphabetically

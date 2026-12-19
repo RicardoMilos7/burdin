@@ -175,6 +175,7 @@ $ carrot test --list .
 | `uninstall` | Remove a package's installed binaries and install record. |
 | `package` | Write the package's reproducible archive to `target/package`. |
 | `bindgen` | Generate a Carrot module from a C header (`--include-header`, `-I`, `-D`, `--wrappers`) or a Rust crate, or a C header from a package (`--export`). |
+| `interop` | Generate a typed local-process JSON dispatcher, `bindings.json` contract, and client bindings for annotated functions (`--lang python`, `javascript`, `csharp`, `swift`, or `kotlin`; `--module`, `--source`, `--out`). |
 
 ## Documentation and inspection
 
@@ -311,6 +312,7 @@ Every subcommand listed by `carrot --help` (run `carrot help <command>` for its 
 | `carrot info` | — | Show registry package information |
 | `carrot uninstall` | — | Remove installed package binaries |
 | `carrot bindgen` | `bg` | Generate bindings from a C header or Rust crate, or export a C header |
+| `carrot interop` | — | Generate a typed dispatcher and client bindings for annotated functions |
 | `carrot lsp` | — | Run the language server on stdin/stdout |
 | `carrot dap` | — | Run the debug adapter on stdin/stdout |
 | `carrot commands` | — | List every command alphabetically |
