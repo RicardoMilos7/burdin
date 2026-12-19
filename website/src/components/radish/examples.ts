@@ -67,6 +67,24 @@ const definitions: RadishExampleDefinition[] = [
 		guide: { label: 'Load named images and icons', href: 'docs/desktop/#load-named-images-and-vector-icons' },
 	},
 	{
+		id: 'sprite-editor',
+		category: 'Creative tools',
+		title: 'Sprite editor',
+		description:
+			'Paint a single-layer 32×32 sprite on a crisp zoomable canvas, step back one stroke at a time, and share the document as a PNG. It runs locally, without a service.',
+		points: [
+			'Brush, eraser and selectable palette on a pixel-aligned canvas',
+			'A stroke is one undo operation, even when it crosses many pixels',
+			'Explicit PNG import and export preserve every RGBA pixel',
+		],
+		sourceFile: 'packages/radish/examples/sprite-editor/src/main.ct',
+		captureFile: 'packages/radish/examples/sprite-editor/src/main.ct',
+		image: 'sprite-editor.png',
+		imageAlt:
+			'Offline sprite editor with a zoomed pixel canvas, color swatches, brush and eraser tools, and PNG file controls.',
+		guide: { label: 'Draw with Radish', href: 'docs/rendering/' },
+	},
+	{
 		id: 'form-validation',
 		category: 'Forms & inputs',
 		title: 'Typed form validation',
