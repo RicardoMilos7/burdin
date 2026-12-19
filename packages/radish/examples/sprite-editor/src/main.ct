@@ -60,6 +60,7 @@ struct Board {
     scale: i32,
     left: i32,
     top: i32,
+    painting: bool,
 }
 
 Board {
@@ -112,11 +113,11 @@ Board : Widget<Msg> {
                 let (px, py) = self.cell(x, y)
                 Option.Some(Msg.Begin(px, py))
             }
-            Input.Move(x, y) | Input.Drag(x, y) => {
+            Input.Move(x, y) | Input.Drag(x, y) if self.painting => {
                 let (px, py) = self.cell(x, y)
                 Option.Some(Msg.Motion(px, py))
             }
-            Input.Up(x, y) => {
+            Input.Up(x, y) if self.painting => {
                 let (px, py) = self.cell(x, y)
                 Option.Some(Msg.End(px, py))
             }
@@ -257,6 +258,7 @@ Editor : App<Msg> {
             scale: self.zoom,
             left: inset + self.pan_x * self.zoom,
             top: inset + self.pan_y * self.zoom,
+            painting: self.painting,
         }
         let image = custom_local<Board, Msg>(board, Limits.new(SURFACE, SURFACE, SURFACE, SURFACE)).key("board")
         let side = column([
