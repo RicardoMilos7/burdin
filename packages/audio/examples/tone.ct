@@ -1,0 +1,84 @@
+use std.env
+use std.process
+use std.time.{Duration, sleep}
+
+// Playback/recording smoke example for the audio package.
+// Requires an explicit flag; never opens a device or records by itself.
+use audio.{
+    AudioBuffer,
+    AudioRecorder,
+    BackendKind,
+    MixBus,
+    Mixer,
+    PlaybackState,
+    Player,
+    StreamConfig,
+    encode_wav,
+    list_devices,
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    let mode = if args.len() >= 2 { args[1].as_str() } else { "" }
+    if mode == "--list-devices" {
+        for d in list_devices().iter() {
+            println(
+                "{:?}: {} [{}] default={} {}-{}ch @{}",
+                d.direction,
+                d.name,
+                d.id,
+                d.is_default,
+                d.min_channels,
+                d.max_channels,
+                d.default_sample_rate,
+            )
+        }
+        return Result.Ok(())
+    }
+    if mode == "--play" {
+        let tone = AudioBuffer.sine(440.0, 0.4, 48000, 1, 0.2)
+        let mut player = Player.open(tone, Option.None)?
+        player.set_volume(0.5)?
+        player.play()?
+        while player.state() == PlaybackState.Playing {
+            sleep(Duration.from_millis(10))
+        }
+        println("Played {} frames on {:?}", player.frame_count(), player.backend())
+        return Result.Ok(())
+    }
+    if mode == "--offline" {
+        // Deterministic mixing and loopback without an audio device.
+        let mut mixer = Mixer.new(48000, 1, 4)?
+        let a = mixer.add_sound(&AudioBuffer.sine(440.0, 0.02, 48000, 1, 0.2))?
+        let b = mixer.add_sound(&AudioBuffer.sine(660.0, 0.02, 48000, 1, 0.15))?
+        let _va = mixer.play_on(a, MixBus.Sfx)?
+        let _vb = mixer.play_on(b, MixBus.Music)?
+        let block = mixer.mix(480)
+        println("Offline mix: {} frames, peak {:.3}", block.frame_count(), block.peak())
+        let wav = encode_wav(&block)?
+        println("Encoded WAV bytes: {}", wav.len())
+        return Result.Ok(())
+    }
+    if mode == "--record" {
+        let mut cfg = StreamConfig.new(48000, 1, 256)
+        cfg.backend = Option.Some(BackendKind.Null)
+        let mut rec = AudioRecorder.open(cfg.clone(), 4096)?
+        let mut total: usize = 0
+        for _ in 0..10 {
+            let block = rec.read_block()?
+            total = total + block.frames
+            if block.overrun {
+                println("Capture overrun")
+            }
+            sleep(Duration.from_millis(10))
+        }
+        rec.stop()
+        println("Captured {} frames (peak {:.3})", total, rec.level())
+        return Result.Ok(())
+    }
+    println("tone --list-devices    Enumerate audio devices")
+    println("tone --play            Play a short 440 Hz tone on the default output")
+    println("tone --offline         Mix and encode two tones without a device")
+    println("tone --record          Capture bounded PCM16/f32 blocks from an input")
+    process.exit(2)
+}

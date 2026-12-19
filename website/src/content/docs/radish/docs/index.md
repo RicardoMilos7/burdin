@@ -37,6 +37,7 @@ navigation, and a native window as you need them.
 | [Test and capture](./testing/) | Headless drivers, accessibility assertions, image comparison, and snapshot baselines. |
 | [Run on the desktop](./desktop/) | Render modes, window backends, GPU providers, file dialogs, drag and drop, and app staging. |
 | [Connect to a service](./full-stack/) | Harvest Sync: a typed client, background HTTP requests, and SQLite. |
+| [Play and record audio](./audio/) | Music, sound effects, bounded microphone capture, and device enumeration. |
 | [Support status](./status/) | What automated checks cover and what still needs real desktop hardware. |
 
 ## Start with a view

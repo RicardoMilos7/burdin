@@ -623,3 +623,42 @@ or explicitly store `Key.Letter` for an old printable field value. Matching uses
 key and exact modifier mask. The palette disallows unmodified typing chords; the platform still
 controls reserved keys. An installed `MenuBar` matches its shortcuts before the focused control sees the key, once
 per press. AppKit dispatches those that a native key equivalent can represent; the host matches the rest.
+
+
+## Audio playback and recording (#1776)
+
+Radish exposes an app-owned audio service in `packages/radish/src/audio_service.ct`, re-exported as
+`radish.AudioService`, `AudioConfig`, `AudioDevice`, `AudioEvent`, and `AudioBus`. The service owns one background OS
+thread; decoding files/bytes and every device open, play, pause, seek, record, and enumeration call run off the UI
+thread. Effects are nonblocking commands submitted from `update_effect`, and worker results return as `AudioEvent`
+messages through one `events(key, map)` subscription.
+
+- **Playback effects.** `load`/`load_bytes`, `unload`, `play`/`play_on`, `pause`, `resume`, `stop`, `seek`/
+  `seek_seconds`, `set_looping`, `set_volume`, and `set_bus_volume` operate on app-chosen sound keys. Several sounds
+  play concurrently; `AudioBus.Sfx` and `AudioBus.Music` have independent gains. `Position` events are rate-limited
+  (default 250 ms, configurable with `set_position_interval`), and an idle app receives no position events or redraws.
+  `Loaded`, `Position`, `Finished`, `Stopped`, `Failed`, and `DeviceLost` report outcomes to the app.
+- **Recording.** `start_recording` / `start_recording_with` and the lifecycle-bound `recording` / `recording_with`
+  stream effect are the only paths that open an input device and only run from an explicit effect. Capture delivers
+  `RecordingStarted`, bounded `RecordingBlock`s (whole frames, never more than 16384, with an overrun flag),
+  rate-limited `RecordingLevel` updates, and `RecordingStopped`; `stop_recording` stops it, device loss stops it with
+  `DeviceLost`, cancelling/dropping a `recording` effect stops it, and dropping the service/window closes all streams.
+- **Devices.** `list_devices` returns outputs and inputs with capabilities (channels, rates, formats, default flag).
+  `select_output`/`select_input` choose a device for subsequently opened streams; a missing device fails with a
+  displayable `Failed` event instead of silently falling back. `watch_devices(true)` reports the initial snapshot and
+  later `DevicesChanged` events when endpoint IDs, defaults, or capabilities change.
+- **Threading and failure.** The audio callback never calls application code, allocates, or waits; the worker uses
+  atomics and lock-free rings. When no audio backend is available the app keeps running and receives `Failed` (or
+  `RecordingFailed`) with a clear message. `AudioConfig.headless()` selects the deterministic Null backend for CI.
+- **Decision: app-level ownership.** A sound belongs to the app (`AudioService` in the model), not one window, so
+  several windows share playback; recording remains app-owned. Dropping the service (including when the window/runner
+  closes) sends shutdown, stops every player and recording, and joins the worker. Apps that want explicit per-window
+  stop call `stop_all` or `close` from their close handling.
+- **Decision: package placement.** The integration stays in `radish` so apps need one import and no extra manifest
+  entry; the audio package remains usable directly from Carrot programs. Platform audio libraries are loaded at run
+  time on Linux and macOS; the audio package retains its Windows `winmm`/`ole32` link table.
+- **Example and tests.** `packages/radish/examples/audio_player.ct` is a music player with play/pause, seek and
+  volume sliders, looping, and a microphone meter that starts only on a button click. Headless tests in
+  `packages/radish/src/audio_service_tests.ct` use `AudioConfig.headless()` to cover load, play, pause, seek, loop,
+  finish, two simultaneous sounds, bus volume, device loss, bounded recording, device enumeration/watch, and cleanup
+  on drop.

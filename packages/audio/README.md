@@ -32,6 +32,31 @@ fn main() {
   - `OutputStream.open` / `open_with` / `open_ring` and `InputStream.open` / `open_with` / `open_ring`.
   - `OfflineRenderer` for deterministic headless block rendering.
 
+## High-level playback, mixing, recording, and devices
+
+- `Player` owns one decoded `AudioBuffer` on an output stream with `play`, `pause`, `resume`, `stop`, `seek`,
+  `set_looping`, `set_volume`, `state`, `position`, `finished_count`, and `device_lost`. It starts paused and uses a
+  zero-allocation callback.
+- `Mixer` mixes several sounds at once with independent `MixBus.Sfx` / `MixBus.Music` gains, pre-allocated voices,
+  per-voice pause/seek/loop/volume controls, `mix(frames)` for offline rendering, and `mix_into_rt` for zero-allocation
+  blocks. `add_sound` converts sample rate/channel layout once.
+- `AudioRecorder` captures through a bounded lock-free ring and returns whole-frame `RecordedBlock`s
+  (`read` / `read_block`) with overrun flags and `level` / `level_dbfs` metering.
+- `DeviceMonitor` polls `list_devices` snapshots for added, removed, and changed endpoints; `list_output_devices` and
+  `list_input_devices` filter by direction. Device capabilities (`min_channels`, `max_channels`,
+  `default_sample_rate`, `supported_formats`) travel with each `DeviceInfo`.
+- Streams expose `device_lost` and `StreamStats.device_lost` for invalidated endpoints; `simulate_device_lost` makes
+  loss deterministic in tests.
+
+Runnable examples:
+
+```sh
+carrot run packages/audio/examples/tone.ct -- --list-devices
+carrot run packages/audio/examples/tone.ct -- --offline
+carrot run packages/audio/examples/tone.ct -- --play
+carrot run packages/audio/examples/mic_meter.ct -- --record
+```
+
 ## Playback and capture backends
 
 | Backend | Platform | Status in pure Carrot |

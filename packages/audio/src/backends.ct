@@ -719,6 +719,23 @@ fn negotiate_coreaudio_params(
     )
 }
 
+priv fn validate_null_device(config: &StreamConfig, output: bool): Result<(), AudioError> {
+    let device = &config.device_id
+    match *device {
+        Option.Some(id) => {
+            if id.is_empty() {
+                return Result.Ok(())
+            }
+            let expected = if output { "null:out" } else { "null:in" }
+            if id.as_str() != expected {
+                return Result.Err(AudioError.DeviceError(format("unknown audio device: {id}")))
+            }
+        }
+        Option.None => {}
+    }
+    Result.Ok(())
+}
+
 /// Live audio output stream handle backed by WASAPI/WinMM (Windows), Core Audio (macOS),
 /// PulseAudio/PipeWire or ALSA (Linux), or Null.
 ///
@@ -756,6 +773,9 @@ OutputStream {
     ): Result<OutputStream, AudioError> {
         config.validate()?
         let chosen = config.backend orelse detect_backend()
+        if chosen == BackendKind.Null {
+            validate_null_device(&config, true)?
+        }
         let counters = Shared.new(StreamCounters.new())
         counters.get().running.store(true)
 
@@ -854,6 +874,9 @@ OutputStream {
     ): Result<OutputStream, AudioError> {
         config.validate()?
         let chosen = config.backend orelse detect_backend()
+        if chosen == BackendKind.Null {
+            validate_null_device(&config, true)?
+        }
         let counters = Shared.new(StreamCounters.new())
         counters.get().running.store(true)
 
@@ -1037,6 +1060,16 @@ OutputStream {
     /// Returns the stream configuration.
     fn config(&self): &StreamConfig {
         &self.config_val
+    }
+
+    /// Whether the underlying device was invalidated or disconnected.
+    fn device_lost(&self): bool {
+        self.counters.get().device_lost.load()
+    }
+
+    /// Marks this stream as device-lost for deterministic tests and diagnostics.
+    fn simulate_device_lost(&self) {
+        self.counters.get().mark_device_lost()
     }
 }
 
@@ -1568,6 +1601,9 @@ InputStream {
     ): Result<InputStream, AudioError> {
         config.validate()?
         let chosen = config.backend orelse detect_backend()
+        if chosen == BackendKind.Null {
+            validate_null_device(&config, false)?
+        }
         let counters = Shared.new(StreamCounters.new())
         counters.get().running.store(true)
         if chosen == BackendKind.Wasapi {
@@ -1658,6 +1694,9 @@ InputStream {
     ): Result<InputStream, AudioError> {
         config.validate()?
         let chosen = config.backend orelse detect_backend()
+        if chosen == BackendKind.Null {
+            validate_null_device(&config, false)?
+        }
         let counters = Shared.new(StreamCounters.new())
         counters.get().running.store(true)
         if chosen == BackendKind.Wasapi {
@@ -1789,6 +1828,18 @@ InputStream {
     /// Active capture backend kind.
     fn backend(&self): BackendKind {
         self.backend_val
+    }
+}
+
+InputStream {
+    /// Whether the capture device was invalidated or disconnected.
+    fn device_lost(&self): bool {
+        self.counters.get().device_lost.load()
+    }
+
+    /// Marks this capture stream as device-lost for deterministic tests.
+    fn simulate_device_lost(&self) {
+        self.counters.get().mark_device_lost()
     }
 }
 
@@ -2881,6 +2932,7 @@ priv fn open_wasapi_output_with<S: Send, F: FnMut(&mut S, &mut RtBuffer, Callbac
             if hr_pad < 0 {
                 let _ = c_thread.get().xrun_count.fetch_add(1)
                 if hr_pad == AUDCLNT_E_DEVICE_INVALIDATED {
+                    c_thread.get().mark_device_lost()
                     break
                 }
                 continue
@@ -2917,6 +2969,7 @@ priv fn open_wasapi_output_with<S: Send, F: FnMut(&mut S, &mut RtBuffer, Callbac
             if hr_buf < 0 || unsafe { buf_ptr.is_null() } {
                 let _ = c_thread.get().xrun_count.fetch_add(1)
                 if hr_buf == AUDCLNT_E_DEVICE_INVALIDATED {
+                    c_thread.get().mark_device_lost()
                     break
                 }
                 continue
@@ -2930,6 +2983,7 @@ priv fn open_wasapi_output_with<S: Send, F: FnMut(&mut S, &mut RtBuffer, Callbac
             if hr_rel < 0 {
                 let _ = c_thread.get().xrun_count.fetch_add(1)
                 if hr_rel == AUDCLNT_E_DEVICE_INVALIDATED {
+                    c_thread.get().mark_device_lost()
                     break
                 }
             }
@@ -3083,6 +3137,7 @@ priv fn open_wasapi_input_with<S: Send, F: FnMut(&mut S, &RtBuffer, CallbackCont
             if hr_pkt < 0 {
                 let _ = c_thread.get().xrun_count.fetch_add(1)
                 if hr_pkt == AUDCLNT_E_DEVICE_INVALIDATED {
+                    c_thread.get().mark_device_lost()
                     break
                 }
                 continue
@@ -3105,6 +3160,9 @@ priv fn open_wasapi_input_with<S: Send, F: FnMut(&mut S, &RtBuffer, CallbackCont
                 }
                 if hr_get < 0 {
                     let _ = c_thread.get().xrun_count.fetch_add(1)
+                    if hr_get == AUDCLNT_E_DEVICE_INVALIDATED {
+                        c_thread.get().mark_device_lost()
+                    }
                     break
                 }
                 let mut done_frames: usize = 0
@@ -3151,6 +3209,9 @@ priv fn open_wasapi_input_with<S: Send, F: FnMut(&mut S, &RtBuffer, CallbackCont
                 hr_pkt = unsafe { wasapi_capture_get_next_packet(capture, (&mut packet_frames) as CPtr<u32>) }
                 if hr_pkt < 0 {
                     let _ = c_thread.get().xrun_count.fetch_add(1)
+                    if hr_pkt == AUDCLNT_E_DEVICE_INVALIDATED {
+                        c_thread.get().mark_device_lost()
+                    }
                     break
                 }
             }
@@ -3419,6 +3480,7 @@ priv fn open_alsa_output_with<S: Send, F: FnMut(&mut S, &mut RtBuffer, CallbackC
                     }
                     let rec = unsafe { (syms.pcm_recover)(pcm, rc as i32, 1) }
                     if rec < 0 {
+                        c_thread.get().mark_device_lost()
                         c_thread.get().stop_flag.store(true)
                         break
                     }
@@ -3553,6 +3615,7 @@ priv fn open_alsa_input_with<S: Send, F: FnMut(&mut S, &RtBuffer, CallbackContex
                     }
                     let rec = unsafe { (syms.pcm_recover)(pcm, rc as i32, 1) }
                     if rec < 0 {
+                        c_thread.get().mark_device_lost()
                         c_thread.get().stop_flag.store(true)
                         break
                     }

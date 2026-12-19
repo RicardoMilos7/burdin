@@ -1,0 +1,33 @@
+use std.env
+use std.time.{Duration, sleep}
+
+// Explicit microphone level meter. Nothing opens until --record is passed.
+use audio.{AudioRecorder, StreamConfig}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 2 || args[1].as_str() != "--record" {
+        println("mic_meter --record    Read bounded capture blocks for about one second; saves nothing.")
+        return Result.Ok(())
+    }
+    let mut cfg = StreamConfig.new(48000, 1, 512)
+    let mut rec = AudioRecorder.open(cfg, 8192)?
+    rec.set_block_frames(512)?
+    let mut frames: usize = 0
+    let mut peak: f32 = 0.0
+    for _ in 0..100 {
+        let block = rec.read_block()?
+        frames = frames + block.frames
+        if rec.level() > peak {
+            peak = rec.level()
+        }
+        sleep(Duration.from_millis(10))
+        if block.overrun {
+            println("Capture overrun: unread samples were dropped")
+        }
+    }
+    let db = rec.level_dbfs()
+    rec.stop()
+    println("Stopped. Frames: {frames}; peak: {peak:.3} ({db:.1} dBFS).")
+    Result.Ok(())
+}

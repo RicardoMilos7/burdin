@@ -1,0 +1,1543 @@
+//! App-level audio runtime for Radish: asynchronous loading/decoding, playback
+//! controls, mixing buses, explicit recording, device enumeration/selection,
+//! and rate-limited messages back to the Elm update loop.
+//!
+//! `AudioService` owns a background OS thread that performs file decoding and
+//! device calls off the UI thread. Effects send nonblocking commands to that
+//! thread; an event stream delivers results to the app. The audio callback
+//! itself runs only preloaded samples with atomics, never application code.
+//!
+//! ```
+//! use radish.{AudioConfig, AudioEvent, AudioService}
+//! fn classify(event: AudioEvent): i32 {
+//!     match event {
+//!         AudioEvent.Finished { .. } => 1,
+//!         _ => 0,
+//!     }
+//! }
+//! let mut audio = AudioService.new(AudioConfig.headless())
+//! let _effect = audio.events("audio", classify)
+//! ```
+
+priv use std.atomic.AtomicUsize
+priv use std.channel.{Channel, TryRecv}
+priv use std.sync.Shared
+priv use std.thread
+priv use std.time.{Duration, Instant}
+
+priv use audio.{
+    AudioBuffer,
+    AudioError,
+    AudioRecorder,
+    BackendKind,
+    DeviceInfo,
+    DeviceMonitor,
+    PlaybackState,
+    Player,
+    StreamConfig,
+    StreamDirection,
+    decode,
+    decode_file,
+    list_devices,
+}
+
+priv use app.{Effect, Poll, Source}
+
+/// Which mixer bus a sound belongs to. Bus gains are independent.
+/// ```carrot
+/// use radish.AudioBus
+/// assert(AudioBus.Sfx != AudioBus.Music)
+/// ```
+enum AudioBus : Copy, Clone, Eq, Debug {
+    Sfx,
+    Music,
+}
+
+/// A playback or capture device snapshot including its capabilities.
+/// ```carrot
+/// use radish.AudioDevice
+/// let d = AudioDevice { id: String.from("null:out"), name: String.from("Null"), is_default: true, min_channels: 1, max_channels: 2, default_sample_rate: 48000, supported_formats: List<String>.from(["f32".to_string()]) }
+/// assert_eq(d.max_channels, 2)
+/// ```
+struct AudioDevice : Clone, Eq, Debug {
+    id: String,
+    name: String,
+    is_default: bool,
+    min_channels: u16,
+    max_channels: u16,
+    default_sample_rate: u32,
+    supported_formats: List<String>,
+}
+
+/// Messages delivered from the audio worker to the application.
+/// ```carrot
+/// use radish.AudioEvent
+/// let e = AudioEvent.Stopped { key: String.from("music") }
+/// match e { AudioEvent.Stopped { key } => assert_eq(key.as_str(), "music"), _ => assert(false) }
+/// ```
+enum AudioEvent : Clone, Debug {
+    Loaded { key: String, frames: usize, sample_rate: u32, channels: u16 },
+    Position { key: String, frame: usize, duration_frames: usize },
+    Finished { key: String, frame: usize },
+    Stopped { key: String },
+    Failed { key: String, message: String },
+    DeviceLost { key: String, message: String },
+    Devices { outputs: List<AudioDevice>, inputs: List<AudioDevice> },
+    DevicesChanged { outputs: List<AudioDevice>, inputs: List<AudioDevice> },
+    RecordingStarted { key: String, sample_rate: u32, channels: u16, block_frames: usize },
+    RecordingBlock {
+        key: String,
+        frames: usize,
+        sample_rate: u32,
+        channels: u16,
+        samples: List<f32>,
+        overrun: bool,
+    },
+    RecordingLevel { key: String, level: f32, dbfs: f32 },
+    RecordingStopped { key: String },
+    RecordingFailed { key: String, message: String },
+}
+
+/// Worker configuration. `headless` selects the deterministic Null backend
+/// for tests and CI without an audio device.
+/// ```carrot
+/// use radish.AudioConfig
+/// let cfg = AudioConfig.headless()
+/// assert(cfg.backend.is_some())
+/// ```
+struct AudioConfig : Clone, Debug {
+    backend: Option<BackendKind>,
+    buffer_frames: usize,
+    period_count: usize,
+    position_interval_ms: u64,
+    recording_block_frames: usize,
+    recording_ring_frames: usize,
+    device_poll_ms: u64,
+}
+
+AudioConfig {
+    /// Defaults: auto backend, 512-frame periods, 250 ms position updates,
+    /// 1024-frame recording blocks, and 500 ms device polling.
+    /// ```carrot
+    /// use radish.AudioConfig
+    /// let cfg = AudioConfig.new()
+    /// assert_eq(cfg.buffer_frames, 512)
+    /// ```
+    fn new(): AudioConfig {
+        AudioConfig {
+            backend: Option.None,
+            buffer_frames: 512,
+            period_count: 3,
+            position_interval_ms: 250,
+            recording_block_frames: 1024,
+            recording_ring_frames: 16384,
+            device_poll_ms: 500,
+        }
+    }
+
+    /// Deterministic headless configuration using the Null backend.
+    /// ```carrot
+    /// use radish.AudioConfig
+    /// let cfg = AudioConfig.headless()
+    /// assert(cfg.recording_block_frames > 0)
+    /// ```
+    fn headless(): AudioConfig {
+        AudioConfig {
+            backend: Option.Some(BackendKind.Null),
+            buffer_frames: 256,
+            period_count: 3,
+            position_interval_ms: 25,
+            recording_block_frames: 256,
+            recording_ring_frames: 8192,
+            device_poll_ms: 20,
+        }
+    }
+
+    /// Uses an explicit backend for every stream opened by the service.
+    /// ```carrot
+    /// use audio.BackendKind
+    /// use radish.AudioConfig
+    /// let cfg = AudioConfig.with_backend(BackendKind.Null)
+    /// assert(cfg.backend.is_some())
+    /// ```
+    fn with_backend(backend: BackendKind): AudioConfig {
+        let mut cfg = AudioConfig.new()
+        cfg.backend = Option.Some(backend)
+        cfg
+    }
+}
+
+priv enum AudioCommand {
+    LoadPath { key: String, path: String },
+    LoadBytes { key: String, bytes: List<u8> },
+    Unload { key: String },
+    Play { key: String, bus: Option<AudioBus> },
+    Pause { key: String },
+    Resume { key: String },
+    Stop { key: String },
+    Seek { key: String, frame: usize },
+    SeekSeconds { key: String, seconds: f64 },
+    SetLooping { key: String, looping: bool },
+    SetVolume { key: String, volume: f32 },
+    SetBusVolume { bus: AudioBus, volume: f32 },
+    SetPositionInterval { milliseconds: u64 },
+    ListDevices,
+    WatchDevices { enabled: bool },
+    SelectOutput { id: Option<String> },
+    SelectInput { id: Option<String> },
+    StartRecording {
+        key: String,
+        sample_rate: u32,
+        channels: u16,
+        block_frames: usize,
+        stream: Option<Channel<AudioEvent>>,
+    },
+    StopRecording { key: String },
+    StopAll,
+    SimulateLoss { key: String, recording: bool },
+    Shutdown,
+}
+
+priv struct LoadedSound {
+    key: String,
+    buffer: AudioBuffer,
+    player: Option<Player>,
+    bus: AudioBus,
+    looping: bool,
+    volume: f32,
+    pending_seek: usize,
+    last_position: usize,
+    finished_emitted: bool,
+    lost_emitted: bool,
+}
+
+priv struct ActiveRecording {
+    key: String,
+    recorder: AudioRecorder,
+    block_frames: usize,
+    sample_rate: u32,
+    channels: u16,
+    stream: Option<Channel<AudioEvent>>,
+}
+
+priv struct AudioWorker {
+    config: AudioConfig,
+    commands: Channel<AudioCommand>,
+    events: Channel<AudioEvent>,
+    sounds: List<LoadedSound>,
+    recording: Option<ActiveRecording>,
+    selected_output: Option<String>,
+    selected_input: Option<String>,
+    sfx_volume: f32,
+    music_volume: f32,
+    position_interval_ms: u64,
+    last_position_ms: u64,
+    monitor: DeviceMonitor,
+    watch_devices: bool,
+    last_device_poll_ms: u64,
+}
+
+priv struct CommandSource<M> {
+    commands: Channel<AudioCommand>,
+    command: Option<AudioCommand>,
+}
+
+CommandSource<M> : Source<M> {
+    fn poll(&mut self): Poll<M> {
+        match self.command.take() {
+            Option.Some(command) => {
+                let _ = self.commands.send(command)
+            }
+            Option.None => {}
+        }
+        Poll.Closed
+    }
+}
+
+priv struct EventSource<M> {
+    events: Channel<AudioEvent>,
+    map: Shared<Fn(AudioEvent): M>,
+}
+
+EventSource<M> : Source<M> {
+    fn poll(&mut self): Poll<M> {
+        match self.events.try_recv() {
+            TryRecv.Value(event) => {
+                let route = self.map.get()
+                Poll.Ready(route(event))
+            }
+            TryRecv.Empty => Poll.Pending,
+            TryRecv.Closed => Poll.Closed,
+        }
+    }
+}
+
+priv struct RecordingSource<M> {
+    commands: Channel<AudioCommand>,
+    events: Channel<AudioEvent>,
+    map: Shared<Fn(AudioEvent): M>,
+    key: String,
+    sample_rate: u32,
+    channels: u16,
+    block_frames: usize,
+    started: bool,
+}
+
+RecordingSource<M> : Source<M> {
+    fn poll(&mut self): Poll<M> {
+        if !self.started {
+            self.started = true
+            let _ = self.commands.send(
+                AudioCommand.StartRecording {
+                    key: self.key.clone(),
+                    sample_rate: self.sample_rate,
+                    channels: self.channels,
+                    block_frames: self.block_frames,
+                    stream: Option.Some(self.events.clone()),
+                },
+            )
+        }
+        match self.events.try_recv() {
+            TryRecv.Value(event) => {
+                let route = self.map.get()
+                Poll.Ready(route(event))
+            }
+            TryRecv.Empty => Poll.Pending,
+            TryRecv.Closed => Poll.Closed,
+        }
+    }
+}
+
+RecordingSource<M> : Drop {
+    fn drop(&mut self) {
+        if self.started {
+            let _ = self.commands.send(AudioCommand.StopRecording { key: self.key.clone() })
+        }
+        self.events.close()
+    }
+}
+
+/// App-owned audio service handle. Queue effects from `update_effect` (or an
+/// explicit user action) and subscribe once to `events` to receive results.
+/// ```carrot
+/// use radish.{AudioConfig, AudioService, Effect}
+/// fn play_one(a: &AudioService): Effect<i32> { a.play("music") }
+/// let audio = AudioService.new(AudioConfig.headless())
+/// let _ = play_one(&audio);
+/// ```
+struct AudioService {
+    priv commands: Channel<AudioCommand>,
+    priv events: Channel<AudioEvent>,
+    priv worker: Option<thread.Thread<()>>,
+    priv next_command: AtomicUsize,
+    priv recording_block_frames: usize,
+}
+
+AudioService {
+    /// Starts the background audio worker with the given configuration.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService}
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// ```
+    fn new(config: AudioConfig = AudioConfig.new()): AudioService {
+        let commands = Channel<AudioCommand>.unbounded()
+        let events = Channel<AudioEvent>.unbounded()
+        let worker_commands = commands.clone()
+        let worker_events = events.clone()
+        let blocks: usize = if config.recording_block_frames == 0 || config.recording_block_frames > 16384 {
+            1024
+        } else {
+            config.recording_block_frames
+        }
+        let worker = thread.spawn(|| { run_worker(config, worker_commands, worker_events) })
+        AudioService {
+            commands: commands,
+            events: events,
+            worker: Option.Some(worker),
+            next_command: AtomicUsize.new(1),
+            recording_block_frames: blocks,
+        }
+    }
+
+    priv fn command_effect<M>(&self, command: AudioCommand): Effect<M> {
+        let id = self.next_command.fetch_add(1)
+        let key = format("audio.command.{}", id)
+        let source: any Source<M> = CommandSource<M> {
+            commands: self.commands.clone(),
+            command: Option.Some(command),
+        }
+        Effect<M>.stream(key.as_str(), source)
+    }
+
+    /// Subscribe to worker messages. Map `AudioEvent` to the application's
+    /// message type. Keep one event subscription per service.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioEvent, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.events("audio", |ev: AudioEvent| match ev { AudioEvent.Stopped { .. } => 1, _ => 0 }) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn events<M>(&self, key: str, map: Fn(AudioEvent): M): Effect<M> {
+        let source: any Source<M> = EventSource<M> { events: self.events.clone(), map: Shared.new(map) }
+        Effect<M>.stream(key, source)
+    }
+
+    /// Decode an audio file off the UI thread and register it under `key`.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.load("music", "song.wav") }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn load<M>(&self, key: str, path: str): Effect<M> {
+        self.command_effect(AudioCommand.LoadPath { key: key.to_string(), path: path.to_string() })
+    }
+
+    /// Decode audio bytes (WAV, FLAC, Ogg Vorbis, or MP3) off the UI thread.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.load_bytes("music", List<u8>.new()) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn load_bytes<M>(&self, key: str, bytes: List<u8>): Effect<M> {
+        self.command_effect(AudioCommand.LoadBytes { key: key.to_string(), bytes: bytes })
+    }
+
+    /// Stop and forget a loaded sound.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.unload("music") }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn unload<M>(&self, key: str): Effect<M> {
+        self.command_effect(AudioCommand.Unload { key: key.to_string() })
+    }
+
+    /// Play a loaded sound from the start on its current (default SFX) bus.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.play("music") }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn play<M>(&self, key: str): Effect<M> {
+        self.command_effect(AudioCommand.Play { key: key.to_string(), bus: Option.None })
+    }
+
+    /// Play a loaded sound from the start on an explicit bus.
+    /// ```carrot
+    /// use radish.{AudioBus, AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.play_on("music", AudioBus.Music) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn play_on<M>(&self, key: str, bus: AudioBus): Effect<M> {
+        self.command_effect(AudioCommand.Play { key: key.to_string(), bus: Option.Some(bus) })
+    }
+
+    /// Pause a playing sound, preserving its position.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.pause("music") }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn pause<M>(&self, key: str): Effect<M> {
+        self.command_effect(AudioCommand.Pause { key: key.to_string() })
+    }
+
+    /// Resume a paused sound from its current position.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.resume("music") }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn resume<M>(&self, key: str): Effect<M> {
+        self.command_effect(AudioCommand.Resume { key: key.to_string() })
+    }
+
+    /// Stop a sound and release its stream. The sound remains loaded for replay.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.stop("music") }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn stop<M>(&self, key: str): Effect<M> {
+        self.command_effect(AudioCommand.Stop { key: key.to_string() })
+    }
+
+    /// Seek a sound to an absolute frame.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.seek("music", 100) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn seek<M>(&self, key: str, frame: usize): Effect<M> {
+        self.command_effect(AudioCommand.Seek { key: key.to_string(), frame: frame })
+    }
+
+    /// Seek a sound to an absolute time in seconds.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.seek_seconds("music", 1.5) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn seek_seconds<M>(&self, key: str, seconds: f64): Effect<M> {
+        self.command_effect(AudioCommand.SeekSeconds { key: key.to_string(), seconds: seconds })
+    }
+
+    /// Enable or disable whole-sound looping.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.set_looping("music", true) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn set_looping<M>(&self, key: str, looping: bool): Effect<M> {
+        self.command_effect(AudioCommand.SetLooping { key: key.to_string(), looping: looping })
+    }
+
+    /// Set a sound's linear gain in `[0.0, 1.0]`.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.set_volume("music", 0.5) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn set_volume<M>(&self, key: str, volume: f32): Effect<M> {
+        self.command_effect(AudioCommand.SetVolume { key: key.to_string(), volume: volume })
+    }
+
+    /// Set the independent SFX or music bus gain in `[0.0, 1.0]`.
+    /// ```carrot
+    /// use radish.{AudioBus, AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.set_bus_volume(AudioBus.Music, 0.5) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn set_bus_volume<M>(&self, bus: AudioBus, volume: f32): Effect<M> {
+        self.command_effect(AudioCommand.SetBusVolume { bus: bus, volume: volume })
+    }
+
+    /// Change how often playing sounds emit `AudioEvent.Position` (minimum 1 ms).
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.set_position_interval(250) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn set_position_interval<M>(&self, milliseconds: u64): Effect<M> {
+        self.command_effect(AudioCommand.SetPositionInterval { milliseconds: milliseconds })
+    }
+
+    /// Enumerate output and input devices off the UI thread.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.list_devices() }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn list_devices<M>(&self): Effect<M> {
+        self.command_effect(AudioCommand.ListDevices)
+    }
+
+    /// Start or stop polling for device hotplug/default changes.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.watch_devices(true) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn watch_devices<M>(&self, enabled: bool): Effect<M> {
+        self.command_effect(AudioCommand.WatchDevices { enabled: enabled })
+    }
+
+    /// Choose an output device ID for subsequently opened playback streams.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.select_output(Option.Some("null:out".to_string())) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn select_output<M>(&self, id: Option<String>): Effect<M> {
+        self.command_effect(AudioCommand.SelectOutput { id: id })
+    }
+
+    /// Choose an input device ID for subsequent recording streams.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.select_input(Option.Some("null:in".to_string())) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn select_input<M>(&self, id: Option<String>): Effect<M> {
+        self.command_effect(AudioCommand.SelectInput { id: id })
+    }
+
+    /// Explicitly start default-format (48 kHz mono) recording under `key`.
+    /// This is the only call that can open an input device.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.start_recording("mic") }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn start_recording<M>(&self, key: str): Effect<M> {
+        self.command_effect(AudioCommand.StartRecording {
+            key: key.to_string(),
+            sample_rate: 48000,
+            channels: 1,
+            block_frames: self.recording_block_frames,
+            stream: Option.None,
+        })
+    }
+
+    /// Explicitly start recording with an explicit sample rate, channels, and
+    /// maximum block frames.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.start_recording_with("mic", 48000, 1, 256) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn start_recording_with<M>(
+        &self,
+        key: str,
+        sample_rate: u32,
+        channels: u16,
+        block_frames: usize,
+    ): Effect<M> {
+        self.command_effect(AudioCommand.StartRecording {
+            key: key.to_string(),
+            sample_rate: sample_rate,
+            channels: channels,
+            block_frames: block_frames,
+            stream: Option.None,
+        })
+    }
+
+    /// Recording stream effect: starts recording only when the effect is
+    /// polled, delivers only this recording's events through `map`, and stops
+    /// the input when the effect is dropped or cancelled (`cancel_task(key)`).
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioEvent, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.recording("mic", |ev: AudioEvent| match ev { AudioEvent.RecordingStarted { .. } => 1, _ => 0 }) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn recording<M>(&self, key: str, map: Fn(AudioEvent): M): Effect<M> {
+        let source: any Source<M> = RecordingSource<M> {
+            commands: self.commands.clone(),
+            events: Channel<AudioEvent>.unbounded(),
+            map: Shared.new(map),
+            key: key.to_string(),
+            sample_rate: 48000,
+            channels: 1,
+            block_frames: self.recording_block_frames,
+            started: false,
+        }
+        Effect<M>.stream(key, source)
+    }
+
+    /// Recording stream effect with explicit format and block size. Dropping
+    /// or cancelling the stream stops the recording input.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioEvent, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.recording_with("mic", 48000, 1, 256, |ev: AudioEvent| match ev { AudioEvent.RecordingBlock { .. } => 1, _ => 0 }) }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn recording_with<M>(
+        &self,
+        key: str,
+        sample_rate: u32,
+        channels: u16,
+        block_frames: usize,
+        map: Fn(AudioEvent): M,
+    ): Effect<M> {
+        let source: any Source<M> = RecordingSource<M> {
+            commands: self.commands.clone(),
+            events: Channel<AudioEvent>.unbounded(),
+            map: Shared.new(map),
+            key: key.to_string(),
+            sample_rate: sample_rate,
+            channels: channels,
+            block_frames: block_frames,
+            started: false,
+        }
+        Effect<M>.stream(key, source)
+    }
+
+    /// Stop recording under `key` and release the input device.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.stop_recording("mic") }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn stop_recording<M>(&self, key: str): Effect<M> {
+        self.command_effect(AudioCommand.StopRecording { key: key.to_string() })
+    }
+
+    /// Stop every loaded sound and any active recording.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.stop_all() }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn stop_all<M>(&self): Effect<M> {
+        self.command_effect(AudioCommand.StopAll)
+    }
+
+    /// Deterministic test hook: marks a live sound (or active recording) as
+    /// device-lost, causing the worker to report `DeviceLost` and release it.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.simulate_device_lost("music") }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn simulate_device_lost<M>(&self, key: str): Effect<M> {
+        self.command_effect(AudioCommand.SimulateLoss { key: key.to_string(), recording: false })
+    }
+
+    /// Deterministic test hook for an active recording's input device.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService, Effect}
+    /// fn e(a: &AudioService): Effect<i32> { a.simulate_recording_device_lost("mic") }
+    /// let audio = AudioService.new(AudioConfig.headless())
+    /// let _ = e(&audio);
+    /// ```
+    fn simulate_recording_device_lost<M>(&self, key: str): Effect<M> {
+        self.command_effect(AudioCommand.SimulateLoss { key: key.to_string(), recording: true })
+    }
+
+    /// Stop every sound and recording and join the audio worker. Later
+    /// effects are dropped because the command channel is closed.
+    /// ```carrot
+    /// use radish.{AudioConfig, AudioService}
+    /// let mut audio = AudioService.new(AudioConfig.headless())
+    /// audio.close()
+    /// ```
+    fn close(&mut self) {
+        let _ = self.commands.send(AudioCommand.Shutdown)
+        match self.worker.take() {
+            Option.Some(worker) => { worker.join() }
+            Option.None => {}
+        }
+        self.events.close()
+        self.commands.close()
+    }
+}
+
+AudioService : Drop {
+    fn drop(&mut self) {
+        self.close()
+    }
+}
+
+priv fn to_audio_device(device: &DeviceInfo): AudioDevice {
+    let mut formats = List<String>.new()
+    for fmt in device.supported_formats.iter() {
+        formats.push(fmt.name().to_string())
+    }
+    AudioDevice {
+        id: device.id.clone(),
+        name: device.name.clone(),
+        is_default: device.is_default,
+        min_channels: device.min_channels,
+        max_channels: device.max_channels,
+        default_sample_rate: device.default_sample_rate,
+        supported_formats: formats,
+    }
+}
+
+priv fn device_snapshot(): (List<AudioDevice>, List<AudioDevice>) {
+    let devices = list_devices()
+    let mut outputs = List<AudioDevice>.new()
+    let mut inputs = List<AudioDevice>.new()
+    for d in devices.iter() {
+        if d.direction == StreamDirection.Output {
+            outputs.push(to_audio_device(&d))
+        } else {
+            inputs.push(to_audio_device(&d))
+        }
+    }
+    (outputs, inputs)
+}
+
+priv fn now_ms(): u64 {
+    Instant.now().since_start().as_millis() as u64
+}
+
+AudioWorker {
+    priv fn emit(&self, event: AudioEvent) {
+        let _ = self.events.send(event)
+    }
+
+    priv fn emit_recording(&self, stream: &Option<Channel<AudioEvent>>, event: AudioEvent) {
+        match *stream {
+            Option.Some(channel) => {
+                let _ = channel.send(event.clone())
+            }
+            Option.None => {}
+        }
+        self.emit(event)
+    }
+
+    priv fn close_recording_stream(stream: &Option<Channel<AudioEvent>>) {
+        match *stream {
+            Option.Some(channel) => { channel.close() }
+            Option.None => {}
+        }
+    }
+
+    priv fn find_sound(&self, key: str): Option<usize> {
+        for i in 0..self.sounds.len() {
+            if self.sounds[i].key.as_str() == key {
+                return Option.Some(i)
+            }
+        }
+        Option.None
+    }
+
+    priv fn bus_gain(&self, bus: AudioBus): f32 {
+        match bus {
+            AudioBus.Sfx => self.sfx_volume,
+            AudioBus.Music => self.music_volume,
+        }
+    }
+
+    priv fn emit_failed(&self, key: str, message: String) {
+        self.emit(AudioEvent.Failed { key: key.to_string(), message: message })
+    }
+
+    priv fn emit_recording_failed(&self, key: str, message: String) {
+        self.emit(AudioEvent.RecordingFailed { key: key.to_string(), message: message })
+    }
+
+    priv fn stop_sound_at(&mut self, index: usize, emit_stopped: bool): bool {
+        let key = self.sounds[index].key.clone()
+        let old = self.sounds[index].player.take()
+        match old {
+            Option.Some(mut player) => { player.stop() }
+            Option.None => {}
+        }
+        self.sounds[index].pending_seek = 0
+        self.sounds[index].last_position = 0
+        self.sounds[index].finished_emitted = false
+        self.sounds[index].lost_emitted = false
+        if emit_stopped {
+            self.emit(AudioEvent.Stopped { key: key })
+        }
+        true
+    }
+
+    priv fn handle_load(&mut self, key: String, path: Option<String>, bytes: Option<List<u8>>) {
+        if key.is_empty() {
+            self.emit_failed(key.as_str(), "sound key cannot be empty".to_string())
+            return
+        }
+        let decoded = match path {
+            Option.Some(p) => decode_file(p.as_str()),
+            Option.None => match bytes {
+                Option.Some(data) => decode(data.as_slice()),
+                Option.None => Result.Err(AudioError.InvalidParameter("missing audio source".to_string())),
+            }
+        }
+        match decoded {
+            Result.Ok(buffer) => {
+                match self.find_sound(key.as_str()) {
+                    Option.Some(i) => {
+                        let _ = self.stop_sound_at(i, false)
+                        let _ = self.sounds.remove(i)
+                    }
+                    Option.None => {}
+                }
+                let frames = buffer.frame_count()
+                let sample_rate = buffer.sample_rate
+                let channels = buffer.channels
+                self.sounds.push(
+                    LoadedSound {
+                        key: key.clone(),
+                        buffer: buffer,
+                        player: Option.None,
+                        bus: AudioBus.Sfx,
+                        looping: false,
+                        volume: 1.0,
+                        pending_seek: 0,
+                        last_position: 0,
+                        finished_emitted: false,
+                        lost_emitted: false,
+                    },
+                )
+                self.emit(
+                    AudioEvent.Loaded {
+                        key: key,
+                        frames: frames,
+                        sample_rate: sample_rate,
+                        channels: channels,
+                    },
+                )
+            }
+            Result.Err(reason) => { self.emit_failed(key.as_str(), format("failed to decode sound: {}", reason)) }
+        }
+    }
+
+    priv fn handle_play(&mut self, key: String, bus: Option<AudioBus>) {
+        let index = match self.find_sound(key.as_str()) {
+            Option.Some(i) => i,
+            Option.None => {
+                self.emit_failed(key.as_str(), format("sound `{}` is not loaded", key))
+                return
+            }
+        }
+        match bus {
+            Option.Some(value) => { self.sounds[index].bus = value }
+            Option.None => {}
+        }
+        let selected_bus = self.sounds[index].bus
+        let mut player = match self.sounds[index].player.take() {
+            Option.Some(value) => value,
+            Option.None => {
+                let buffer = self.sounds[index].buffer.clone()
+                let mut cfg = StreamConfig.new(buffer.sample_rate, buffer.channels, self.config.buffer_frames)
+                cfg.period_count = self.config.period_count
+                cfg.backend = self.config.backend
+                cfg.device_id = self.selected_output.clone()
+                match Player.open_configured(buffer, cfg) {
+                    Result.Ok(value) => value,
+                    Result.Err(reason) => {
+                        self.emit_failed(key.as_str(), format("failed to open output: {}", reason))
+                        return
+                    }
+                }
+            }
+        }
+        let looping = self.sounds[index].looping
+        let volume = self.sounds[index].volume * self.bus_gain(selected_bus)
+        let start = self.sounds[index].pending_seek
+        match player.set_looping(looping) {
+            Result.Ok(()) => {}
+            Result.Err(reason) => {
+                self.emit_failed(key.as_str(), format("failed to configure playback: {}", reason))
+                self.sounds[index].player = Option.Some(player)
+                return
+            }
+        }
+        match player.set_volume(volume) {
+            Result.Ok(()) => {}
+            Result.Err(reason) => {
+                self.emit_failed(key.as_str(), format("failed to set volume: {}", reason))
+                self.sounds[index].player = Option.Some(player)
+                return
+            }
+        }
+        match player.seek(start) {
+            Result.Ok(()) => {}
+            Result.Err(reason) => {
+                self.emit_failed(key.as_str(), format("failed to seek: {}", reason))
+                self.sounds[index].player = Option.Some(player)
+                return
+            }
+        }
+        match player.play() {
+            Result.Ok(()) => {}
+            Result.Err(reason) => {
+                self.emit_failed(key.as_str(), format("failed to start playback: {}", reason))
+                self.sounds[index].player = Option.Some(player)
+                return
+            }
+        }
+        self.sounds[index].player = Option.Some(player)
+        self.sounds[index].pending_seek = 0
+        self.sounds[index].last_position = start
+        self.sounds[index].finished_emitted = false
+        self.sounds[index].lost_emitted = false
+        self.last_position_ms = 0
+    }
+
+    priv fn handle_pause(&mut self, key: String) {
+        match self.find_sound(key.as_str()) {
+            Option.Some(index) => {
+                let player = match self.sounds[index].player.take() {
+                    Option.Some(p) => p,
+                    Option.None => {
+                        self.emit_failed(key.as_str(), format("sound `{}` is not playing", key))
+                        return
+                    }
+                }
+                match player.pause() {
+                    Result.Ok(()) => {}
+                    Result.Err(reason) => { self.emit_failed(key.as_str(), format("failed to pause: {}", reason)) }
+                }
+                self.sounds[index].player = Option.Some(player)
+            }
+            Option.None => { self.emit_failed(key.as_str(), format("sound `{}` is not loaded", key)) }
+        }
+    }
+
+    priv fn handle_resume(&mut self, key: String) {
+        match self.find_sound(key.as_str()) {
+            Option.Some(index) => {
+                let player = match self.sounds[index].player.take() {
+                    Option.Some(p) => p,
+                    Option.None => {
+                        self.emit_failed(key.as_str(), format("sound `{}` is not paused", key))
+                        return
+                    }
+                }
+                match player.resume() {
+                    Result.Ok(()) => {}
+                    Result.Err(reason) => { self.emit_failed(key.as_str(), format("failed to resume: {}", reason)) }
+                }
+                self.sounds[index].player = Option.Some(player)
+                self.last_position_ms = 0
+            }
+            Option.None => { self.emit_failed(key.as_str(), format("sound `{}` is not loaded", key)) }
+        }
+    }
+
+    priv fn handle_seek(&mut self, key: String, frame: usize) {
+        match self.find_sound(key.as_str()) {
+            Option.Some(index) => {
+                let total = self.sounds[index].buffer.frame_count()
+                if frame > total {
+                    self.emit_failed(
+                        key.as_str(),
+                        format("seek {} exceeds {} frames for `{}`", frame, total, key),
+                    )
+                    return
+                }
+                match self.sounds[index].player.take() {
+                    Option.Some(player) => {
+                        match player.seek(frame) {
+                            Result.Ok(()) => {}
+                            Result.Err(reason) => {
+                                self.emit_failed(key.as_str(), format("failed to seek: {}", reason))
+                            }
+                        }
+                        self.sounds[index].pending_seek = 0
+                        self.sounds[index].player = Option.Some(player)
+                    }
+                    Option.None => { self.sounds[index].pending_seek = frame }
+                }
+                self.sounds[index].last_position = frame
+                self.sounds[index].finished_emitted = false
+                self.last_position_ms = 0
+            }
+            Option.None => { self.emit_failed(key.as_str(), format("sound `{}` is not loaded", key)) }
+        }
+    }
+
+    priv fn handle_seek_seconds(&mut self, key: String, seconds: f64) {
+        if !seconds.is_finite() || seconds < 0.0 {
+            self.emit_failed(key.as_str(), format("invalid seek time: {}", seconds))
+            return
+        }
+        match self.find_sound(key.as_str()) {
+            Option.Some(index) => {
+                let rate = self.sounds[index].buffer.sample_rate as f64
+                let frame = (seconds * rate + 0.5) as usize
+                self.handle_seek(key, frame)
+            }
+            Option.None => { self.emit_failed(key.as_str(), format("sound `{}` is not loaded", key)) }
+        }
+    }
+
+    priv fn handle_looping(&mut self, key: String, looping: bool) {
+        match self.find_sound(key.as_str()) {
+            Option.Some(index) => {
+                self.sounds[index].looping = looping
+                match self.sounds[index].player.take() {
+                    Option.Some(mut player) => {
+                        match player.set_looping(looping) {
+                            Result.Ok(()) => {}
+                            Result.Err(reason) => {
+                                self.emit_failed(key.as_str(), format("failed to set looping: {}", reason))
+                            }
+                        }
+                        self.sounds[index].player = Option.Some(player)
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => { self.emit_failed(key.as_str(), format("sound `{}` is not loaded", key)) }
+        }
+    }
+
+    priv fn handle_volume(&mut self, key: String, volume: f32) {
+        if !volume.is_finite() || volume < 0.0 || volume > 1.0 {
+            self.emit_failed(key.as_str(), format("audio volume must be finite and between 0 and 1: {}", volume))
+            return
+        }
+        match self.find_sound(key.as_str()) {
+            Option.Some(index) => {
+                self.sounds[index].volume = volume
+                let bus = self.sounds[index].bus
+                let effective = volume * self.bus_gain(bus)
+                match self.sounds[index].player.take() {
+                    Option.Some(mut player) => {
+                        let _ = player.set_volume(effective)
+                        self.sounds[index].player = Option.Some(player)
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => { self.emit_failed(key.as_str(), format("sound `{}` is not loaded", key)) }
+        }
+    }
+
+    priv fn handle_bus_volume(&mut self, bus: AudioBus, volume: f32) {
+        if !volume.is_finite() || volume < 0.0 || volume > 1.0 {
+            self.emit_failed("", format("bus volume must be finite and between 0 and 1: {}", volume))
+            return
+        }
+        match bus {
+            AudioBus.Sfx => { self.sfx_volume = volume }
+            AudioBus.Music => { self.music_volume = volume }
+        }
+        let gain = self.bus_gain(bus)
+        for i in 0..self.sounds.len() {
+            if self.sounds[i].bus == bus {
+                let effective = self.sounds[i].volume * gain
+                match self.sounds[i].player.take() {
+                    Option.Some(mut player) => {
+                        let _ = player.set_volume(effective)
+                        self.sounds[i].player = Option.Some(player)
+                    }
+                    Option.None => {}
+                }
+            }
+        }
+    }
+
+    priv fn handle_start_recording(
+        &mut self,
+        key: String,
+        sample_rate: u32,
+        channels: u16,
+        block_frames: usize,
+        stream: Option<Channel<AudioEvent>>,
+    ) {
+        if key.is_empty() {
+            self.emit_recording_failed(key.as_str(), "recording key cannot be empty".to_string())
+            return
+        }
+        if self.recording.is_some() {
+            self.emit_recording_failed(key.as_str(), "another recording is already active".to_string())
+            return
+        }
+        let block = if block_frames < 1 {
+            1 as usize
+        } else if block_frames > 16384 {
+            16384 as usize
+        } else {
+            block_frames
+        }
+        let mut cfg = StreamConfig.new(sample_rate, channels, block.min(4096))
+        cfg.period_count = self.config.period_count
+        cfg.backend = self.config.backend
+        cfg.device_id = self.selected_input.clone()
+        match AudioRecorder.open(cfg, self.config.recording_ring_frames) {
+            Result.Ok(recorder) => {
+                let mut active = ActiveRecording {
+                    key: key.clone(),
+                    recorder: recorder,
+                    block_frames: block,
+                    sample_rate: sample_rate,
+                    channels: channels,
+                    stream: stream,
+                }
+                let _ = active.recorder.set_block_frames(block)
+                let event = AudioEvent.RecordingStarted {
+                    key: key,
+                    sample_rate: sample_rate,
+                    channels: channels,
+                    block_frames: block,
+                }
+                self.emit_recording(&active.stream, event)
+                self.recording = Option.Some(active)
+            }
+            Result.Err(reason) => {
+                let message = format("failed to start recording: {}", reason)
+                let event = AudioEvent.RecordingFailed { key: key, message: message }
+                self.emit_recording(&stream, event)
+                AudioWorker.close_recording_stream(&stream)
+            }
+        }
+    }
+
+    priv fn handle_stop_recording(&mut self, key: String) {
+        let active = match self.recording.take() {
+            Option.Some(a) => a,
+            Option.None => {
+                self.emit_recording_failed(key.as_str(), "no recording is active".to_string())
+                return
+            }
+        }
+        if active.key.as_str() != key.as_str() {
+            self.recording = Option.Some(active)
+            self.emit_recording_failed(key.as_str(), format("recording `{}` is not active", key))
+            return
+        }
+        let mut active = active
+        active.recorder.stop()
+        let event = AudioEvent.RecordingStopped { key: key }
+        self.emit_recording(&active.stream, event)
+        AudioWorker.close_recording_stream(&active.stream)
+    }
+
+    priv fn handle_devices(&mut self) {
+        let (outputs, inputs) = device_snapshot()
+        self.emit(AudioEvent.Devices { outputs: outputs, inputs: inputs })
+    }
+
+    priv fn handle_watch_devices(&mut self, enabled: bool) {
+        self.watch_devices = enabled
+        if enabled {
+            self.monitor = DeviceMonitor.new()
+            let _ = self.monitor.refresh()
+            self.last_device_poll_ms = now_ms()
+            self.handle_devices()
+        }
+    }
+
+    priv fn handle_simulate_loss(&mut self, key: String, recording: bool) {
+        if recording {
+            match self.recording.take() {
+                Option.Some(active) => {
+                    if active.key.as_str() == key.as_str() {
+                        active.recorder.simulate_device_lost()
+                    }
+                    self.recording = Option.Some(active)
+                }
+                Option.None => {}
+            }
+            return
+        }
+        match self.find_sound(key.as_str()) {
+            Option.Some(index) => {
+                match self.sounds[index].player.take() {
+                    Option.Some(player) => {
+                        player.simulate_device_lost()
+                        self.sounds[index].player = Option.Some(player)
+                    }
+                    Option.None => {}
+                }
+            }
+            Option.None => {}
+        }
+    }
+
+    priv fn handle_command(&mut self, command: AudioCommand): bool {
+        match command {
+            AudioCommand.LoadPath { key, path } => { self.handle_load(key, Option.Some(path), Option.None) }
+            AudioCommand.LoadBytes { key, bytes } => { self.handle_load(key, Option.None, Option.Some(bytes)) }
+            AudioCommand.Unload { key } => {
+                match self.find_sound(key.as_str()) {
+                    Option.Some(index) => {
+                        let _ = self.stop_sound_at(index, false)
+                        let _ = self.sounds.remove(index)
+                    }
+                    Option.None => {}
+                }
+            }
+            AudioCommand.Play { key, bus } => { self.handle_play(key, bus) }
+            AudioCommand.Pause { key } => { self.handle_pause(key) }
+            AudioCommand.Resume { key } => { self.handle_resume(key) }
+            AudioCommand.Stop { key } => {
+                match self.find_sound(key.as_str()) {
+                    Option.Some(index) => {
+                        let _ = self.stop_sound_at(index, true)
+                    }
+                    Option.None => { self.emit_failed(key.as_str(), format("sound `{}` is not loaded", key)) }
+                }
+            }
+            AudioCommand.Seek { key, frame } => { self.handle_seek(key, frame) }
+            AudioCommand.SeekSeconds { key, seconds } => { self.handle_seek_seconds(key, seconds) }
+            AudioCommand.SetLooping { key, looping } => { self.handle_looping(key, looping) }
+            AudioCommand.SetVolume { key, volume } => { self.handle_volume(key, volume) }
+            AudioCommand.SetBusVolume { bus, volume } => { self.handle_bus_volume(bus, volume) }
+            AudioCommand.SetPositionInterval { milliseconds } => { self.position_interval_ms = milliseconds.max(1) }
+            AudioCommand.ListDevices => { self.handle_devices() }
+            AudioCommand.WatchDevices { enabled } => { self.handle_watch_devices(enabled) }
+            AudioCommand.SelectOutput { id } => { self.selected_output = id }
+            AudioCommand.SelectInput { id } => { self.selected_input = id }
+            AudioCommand.StartRecording { key, sample_rate, channels, block_frames, stream } => {
+                self.handle_start_recording(key, sample_rate, channels, block_frames, stream)
+            }
+            AudioCommand.StopRecording { key } => { self.handle_stop_recording(key) }
+            AudioCommand.StopAll => {
+                for i in 0..self.sounds.len() {
+                    let _ = self.stop_sound_at(i, true)
+                }
+                self.handle_stop_all_recording()
+            }
+            AudioCommand.SimulateLoss { key, recording } => { self.handle_simulate_loss(key, recording) }
+            AudioCommand.Shutdown => {
+                self.shutdown()
+                return false
+            }
+        }
+        true
+    }
+
+    priv fn handle_stop_all_recording(&mut self) {
+        match self.recording.take() {
+            Option.Some(mut active) => {
+                active.recorder.stop()
+                let event = AudioEvent.RecordingStopped { key: active.key.clone() }
+                self.emit_recording(&active.stream, event)
+                AudioWorker.close_recording_stream(&active.stream)
+            }
+            Option.None => {}
+        }
+    }
+
+    priv fn shutdown(&mut self) {
+        for i in 0..self.sounds.len() {
+            let _ = self.stop_sound_at(i, false)
+        }
+        self.handle_stop_all_recording()
+    }
+
+    priv fn tick(&mut self) {
+        let now = now_ms()
+        let want_position = now >= self.last_position_ms.saturating_add(self.position_interval_ms)
+        let mut emitted_position = false
+        for i in 0..self.sounds.len() {
+            let mut event: Option<AudioEvent> = Option.None
+            let mut finished_event: Option<AudioEvent> = Option.None
+            let mut lost_event: Option<AudioEvent> = Option.None
+            let mut keep_player = false
+            match self.sounds[i].player.take() {
+                Option.Some(mut player) => {
+                    if player.device_lost() && !self.sounds[i].lost_emitted {
+                        let key = self.sounds[i].key.clone()
+                        lost_event = Option.Some(
+                            AudioEvent.DeviceLost { key: key, message: "audio output device was lost".to_string() },
+                        )
+                        self.sounds[i].lost_emitted = true
+                        player.stop()
+                        keep_player = false
+                    } else {
+                        let state = player.state()
+                        if state == PlaybackState.Finished && !self.sounds[i].finished_emitted {
+                            let key = self.sounds[i].key.clone()
+                            let frame = player.position()
+                            finished_event = Option.Some(AudioEvent.Finished { key: key, frame: frame })
+                            self.sounds[i].finished_emitted = true
+                            self.sounds[i].last_position = frame
+                        } else if state == PlaybackState.Playing {
+                            let pos = player.position()
+                            if pos != self.sounds[i].last_position && want_position {
+                                let key = self.sounds[i].key.clone()
+                                let duration = self.sounds[i].buffer.frame_count()
+                                event = Option.Some(
+                                    AudioEvent.Position { key: key, frame: pos, duration_frames: duration },
+                                )
+                                self.sounds[i].last_position = pos
+                                emitted_position = true
+                            }
+                        }
+                        keep_player = true
+                    }
+                    if keep_player {
+                        self.sounds[i].player = Option.Some(player)
+                    }
+                }
+                Option.None => {}
+            }
+            match event {
+                Option.Some(value) => { self.emit(value) }
+                Option.None => {}
+            }
+            match finished_event {
+                Option.Some(value) => { self.emit(value) }
+                Option.None => {}
+            }
+            match lost_event {
+                Option.Some(value) => { self.emit(value) }
+                Option.None => {}
+            }
+        }
+        if emitted_position {
+            self.last_position_ms = now
+        }
+        self.tick_recording()
+        self.tick_devices(now)
+    }
+
+    priv fn tick_recording(&mut self) {
+        let mut active = match self.recording.take() {
+            Option.Some(value) => value,
+            Option.None => return,
+        }
+        if active.recorder.device_lost() {
+            let key = active.key.clone()
+            active.recorder.stop()
+            let lost = AudioEvent.DeviceLost { key: key, message: "audio input device was lost".to_string() }
+            self.emit_recording(&active.stream, lost)
+            let stopped = AudioEvent.RecordingStopped { key: active.key.clone() }
+            self.emit_recording(&active.stream, stopped)
+            AudioWorker.close_recording_stream(&active.stream)
+            return
+        }
+        let mut keep = true
+        let mut blocks: usize = 0
+        while blocks < 4 {
+            match active.recorder.read(active.block_frames) {
+                Result.Ok(block) => {
+                    let frames = block.frames
+                    let overrun = block.overrun
+                    let samples = block.samples
+                    if frames == 0 && !overrun {
+                        break
+                    }
+                    let level = active.recorder.level()
+                    let dbfs = active.recorder.level_dbfs()
+                    let key = active.key.clone()
+                    let block_event = AudioEvent.RecordingBlock {
+                        key: key.clone(),
+                        frames: frames,
+                        sample_rate: active.sample_rate,
+                        channels: active.channels,
+                        samples: samples,
+                        overrun: overrun,
+                    }
+                    self.emit_recording(&active.stream, block_event)
+                    let level_event = AudioEvent.RecordingLevel { key: key, level: level, dbfs: dbfs }
+                    self.emit_recording(&active.stream, level_event)
+                    blocks = blocks + 1
+                    if frames == 0 {
+                        break
+                    }
+                }
+                Result.Err(reason) => {
+                    let key = active.key.clone()
+                    active.recorder.stop()
+                    let failed = AudioEvent.RecordingFailed {
+                        key: key.clone(),
+                        message: format("recording read failed: {}", reason),
+                    }
+                    self.emit_recording(&active.stream, failed)
+                    let stopped = AudioEvent.RecordingStopped { key: key }
+                    self.emit_recording(&active.stream, stopped)
+                    AudioWorker.close_recording_stream(&active.stream)
+                    keep = false
+                    break
+                }
+            }
+        }
+        if keep {
+            self.recording = Option.Some(active)
+        }
+    }
+
+    priv fn tick_devices(&mut self, now: u64) {
+        if !self.watch_devices {
+            return
+        }
+        if now < self.last_device_poll_ms.saturating_add(self.config.device_poll_ms) {
+            return
+        }
+        self.last_device_poll_ms = now
+        let changes = self.monitor.refresh()
+        if !changes.is_empty() {
+            let (outputs, inputs) = device_snapshot()
+            self.emit(AudioEvent.DevicesChanged { outputs: outputs, inputs: inputs })
+        }
+    }
+
+    priv fn active(&mut self): bool {
+        if self.recording.is_some() || self.watch_devices {
+            return true
+        }
+        for i in 0..self.sounds.len() {
+            match self.sounds[i].player.take() {
+                Option.Some(player) => {
+                    let playing = player.state() == PlaybackState.Playing
+                    self.sounds[i].player = Option.Some(player)
+                    if playing {
+                        return true
+                    }
+                }
+                Option.None => {}
+            }
+        }
+        false
+    }
+}
+
+priv fn run_worker(config: AudioConfig, commands: Channel<AudioCommand>, events: Channel<AudioEvent>) {
+    let mut cfg = config
+    if cfg.buffer_frames == 0 || cfg.buffer_frames > 65536 {
+        cfg.buffer_frames = 512
+    }
+    if cfg.period_count == 0 || cfg.period_count > 16 {
+        cfg.period_count = 3
+    }
+    if cfg.position_interval_ms == 0 {
+        cfg.position_interval_ms = 250
+    }
+    if cfg.recording_block_frames == 0 || cfg.recording_block_frames > 16384 {
+        cfg.recording_block_frames = 1024
+    }
+    if cfg.recording_ring_frames == 0 || cfg.recording_ring_frames > 65536 {
+        cfg.recording_ring_frames = 16384
+    }
+    if cfg.device_poll_ms == 0 {
+        cfg.device_poll_ms = 500
+    }
+    let mut worker = AudioWorker {
+        position_interval_ms: cfg.position_interval_ms,
+        config: cfg,
+        commands: commands,
+        events: events,
+        sounds: List<LoadedSound>.new(),
+        recording: Option.None,
+        selected_output: Option.None,
+        selected_input: Option.None,
+        sfx_volume: 1.0,
+        music_volume: 1.0,
+        last_position_ms: 0,
+        monitor: DeviceMonitor.new(),
+        watch_devices: false,
+        last_device_poll_ms: 0,
+    }
+    // Fix worker initial fields (the struct literal above uses the config values).
+    loop {
+        if worker.active() {
+            match worker.commands.recv_timeout(Duration.from_millis(16)) {
+                TryRecv.Value(command) => {
+                    if !worker.handle_command(command) {
+                        break
+                    }
+                    worker.tick()
+                }
+                TryRecv.Empty => { worker.tick() }
+                TryRecv.Closed => break,
+            }
+        } else {
+            match worker.commands.recv() {
+                Option.Some(command) => {
+                    if !worker.handle_command(command) {
+                        break
+                    }
+                    worker.tick()
+                }
+                Option.None => break,
+            }
+        }
+    }
+    worker.events.close()
+    worker.commands.close()
+}
