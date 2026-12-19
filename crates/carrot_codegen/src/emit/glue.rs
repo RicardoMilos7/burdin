@@ -709,7 +709,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         }
     }
 
-    /// Deep-copies a list or map buffer: allocates `cap` elements and clones the first `len`.
+    /// Deep-copies a list buffer: allocates `cap` elements and clones the first `len`.
     fn clone_sequence(
         &mut self,
         dst: PointerValue<'ctx>,
@@ -736,8 +736,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let base = self.builder.build_load(ptr_ty, src_ptr_field, "").map_err(llvm_err)?.into_pointer_value();
         let len = self.builder.build_load(usize_ty, src_len_field, "").map_err(llvm_err)?.into_int_value();
         let cap = self.builder.build_load(usize_ty, src_cap_field, "").map_err(llvm_err)?.into_int_value();
-        let size = self.llvm_ty(elem).map(|t| self.target_data.get_abi_size(&t)).unwrap_or(0).max(1);
-        let bytes = self.builder.build_int_mul(cap, usize_ty.const_int(size, false), "").map_err(llvm_err)?;
+        let elem_ty = self.llvm_ty(elem);
+        let stride = elem_ty.map(|t| self.target_data.get_abi_size(&t)).unwrap_or(0);
+        let bytes = self.builder.build_int_mul(cap, usize_ty.const_int(stride.max(1), false), "").map_err(llvm_err)?;
         let at_least_one = self
             .builder
             .build_select(
@@ -760,7 +761,24 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         self.builder.build_conditional_branch(empty, done, allocate).map_err(llvm_err)?;
         self.builder.position_at_end(allocate);
         let new_base = self.alloc_in(alloc, dst_alloc_addr, at_least_one, align, None)?;
-        if let Some(elem_t) = self.llvm_ty(elem) {
+        // The optimizer can inline or vectorize the element loop. An explicit memcpy regressed small
+        // optimized clones, so use it only in unoptimized builds.
+        if !self.optimized
+            && alloc.is_global()
+            && stride > 0
+            && matches!(elem, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char)
+        {
+            // These built-in scalars have only bitwise Clone. Leave user types (including nested Copy
+            // types) and stored allocators on the per-element path. Global allocation gives a fresh,
+            // nonoverlapping buffer. Since len <= cap, the byte count fits and excludes the spare slots.
+            let has_values =
+                self.builder.build_int_compare(IntPredicate::NE, len, usize_ty.const_zero(), "").map_err(llvm_err)?;
+            self.if_then(has_values, "seq.clone.bits", |cg| {
+                let used = cg.builder.build_int_mul(len, usize_ty.const_int(stride, false), "").map_err(llvm_err)?;
+                cg.builder.build_memcpy(new_base, 1, base, 1, used).map_err(llvm_err)?;
+                Ok(())
+            })?;
+        } else if let Some(elem_t) = elem_ty {
             let index = self.alloca(usize_ty.into(), "clone.i")?;
             self.builder.build_store(index, usize_ty.const_zero()).map_err(llvm_err)?;
             let header = self.new_block("seq.clone.cond");

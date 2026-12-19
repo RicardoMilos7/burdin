@@ -100,3 +100,46 @@ test "hand-written Clone, Debug, Default, and Hash" {
     let b = Key { id: 7, ignored: 20 }
     assert_eq(hash_val(&a), hash_val(&b))?
 }
+
+test "List clone still calls a hand-written Clone on Copy items" {
+    let source = List.from([Tag { id: 10 }, Tag { id: 30 }])
+    let copy = source.clone()
+    assert_eq(source[0].id, 10)?
+    assert_eq(source[1].id, 30)?
+    assert_eq(copy[0].id, 11)?
+    assert_eq(copy[1].id, 31)?
+}
+
+test "scalar List clones preserve capacity and initialized values independently" {
+    let mut source = List<u64>.with_capacity(256)
+    for i in 0..31 {
+        source.push((i as u64) * 64)
+    }
+    let mut copy = source.clone()
+    assert_eq(copy.capacity(), source.capacity())?
+    assert_eq(copy.len(), source.len())?
+    for i in 0..31 {
+        assert_eq(copy[i as usize], source[i as usize])?
+    }
+    copy[0] = 99
+    assert_eq(source[0], 0)?
+    assert_eq(copy[0], 99)?
+}
+
+test "scalar List clones handle empty and reserved but empty storage" {
+    let mut empty = List<u64>.new().clone()
+    assert_eq(empty.capacity(), 0)?
+    assert(empty.is_empty())?
+    empty.push(1)
+    assert_eq(empty[0], 1)?
+
+    let mut source = List<u64>.with_capacity(16)
+    source.push(42)
+    source.clear()
+    let mut reserved = source.clone()
+    assert_eq(reserved.capacity(), source.capacity())?
+    assert(reserved.is_empty())?
+    reserved.push(17)
+    assert(source.is_empty())?
+    assert_eq(reserved[0], 17)?
+}
