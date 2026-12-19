@@ -10,7 +10,7 @@
 use alloc.{AllocError, Allocator, Arena, Global}
 use deque.Deque
 use fmt.{Debug, Formatter}
-use iter.{FromIterator, Iterable, Iterator, list_from_iter}
+use iter.{FromIterator, Iterable, Iterator, list_from_iter, list_from_iter_with_list}
 use marker.{Send, Sync}
 use mem.drop
 use set.Set
@@ -95,8 +95,8 @@ List<T> {
         Result.Ok(out)
     }
 
-    /// The elements of an array, in order. Written without type arguments, `List.from([1, 2])` takes them from the
-    /// array.
+    /// Moves an array's elements, in order, into a list that reserves their space up front. Written without type
+    /// arguments, `List.from([1, 2])` takes them from the array.
     ///
     /// ```
     /// let l = List.from([1, 2, 3])
@@ -104,7 +104,7 @@ List<T> {
     /// assert_eq(l[2], 3)
     /// ```
     fn from<const N: usize>(items: [T; N]): List<T> {
-        list_from_iter(items.into_iter())
+        list_from_iter_with_list(items.into_iter(), List<T>.with_capacity(N))
     }
 }
 
@@ -2289,4 +2289,39 @@ test "list swap remove out of bounds" {
     xs.push(1)
     println("before")
     let _ = xs.swap_remove(1)
+}
+
+priv struct ArrayListDrop {
+    label: String,
+}
+
+ArrayListDrop : Drop {
+    fn drop(&mut self) {
+        testout.line(self.label.clone())
+    }
+}
+
+test "list from array moves and drops in order" {
+    let items = [ArrayListDrop { label: String.from("first") }, ArrayListDrop { label: String.from("second") }]
+    let list = List.from(items)
+    assert_eq(list.len(), 2)?
+    assert_eq(list[0].label.as_str(), "first")?
+    assert_eq(list[1].label.as_str(), "second")?
+    assert_eq(testout.taken().as_str(), "")?
+    drop(list)
+    assert_eq(testout.taken(), testout.lines(["first", "second"]))?
+}
+
+test "list from empty arrays and zero-sized values" {
+    let empty: [ArrayListDrop; 0] = []
+    let empty_list = List.from(empty)
+    assert(empty_list.is_empty())?
+    assert_eq(empty_list.capacity(), 0)?
+    drop(empty_list)
+    assert_eq(testout.taken().as_str(), "")?
+
+    let units = List<()>.from([(); 33])
+    assert_eq(units.len(), 33)?
+    assert(units.get(32).is_some())?
+    assert(units.get(33).is_none())?
 }

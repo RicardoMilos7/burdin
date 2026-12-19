@@ -493,8 +493,9 @@ List<T>)` keeps its meaning; the names differ because the language has no overlo
 that takes a chain. Unlike `collect`, `extend_iter` works for every allocator (IT22).
 
 **IT21 `from` an array.** `List<T>.from([a, b, c])` and `Map<K, V>.from([(k, v), ...])`, and `Set<T>.from`,
-`Deque<T>.from`, and `PriorityHeap<T>.from`, build a collection from an array literal, moving the elements. Each is an
-ordinary associated function in `std` (`List<T> { fn from<const N: usize>(own items: [T; N]): List<T> }`, and
+`Deque<T>.from`, and `PriorityHeap<T>.from`, build a collection from an array literal, moving the elements. A list
+reserves enough space for the array's known length before moving any elements, so it need not grow during the
+conversion. Each `from` is an ordinary associated function in `std` (`List<T> { fn from<const N: usize>(own items: [T; N]): List<T> }`, and
 `Map<K, V> where K: Eq { fn from... }` for the map, issue #1131), so like any associated function of a generic type it
 also works without type arguments, taking them from the array or the expected type; one that sits in a block for the
 default-argument instance (`List<T>` of `List<T, A = Global>`) is found the same way. The elements of the array take

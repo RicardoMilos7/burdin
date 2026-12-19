@@ -1,0 +1,31 @@
+// Run each size in a separate process to compare its total allocation traffic and peak live memory:
+// carrot run --release --profile-alloc crates/carrot_bench/fixtures/list_from_array.ct -- 33
+// carrot run --release --profile-alloc crates/carrot_bench/fixtures/list_from_array.ct -- 64
+// Both sizes have the same checksum (400020000); the scope of each list ends before the next allocation.
+use std.env
+
+fn exercise<const N: usize>(): u64 {
+    let mut checksum: u64 = 0
+    let mut i: u64 = 1
+    while i <= 20000 {
+        let value = black_box(i)
+        let list = black_box(List<u64>.from([value; N]))
+        checksum = checksum + list[0] + list[N - 1]
+        i = i + 1
+    }
+    checksum
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() != 2 {
+        panic("expected an array length of 33 or 64")
+    }
+    let use_33 = args[1].as_str() == "33"
+    if !use_33 && args[1].as_str() != "64" {
+        panic("expected an array length of 33 or 64")
+    }
+    drop(args)
+    let checksum = if use_33 { exercise<33>() } else { exercise<64>() }
+    println("{checksum}")
+}

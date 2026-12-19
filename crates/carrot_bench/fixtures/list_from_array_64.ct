@@ -1,0 +1,12 @@
+fn main() {
+    let mut total: i64 = 0
+    let mut i: i64 = 0
+    while i < 50000 {
+        let seed = black_box(i % 251)
+        let items: [i64; 64] = [seed; 64]
+        let list = black_box(List.from(items))
+        total += list[63]
+        i += 1
+    }
+    println("{}", total)
+}

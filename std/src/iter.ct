@@ -6237,8 +6237,14 @@ priv fn iter_tee<T: Clone, I: Iterator<T>>(it: I): (ListIntoIter<T>, ListIntoIte
 
 /// `List<T>.from_iter(it)`: every item, in order.
 priv fn list_from_iter<T, I: Iterator<T>>(iter: I): List<T> {
+    list_from_iter_with_list(iter, List<T>.new())
+}
+
+// The ordinary language-known constructor above retains its single-argument ABI. Array constructors
+// can pass a list already sized for the number of items they move.
+priv fn list_from_iter_with_list<T, I: Iterator<T>>(iter: I, out: List<T>): List<T> {
     let mut it = iter
-    let mut out = List<T>.new()
+    let mut out = out
     loop {
         match it.next() {
             Option.Some(x) => { out.push(x) }
