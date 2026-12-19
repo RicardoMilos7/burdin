@@ -454,6 +454,7 @@ priv struct EnumFrame {
 struct Parser {
     priv text: String,
     priv pos: usize,
+    priv strict_integers: bool,
     priv enums: List<EnumFrame>,
     priv frames: List<ReaderFrame>,
 }
@@ -472,6 +473,7 @@ Parser {
         Parser {
             text: text.to_string(),
             pos: 0,
+            strict_integers: false,
             enums: List<EnumFrame>.new(),
             frames: List<ReaderFrame>.new(),
         }
@@ -656,6 +658,9 @@ Parser {
         let text = self.read_number_text()?
         let start = self.pos - text.len()
         if __has_fraction_or_exponent(text.as_str()) {
+            if self.strict_integers {
+                return Result.Err(self.fail_at("expected an integer token without a decimal point or exponent", start))
+            }
             let value = match f64.parse(text.as_str()) {
                 Result.Ok(value) => value,
                 Result.Err(_) => return Result.Err(self.fail_at("expected a number", start)),
@@ -691,6 +696,9 @@ Parser {
         let text = self.read_number_text()?
         let start = self.pos - text.len()
         if __has_fraction_or_exponent(text.as_str()) {
+            if self.strict_integers {
+                return Result.Err(self.fail_at("expected an integer token without a decimal point or exponent", start))
+            }
             let value = match f64.parse(text.as_str()) {
                 Result.Ok(value) => value,
                 Result.Err(_) => return Result.Err(self.fail_at("expected a number", start)),
@@ -1251,6 +1259,25 @@ fn to_string_pretty<T: Serialize>(value: &T): Result<String, DeError> {
 /// ```
 fn from_str<T: Deserialize>(text: str): Result<T, DeError> {
     let mut parser = Parser.new(text)
+    let value = T.deserialize(&mut parser)?
+    parser.end()?
+    Result.Ok(value)
+}
+
+/// Decodes JSON like `from_str`, but requires integer fields to use plain integer
+/// tokens. This avoids converting a large integer through a floating-point
+/// intermediate when the source uses decimal or exponent notation. Float fields
+/// still accept every normal JSON number form.
+///
+/// ```
+/// # use json
+/// assert_eq(json.from_str_strict_integers<i64>("9007199254740993").unwrap(), 9007199254740993)
+/// assert(json.from_str_strict_integers<i64>("9007199254740993e0").is_err())
+/// assert_eq(json.from_str_strict_integers<f64>("1.25e2").unwrap(), 125.0)
+/// ```
+fn from_str_strict_integers<T: Deserialize>(text: str): Result<T, DeError> {
+    let mut parser = Parser.new(text)
+    parser.strict_integers = true
     let value = T.deserialize(&mut parser)?
     parser.end()?
     Result.Ok(value)

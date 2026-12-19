@@ -391,6 +391,7 @@ pub(crate) fn command() -> Command {
             uninstall_cmd(),
             info_cmd(),
             bindgen(),
+            interop(),
             lsp(),
             dap(),
             // About the tool itself.
@@ -1713,6 +1714,33 @@ fn explain() -> Command {
                 .value_name("code or lint")
                 .help("The error code or lint to explain, for example E0003, L0007, or unused_variables; without it, every entry is listed"),
         )
+}
+
+pub(crate) fn interop() -> Command {
+    Command::new("interop")
+        .about("Generate a typed JSON dispatcher for annotated Carrot functions")
+        .arg(
+            Arg::new("lang")
+                .long("lang")
+                .required(true)
+                .value_parser(["python", "javascript", "csharp", "swift", "kotlin"])
+                .help("Read the matching function annotation"),
+        )
+        .arg(
+            Arg::new("module")
+                .long("module")
+                .required(true)
+                .value_name("MODULE")
+                .help("Carrot import path of the annotated source"),
+        )
+        .arg(
+            Arg::new("source")
+                .long("source")
+                .required(true)
+                .value_name("FILE")
+                .help("Carrot source file containing the functions"),
+        )
+        .arg(Arg::new("out").long("out").required(true).value_name("DIR").help("New directory for generated files"))
 }
 
 fn bindgen() -> Command {

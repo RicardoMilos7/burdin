@@ -27,6 +27,7 @@ mod fix;
 mod fmt;
 mod fuzz_runner;
 mod install;
+mod interop;
 mod library;
 mod library_code;
 mod linker;
@@ -1082,6 +1083,7 @@ fn driver_main() -> ExitCode {
             set_one_shot(true);
             return bindgen::run(rest);
         }
+        "interop" => return interop::run(rest),
         "lint" => return lint::run(rest),
         "fix" => return fix::run(rest),
         "ssr" => return refactor::run_ssr(rest),
