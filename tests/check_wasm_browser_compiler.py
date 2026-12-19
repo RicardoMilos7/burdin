@@ -128,12 +128,13 @@ def program_matrix(carrot, node, profile, cwd, env):
         compare(f"browser/Node {relative}",
                 run([node, "--", loader, artifact, *case.args], cwd=cwd, env=env), case.expected)
         modules.append(artifact)
-    source = FIXTURES / "target_facts.ct"
-    artifact = cwd / "facts.wasm"
-    expected = (0, b"32-bit browser target\n", b"")
-    build(carrot, Case(source, source), profile, artifact, TARGET, cwd, env)
-    compare("browser target facts", run([node, "--", artifact.with_suffix(".mjs"), artifact], cwd=cwd, env=env), expected)
-    modules.append(artifact)
+    for name, stdout in (("target_facts", b"32-bit browser target\n"),
+                         ("dead_native_branch", b"native browser branch omitted\n")):
+        source = FIXTURES / f"{name}.ct"
+        artifact = cwd / f"{name}.wasm"
+        build(carrot, Case(source, source), profile, artifact, TARGET, cwd, env)
+        compare(name, run([node, "--", artifact.with_suffix(".mjs"), artifact], cwd=cwd, env=env), (0, stdout, b""))
+        modules.append(artifact)
     source = FIXTURES / "numeric.ct"
     numeric = Case(source, source)
     native = cwd / "numeric-native"
@@ -145,6 +146,19 @@ def program_matrix(carrot, node, profile, cwd, env):
     compare("browser clocks/entropy/float math", run([node, "--", artifact.with_suffix(".mjs"), artifact], cwd=cwd, env=env), expected)
     modules.append(artifact)
     success(run([node, FIXTURES / "verify_modules.mjs", *modules], cwd=cwd, env=env))
+
+
+
+def failure_paths(carrot, node, profile, cwd, env):
+    for relative, expected_stdout, diagnostic in (
+        ("m02_basics/panic_flushes_stdout.ct", b"flushed line\n", b"boom"),
+        ("m16_errors/main_result_err.ct", b"before\n", b"loading settings: cannot read cfg.toml: not found"),
+    ):
+        source = ROOT / "tests" / relative
+        artifact = cwd / f"{source.stem}.wasm"
+        build(carrot, Case(source, source), profile, artifact, TARGET, cwd, env)
+        result = run([node, "--", artifact.with_suffix(".mjs"), artifact], cwd=cwd, env=env)
+        require(result.returncode > 0 and result.stdout == expected_stdout and diagnostic in result.stderr, describe(result))
 
 
 def direct_cli_runs(carrot, profile, cwd, env):
@@ -219,9 +233,10 @@ def main():
             profile = ("--release",) if label == "release" else ()
             program_matrix(carrot, node, profile, work, env)
             direct_cli_runs(carrot, profile, work, env)
+            failure_paths(carrot, node, profile, work, env)
             headless_hello(carrot, chromium, profile, work, env)
             typed_interop(carrot, node, chromium, profile, work, env)
-            print(f"{label}: {len(PROGRAMS)} native/Node pairs, numeric/clock/entropy, target facts and module validation, "
+            print(f"{label}: {len(PROGRAMS)} native/Node pairs, numeric/clock/entropy, target facts, module validation and failure reporting, "
                   f"{len(UNIT_TESTS)} unit selections, CLI run, real Chromium, typed Promise/DOM interop")
         cli_refusals(carrot, cwd, env)
         paths = sorted((WASI_FIXTURES / "refusals").glob("*.ct")) + sorted((FIXTURES / "refusals").glob("*.ct"))

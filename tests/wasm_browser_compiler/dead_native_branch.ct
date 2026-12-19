@@ -1,0 +1,9 @@
+use std.thread
+
+fn main() {
+    if target.os != target.Os.Browser {
+        let handle = thread.spawn(|| 42)
+        let _ = handle
+    }
+    println("native browser branch omitted")
+}

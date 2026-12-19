@@ -1,0 +1,5 @@
+fn main() {
+    let mut input = stdin()
+    let line = input.read_line() //~ E0315
+    let _ = line
+}
