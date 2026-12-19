@@ -61,6 +61,27 @@ functions taking records by value. It still checks generated sizes and alignment
 Bit-fields and unsupported anonymous layouts retain their byte representation.
 `carrot bindgen --export` writes callback declarators and the matching C layouts.
 
+## Generate bindings from a package build script
+
+For a package with a C header, put the request in `build.ct`. The generated
+declarations are an ordinary Carrot module, not a loaded library:
+
+```carrot no_run
+fn main(): Result<()> {
+    build.Bindgen.new("c/strings.h").module("bindings").generate()?
+    Result.Ok(())
+}
+```
+
+Import the generated module in the package with `use bindings`. The helper
+tracks the included headers so an edit reruns generation, and accepts include
+directories, defines, or extra clang arguments. It needs libclang on the build
+machine. Compile generated C wrappers and configure native library linking
+separately. For a single-file program, generate the module with `carrot bindgen`
+instead; there is no implicit build script.
+
+## Load an existing shared library
+
 Load a native library with `std.dylib.Library`. `open` requires an absolute path;
 `open_system` accepts a basename. Windows system-name lookup searches System32,
 excluding the current directory. Unix uses the configured system loader path.
