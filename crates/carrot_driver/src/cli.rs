@@ -265,6 +265,7 @@ Environment:
   CARROT_CC_WASM32_WASI      WASI SDK's clang executable (falls back to CARROT_CC or clang)
   CARROT_SYSROOT_WASM32_WASI WASI SDK's sysroot (falls back to CARROT_SYSROOT or the driver's default)
   CARROT_WASI_RUNNER        Wasmtime-compatible executable for WASI run/test (default: wasmtime)
+  CARROT_WASI_ENV           Comma-separated environment names to forward to a WASI program (default: none)
   CARROT_LD             The linker: mold, wild, lld, a path, or platform (default: mold or lld if installed on
                         Linux, lld-link if installed on Windows; sanitizer builds keep the compiler's linker)
   CARROT_INCREMENTAL    0 does not keep what a build checked under target/ for the next build

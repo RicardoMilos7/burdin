@@ -2701,7 +2701,7 @@ fn target_table(section: &str) -> Option<Result<(Platform, TargetKind), String>>
     let kind_name = parts.next().unwrap_or("");
     if platform_name.is_empty() || kind_name.is_empty() || parts.next().is_some() {
         return Some(Err(format!(
-            "a target table is `[target.<platform>.<kind>]` with platform `windows`, `linux`, `macos`, or `unix` \
+            "a target table is `[target.<platform>.<kind>]` with platform `windows`, `linux`, `macos`, `wasi`, or `unix` \
              and kind `dependencies`, `dev-dependencies`, or `link`, found `[{section}]`"
         )));
     }
@@ -2722,7 +2722,7 @@ fn target_table(section: &str) -> Option<Result<(Platform, TargetKind), String>>
 }
 
 /// The old quoted target table is an error that shows the plain header to write when the old predicate names one of
-/// the four platforms directly.
+/// one of the platforms directly.
 fn old_target_table_error(section: &str) -> String {
     let rest = section.strip_prefix("target.").unwrap_or(section);
     let quote = rest.chars().next().unwrap_or('\'');
@@ -2742,16 +2742,18 @@ fn old_target_table_error(section: &str) -> String {
 }
 
 /// The plain platform a simple old predicate names directly: `cfg(windows)`, `cfg(unix)`,
-/// `cfg(target_os = "linux")`, or `cfg(not(windows))` (which is `unix` on this compiler's platforms).
+/// `cfg(target_os = "linux")`, or the former native-only `cfg(not(windows))` (mapped to `unix`).
 fn plain_platform(predicate: &str) -> Option<&'static str> {
     let inner = predicate.trim().strip_prefix("cfg(")?.strip_suffix(')')?.trim();
     match inner {
         "windows" => Some("windows"),
         "linux" => Some("linux"),
         "macos" => Some("macos"),
+        "wasi" => Some("wasi"),
         "unix" | "not(windows)" => Some("unix"),
         "target_os = \"linux\"" => Some("linux"),
         "target_os = \"macos\"" => Some("macos"),
+        "target_os = \"wasi\"" => Some("wasi"),
         "target_os = \"windows\"" => Some("windows"),
         "target_family = \"unix\"" => Some("unix"),
         "target_family = \"windows\"" => Some("windows"),

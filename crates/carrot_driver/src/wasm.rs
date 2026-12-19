@@ -53,10 +53,31 @@ fn command(
     Ok(command)
 }
 
-/// Run a normal program with an explicit current-directory preopen and no inherited guest environment.
+/// Run a normal program with an explicit current-directory preopen and only opted-in guest environment variables.
 pub(crate) fn program(executable: &Path) -> Result<Command, String> {
     let work = std::env::current_dir().map_err(|error| format!("cannot determine the working directory: {error}"))?;
-    command(executable, &work, &[], &[])
+    let allow = match std::env::var("CARROT_WASI_ENV") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => String::new(),
+        Err(std::env::VarError::NotUnicode(_)) => return Err("CARROT_WASI_ENV must be valid UTF-8".to_string()),
+    };
+    let mut vars = Vec::new();
+    for name in allow.split(',').map(str::trim).filter(|name| !name.is_empty()) {
+        if !environment_name(name) {
+            return Err(format!("invalid environment variable name in CARROT_WASI_ENV: `{name}`"));
+        }
+        if let Some(value) = std::env::var_os(name) {
+            vars.push((OsStr::new(name), value));
+        }
+    }
+    let guest_env: Vec<_> = vars.iter().map(|(name, value)| (*name, value.as_os_str())).collect();
+    command(executable, &work, &[], &guest_env)
+}
+
+fn environment_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Only the test's own directories and explicit test configuration are visible to the guest.
@@ -137,4 +158,19 @@ pub(crate) fn link(objects: &[PathBuf], output: &Path, opts: &LinkOptions) -> Re
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environment_names_cannot_smuggle_runner_flags_or_values() {
+        for name in ["_ARG", "a", "ALPHA_2"] {
+            assert!(environment_name(name));
+        }
+        for name in ["", "2FOO", "A=secret", "--foo", "a b", "a,b", "café"] {
+            assert!(!environment_name(name));
+        }
+    }
 }

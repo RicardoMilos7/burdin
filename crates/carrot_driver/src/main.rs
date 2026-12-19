@@ -3009,7 +3009,11 @@ fn emit_program_cached(
         }
         None => objects.into_iter().chain(archives.into_iter().flat_map(|a| a.paths)).collect(),
     };
-    native::append_objects(&mut objects, loaded, &dir.path, doc_test_entry).map_err(fail)?;
+    // Reachable host foreign interfaces have already been diagnosed. Do not try to build the host
+    // shims of merely imported packages with the WASI SDK.
+    if !platform::wasi() {
+        native::append_objects(&mut objects, loaded, &dir.path, doc_test_entry).map_err(fail)?;
+    }
     let program_options = LinkOptions::program(options);
     let link_opts = LinkOptions {
         // A library's exports are its C symbols already; only a program re-exports its symbols for backtraces.
