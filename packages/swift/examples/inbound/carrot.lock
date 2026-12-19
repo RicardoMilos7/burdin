@@ -6,14 +6,14 @@ version = 1
 name = "json"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:da4dd166e2628abc55e385a6939594801f1b10e9d947c7c28053e11dde29bf8b"
+checksum = "sha256:a8136b217c6179097043bdd398b0020c7e4f1a8ea47441bd0c53d5917a2c7d06"
 dependencies = []
 
 [[package]]
 name = "swift"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:230cd2050f4cdea9340e19d08fbfbff917a0ebf8175368ec27972708cd2e450f"
+checksum = "sha256:ee6ff592a47cb928edff6fae1f5500a520f5a7971116df42606597ee96c3fb22"
 dependencies = ["json"]
 
 [[package]]
