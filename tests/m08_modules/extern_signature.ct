@@ -1,12 +1,12 @@
 //@ compile-fail
 
 // Only integers, floats, and `CPtr` may cross the C ABI, and an extern declaration
-// takes no `mut`, `own`, or `self`. A `repr(C)` struct goes through `CPtr<T>`, and C `_Bool`
+// takes no `mut`, `own`, or `self`. A non-C struct cannot cross by value, and C `_Bool`
 // is a one-byte integer, declared `u8` (issues #73 and #490).
 
-struct Point repr(C) {
-    x: i32
-    y: i32
+struct Point {
+    x: i32,
+    y: i32,
 }
 
 extern "C" {
@@ -19,5 +19,4 @@ extern "C" {
     fn has_self(self) //~ E0162
 }
 
-fn main() {
-}
+fn main() {}

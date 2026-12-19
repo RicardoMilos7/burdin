@@ -1,0 +1,42 @@
+//@ run
+//@ keep-run: C unions are reinterpreted at run time, and packed fields use unaligned accesses
+//> 8
+//> 8
+//> 5
+//> 1
+//> 6
+//> 2
+//> 42
+//> 1065353216
+union Number repr(C) {
+    integer: u32,
+    real: f32,
+    wide: u64,
+}
+struct Packed repr(C, packed) {
+    tag: u8,
+    value: i32,
+}
+struct Packed2 repr(C, packed(2)) {
+    tag: u8,
+    value: i32,
+}
+fn main() {
+    println(Number.size().to_string())
+    println(Number.align().to_string())
+    println(Packed.size().to_string())
+    println(Packed.align().to_string())
+    println(Packed2.size().to_string())
+    println(Packed2.align().to_string())
+    let mut p = Packed { tag: 1, value: 41 }
+    p.value = p.value + 1
+    println(p.value.to_string())
+    let Packed { value, .. } = p
+    assert_eq(value, 42)
+    let n = Number { real: 1.0 }
+    println(unsafe { n.integer }.to_string())
+    unsafe {
+        let Number { real, .. } = n
+        assert_eq(real, 1.0)
+    }
+}

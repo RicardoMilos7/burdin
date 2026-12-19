@@ -356,6 +356,7 @@ pub(crate) struct Globals {
     pub(crate) const_names: Vec<String>,
     /// Whether each function is `unsafe` (`unsafe fn`), by function index.
     pub(crate) fn_unsafe: Vec<bool>,
+    pub(crate) c_functions: HashSet<FuncId>,
     /// Where each function's name is declared, for diagnostics.
     pub(crate) fn_spans: Vec<Span>,
     // Interfaces and generics (see `generics.rs`).

@@ -59,6 +59,8 @@ pub(crate) fn return_type<'t>(
         name: name.clone(),
         fields: Vec::new(),
         repr_c: false,
+        is_union: false,
+        packed: None,
         derives: tir::Derives::default(),
         drop_method: None,
         lang: None,

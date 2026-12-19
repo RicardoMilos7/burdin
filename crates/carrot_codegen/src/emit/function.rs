@@ -12,21 +12,10 @@ use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
     pub(crate) fn program(&mut self) -> GenResult<()> {
         let program = self.program;
+        self.find_library_owned();
         // `extern "C"` declarations first: they are what the runtime and the program call by symbol.
         for e in &program.externs {
-            let params: Vec<BasicMetadataTypeEnum> = e
-                .params
-                .iter()
-                .map(|t| {
-                    self.llvm_ty(t)
-                        .map(|t| t.into())
-                        .ok_or_else(|| format!("extern function `{}` has a parameter without a C value", e.symbol))
-                })
-                .collect::<GenResult<_>>()?;
-            let fn_ty = match self.llvm_ty(&e.ret) {
-                Some(t) => t.fn_type(&params, e.vararg),
-                None => self.cx.void_type().fn_type(&params, e.vararg),
-            };
+            let fn_ty = self.c_function_type(&e.params, &e.ret, e.vararg);
             // The runtime or another package's platform bindings may already declare the same C symbol with a
             // different LLVM signature (e.g. POSIX `bind(i32, ...)` vs runtime `bind(i64, ...)` or Linux vs macOS
             // `poll`). Reuse the module's symbol declaration and record this extern's own `fn_ty` so each call site
@@ -35,6 +24,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 Some(existing) => existing,
                 None => self.module.add_function(&e.symbol, fn_ty, Some(Linkage::External)),
             };
+            self.c_declaration_attrs(value, &e.params, &e.ret, e.vararg);
             self.externs.push((value, fn_ty));
         }
         // Nothing refers to a function that is not made: this stands in its place.
@@ -59,8 +49,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             // backtrace can name them. The `carrot.` prefix keeps them apart from C symbols. An exported function
             // takes its plain C symbol and reuses an `extern` declaration of the same symbol (issue #489).
             let name = match self.partition {
+                _ if f.exported => format!("carrot.c.body.{}", f.name),
                 Some((plan, _)) => plan.symbol(i, f),
-                None if f.exported => f.name.clone(),
                 None => format!("carrot.{}", f.name),
             };
             let value = match self.module.get_function(&name) {
@@ -76,13 +66,17 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             }
             self.functions[i] = value;
         }
+        for (i, f) in program.functions.made() {
+            if f.exported {
+                self.c_export(i)?;
+            }
+        }
         // Every static is one global, zeroed until the static initializer stores its value (`spec/globals.md`, GL1).
         self.declare_statics();
         self.static_init = program.static_init.map(|id| self.functions[id.0]);
         // Closures: their functions are declared (and their record destructors generated) before any body that
         // may create a closure value.
         self.declare_closures()?;
-        self.find_library_owned();
         // A function nothing reaches is not emitted (see `reach.rs`): its declaration is enough.
         let reach = match self.partition {
             Some((plan, _)) => plan.reach.clone(),

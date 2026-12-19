@@ -1304,7 +1304,13 @@ impl<'t> Sema<'t> {
         let id = self.push_fn(item);
         self.globals.drop_methods.insert(key, id);
         match key.0 {
-            false => self.globals.structs[key.1].drop_method = Some(id),
+            false => {
+                if self.globals.structs[key.1].is_union {
+                    diags.error(Code::C_ABI, self.globals.fn_spans[id.0], "a union cannot implement Drop (CU1)");
+                } else {
+                    self.globals.structs[key.1].drop_method = Some(id);
+                }
+            }
             true => self.globals.enums[key.1].drop_method = Some(id),
         }
         self.drop_checks.push((id, m.span));

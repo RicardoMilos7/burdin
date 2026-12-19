@@ -294,6 +294,7 @@ impl FnCx<'_> {
             | K::Break { value: None, .. }
             | K::Continue(_)
             | K::Return(None)
+            | K::CFunction { .. }
             | K::LayoutOf { .. } => {}
         }
     }

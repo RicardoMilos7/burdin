@@ -129,7 +129,7 @@ codec_struct!(ExternFnDecl { abi, abi_span, decl });
 codec_struct!(UseDecl { is_priv, path, alias, items, span });
 codec_struct!(ExternBlock { abi, abi_span, is_priv, decls, span });
 codec_struct!(FieldDecl { is_priv, name, ty, annotations });
-codec_struct!(StructDecl { is_priv, annotations, name, generics, repr_c, derives, fields, span });
+codec_struct!(StructDecl { is_priv, annotations, name, generics, repr_c, is_union, packed, derives, fields, span });
 codec_enum!(VariantKind { 0 => Unit, 1 => Tuple(v), 2 => Struct(v) });
 codec_struct!(Variant { annotations, default_span, name, kind });
 codec_struct!(EnumDecl { is_priv, annotations, name, generics, derives, variants, span });
@@ -166,7 +166,7 @@ codec_struct!(WherePred { ty, bounds });
 codec_enum!(ParamKind { 0 => SelfParam, 1 => Named { name, ty } });
 codec_struct!(Param { annotations, convention, convention_span, kind, default, span });
 codec_struct!(PathSegment { name, args });
-codec_enum!(FnKind { 0 => Fn, 1 => FnMut, 2 => FnOnce });
+codec_enum!(FnKind { 0 => Fn, 1 => FnMut, 2 => FnOnce, 3 => C, 4 => CVariadic });
 codec_enum!(TypeKind {
     0 => Path(v),
     1 => Any(v),

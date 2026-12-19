@@ -27,9 +27,9 @@ def bindgen(carrot, header, *args):
 
 
 def dispatch(raw):
-    # Bindgen represents C function pointers as opaque pointers. Use the
-    # upstream typed signatures for indirect calls (including by-value structs).
-    names = re.findall(r"^type WGPUProc(\w+) = CPtr<CVoid>$", raw, re.MULTILINE)
+    # Bindgen emits typed C function pointers for the upstream signatures,
+    # including by-value records.
+    names = re.findall(r'^type WGPUProc(\w+) = extern "C" fn\(', raw, re.MULTILINE)
     if not names or any(f"fn wgpu{n}(" not in raw for n in EXTENSIONS):
         raise SystemExit("missing required webgpu.h or wgpu.h declarations")
     all_names = names + list(EXTENSIONS)

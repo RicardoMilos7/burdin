@@ -105,7 +105,6 @@ struct Gen<'a> {
     macros: HashMap<String, Vec<crate::clang::Token>>,
     /// Cached source lines of headers, for detecting `#ifndef GUARD` / `#define GUARD 1` include guards.
     file_lines: HashMap<String, Vec<String>>,
-    function_pointers: u32,
     function_like_macros: u32,
 }
 
@@ -129,7 +128,6 @@ pub fn generate(unit: &TranslationUnit, header: &str, settings: Settings) -> Gen
         constants: HashMap::new(),
         macros: HashMap::new(),
         file_lines: HashMap::new(),
-        function_pointers: 0,
         function_like_macros: 0,
     };
     generator.run();
@@ -325,8 +323,13 @@ impl<'a> Gen<'a> {
                 let pointee = strip(ty.pointee());
                 let canonical = pointee.canonical();
                 if matches!(canonical.kind(), TypeKind::FunctionProto | TypeKind::FunctionNoProto) {
-                    self.function_pointers += 1;
-                    return Ok(Ty::FnPtr);
+                    let params = canonical
+                        .arg_types()
+                        .into_iter()
+                        .map(|p| self.convert(p, hint, false))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let ret = Box::new(self.convert(canonical.result(), hint, false)?);
+                    return Ok(Ty::FnPtr { params, ret, variadic: canonical.is_variadic() });
                 }
                 let inner = self.convert(pointee, hint, true)?;
                 Ok(Ty::Ptr(Box::new(inner)))
@@ -484,7 +487,6 @@ impl<'a> Gen<'a> {
                 }
                 continue;
             }
-            let pointers = self.function_pointers;
             let converted = match self.convert(field_ty, &field_hint, false) {
                 Ok(converted) => converted,
                 Err(why) => {
@@ -492,11 +494,6 @@ impl<'a> Gen<'a> {
                     continue;
                 }
             };
-            if self.function_pointers > pointers {
-                self.module.notes.push(format!(
-                    "the function pointer field `{name}.{field_name}` is declared as `CPtr<CVoid>`, because Carrot has no function-pointer type across the C ABI"
-                ));
-            }
             match (field.field_offset_bits(), field_ty.size(), field_ty.align()) {
                 (Some(bits), Some(field_size), Some(field_align)) if bits % 8 == 0 => {
                     let offset = bits / 8;
@@ -526,8 +523,8 @@ impl<'a> Gen<'a> {
             }
         }
         let natural_size = natural_end.next_multiple_of(natural_align);
-        let layout = if is_union {
-            Layout::Bytes { reason: None }
+        let layout = if is_union && reason.is_none() {
+            Layout::Natural
         } else if let Some(reason) = reason {
             Layout::Bytes { reason: Some(reason) }
         } else if natural_size != size {
@@ -537,6 +534,33 @@ impl<'a> Gen<'a> {
         } else {
             Layout::Natural
         };
+        let mut layout = layout;
+        if matches!(layout, Layout::Bytes { .. })
+            && !is_union
+            && fields.len() == field_cursors.len()
+            && trailing_fam.is_none()
+            && field_cursors.iter().all(|f| !f.is_bit_field())
+        {
+            for packing in [1u64, 2, 4, 8, 16] {
+                let mut end = 0u64;
+                let mut maximum = 1u64;
+                let mut valid = true;
+                for field in &field_cursors {
+                    let t = field.ty();
+                    let a = t.align().unwrap_or(1).min(packing);
+                    end = end.next_multiple_of(a);
+                    if field.field_offset_bits() != Some(end * 8) {
+                        valid = false;
+                    }
+                    end += t.size().unwrap_or(0);
+                    maximum = maximum.max(a);
+                }
+                if valid && maximum == align && end.next_multiple_of(maximum) == size {
+                    layout = Layout::Packed(packing);
+                    break;
+                }
+            }
+        }
         let (layout, fields, note) = match layout {
             // A blob can only carry an alignment Carrot has an integer for.
             Layout::Bytes { .. } if word_for_alignment(align).is_none() || size % align.max(1) != 0 => {
@@ -554,18 +578,18 @@ impl<'a> Gen<'a> {
                 }
                 (Layout::Bytes { reason }, Vec::new(), None)
             }
-            Layout::Natural => {
+            Layout::Natural | Layout::Packed(_) => {
                 let note = trailing_fam.map(|fam| {
                     let msg = format!("`{name}` omits its trailing flexible array member `{fam}`");
                     self.module.notes.push(msg.clone());
                     msg
                 });
-                (Layout::Natural, fields, note)
+                (layout, fields, note)
             }
             other => (other, fields, None),
         };
         let is_copy = match &layout {
-            Layout::Natural => fields.iter().all(|f| self.is_copy(&f.ty)),
+            Layout::Natural | Layout::Packed(_) => fields.iter().all(|f| self.is_copy(&f.ty)),
             Layout::Bytes { .. } => true,
             Layout::Opaque { .. } => false,
         };
@@ -649,21 +673,13 @@ impl<'a> Gen<'a> {
             }
         }
         self.typedefs.insert(declaration_key.clone(), name.clone());
-        let pointers = self.function_pointers;
         let converted = self.convert(underlying, &name, false);
         self.typedefs.remove(&declaration_key);
         let ty = converted?;
         if ty == Ty::Void {
             return Err("a typedef of `void` has no Carrot equivalent".to_string());
         }
-        let note = if ty == Ty::FnPtr && self.function_pointers > pointers {
-            self.module.notes.push(format!("the function pointer type `{name}` is declared as `CPtr<CVoid>`"));
-            Some(format!(
-                "`{name}` is a C function pointer type; Carrot has none across the C ABI, so it is a `CPtr<CVoid>`"
-            ))
-        } else {
-            None
-        };
+        let note = None;
         // The portable names are their primitive wherever they are declared.
         let ty = fixed_typedef(&name).map_or(ty, Ty::Prim);
         self.alias(declaration, &name, ty, note)
@@ -868,7 +884,6 @@ impl<'a> Gen<'a> {
         let argument_types = function_ty.arg_types();
         let arguments = declaration.arguments();
         let mut params: Vec<Param> = Vec::new();
-        let before = self.function_pointers;
         for (index, argument_ty) in argument_types.iter().enumerate() {
             // A parameter declared as an array is a pointer to its element, which is how it is passed.
             let canonical = argument_ty.canonical();
@@ -887,14 +902,11 @@ impl<'a> Gen<'a> {
                     return;
                 }
             };
-            if self.is_aggregate(&converted) {
+            if !self.has_c_value_layout(&converted) {
                 self.skip(
                     declaration,
                     &format!("the function `{name}`"),
-                    &format!(
-                        "parameter {} is a struct or union passed by value, which the C bridge cannot call",
-                        index + 1
-                    ),
+                    "a by-value record has a blob or opaque layout whose C ABI classes cannot be reproduced",
                 );
                 return;
             }
@@ -909,20 +921,15 @@ impl<'a> Gen<'a> {
                 return;
             }
         };
-        if self.is_aggregate(&result) {
+        if !self.has_c_value_layout(&result) {
             self.skip(
                 declaration,
                 &format!("the function `{name}`"),
-                "it returns a struct or union by value, which the C bridge cannot call",
+                "the result has a blob or opaque layout whose C ABI classes cannot be reproduced",
             );
             return;
         }
         let variadic = function_ty.is_variadic() || declaration.is_variadic();
-        if self.function_pointers > before {
-            self.module.notes.push(format!(
-                "a function pointer in `{name}` is passed as `CPtr<CVoid>`, because Carrot has no function-pointer type across the C ABI"
-            ));
-        }
         let internal =
             declaration.storage() == Storage::Static || (declaration.is_inline() && declaration.is_definition());
         if internal && !declaration.is_definition() {
@@ -972,28 +979,20 @@ impl<'a> Gen<'a> {
         }
         let mut c_params: Vec<String> = Vec::new();
         let mut c_args: Vec<String> = Vec::new();
-        for (index, (param, argument_ty)) in params.iter().zip(argument_types).enumerate() {
+        fn declarator(ty: &str, name: &str) -> String {
+            if ty.contains("(*)") { ty.replacen("(*)", &format!("(*{name})"), 1) } else { format!("{ty} {name}") }
+        }
+        for (index, argument_ty) in argument_types.iter().enumerate() {
             let local = format!("arg{index}");
-            if param.ty == Ty::FnPtr {
-                // A function pointer cannot be written as `type name` without its declarator, so the wrapper takes
-                // a `void *` and casts it back.
-                c_params.push(format!("void *{local}"));
-                c_args.push(format!("({}){local}", argument_ty.spelling()));
-            } else {
-                c_params.push(format!("{} {local}", argument_ty.spelling()));
-                c_args.push(local);
-            }
+            c_params.push(declarator(&argument_ty.spelling(), &local));
+            c_args.push(local);
         }
         let result_spelling = declaration.result_type().spelling();
-        if result == Ty::FnPtr {
-            self.names.remove(&wrapper_name);
-            self.skip(declaration, &format!("the static function `{name}`"), "it returns a function pointer");
-            return;
-        }
         let parameters = if c_params.is_empty() { "void".to_string() } else { c_params.join(", ") };
         let call = format!("{name}({})", c_args.join(", "));
         let body = if result == Ty::Void { format!("{call};") } else { format!("return {call};") };
-        self.wrapper_source.push(format!("{result_spelling} {wrapper_name}({parameters}) {{\n    {body}\n}}\n"));
+        let signature = declarator(&result_spelling, &format!("{wrapper_name}({parameters})"));
+        self.wrapper_source.push(format!("{signature} {{\n    {body}\n}}\n"));
         self.module.functions.push(Function {
             name: wrapper_name,
             ret: result,
@@ -1003,10 +1002,40 @@ impl<'a> Gen<'a> {
         });
     }
 
+    /// Blob and opaque layouts preserve storage, but not the C ABI register classes of the original fields.
+    fn has_c_value_layout(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Named(name) => {
+                if let Some(alias) = self.alias_targets.get(name) {
+                    return self.has_c_value_layout(alias);
+                }
+                if !self.record_names.contains(name) {
+                    return true;
+                }
+                self.module
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        Item::Record(record) if record.name == *name => Some(
+                            matches!(record.layout, Layout::Natural | Layout::Packed(_))
+                                && record.fields.iter().all(|f| self.has_c_value_layout(&f.ty)),
+                        ),
+                        _ => None,
+                    })
+                    .unwrap_or(false)
+            }
+            Ty::Array(element, _) => self.has_c_value_layout(element),
+            Ty::FnPtr { params, ret, .. } => {
+                params.iter().all(|p| self.has_c_value_layout(p)) && self.has_c_value_layout(ret)
+            }
+            Ty::Void | Ty::Prim(_) | Ty::Ptr(_) => true,
+        }
+    }
+
     /// Whether a type is `Copy` in Carrot.
     fn is_copy(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Prim(_) | Ty::Ptr(_) | Ty::FnPtr => true,
+            Ty::Prim(_) | Ty::Ptr(_) | Ty::FnPtr { .. } => true,
             Ty::Void => false,
             Ty::Array(inner, _) => self.is_copy(inner),
             Ty::Named(name) => {
@@ -1027,17 +1056,6 @@ impl<'a> Gen<'a> {
                 .unwrap_or_default()
         });
         is_include_guard_in_lines(lines, location.line as usize, name)
-    }
-
-    /// Whether a type is a struct or a union, directly or through aliases: those cannot cross the C ABI by value.
-    fn is_aggregate(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Named(name) => {
-                self.record_names.contains(name)
-                    || self.alias_targets.get(name).is_some_and(|target| self.is_aggregate(target))
-            }
-            _ => false,
-        }
     }
 }
 

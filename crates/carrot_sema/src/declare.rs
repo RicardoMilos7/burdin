@@ -162,6 +162,8 @@ impl<'t> Sema<'t> {
                     name: full.clone(),
                     fields: Vec::new(),
                     repr_c: s.repr_c,
+                    is_union: s.is_union,
+                    packed: s.packed,
                     derives: tir::Derives::default(),
                     drop_method: None,
                     lang: None,
@@ -570,6 +572,7 @@ impl<'t> Sema<'t> {
                         self.fn_items[id.0].is_exported = !e.decl.is_priv;
                         self.globals.modules[module].values.insert(name.clone(), Global::Func(id));
                         self.globals.modules[module].value_priv.insert(name.clone(), e.decl.is_priv);
+                        self.globals.c_functions.insert(id);
                         self.export_srcs.push((id, e));
                     }
                     ast::Item::Annotation(a) => self.declare_annotation_defaults(module, a),

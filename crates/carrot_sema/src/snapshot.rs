@@ -206,6 +206,7 @@ carrot_ctlib::codec_struct!(Globals {
     const_kinds,
     const_names,
     fn_unsafe,
+    c_functions,
     fn_spans,
     interfaces,
     generic_adts,

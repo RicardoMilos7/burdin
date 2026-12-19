@@ -1,0 +1,21 @@
+//@ compile-fail
+union Bad repr(C) {
+    text: String, //~ E0162
+}
+union Number repr(C) {
+    integer: i32,
+}
+struct Packed repr(C, packed) {
+    tag: u8,
+    value: i32,
+}
+fn main() {
+    let n = Number { integer: 1 }
+    let _ = n.integer //~ E0161
+    let _ = n.{"integer"} //~ E0161
+    let Number { integer } = n //~ E0161
+    let p = Packed { tag: 1, value: 2 }
+    let _ = &p.value //~ E0162
+    let _ = Number {} //~ E0162
+    let _ = Number { integer: 1, integer: 2 } //~ E0003 //~ E0162
+}

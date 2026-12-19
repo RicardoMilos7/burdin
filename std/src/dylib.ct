@@ -1,0 +1,309 @@
+// Owned shared-library handles (DL1–DL5).
+use anyerror.Error
+use cstring.{CStr, CString}
+use fmt.{Debug, Display, Formatter}
+use path.Path
+use target.{Os, os}
+use text.{contains, is_empty}
+
+extern "C" {
+    priv fn dlopen(name: CPtr<CChar>, flags: i32): CPtr<CVoid>
+    priv fn dlsym(handle: CPtr<CVoid>, name: CPtr<CChar>): CPtr<CVoid>
+    priv fn dlclose(handle: CPtr<CVoid>): i32
+    priv fn dlerror(): CPtr<CChar>
+    priv fn LoadLibraryExW(name: CPtr<u16>, file: CPtr<CVoid>, flags: u32): CPtr<CVoid>
+    priv fn GetProcAddress(handle: CPtr<CVoid>, name: CPtr<CChar>): CPtr<CVoid>
+    priv fn FreeLibrary(handle: CPtr<CVoid>): i32
+    priv fn GetLastError(): u32
+    priv fn FormatMessageW(
+        flags: u32,
+        source: CPtr<CVoid>,
+        code: u32,
+        language: u32,
+        buffer: CPtr<u16>,
+        size: u32,
+        args: CPtr<CVoid>,
+    ): u32
+    priv fn MultiByteToWideChar(page: u32, flags: u32, src: CPtr<CChar>, len: i32, dst: CPtr<u16>, size: i32): i32
+    priv fn WideCharToMultiByte(
+        page: u32,
+        flags: u32,
+        src: CPtr<u16>,
+        len: i32,
+        dst: CPtr<CChar>,
+        size: i32,
+        default_char: CPtr<CChar>,
+        used: CPtr<i32>,
+    ): i32
+}
+
+/// A library open or symbol lookup failure, including the operating system's message.
+///
+/// ```
+/// use std.dylib.Library
+/// assert(Library.open_system("carrot_nonexistent_library_1768").is_err())
+/// ```
+error enum LibraryError : Debug {
+    Open { library: String, message: String } "cannot load {library}: {message}",
+    Symbol { library: String, symbol: String, message: String } "cannot find {symbol} in {library}: {message}",
+}
+
+/// Owns a loaded library. Raw symbols must not outlive this handle unless `keep_loaded` was called.
+///
+/// ```
+/// use std.dylib.Library
+/// assert(Library.open("relative-library").is_err())
+/// ```
+struct Library {
+    priv handle: CPtr<CVoid>,
+    priv name: String,
+    priv retained: bool,
+}
+
+priv fn invalid_name(text: str): bool {
+    text.is_empty() || text.contains("\0")
+}
+
+// Capture GetLastError before doing any allocation or other Win32 call.
+priv fn system_message(code: u32): String {
+    unsafe {
+        if os == Os.Windows {
+            let mut wide: [u16; 2048] = [0; 2048]
+            let n = FormatMessageW(4608, CPtr.null(), code, 0, (&mut wide) as CPtr<u16>, 2048, CPtr.null())
+            if n == 0 {
+                return "Windows loader error {code}"
+            }
+            let mut bytes: [i8; 8192] = [0; 8192]
+            let count = WideCharToMultiByte(
+                65001,
+                0,
+                (&wide) as CPtr<u16>,
+                n as i32,
+                (&mut bytes) as CPtr<CChar>,
+                8191,
+                CPtr.null(),
+                CPtr.null(),
+            )
+            if count <= 0 {
+                return "Windows loader error {code}"
+            }
+            CStr.to_string((&bytes) as CPtr<CChar>)
+        } else {
+            let message = dlerror()
+            if message.is_null() {
+                String.from("the system loader returned no message")
+            } else {
+                CStr.to_string(message)
+            }
+        }
+    }
+}
+
+priv fn open_library(name: str, system: bool): Result<Library, LibraryError> {
+    let bad =
+        invalid_name(name)
+        || if system {
+            name.contains("/") || name.contains("\\") || name.contains(":") || name == "." || name == ".."
+        } else {
+            !Path.new(name).is_absolute()
+        }
+    if bad {
+        return Result.Err(
+            LibraryError.Open {
+                library: name.to_string(),
+                message: String.from("expected an absolute path or a system library basename without NUL bytes"),
+            },
+        )
+    }
+    unsafe {
+        let c_name = CString.from(name)
+        let handle = if os == Os.Windows {
+            // -1 includes the terminator; reject oversized input before the narrowing cast.
+            if name.len() >= 2147483647 {
+                return Result.Err(
+                    LibraryError.Open { library: name.to_string(), message: String.from("library path is too long") },
+                )
+            }
+            let n = MultiByteToWideChar(65001, 8, c_name.as_ptr(), -1, CPtr.null(), 0)
+            if n <= 0 {
+                let code = GetLastError()
+                return Result.Err(LibraryError.Open { library: name.to_string(), message: system_message(code) })
+            }
+            let mut wide = List<u16>.new()
+            let mut i = 0
+            while i < n {
+                wide.push(0)
+                i = i + 1
+            }
+            let dst = (&mut wide[0]) as CPtr<u16>
+            if MultiByteToWideChar(65001, 8, c_name.as_ptr(), -1, dst, n) == 0 {
+                let code = GetLastError()
+                return Result.Err(LibraryError.Open { library: name.to_string(), message: system_message(code) })
+            }
+            LoadLibraryExW(dst, CPtr.null(), if system { 2048 } else { 4352 })
+        } else {
+            let _ = dlerror()
+            dlopen(c_name.as_ptr(), if os == Os.MacOs { 6 } else { 2 })
+        }
+        if handle.is_null() {
+            let code = if os == Os.Windows { GetLastError() } else { 0 }
+            return Result.Err(LibraryError.Open { library: name.to_string(), message: system_message(code) })
+        }
+        Result.Ok(Library { handle: handle, name: name.to_string(), retained: false })
+    }
+}
+
+Library {
+    /// Loads a library from an absolute path, excluding implicit current-directory search on Windows.
+    ///
+    /// ```
+    /// use std.dylib.Library
+    /// assert(Library.open("relative-library").is_err())
+    /// ```
+    fn open(path: str): Result<Library, LibraryError> {
+        open_library(path, false)
+    }
+
+    /// Loads a library by its system basename. Windows searches System32 only.
+    ///
+    /// ```
+    /// use std.dylib.Library
+    /// assert(Library.open_system("../library").is_err())
+    /// ```
+    fn open_system(name: str): Result<Library, LibraryError> {
+        open_library(name, true)
+    }
+
+    /// Looks up a data or code address. The caller guarantees its type and keeps this library loaded while using it.
+    /// Cast a code address to `extern "C" fn(...): R` before calling it.
+    ///
+    /// ```
+    /// use std.dylib.Library
+    /// use std.target
+    /// let name = if target.os == target.Os.Windows { "ucrtbase.dll" }
+    ///     else if target.os == target.Os.MacOs { "libSystem.B.dylib" } else { "libc.so.6" }
+    /// let lib = Library.open_system(name).unwrap()
+    /// unsafe {
+    ///     let abs_fn = lib.symbol("abs").unwrap() as extern "C" fn(i32): i32
+    ///     assert_eq(abs_fn(-7), 7)
+    /// }
+    /// ```
+    unsafe fn symbol(&self, name: str): Result<CPtr<CVoid>, LibraryError> {
+        if invalid_name(name) {
+            return Result.Err(
+                LibraryError.Symbol {
+                    library: self.name.clone(),
+                    symbol: name.to_string(),
+                    message: String.from("symbol name is empty or contains NUL"),
+                },
+            )
+        }
+        let c_name = CString.from(name)
+        if os == Os.Windows {
+            let address = GetProcAddress(self.handle, c_name.as_ptr())
+            if address.is_null() {
+                let code = GetLastError()
+                return Result.Err(
+                    LibraryError.Symbol {
+                        library: self.name.clone(),
+                        symbol: name.to_string(),
+                        message: system_message(code),
+                    },
+                )
+            }
+            Result.Ok(address)
+        } else {
+            let _ = dlerror()
+            let address = dlsym(self.handle, c_name.as_ptr())
+            // A null symbol address can be valid. dlerror is the authoritative failure indication.
+            let failure = dlerror()
+            if !failure.is_null() {
+                return Result.Err(
+                    LibraryError.Symbol {
+                        library: self.name.clone(),
+                        symbol: name.to_string(),
+                        message: CStr.to_string(failure),
+                    },
+                )
+            }
+            Result.Ok(address)
+        }
+    }
+
+    /// Keeps the library loaded until process exit, so its symbols can outlive this handle.
+    ///
+    /// ```
+    /// use std.dylib.Library
+    /// use std.target
+    /// let name = if target.os == target.Os.Windows { "ucrtbase.dll" }
+    ///     else if target.os == target.Os.MacOs { "libSystem.B.dylib" } else { "libc.so.6" }
+    /// let mut lib = Library.open_system(name).unwrap()
+    /// lib.keep_loaded()
+    /// ```
+    fn keep_loaded(&mut self) {
+        self.retained = true
+    }
+}
+
+Library : Drop {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.retained {
+                if os == Os.Windows {
+                    let _ = FreeLibrary(self.handle)
+                } else {
+                    let _ = dlclose(self.handle)
+                }
+            }
+        }
+    }
+}
+
+test "library and symbol failures carry their names" {
+    assert(Library.open("relative").is_err())?
+    match Library.open_system("carrot_nonexistent_library_1768") {
+        Result.Err(LibraryError.Open { library, message }) => {
+            assert_eq(library.as_str(), "carrot_nonexistent_library_1768")?
+            assert(!message.is_empty())?
+        }
+        _ => assert(false)?,
+    }
+    assert(Library.open_system("x\0y").is_err())?
+    let name = if os == Os.Windows {
+        "ucrtbase.dll"
+    } else if os == Os.MacOs {
+        "libSystem.B.dylib"
+    } else {
+        "libc.so.6"
+    }
+    let lib = Library.open_system(name).unwrap()
+    unsafe {
+        let abs_fn = lib.symbol("abs").unwrap() as extern "C" fn(i32): i32
+        assert_eq(abs_fn(-42), 42)?
+        match lib.symbol("carrot_nonexistent_symbol_1768") {
+            Result.Ok(_) => assert(false)?,
+            Result.Err(LibraryError.Symbol { library, symbol, message }) => {
+                assert_eq(library.as_str(), name)?
+                assert_eq(symbol.as_str(), "carrot_nonexistent_symbol_1768")?
+                assert(!message.is_empty())?
+            }
+            Result.Err(_) => assert(false)?,
+        }
+    }
+}
+
+test "retained code remains callable after dropping the handle" {
+    let name = if os == Os.Windows {
+        "ucrtbase.dll"
+    } else if os == Os.MacOs {
+        "libSystem.B.dylib"
+    } else {
+        "libc.so.6"
+    }
+    let pointer = unsafe {
+        let mut library = Library.open_system(name).unwrap()
+        library.keep_loaded()
+        library.symbol("abs").unwrap() as extern "C" fn(i32): i32
+    }
+    unsafe { assert_eq(pointer(-19), 19)? }
+}

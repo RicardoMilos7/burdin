@@ -1,0 +1,7 @@
+probe_big: void(ptr:sret,ptr)
+probe_exhaust: [2xi64](i64,i64,i64,i64,i64,i64,[2xi64])
+probe_hfa: hfa(float,3)([3xfloat])
+probe_hfa_exhaust: hfa(float,3)(double,double,double,double,double,double,double,double,[3xfloat])
+probe_mixed: [2xi64]([2xi64])
+probe_packed: i40(i64)
+probe_union: i64(i64)

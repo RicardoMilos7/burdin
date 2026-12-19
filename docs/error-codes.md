@@ -958,11 +958,12 @@ should carry the requirement.
 
 ## E0162: Type or convention not allowed in an `extern "C"` declaration
 
-Parameters and results of a C declaration are limited to integers, floats, and `CPtr<T>`; declarations take no
-`mut`, `own`, or `self`, no generics, and only the `C` convention. The same rules apply to an exported
-`extern "C" fn`, which also rejects `...` and must declare every parameter `own`. A `repr(C)` struct crosses the C
-ABI through `CPtr<T>` only, because the platform by-value coercions are not implemented, and a Carrot `bool` is a
-one-bit value while C `_Bool` is a one-byte integer, so pass it as `u8` (0 or 1).
+Parameters and results may be integers up to 64 bits, floats, raw or C function pointers, and
+`repr(C)` records whose fields are recursively C-compatible and have no destructor. Non-C records,
+Carrot owning types, and root `bool` values are rejected. C `_Bool` uses `u8`.
+Declarations have no generics, receiver, or `mut`/`own` convention markers. Exported definitions
+follow the same type rules and reject `...`. This code also reports non-Copy union fields,
+union destructors, invalid union literals, and references into packed records or union members.
 
 <!-- error-example: E0162 -->
 ```carrot
@@ -998,8 +999,8 @@ every declaration of one symbol use the same signature. The first declaration de
 
 ## E0164: Unsupported `repr`
 
-Only `repr(C)` exists: a struct may ask for the C layout or for the default Carrot layout, and no other
-representation is accepted.
+Supported layouts are `repr(C)`, `repr(C, packed)`, and `repr(C, packed(N))`.
+The packing cap must be 1, 2, 4, 8, or 16. A union requires plain `repr(C)`.
 
 <!-- error-example: E0164 -->
 ```carrot

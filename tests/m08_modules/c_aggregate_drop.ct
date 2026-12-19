@@ -1,0 +1,16 @@
+//@ compile-fail
+struct Owned repr(C) {
+    value: i32,
+}
+Owned : Drop {
+    fn drop(&mut self) {}
+}
+struct ContainsOwner repr(C) {
+    value: String,
+}
+extern "C" {
+    fn takes_drop(value: Owned) //~ E0162
+    fn returns_drop(): Owned //~ E0162
+    fn takes_owner(value: ContainsOwner) //~ E0162
+}
+fn main() {}

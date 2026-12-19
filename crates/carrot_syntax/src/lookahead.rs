@@ -23,6 +23,8 @@ fn is_type_token(kind: &TokenKind) -> bool {
             | TokenKind::Any
             | TokenKind::Impl
             | TokenKind::Fn
+            | TokenKind::Extern
+            | TokenKind::DotDotDot
             | TokenKind::SelfType
             | TokenKind::Mut
             | TokenKind::Dot

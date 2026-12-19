@@ -77,6 +77,30 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         fields: &[(usize, &'a tir::Expr)],
         ty: &Ty,
     ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        if let Ty::Struct(a) = ty
+            && (self.program.structs[a.id].is_union || self.program.structs[a.id].packed.is_some())
+        {
+            let t = self.storage_ty(ty);
+            let slot = self.alloca(t, "c.record")?;
+            self.builder.build_store(slot, t.const_zero()).map_err(llvm_err)?;
+            for (index, expr) in fields {
+                let value = self.expr_mode(expr, Mode::Move)?;
+                let value = self.need(value, &expr.ty);
+                let offset = self.member_offset(ty, *index);
+                // SAFETY: the member is within the record allocation.
+                let ptr = unsafe {
+                    self.builder.build_in_bounds_gep(
+                        self.cx.i8_type(),
+                        slot,
+                        &[self.usize_ty.const_int(offset, false)],
+                        "c.member",
+                    )
+                }
+                .map_err(llvm_err)?;
+                self.builder.build_store(ptr, value).map_err(llvm_err)?.set_alignment(1).map_err(|e| e.to_string())?;
+            }
+            return Ok(Some(self.builder.build_load(t, slot, "c.record").map_err(llvm_err)?));
+        }
         let mut values = Vec::new();
         for (i, e) in fields {
             let v = self.expr_mode(e, Mode::Move)?;
@@ -140,6 +164,30 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         fields: &'a [(usize, tir::Expr)],
         ty: &Ty,
     ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        if let Ty::Struct(a) = ty
+            && (self.program.structs[a.id].is_union || self.program.structs[a.id].packed.is_some())
+        {
+            let t = self.storage_ty(ty);
+            let slot = self.alloca(t, "c.record")?;
+            self.builder.build_store(slot, t.const_zero()).map_err(llvm_err)?;
+            for (index, expr) in fields {
+                let value = self.expr_mode(expr, Mode::Move)?;
+                let value = self.need(value, &expr.ty);
+                let offset = self.member_offset(ty, *index);
+                // SAFETY: the member is within the record allocation.
+                let ptr = unsafe {
+                    self.builder.build_in_bounds_gep(
+                        self.cx.i8_type(),
+                        slot,
+                        &[self.usize_ty.const_int(offset, false)],
+                        "c.member",
+                    )
+                }
+                .map_err(llvm_err)?;
+                self.builder.build_store(ptr, value).map_err(llvm_err)?.set_alignment(1).map_err(|e| e.to_string())?;
+            }
+            return Ok(Some(self.builder.build_load(t, slot, "c.record").map_err(llvm_err)?));
+        }
         let mut values = Vec::new();
         for (i, e) in fields {
             let v = self.expr_mode(e, Mode::Move)?;

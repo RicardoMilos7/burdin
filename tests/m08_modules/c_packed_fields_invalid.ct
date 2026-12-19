@@ -1,0 +1,14 @@
+//@ compile-fail
+struct Owned repr(C) {
+    value: i32,
+}
+Owned : Drop {
+    fn drop(&mut self) {}
+}
+struct BadField repr(C, packed) {
+    text: String, //~ E0162
+}
+struct BadNested repr(C, packed) {
+    owner: Owned, //~ E0162
+}
+fn main() {}

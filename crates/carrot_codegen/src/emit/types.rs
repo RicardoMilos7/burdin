@@ -60,6 +60,26 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             Ty::Ref { .. } => self.cx.ptr_type(AddressSpace::default()).into(),
             Ty::Slice(_) => self.str_ty.into(),
             Ty::Array(elem, n) => self.llvm_ty(elem)?.array_type(*n as u32).into(),
+            Ty::Struct(a) if self.program.structs[a.id].is_union || self.program.structs[a.id].packed.is_some() => {
+                let (size, align, _) = self.c_record_layout(a.id);
+                let carrier: BasicTypeEnum = if align == 16 {
+                    self.cx.i64_type().vec_type(2).into()
+                } else {
+                    self.int_ty(match align {
+                        1 => IntTy::U8,
+                        2 => IntTy::U16,
+                        4 => IntTy::U32,
+                        _ => IntTy::U64,
+                    })
+                    .into()
+                };
+                self.cx
+                    .struct_type(
+                        &[carrier.array_type(0).into(), self.cx.i8_type().array_type(size as u32).into()],
+                        false,
+                    )
+                    .into()
+            }
             Ty::Tuple(_) | Ty::Struct(_) => self.product_ty(&self.field_tys(ty)).into(),
             Ty::Enum(a) => self.enum_ty(a.id).into(),
         })
@@ -302,7 +322,59 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     }
 
     /// The byte offset of member `index` of a struct or tuple type (`FieldInfo.offset`, `spec/reflection.md`).
+    pub(super) fn c_field_ptr(
+        &self,
+        t: BasicTypeEnum<'ctx>,
+        ptr: PointerValue<'ctx>,
+        ty: &Ty,
+        index: usize,
+    ) -> GenResult<PointerValue<'ctx>> {
+        if let Ty::Struct(a) = ty
+            && (self.program.structs[a.id].is_union || self.program.structs[a.id].packed.is_some())
+        {
+            let offset = self.member_offset(ty, index);
+            // SAFETY: this is a field offset within the record allocation.
+            return unsafe {
+                self.builder.build_in_bounds_gep(
+                    self.cx.i8_type(),
+                    ptr,
+                    &[self.usize_ty.const_int(offset, false)],
+                    "c.field",
+                )
+            }
+            .map_err(llvm_err);
+        }
+        self.builder.build_struct_gep(t.into_struct_type(), ptr, index as u32, "").map_err(llvm_err)
+    }
+
+    pub(super) fn c_record_layout(&self, id: usize) -> (u64, u64, Vec<u64>) {
+        let record = &self.program.structs[id];
+        let mut size = 0u64;
+        let mut align = 1u64;
+        let mut offsets = Vec::new();
+        for field in &record.fields {
+            let t = self.storage_ty(&field.ty);
+            let a = u64::from(self.target_data.get_abi_alignment(&t)).min(record.packed.unwrap_or(u64::MAX));
+            let n = self.target_data.get_abi_size(&t);
+            align = align.max(a);
+            if record.is_union {
+                offsets.push(0);
+                size = size.max(n);
+            } else {
+                size = size.next_multiple_of(a);
+                offsets.push(size);
+                size += n;
+            }
+        }
+        (size.next_multiple_of(align), align, offsets)
+    }
+
     pub(super) fn member_offset(&self, ty: &Ty, index: usize) -> u64 {
+        if let Ty::Struct(a) = ty
+            && (self.program.structs[a.id].is_union || self.program.structs[a.id].packed.is_some())
+        {
+            return self.c_record_layout(a.id).2.get(index).copied().unwrap_or(0);
+        }
         match self.llvm_ty(ty) {
             Some(BasicTypeEnum::StructType(st)) => self.target_data.offset_of_element(&st, index as u32).unwrap_or(0),
             _ => 0,

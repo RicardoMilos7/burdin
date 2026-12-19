@@ -2719,9 +2719,8 @@ fn CStr.to_string(ptr: CStr): String // reads the NUL-terminated bytes; associat
 integers. Creating, holding, reading, passing, or moving a `CPtr` value requires an `unsafe` context (E0161,
 `memory-rules.md` US); a field of a `repr(C)` struct behind a `CPtr` is read and written through `*p` and field
 selection. A `CPtr` does not distinguish `const`: writing through the pointer is an `unsafe` operation and is allowed
-whatever the parameter convention that produced the pointer. Stage 0 has no function-pointer types and no `union`
-declaration: a C function pointer can only be stored and passed as `CPtr<CVoid>` until stage 1 adds a callable type
-for the bindgen target, and a union is handled through a `repr(C)` struct over the same bytes or a `CPtr<u8>`.
+whatever the parameter convention that produced the pointer. `extern "C" fn(...): R` is a typed C function pointer
+(CF1), and `union Name repr(C)` declares a C union (CU1).
 `CString` owns its buffer, has `Drop`, and `clone` deep-copies the NUL-terminated buffer.
 
 **`CStr` is an alias, not a view type (issue #83).** `CStr` is a `std` type alias for `CPtr<CChar>`: one type
@@ -2744,19 +2743,16 @@ implicit conversion (IC1 admits only `String` to `str`), need its own origin and
 C string as a safe borrowed string whose termination and lifetime the compiler cannot check. The alias keeps
 the C bridge honest: unvalidated bytes are a pointer (`CStr`), and `CString` is the owning buffer.
 
-`extern "C" { fn name(params): ret }` declares a C function. Parameters are passed by value and may be integers,
-floats, or `CPtr<T>`; the result may be one of those or unit. Aggregates cross the ABI through `CPtr<T>` only: a
-struct declared `repr(C)` has C field order and alignment (`Type.size()` and `Type.align()` report them), but passing
-or returning one by value is E0162 because the platform by-value coercions are not implemented. A Carrot `bool` is a
-one-bit value while C `_Bool` is a one-byte integer, so use `u8` (0 or 1); C `char` is `CChar`. `mut`, `own`, `self`,
-generics, other ABIs, and a `main` or `carrot_*` symbol are rejected (E0162 for a type or convention, E0001 for the
-syntax of an unsupported ABI). A symbol is declared once: a second declaration with the same signature reuses it, a
-different signature is an error. The extra arguments of a variadic declaration (`...`) are each checked against the
-C ABI; inside the body they are passed as written.
+`extern "C" { fn name(params): ret }` declares a C function. Parameters are passed by value and may be integers
+(up to 64 bits), floats, raw pointers, C function pointers (CF1), or C-compatible `repr(C)` records (CA1). A call
+requires `unsafe` (E0161). Structs and unions keep the C layout; packed records use CU2. C `_Bool` parameters and
+results use `u8` (0 or 1). C `char` is `CChar`. Other ABIs, generics, receivers, and `mut`/`own` parameter markers
+are rejected. A symbol is declared once: identical declarations reuse it, and conflicting signatures are an error.
+Variadic arguments use the C default promotions (`f32` to `f64`, narrow integers to `i32`).
 
 `extern "C" fn name(params): ret { ... }` exports a Carrot function under its plain C symbol, so C code (or another
 module that declares it `extern "C"`) can call it. The signature follows the same rules as a declaration: ABI "C",
-`own` parameters, no generics, no `...`, no receiver, and only the C-ABI types above. A panic does not unwind across
+value parameters, no generics, no `...`, no receiver, and only the C-ABI types above. A panic does not unwind across
 the boundary; it aborts like any other panic (`memory-rules.md`, DR10).
 
 ## Serialization (issues #297, #298, #299, #300)
@@ -3025,3 +3021,94 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 | Dynamic errors, `main`, assertions | `m16_errors/unit/src/dynamic_error_downcast`, `m16_errors/unit/src/error_context_chain`, `m16_errors/error_context_non_error`, `traces_debug`, `main_result_ok`, `main_result_err`, `main_result_typed`, `main_result_alias`, `assert_typed`, `m16_errors/unit/src/std_errors` |
 | C bridge | `m08_modules/extern_libc`, `m08_modules/unit/src/cstr_roundtrip`, `m08_modules/unit/src/cptr_operations`, `cptr_null_arguments`, `c_out_parameter`, `c_abi_structs`, `m08_modules/unit/src/cstring_clone`, `m08_modules/unit/src/cstr_is_an_alias`, `export_c_abi`, `m11_llvm/llvm_return_42` |
 | Rejected names, arities, and C ABI types | `m09_stdlib/unknown_stdlib_names` (E0002, E0004), `m08_modules/cptr_null_arguments` (E0004), `extern_signature` (E0162), `export_c_abi_invalid` (E0162), `cstr_no_implicit_conversion` (E0003), `cstr_is_not_a_str` (E0002, E0003) |
+
+## CF1–CF5. C function pointers (issue #1764)
+
+CF1. `extern "C" fn(A, B): R` is a nullable, pointer-sized, Copy C
+function pointer. It uses the platform C calling convention. A trailing `...`
+is allowed after at least one fixed parameter. Only C ABI types cross it.
+
+CF2. A declared or defined non-generic `extern "C"` function used as a value
+has this type. Ordinary functions and capturing closures do not convert to it.
+
+CF3. Calling a pointer requires `unsafe` (E0161). The caller must ensure it
+is non-null, has the declared signature, and its code and userdata remain alive.
+Use `p as CPtr<CVoid>` and `CPtr.is_null()` to check for null before calling.
+Casts to and from raw pointers require `unsafe`; they do not validate a signature.
+
+CF4. Pass callback state through a separate `CPtr<CVoid>` userdata argument;
+the callback casts it back inside `unsafe`. No closure environment crosses C.
+
+CF5. The constant interpreter rejects indirect C calls with an explicit error.
+
+## DL1–DL5. Shared libraries (`std.dylib`, issue #1768)
+
+DL1. `Library.open(path)` accepts an absolute path. `Library.open_system(name)`
+accepts a basename with no separators. Both return `Result<Library, LibraryError>`.
+Windows uses `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_SYSTEM32` for names and
+`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS` for absolute
+paths. The current directory is never an implicit search directory. Unix uses
+`dlopen` with `RTLD_NOW | RTLD_LOCAL`, retaining the system loader's configured
+search path for names. Embedded NULs and relative paths are rejected.
+
+DL2. A `Library` owns one loader reference and closes it on drop.
+`keep_loaded(&mut self)` retains that reference for the process lifetime.
+
+DL3. `unsafe symbol(&self, name): Result<CPtr<CVoid>, LibraryError>` looks up a
+data or code address. Cast a code address to `extern "C" fn(...): R` to call it.
+The caller guarantees the type, and must keep the library loaded until every
+symbol use, callback, and object destructor from that library has finished.
+The local checker cannot enforce this rule through raw pointers.
+
+DL4. Errors distinguish open and symbol lookup, retain the library and symbol
+names, and include the operating system's message.
+
+DL5. Loading a library executes its initializers. Only load trusted code.
+
+## CU1–CU4. Unions and packed C records (issue #1766)
+
+CU1. `union Name repr(C) { field: Type, ... }` declares a C union. All
+fields start at zero. Size is the greatest field size rounded to the greatest
+field alignment. Fields must be Copy and a union cannot implement Drop (E0162).
+Unions are Copy. A literal initializes exactly one field; writing a field
+changes the active interpretation. Reading a field requires unsafe (E0161),
+and the caller guarantees that the bytes are valid for that field's type.
+
+CU2. `struct Name repr(C, packed)` uses byte alignment. Its fields must be
+recursively C-compatible and have no destructor (E0162).
+`repr(C, packed(N))` caps each field's alignment at N, a power of two in
+1..=16. Size is rounded to the resulting maximum alignment.
+
+CU3. Packed fields can be read or written by value. References into a packed
+record or a union field are rejected (E0162); copy a field to a local before borrowing it.
+This conservative rule also covers nested field and element projections.
+
+CU4. Bit-fields remain outside the language; bindgen retains their byte representation.
+
+## CA1–CA3. Aggregate C ABI (issue #1765)
+
+CA1. A repr(C) record with recursively C-compatible fields and no Drop may
+cross the C ABI by value, including callbacks. Non-C records and records
+containing owning Carrot types remain E0162. Arrays are allowed as fields.
+
+CA2. Calls and exports use the target's ABI: System V x86-64 register classes
+and memory arguments, Windows x64 scalar-sized records and indirect passing,
+and AAPCS64 / Apple arm64 homogeneous floating aggregates and indirect results.
+The compiler converts between this boundary representation and Carrot values.
+
+CA3. C ABI declarations retain the same source signature on every target.
+
+### C bridge verification
+
+| Rules | Evidence |
+| --- | --- |
+| CF1–CF5 | `tests/m08_modules/c_function_pointer.ct`, `c_function_pointer_invalid.ct`, `c_callback_qsort.ct`; typed callback bindgen goldens |
+| CA1–CA3 | `tests/c_bridge/abi.c` and `main.ct`: 1–64-byte records, integer/float/mixed/nested/array fields and callbacks; `ir/` and `check_ir.py`: seven ABI signatures compared with clang on six targets |
+| CU1-CU4 | `tests/m08_modules/c_record_layout.ct`, `c_record_invalid.ct`, `c_union_drop.ct`, `c_packing_invalid.ct`, `c_packed_fields_invalid.ct`; C layout and by-value probes; layout bindgen goldens |
+| FC1–FC6 | The C fixture's pthread/Win32 thread, allocation, channels, TLS destruction, task spawn/join, reentrancy, and panic abort modes; Linux `check_sanitizers` also runs the fixture with ThreadSanitizer |
+| DL1–DL5 | `std/src/dylib.ct` tests and examples; the native fixture opens a library by absolute path and verifies Windows excludes a working-directory DLL from system-name lookup |
+
+`carrot_test_driver check_bindgen` runs the native fixture in debug and release
+and checks the six-target IR goldens. Existing Linux, macOS, and Windows CI
+jobs run it. `carrot_test_driver check_sanitizers` adds the ThreadSanitizer run
+on Linux. Real-time restrictions remain caller responsibilities (FC6).

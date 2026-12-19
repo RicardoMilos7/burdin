@@ -408,7 +408,7 @@ impl FnCx<'_> {
             ))
         });
         let send = send.with_sync(sync_why);
-        let sig = FnSig { params: param_tys, ret: Box::new(ret_ty.clone()) };
+        let sig = FnSig { variadic: false, params: param_tys, ret: Box::new(ret_ty.clone()) };
         if let Some((_, expected_kind, _)) = &expected
             && !kind.at_least(*expected_kind)
             && arity_ok
@@ -470,6 +470,60 @@ impl FnCx<'_> {
     pub(super) fn closure_call(&mut self, callee: tir::Expr, args: &[ast::Arg], span: Span) -> tir::Expr {
         // A reference to a closure is called through the reference (RF1).
         let callee = self.auto_deref(callee);
+        let c_sig = match &callee.ty {
+            Ty::CPtr(t) => match &**t {
+                Ty::Fn { sig, .. } => Some(sig.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(sig) = c_sig {
+            if self.unsafe_depth == 0 {
+                self.diags
+                    .error(Code::UNSAFE_REQUIRED, span, "calling a C function pointer requires `unsafe` (CF3)")
+                    .label(span, "unsafe C call");
+            }
+            if self.reject_named_args("C function pointer", args) {
+                return self.args_then_error(args, span);
+            }
+            let fixed = sig.params.len();
+            if args.len() < fixed || (!sig.variadic && args.len() != fixed) {
+                self.diags
+                    .error(
+                        Code::ARG_COUNT,
+                        span,
+                        format!(
+                            "C function pointer takes {}{} arguments, but {} were given",
+                            if sig.variadic { "at least " } else { "" },
+                            fixed,
+                            args.len()
+                        ),
+                    )
+                    .label(span, "incorrect C call arity");
+                return self.args_then_error(args, span);
+            }
+            let mut checked = Vec::new();
+            for (i, a) in args.iter().enumerate() {
+                let expected = sig.params.get(i);
+                let value = self.expr(&a.expr, expected);
+                let value = if let Some(want) = expected { self.expect_ty(value, want) } else { value };
+                if expected.is_none() && !self.globals.is_c_abi_value(&value.ty) {
+                    self.diags
+                        .error(
+                            Code::C_ABI,
+                            value.span,
+                            crate::resolve::c_abi_rejection(&value.ty, "passed through `...`"),
+                        )
+                        .label(value.span, "not a C-compatible variadic argument");
+                }
+                checked.push(value);
+            }
+            return mk(
+                tir::ExprKind::ClosureCall { callee: Box::new(callee), args: checked, kind: FnKind::Fn },
+                (*sig.ret).clone(),
+                span,
+            );
+        }
         let Some((sig, kind)) = self.globals.fn_call_sig(&callee.ty, &self.bounds) else {
             let found = callee.ty.clone();
             if matches!(found, Ty::Param(_)) {
@@ -632,6 +686,7 @@ fn walk(e: &tir::Expr, captures: &[tir::Capture], globals: &Globals, usage: &mut
         | K::Const(_)
         | K::Static(_)
         | K::Continue(_)
+        | K::CFunction { .. }
         | K::LayoutOf { .. } => {}
         K::Break { value, .. } => {
             if let Some(value) = value {

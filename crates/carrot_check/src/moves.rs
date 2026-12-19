@@ -748,7 +748,7 @@ impl<'a> Checker<'a> {
         use tir::ExprKind as K;
         match &e.kind {
             K::Unit | K::Bool(_) | K::Int(_) | K::Float(_) | K::Char(_) | K::Str(_) | K::Bytes(_) | K::Const(_) => {}
-            K::LayoutOf { .. } => {}
+            K::CFunction { .. } | K::LayoutOf { .. } => {}
             K::Local(id) => self.use_local(*id, &[], e.span, mode),
             // A static is storage the whole program shares, so a non-Copy value cannot leave it (spec/globals.md, GL3).
             K::Static(_) => {

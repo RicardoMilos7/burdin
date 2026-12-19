@@ -8,6 +8,31 @@ impl Parser<'_> {
     pub(super) fn ty(&mut self) -> PResult<Type> {
         let start = self.span();
         match self.kind().clone() {
+            TokenKind::Extern => {
+                self.bump();
+                if !matches!(self.kind(), TokenKind::Str(abi) if abi == "C") {
+                    return Err(self.unexpected("the ABI string \"C\""));
+                }
+                self.bump();
+                self.expect(&TokenKind::Fn)?;
+                self.open(&TokenKind::LParen, false)?;
+                let mut params = Vec::new();
+                let mut kind = FnKind::C;
+                while !self.at(&TokenKind::RParen) {
+                    if self.at(&TokenKind::DotDotDot) && !params.is_empty() {
+                        self.bump();
+                        kind = FnKind::CVariadic;
+                        break;
+                    }
+                    params.push(self.ty()?);
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.close(&TokenKind::RParen)?;
+                let ret = if self.eat(&TokenKind::Colon) { Some(Box::new(self.ty()?)) } else { None };
+                Ok(Type { kind: TypeKind::Fn { kind, params, ret }, span: start.to(self.prev_span()) })
+            }
             TokenKind::Ident(name) => {
                 // `Fn(...)`, `FnMut(...)`, and `FnOnce(...)` are the compiler-known closure types. Only the
                 // parenthesized form is special, so a type named `Fn` still works.

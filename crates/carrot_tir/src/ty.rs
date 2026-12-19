@@ -184,6 +184,8 @@ impl FnKind {
 /// The signature of a closure: its parameter and return types.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FnSig {
+    /// Extra C ABI arguments are accepted after the fixed parameters.
+    pub variadic: bool,
     pub params: Vec<Ty>,
     pub ret: Box<Ty>,
 }
@@ -432,6 +434,19 @@ impl fmt::Display for Ty {
             Ty::Heap(t, Alloc::Global) => write!(f, "Heap<{t}>"),
             Ty::Heap(t, a) => write!(f, "Heap<{t}, {a}>"),
             Ty::Any(a) => write!(f, "any {}", a.name),
+            Ty::CPtr(t) if let Ty::Fn { sig, .. } = &**t => {
+                f.write_str("extern \"C\" fn(")?;
+                for (i, p) in sig.params.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{p}")?;
+                }
+                if sig.variadic {
+                    f.write_str(", ...")?;
+                }
+                write!(f, "): {}", sig.ret)
+            }
             Ty::CPtr(t) => write!(f, "CPtr<{t}>"),
             Ty::Tuple(elems) => {
                 f.write_str("(")?;
@@ -589,7 +604,7 @@ mod tests {
 
     #[test]
     fn closure_types_display_like_the_source() {
-        let sig = |params: Vec<Ty>, ret: Ty| FnSig { params, ret: Box::new(ret) };
+        let sig = |params: Vec<Ty>, ret: Ty| FnSig { variadic: false, params, ret: Box::new(ret) };
         let f = Ty::Fn {
             sig: Arc::new(sig(vec![Ty::Int(IntTy::I32)], Ty::Int(IntTy::I32))),
             kind: FnKind::Fn,

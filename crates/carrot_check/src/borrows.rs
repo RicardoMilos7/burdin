@@ -556,7 +556,8 @@ impl<'a> Checker<'a> {
     fn expr(&mut self, e: &tir::Expr, mode: Mode) {
         use tir::ExprKind as K;
         match &e.kind {
-            K::Unit
+            K::CFunction { .. }
+            | K::Unit
             | K::Bool(_)
             | K::Int(_)
             | K::Float(_)
@@ -1412,7 +1413,8 @@ fn locals_used(e: &tir::Expr, out: &mut Vec<LocalId>) {
     use tir::ExprKind as K;
     match &e.kind {
         K::Local(id) => out.push(*id),
-        K::Unit
+        K::CFunction { .. }
+        | K::Unit
         | K::Bool(_)
         | K::Int(_)
         | K::Float(_)
@@ -1540,7 +1542,8 @@ fn uses_expr(e: &tir::Expr, stmt: usize, last: &mut [Option<usize>]) {
     use tir::ExprKind as K;
     match &e.kind {
         K::Local(id) => last[id.0] = Some(last[id.0].map_or(stmt, |s: usize| s.max(stmt))),
-        K::Unit
+        K::CFunction { .. }
+        | K::Unit
         | K::Bool(_)
         | K::Int(_)
         | K::Float(_)

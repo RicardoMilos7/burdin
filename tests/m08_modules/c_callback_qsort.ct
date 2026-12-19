@@ -1,0 +1,18 @@
+//@ run
+//@ keep-run: C calls a Carrot function pointer synchronously
+//> 1
+//> 2
+//> 3
+extern "C" {
+    fn qsort(base: CPtr<CVoid>, count: usize, size: usize, compare: extern "C" fn(CPtr<CVoid>, CPtr<CVoid>): i32)
+}
+extern "C" fn compare(a: CPtr<CVoid>, b: CPtr<CVoid>): i32 {
+    unsafe { *(a as CPtr<i32>) - *(b as CPtr<i32>) }
+}
+fn main() {
+    let mut values: [i32; 3] = [3, 1, 2]
+    unsafe { qsort((&mut values) as CPtr<CVoid>, 3, i32.size(), compare) }
+    for value in values {
+        println(value.to_string())
+    }
+}

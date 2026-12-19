@@ -100,3 +100,5 @@ backends (Wayland, X11, Win32, Cocoa, plus Headless for CI/tests); set `CARROT_W
 select one. Real desktop behavior on each platform remains separate from the
 headless unit tests and cross-compilation checks. Missing services must not be
 reported as fully implemented or production-verified.
+C interoperability includes typed function pointers, by-value C records, unions, packed layouts,
+foreign-thread callbacks, and `std.dylib.Library`. See [the C bridge guide](../../guide/c-bridge/).

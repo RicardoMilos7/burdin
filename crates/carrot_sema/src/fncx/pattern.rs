@@ -368,8 +368,27 @@ impl FnCx<'_> {
                                 if *ty != Ty::Struct(a.clone()) && *ty != Ty::Error {
                                     return pat_mismatch(self, &format!("a `{}` pattern", a.name));
                                 }
+                                let record = &self.globals.structs[a.id];
+                                if record.is_union && !fields.is_empty() && self.unsafe_depth == 0 {
+                                    self.diags
+                                        .error(
+                                            Code::UNSAFE_REQUIRED,
+                                            p.span,
+                                            "reading union fields in a pattern requires `unsafe` (CU1)",
+                                        )
+                                        .label(p.span, "unsafe union interpretation");
+                                }
+                                if !owned && !fields.is_empty() && (record.is_union || record.packed.is_some()) {
+                                    self.diags
+                                        .error(
+                                            Code::C_ABI,
+                                            p.span,
+                                            "cannot borrow fields of a packed record or union through a pattern (CU3)",
+                                        )
+                                        .label(p.span, "copy the record before destructuring it");
+                                }
                                 owner = self.globals.struct_pkg[a.id];
-                                (None, self.globals.structs[a.id].fields.clone())
+                                (None, record.fields.clone())
                             }
                             Some(_) => {
                                 let Some((index, shape, _)) = self.variant_pattern(path, ty, p.span) else {

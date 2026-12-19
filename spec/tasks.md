@@ -367,3 +367,37 @@ ThreadLocal<T> {
 * Generic inference of `T = !` (a task closure whose final expression never returns) is a pre-existing compiler
   limitation, not specific to tasks; write the closure's last expression as a unit-returning call.
 * `Shared<T>` captured directly by two tasks is a data race (TK11).
+
+## FC1–FC6. Callbacks from C (issue #1767)
+
+FC1. An `extern "C" fn` may execute on any OS thread. Allocation, printing,
+atomics, mutexes, channels, thread-local storage, and task spawn/join have the
+same behavior as on the main thread. A foreign thread has no current Carrot
+task; waits block that OS thread. An exported function's panic aborts; no
+unwinding crosses C.
+
+FC2. `ThreadLocal<T>` initializes lazily on a foreign thread. Its values persist
+across callbacks on that thread and are dropped when the owner is dropped.
+Before a foreign OS thread exits, its integration may call
+`unsafe thread.foreign_thread_exit()` to drop that thread's slots on that
+thread. It must do so after its final callback, with no active TLS borrows.
+The runtime cannot intercept arbitrary C thread termination.
+
+FC3. A callback can wake a Carrot task by sending through a channel or changing
+state guarded by a mutex and notifying a condition variable. These operations
+use the shared scheduler state and are safe from a foreign thread.
+
+FC4. A callback's userdata is raw storage: the caller guarantees its lifetime,
+exclusive access for mutation, and `Send` when moving it to another thread or
+`Sync` when sharing it. A cast to `CPtr` erases these properties; the checker
+cannot verify them. C must stop and join every callback before freeing state.
+
+FC5. Callbacks may reenter before a previous invocation returns. Such calls
+must preserve reference exclusivity. Do not retain an exclusive borrow across
+a C call that can reenter. A second `ThreadLocal.with` on an already borrowed
+slot panics, and that panic aborts at the C boundary. Locks are not recursive.
+
+FC6. Real-time callbacks must avoid allocation, printing, locking, waiting, TLS
+initialization, and scheduler operations. Preallocate state and use appropriate
+atomics or a preallocated nonblocking queue. This is a timing responsibility,
+not a compile-time guarantee.
