@@ -64,7 +64,7 @@ type sigset_t = u32
 /// use macos.signals.sigaction_
 /// assert(sigaction_.size() > 0)
 /// ```
-struct sigaction_: C, Copy {
+struct sigaction_ : C, Copy {
     sa_handler: CPtr<CVoid>,
     sa_mask: sigset_t,
     sa_flags: i32,

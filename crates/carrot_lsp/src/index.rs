@@ -26,7 +26,7 @@ pub enum Kind {
     /// `Type { ... }` or `Type: Interface { ... }`.
     Impl,
     Annotation,
-    /// A C function declared in an `extern` block.
+    /// A C function declared in a `c` block.
     ExternFn,
 }
 
@@ -677,6 +677,15 @@ impl Builder<'_> {
         });
     }
 
+    /// A block member's source span begins after its contextual `c` prefix.
+    fn c_function(&mut self, f: &ast::FnDecl, kind: Kind) {
+        let at = self.index.items.len();
+        self.function(f, kind, None, None, None);
+        if let Some(item) = self.index.items.get_mut(at) {
+            item.detail = format!("c {}", item.detail);
+        }
+    }
+
     fn simple(&mut self, name: &ast::Ident, kind: Kind, span: Span, is_priv: bool) -> Option<usize> {
         if self.generated(span) {
             return None;
@@ -757,7 +766,7 @@ impl Builder<'_> {
     fn item(&mut self, item: &AstItem) {
         match item {
             AstItem::Fn(f) => self.function(f, Kind::Function, None, None, None),
-            AstItem::ExternFn(e) => self.function(&e.decl, Kind::Function, None, None, None),
+            AstItem::ExternFn(e) => self.c_function(&e.decl, Kind::Function),
             AstItem::Extension(e) => {
                 // A slice receiver (`fn [T].first`) is owned by the type as written, without spaces: `[T]`, `[[T]]`,
                 // `[u8]` (`nav::Owners` says which slices it fits).
@@ -869,7 +878,7 @@ impl Builder<'_> {
             }
             AstItem::Extern(e) => {
                 for d in &e.decls {
-                    self.function(d, Kind::ExternFn, None, None, None);
+                    self.c_function(d, Kind::ExternFn);
                 }
             }
         }
@@ -1153,6 +1162,16 @@ mod tests {
         let mut diags = Diagnostics::default();
         let ast = carrot_syntax::parse(FileId(0), text, &mut diags);
         FileIndex::new(&ast, text)
+    }
+
+    #[test]
+    fn c_function_details_include_the_contextual_prefix() {
+        let text = "c { fn imported(value: i32): i32 }\nc fn exported(): i32 { 42 }\n";
+        let ix = index(text);
+        assert_eq!(
+            ix.items.iter().map(|item| item.detail.as_str()).collect::<Vec<_>>(),
+            vec!["c fn imported(value: i32): i32", "c fn exported(): i32"]
+        );
     }
 
     #[test]

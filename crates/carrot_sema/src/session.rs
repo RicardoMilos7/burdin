@@ -29,7 +29,7 @@ pub(crate) struct FnItem<'a> {
     pub(crate) check_body: bool,
     /// An `unsafe fn`: calling it requires an `unsafe` context, and its body is one.
     pub(crate) is_unsafe: bool,
-    /// An `extern "C" fn`: emitted with the C ABI under its plain symbol (issue #489).
+    /// An `c fn`: emitted with the C ABI under its plain symbol (issue #489).
     pub(crate) is_exported: bool,
 }
 
@@ -216,7 +216,7 @@ pub(crate) struct Sema<'t> {
     pub(crate) extension_srcs: tir::LazyVec<'t, ExtensionSrc<'t>>,
     /// The `annotation` declarations, parallel to [`Globals::annotations`].
     pub(crate) annotation_srcs: tir::LazyVec<'t, &'t ast::AnnotationDecl>,
-    /// The `extern "C" fn` definitions, for their C-ABI signature checks.
+    /// The `c fn` definitions, for their C-ABI signature checks.
     pub(crate) export_srcs: Vec<(FuncId, &'t ast::ExternFnDecl)>,
     /// Generic functions whose bounds are resolved once imports are known.
     pub(crate) generic_fn_bounds: Vec<(usize, &'t ast::FnDecl, usize)>,
@@ -884,7 +884,7 @@ impl<'t> Sema<'t> {
         }
     }
 
-    /// An `extern "C" fn` must use the C ABI: ABI "C", no generics or receiver, `own` parameters only (they are
+    /// An `c fn` must use the C ABI: ABI "C", no generics or receiver, `own` parameters only (they are
     /// the by-value ones), no `...`, and only C-ABI types (issues #489 and #490).
     fn check_export_signatures(&self, diags: &mut Diagnostics) {
         for record in self.globals.structs.iter_from(self.start.strukt).map(|(_, record)| record) {

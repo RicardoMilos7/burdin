@@ -44,5 +44,5 @@ dependencies = ["db", "postgres"]
 name = "tls"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:8e9e822ff3c9bf47d6138d069fe14540a4514e51ec8d831421f0637ecc0ca0a9"
+checksum = "sha256:bcd6ced6b8b9b1e45da2c599b42f8ded3e7b892c2dc7d74e28bf43b5ad7bdac6"
 dependencies = ["openssl_link"]

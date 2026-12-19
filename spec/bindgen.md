@@ -91,8 +91,8 @@ in BG3.
 | an enumeration | its integer type, or the alias the header declares (BG5) |
 
 The fixed-width and pointer-sized names in the table are their primitive wherever they are declared, because that is
-what they are. `long` follows the target the C front end is configured for, which is the host: 32 bits on Windows
-and 64 bits elsewhere.
+what they are. `long` follows the target the C front end is configured for: 32 bits on Windows and 64 bits on the other supported 64-bit targets.
+Macro casts use that same parsed translation-unit target, not the bindgen process host.
 
 A type with no Carrot equivalent (a vector type, an unknown builtin) fails conversion, and the declaration that needs
 it is skipped with a note naming it (BG9). Nothing is guessed.

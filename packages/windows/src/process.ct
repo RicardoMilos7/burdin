@@ -14,7 +14,7 @@ const STARTF_USESTDHANDLES: u32 = 256
 /// use windows.process.STARTUPINFOW
 /// assert(STARTUPINFOW.size() > 0)
 /// ```
-struct STARTUPINFOW: C, Copy {
+struct STARTUPINFOW : C, Copy {
     cb: u32,
     lpReserved: CPtr<u16>,
     lpDesktop: CPtr<u16>,
@@ -46,7 +46,7 @@ priv const STARTUPINFOW_ALIGN_CHECK: () = if STARTUPINFOW.align() == 8 {} else {
 /// use windows.process.PROCESS_INFORMATION
 /// assert(PROCESS_INFORMATION.size() > 0)
 /// ```
-struct PROCESS_INFORMATION: C, Copy {
+struct PROCESS_INFORMATION : C, Copy {
     hProcess: i64,
     hThread: i64,
     dwProcessId: u32,

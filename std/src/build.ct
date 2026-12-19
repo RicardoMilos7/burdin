@@ -1,3 +1,5 @@
+use anyerror.Error
+use fmt.{Display, Formatter}
 use text.{contains, replace, split_char, trim}
 
 // The build the program is compiled by (issue #398). Like the `target` module's facts, these are constants the
@@ -191,7 +193,11 @@ Bindgen {
             return Result.Err(BindgenError.Config { message: format("invalid module name {module}") })
         }
         if self.header.len() == 0 || self.header.as_str().starts_with("-") {
-            return Result.Err(BindgenError.Config { message: String.from("header is empty or starts with '-'; use ./ for such a path") })
+            return Result.Err(
+                BindgenError.Config {
+                    message: String.from("header is empty or starts with '-'; use ./ for such a path"),
+                },
+            )
         }
         let relative = module.replace(".", "/")
         let module_path = format("{out}/src/{relative}.ct")
@@ -220,18 +226,23 @@ Bindgen {
         }
         for input in self.extra_inputs.iter() {
             if !valid_input_line(input.as_str()) {
-                return Result.Err(BindgenError.Config { message: String.from("input is not representable in the build input list") })
+                return Result.Err(
+                    BindgenError.Config { message: String.from("input is not representable in the build input list") },
+                )
             }
         }
         let status = command.status()?
         if !status.success() {
-            return Result.Err(BindgenError.Failed { header: self.header.clone(), status: match status.code() {
-                Option.Some(code) => format("exit code {code}"),
-                Option.None => String.from("terminated by a signal"),
-            } })
+            return Result.Err(BindgenError.Failed {
+                header: self.header.clone(),
+                status: match status.code() {
+                    Option.Some(code) => format("exit code {code}"),
+                    Option.None => String.from("terminated by a signal"),
+                },
+            })
         }
-        if let Option.Some(generated) = &wrapper_path {
-            fs.append(input_path.as_str(), format("{generated}\n").as_bytes())?
+        if self.make_wrappers {
+            fs.append(input_path.as_str(), format("{out}/bindgen/{relative}/wrappers.c\n").as_bytes())?
         }
         for input in self.extra_inputs.iter() {
             fs.append(input_path.as_str(), format("{input}\n").as_bytes())?
@@ -243,7 +254,9 @@ Bindgen {
 priv fn required_build_env(name: str): Result<String, BindgenError> {
     match env.get(name) {
         Option.Some(value) if value.len() > 0 => Result.Ok(value),
-        _ => Result.Err(BindgenError.Config { message: format("{name} is missing; call generate from a package build.ct") }),
+        _ => Result.Err(
+            BindgenError.Config { message: format("{name} is missing; call generate from a package build.ct") },
+        ),
     }
 }
 
@@ -254,18 +267,51 @@ priv fn valid_input_line(text: str): bool {
 priv fn valid_binding_module(text: str): bool {
     let mut parts = text.split_char('.')
     while let Option.Some(part) = parts.next() {
-        if part.len() == 0 { return false }
+        if part.len() == 0 {
+            return false
+        }
         let bytes = part.as_bytes()
         for i in 0..bytes.len() {
             let b = bytes[i]
             let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
-            if !letter && (i == 0 || b < 48 || b > 57) { return false }
+            if !letter && (i == 0 || b < 48 || b > 57) {
+                return false
+            }
         }
         match part {
-            "any" | "as" | "break" | "const" | "continue" | "else" | "enum" | "error" | "extern"
-                | "false" | "fn" | "for" | "if" | "impl" | "in" | "interface" | "let" | "loop" | "match"
-                | "mut" | "orelse" | "own" | "priv" | "return" | "self" | "Self" | "struct" | "true"
-                | "type" | "unsafe" | "use" | "where" | "while" => { return false }
+            "any"
+                | "as"
+                | "break"
+                | "const"
+                | "continue"
+                | "else"
+                | "enum"
+                | "error"
+                | "extern"
+                | "false"
+                | "fn"
+                | "for"
+                | "if"
+                | "impl"
+                | "in"
+                | "interface"
+                | "let"
+                | "loop"
+                | "match"
+                | "mut"
+                | "orelse"
+                | "own"
+                | "priv"
+                | "return"
+                | "self"
+                | "Self"
+                | "struct"
+                | "true"
+                | "type"
+                | "unsafe"
+                | "use"
+                | "where"
+                | "while" => { return false }
             _ => {}
         }
     }

@@ -6,7 +6,7 @@
 //! binary — proportional to what the program uses, which the code-generation checks rely on when they count drop
 //! flags and bounds checks.
 //!
-//! The roots are `main`, the `test` and `bench` blocks, and the exported (`extern "C" fn`) functions. Everything they
+//! The roots are `main`, the `test` and `bench` blocks, and the exported (`c fn`) functions. Everything they
 //! call is reachable as well, and so are the functions no expression names: the entries of a vtable a reachable body
 //! makes, and the `Drop`, comparison, and allocator functions of a type one mentions. So is every closure body a
 //! reachable body creates: a closure inside a function nothing reaches is dead code too, which keeps the scheduler of

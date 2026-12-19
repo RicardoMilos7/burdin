@@ -46,7 +46,7 @@ pub struct Function {
     /// A generic function or method checked against its bounds, with type parameters still in its types. It has
     /// no code: every use calls an instantiation, which is an ordinary function.
     pub symbolic: bool,
-    /// An `extern "C" fn`: the function is exported under its plain name with the C ABI (issue #489).
+    /// An `c fn`: the function is exported under its plain name with the C ABI (issue #489).
     pub exported: bool,
     /// A package-private function of the standard library (`priv` in `std/src`). The compiler calls some of them
     /// itself (an interpolated string's formatter, an eager `List` method, an integer's associated function), and

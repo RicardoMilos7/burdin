@@ -84,7 +84,7 @@ const MOVEFILE_COPY_ALLOWED: u32 = 2
 /// use windows.fs.FILETIME
 /// assert(FILETIME.size() > 0)
 /// ```
-struct FILETIME: C, Copy {
+struct FILETIME : C, Copy {
     dwLowDateTime: u32,
     dwHighDateTime: u32,
 }
@@ -100,7 +100,7 @@ priv const FILETIME_ALIGN_CHECK: () = if FILETIME.align() == 4 {} else {
 /// use windows.fs.SECURITY_ATTRIBUTES
 /// assert(SECURITY_ATTRIBUTES.size() > 0)
 /// ```
-struct SECURITY_ATTRIBUTES: C, Copy {
+struct SECURITY_ATTRIBUTES : C, Copy {
     nLength: u32,
     lpSecurityDescriptor: CPtr<CVoid>,
     bInheritHandle: i32,
@@ -117,7 +117,7 @@ priv const SECURITY_ATTRIBUTES_ALIGN_CHECK: () = if SECURITY_ATTRIBUTES.align() 
 /// use windows.fs.OVERLAPPED
 /// assert(OVERLAPPED.size() > 0)
 /// ```
-struct OVERLAPPED: C, Copy {
+struct OVERLAPPED : C, Copy {
     Internal: usize,
     InternalHigh: usize,
     Offset: u32,
@@ -136,7 +136,7 @@ priv const OVERLAPPED_ALIGN_CHECK: () = if OVERLAPPED.align() == 8 {} else {
 /// use windows.fs.FILE_NOTIFY_INFORMATION
 /// assert(FILE_NOTIFY_INFORMATION.size() > 0)
 /// ```
-struct FILE_NOTIFY_INFORMATION: C, Copy {
+struct FILE_NOTIFY_INFORMATION : C, Copy {
     NextEntryOffset: u32,
     Action: u32,
     FileNameLength: u32,
@@ -153,7 +153,7 @@ priv const FILE_NOTIFY_INFORMATION_ALIGN_CHECK: () = if FILE_NOTIFY_INFORMATION.
 /// use windows.fs.WIN32_FIND_DATAW
 /// assert(WIN32_FIND_DATAW.size() > 0)
 /// ```
-struct WIN32_FIND_DATAW: C, Copy {
+struct WIN32_FIND_DATAW : C, Copy {
     dwFileAttributes: u32,
     ftCreationTime: FILETIME,
     ftLastAccessTime: FILETIME,

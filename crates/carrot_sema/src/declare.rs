@@ -1005,7 +1005,7 @@ impl<'t> Sema<'t> {
         });
     }
 
-    /// Registers the functions of an `extern "C"` block. A symbol is declared once: a second declaration with the
+    /// Registers the functions of an `c` block. A symbol is declared once: a second declaration with the
     /// same name and signature reuses it (and is what a second module binds its own name to).
     fn declare_extern(&mut self, module: usize, block: &'t ast::ExternBlock, diags: &mut Diagnostics) {
         if block.abi != "C" {

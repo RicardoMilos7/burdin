@@ -48,8 +48,8 @@ pub struct FieldDef {
 pub struct StructDef {
     pub name: String,
     pub fields: Vec<FieldDef>,
-    /// `repr(C)`: the fields keep declaration order and the C ABI's natural padding and alignment, and the struct
-    /// may cross an `extern "C"` boundary by value (issues #73 and #490).
+    /// `C` layout: the fields keep declaration order and the C ABI's natural padding and alignment, and the struct
+    /// may cross an `c` boundary by value (issues #73 and #490).
     pub repr_c: bool,
     /// A C union: every member starts at byte zero.
     pub is_union: bool,

@@ -14,31 +14,31 @@
 // control codes are the constants below, and the safe layer calls the macro's expansion.
 
 /// An `SSL_METHOD`: which protocol family a context speaks.
-priv struct SslMethod: C {}
+priv struct SslMethod : C {}
 /// An `SSL_CTX`: the shared configuration of connections.
-priv struct SslCtx: C {}
+priv struct SslCtx : C {}
 /// An `SSL`: one connection.
-priv struct Ssl: C {}
+priv struct Ssl : C {}
 /// A `BIO`: a byte buffer (here always a memory BIO) or a source of bytes.
-priv struct Bio: C {}
+priv struct Bio : C {}
 /// A `BIO_METHOD`.
-priv struct BioMethod: C {}
+priv struct BioMethod : C {}
 /// An `X509`: a certificate.
-priv struct X509: C {}
+priv struct X509 : C {}
 /// An `X509_STORE`: a set of trusted certificates.
-priv struct X509Store: C {}
+priv struct X509Store : C {}
 /// An `EVP_PKEY`: a private or public key.
-priv struct EvpPkey: C {}
+priv struct EvpPkey : C {}
 /// An `SSL_CIPHER`.
-priv struct SslCipher: C {}
+priv struct SslCipher : C {}
 /// An `X509_NAME`: a certificate's subject or issuer.
-priv struct X509Name: C {}
+priv struct X509Name : C {}
 /// An `ASN1_TIME`: a certificate's validity bound.
-priv struct Asn1Time: C {}
+priv struct Asn1Time : C {}
 /// An `EVP_MD`: a digest algorithm.
-priv struct EvpMd: C {}
+priv struct EvpMd : C {}
 /// An `X509_VERIFY_PARAM`: the checks a verification makes (here, the IP address to match).
-priv struct X509VerifyParam: C {}
+priv struct X509VerifyParam : C {}
 
 // `SSL_get_error` results.
 priv const SSL_ERROR_SSL: i32 = 1

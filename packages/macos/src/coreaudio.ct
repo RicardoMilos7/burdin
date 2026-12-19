@@ -44,7 +44,7 @@ type OSStatus = i32
 /// use macos.coreaudio.AudioStreamBasicDescription
 /// assert(AudioStreamBasicDescription.size() == 40)
 /// ```
-struct AudioStreamBasicDescription: C, Copy {
+struct AudioStreamBasicDescription : C, Copy {
     mSampleRate: f64,
     mFormatID: u32,
     mFormatFlags: u32,
@@ -70,7 +70,7 @@ priv const ASBD_ALIGN_CHECK: () = if AudioStreamBasicDescription.align() == 8 {}
 /// use macos.coreaudio.AudioBuffer
 /// assert(AudioBuffer.size() == 16)
 /// ```
-struct AudioBuffer: C, Copy {
+struct AudioBuffer : C, Copy {
     mNumberChannels: u32,
     mDataByteSize: u32,
     mData: CPtr<CVoid>,
@@ -86,7 +86,7 @@ priv const AUDIO_BUFFER_SIZE_CHECK: () = if AudioBuffer.size() == 16 {} else {
 /// use macos.coreaudio.AudioBufferList
 /// assert(AudioBufferList.size() == 24)
 /// ```
-struct AudioBufferList: C, Copy {
+struct AudioBufferList : C, Copy {
     mNumberBuffers: u32,
     mPad: u32,
     mBuffers: [AudioBuffer; 1],
@@ -102,7 +102,7 @@ priv const AUDIO_BUFFER_LIST_SIZE_CHECK: () = if AudioBufferList.size() == 24 {}
 /// use macos.coreaudio.AudioObjectPropertyAddress
 /// assert(AudioObjectPropertyAddress.size() == 12)
 /// ```
-struct AudioObjectPropertyAddress: C, Copy {
+struct AudioObjectPropertyAddress : C, Copy {
     mSelector: u32,
     mScope: u32,
     mElement: u32,
@@ -118,7 +118,7 @@ priv const AOPA_SIZE_CHECK: () = if AudioObjectPropertyAddress.size() == 12 {} e
 /// use macos.coreaudio.AudioValueRange
 /// assert(AudioValueRange.size() == 16)
 /// ```
-struct AudioValueRange: C, Copy {
+struct AudioValueRange : C, Copy {
     mMinimum: f64,
     mMaximum: f64,
 }
@@ -133,7 +133,7 @@ priv const AUDIO_VALUE_RANGE_SIZE_CHECK: () = if AudioValueRange.size() == 16 {}
 /// use macos.coreaudio.SMPTETime
 /// assert(SMPTETime.size() == 24)
 /// ```
-struct SMPTETime: C, Copy {
+struct SMPTETime : C, Copy {
     mSubframes: i16,
     mSubframeDivisor: i16,
     mCounter: u32,
@@ -155,7 +155,7 @@ priv const SMPTE_TIME_SIZE_CHECK: () = if SMPTETime.size() == 24 {} else {
 /// use macos.coreaudio.AudioTimeStamp
 /// assert(AudioTimeStamp.size() == 64)
 /// ```
-struct AudioTimeStamp: C, Copy {
+struct AudioTimeStamp : C, Copy {
     mSampleTime: f64,
     mHostTime: u64,
     mRateScalar: f64,
@@ -175,7 +175,7 @@ priv const AUDIO_TIMESTAMP_SIZE_CHECK: () = if AudioTimeStamp.size() == 64 {} el
 /// use macos.coreaudio.AudioQueueBuffer
 /// assert(AudioQueueBuffer.size() == 56)
 /// ```
-struct AudioQueueBuffer: C, Copy {
+struct AudioQueueBuffer : C, Copy {
     mAudioDataBytesCapacity: u32,
     mAudioData: CPtr<CVoid>,
     mAudioDataByteSize: u32,

@@ -106,25 +106,25 @@ priv const BCRYPT_PAD_PKCS1: u32 = 2
 // ----- the structs, by their C layout ---------------------------------------------------------------------------------
 
 /// `SecHandle` (`CredHandle`, `CtxtHandle`).
-priv struct SecHandle: C {
+priv struct SecHandle : C {
     lower: usize,
     upper: usize,
 }
 
-priv struct SecBuffer: C {
+priv struct SecBuffer : C {
     size: u32,
     kind: u32,
     data: CPtr<u8>,
 }
 
-priv struct SecBufferDesc: C {
+priv struct SecBufferDesc : C {
     version: u32,
     count: u32,
     buffers: CPtr<SecBuffer>,
 }
 
 /// `TLS_PARAMETERS`: here only the protocols to refuse.
-priv struct TlsParameters: C {
+priv struct TlsParameters : C {
     alpn_count: u32,
     alpn_ids: CPtr<u8>,
     disabled_protocols: u32,
@@ -134,7 +134,7 @@ priv struct TlsParameters: C {
 }
 
 /// `SCH_CREDENTIALS`, the credential structure that enables TLS 1.3.
-priv struct SchCredentials: C {
+priv struct SchCredentials : C {
     version: u32,
     cred_format: u32,
     count: u32,
@@ -149,7 +149,7 @@ priv struct SchCredentials: C {
 }
 
 /// `CERT_CONTEXT`.
-priv struct CertContext: C {
+priv struct CertContext : C {
     encoding: u32,
     encoded: CPtr<u8>,
     encoded_size: u32,
@@ -158,30 +158,30 @@ priv struct CertContext: C {
 }
 
 /// `CRYPT_INTEGER_BLOB` and the other `{ cbData, pbData }` blobs.
-priv struct Blob: C {
+priv struct Blob : C {
     size: u32,
     data: CPtr<u8>,
 }
 
-priv struct BitBlob: C {
+priv struct BitBlob : C {
     size: u32,
     data: CPtr<u8>,
     unused: u32,
 }
 
-priv struct AlgId: C {
+priv struct AlgId : C {
     oid: CPtr<u8>,
     params: Blob,
 }
 
 /// `CERT_PUBLIC_KEY_INFO`.
-priv struct PublicKeyInfo: C {
+priv struct PublicKeyInfo : C {
     algorithm: AlgId,
     key: BitBlob,
 }
 
 /// `CERT_INFO`.
-priv struct CertInfo: C {
+priv struct CertInfo : C {
     version: u32,
     serial: Blob,
     signature: AlgId,
@@ -195,7 +195,7 @@ priv struct CertInfo: C {
 }
 
 /// `CRYPT_KEY_PROV_INFO`: names the CNG key behind a certificate, which is how SChannel finds it.
-priv struct KeyProvInfo: C {
+priv struct KeyProvInfo : C {
     container: CPtr<u16>,
     provider: CPtr<u16>,
     provider_type: u32,
@@ -205,12 +205,12 @@ priv struct KeyProvInfo: C {
     key_spec: u32,
 }
 
-priv struct FileTime: C {
+priv struct FileTime : C {
     low: u32,
     high: u32,
 }
 
-priv struct SystemTime: C {
+priv struct SystemTime : C {
     year: u16,
     month: u16,
     weekday: u16,
@@ -221,7 +221,7 @@ priv struct SystemTime: C {
     millis: u16,
 }
 
-priv struct ChainEngineConfig: C {
+priv struct ChainEngineConfig : C {
     size: u32,
     restricted_root: CPtr<u8>,
     restricted_trust: CPtr<u8>,
@@ -237,27 +237,27 @@ priv struct ChainEngineConfig: C {
     exclusive_flags: u32,
 }
 
-priv struct ChainPara: C {
+priv struct ChainPara : C {
     size: u32,
     match_type: u32,
     usage_count: u32,
     usage_list: CPtr<u8>,
 }
 
-priv struct ChainPolicyPara: C {
+priv struct ChainPolicyPara : C {
     size: u32,
     flags: u32,
     extra: CPtr<u8>,
 }
 
-priv struct SslPolicyPara: C {
+priv struct SslPolicyPara : C {
     size: u32,
     auth_type: u32,
     checks: u32,
     server_name: CPtr<u16>,
 }
 
-priv struct ChainPolicyStatus: C {
+priv struct ChainPolicyStatus : C {
     size: u32,
     code: u32,
     chain_index: i32,
@@ -266,7 +266,7 @@ priv struct ChainPolicyStatus: C {
 }
 
 /// The start of `CERT_CHAIN_CONTEXT`.
-priv struct ChainContext: C {
+priv struct ChainContext : C {
     size: u32,
     error_status: u32,
     info_status: u32,
@@ -275,7 +275,7 @@ priv struct ChainContext: C {
 }
 
 /// The start of `CERT_SIMPLE_CHAIN`.
-priv struct SimpleChain: C {
+priv struct SimpleChain : C {
     size: u32,
     error_status: u32,
     info_status: u32,
@@ -284,14 +284,14 @@ priv struct SimpleChain: C {
 }
 
 /// The start of `CERT_CHAIN_ELEMENT`.
-priv struct ChainElement: C {
+priv struct ChainElement : C {
     size: u32,
     cert: CPtr<CertContext>,
     error_status: u32,
     info_status: u32,
 }
 
-priv struct StreamSizes: C {
+priv struct StreamSizes : C {
     header: u32,
     trailer: u32,
     max_message: u32,
@@ -485,7 +485,7 @@ priv unsafe fn bytes_at(data: [u8]): CPtr<u8> {
 
 /// A growable byte buffer in C memory. The engine keeps three per connection: the peer's bytes not yet consumed, the
 /// bytes waiting to be sent, and decrypted bytes not yet returned.
-priv struct Buf: C {
+priv struct Buf : C {
     data: CPtr<u8>,
     len: usize,
     cap: usize,
@@ -838,7 +838,7 @@ priv unsafe fn cert_fingerprint(cert: CPtr<CertContext>): String {
 
 /// What a `PrivateKey` owns on Windows: the PKCS#8 encoding of the key, in C memory. A configuration imports it into
 /// CNG when it is built, so a key may be dropped while a configuration that used it lives.
-priv struct KeyBlock: C {
+priv struct KeyBlock : C {
     der: CPtr<u8>,
     len: usize,
 }
@@ -1019,7 +1019,7 @@ priv const MODE_SKIP: u32 = 3
 /// What a configuration is on Windows: the settings the builder methods change, and the Crypt32 and CNG objects they
 /// make. It is allocated with `calloc` and reached through the `ctx` pointer of `ClientConfig` and `ServerConfig`. A
 /// connection reads it only while its handshake runs.
-priv struct WinConfig: C {
+priv struct WinConfig : C {
     server: u32,
     /// 0 is TLS 1.2 and 1 is TLS 1.3.
     min_version: u32,
@@ -1401,7 +1401,7 @@ priv const NEXT_EOF: u32 = 4
 /// `Buf`s are `bufs[0]` (the peer's bytes not yet consumed), `bufs[1]` (bytes waiting to be sent), and `bufs[2]`
 /// (decrypted bytes not yet returned). `handles[0]` is the credential and `handles[1]` the security context.
 /// `buffers` and `descs` are the argument blocks of the SSPI calls, kept here so their addresses are stable.
-priv struct WinConn: C {
+priv struct WinConn : C {
     cfg: CPtr<WinConfig>,
     server: u32,
     skip: u32,

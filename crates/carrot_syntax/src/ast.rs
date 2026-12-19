@@ -139,7 +139,7 @@ pub enum Item {
     Impl(ImplBlock),
     Interface(InterfaceDecl),
     Extern(ExternBlock),
-    /// `extern "C" fn ... { ... }`: a Carrot function exported with the C ABI (issue #489).
+    /// `c fn ... { ... }`: a Carrot function exported with the C ABI (issue #489).
     ExternFn(ExternFnDecl),
     /// `const assert(cond, "message")` at module level (`spec/const-eval.md`, CE13).
     ConstAssert(ConstAssert),
@@ -207,7 +207,7 @@ pub struct UseDecl {
     pub span: Span,
 }
 
-/// `extern "C" { fn ... }`: C functions the program calls, declared without a body.
+/// `c { fn ... }`: C functions the program calls, declared without a body.
 #[derive(Debug, Clone)]
 pub struct ExternBlock {
     pub abi: String,
@@ -233,7 +233,7 @@ pub struct StructDecl {
     pub annotations: Vec<Annotation>,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
-    /// `repr(C)`: the struct has the C layout and crosses the C ABI by value.
+    /// `: C`: target C layout; by-value ABI eligibility still requires C-compatible fields and no Drop.
     pub repr_c: bool,
     /// A C union: every member starts at byte zero.
     pub is_union: bool,
@@ -405,8 +405,8 @@ pub enum Convention {
 pub struct FnDecl {
     pub is_priv: bool,
     pub is_unsafe: bool,
-    /// `blocking fn`: an `extern` function that may block its thread, so a task's call runs it on a helper thread
-    /// (`spec/io.md`, IO4). Only an `extern "C"` declaration may carry it.
+    /// `blocking fn`: a `c` function that may block its thread, so a task's call runs it on a helper thread
+    /// (`spec/io.md`, IO4). Only a `c` declaration may carry it.
     pub is_blocking: bool,
     pub name: Ident,
     pub generics: Vec<GenericParam>,
@@ -417,7 +417,7 @@ pub struct FnDecl {
     pub where_clause: Vec<WherePred>,
     /// The body, read through [`LazyBlock`]: a tree loaded from a library decodes it the first time it is used.
     pub body: LazyBlock,
-    /// `false` for a declaration without a body: an `extern` function, an interface method that is only declared,
+    /// `false` for a declaration without a body: a `c` function, an interface method that is only declared,
     /// or a free function or extension method written for the tools, such as `fn List<T>.push(mut self, own x: T)`
     /// in `std/src/builtins.ct`, the signature of a compiler-provided method (`spec/stdlib.md`). In a program, the
     /// last two are an error.

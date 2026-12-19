@@ -999,8 +999,9 @@ every declaration of one symbol use the same signature. The first declaration de
 
 ## E0164: Unsupported `repr`
 
-Supported layouts are `: C`, `: C repr(packed)`, and `: C repr(packed(N))`.
-The packing cap must be 1, 2, 4, 8, or 16. A union requires plain `: C`.
+C layout uses the declaration marker `: C`. Packed structs additionally use `repr(packed)` or `repr(packed(N))`.
+The packing cap must be 1, 2, 4, 8, or 16. A union uses `: C` without packing. The marker may appear only once.
+The old `repr(C)` and `repr(C, packed...)` spellings are rejected.
 
 <!-- error-example: E0164 -->
 ```carrot
@@ -1013,7 +1014,7 @@ fn main() {}
 ```
 <!-- /error-example -->
 
-**How to fix:** put `C` in the record’s interface list. For a packed struct, write `: C repr(packed)` or `: C repr(packed(N))`. Remove the layout clause for an ordinary struct.
+**How to fix:** write `: C` (and `repr(packed...)` only for packing), or remove the representation clause to keep the default layout.
 
 ## E0170: Invalid test attribute
 

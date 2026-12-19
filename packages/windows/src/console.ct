@@ -52,7 +52,7 @@ const CP_UTF8: u32 = 65001
 /// use windows.console.COORD
 /// assert(COORD.size() > 0)
 /// ```
-struct COORD: C, Copy {
+struct COORD : C, Copy {
     X: i16,
     Y: i16,
 }
@@ -68,7 +68,7 @@ priv const COORD_ALIGN_CHECK: () = if COORD.align() == 2 {} else {
 /// use windows.console.SMALL_RECT
 /// assert(SMALL_RECT.size() > 0)
 /// ```
-struct SMALL_RECT: C, Copy {
+struct SMALL_RECT : C, Copy {
     Left: i16,
     Top: i16,
     Right: i16,
@@ -86,7 +86,7 @@ priv const SMALL_RECT_ALIGN_CHECK: () = if SMALL_RECT.align() == 2 {} else {
 /// use windows.console.CONSOLE_SCREEN_BUFFER_INFO
 /// assert(CONSOLE_SCREEN_BUFFER_INFO.size() > 0)
 /// ```
-struct CONSOLE_SCREEN_BUFFER_INFO: C, Copy {
+struct CONSOLE_SCREEN_BUFFER_INFO : C, Copy {
     dwSize: COORD,
     dwCursorPosition: COORD,
     wAttributes: u16,

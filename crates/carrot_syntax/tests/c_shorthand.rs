@@ -60,7 +60,9 @@ fn c_function_pointer_types_are_typed_and_variadic() {
 
 #[test]
 fn c_remains_an_identifier_outside_c_item_and_type_prefixes() {
-    let (_, errors) = parse("struct c { x: i32 }\nfn c(c: c): c { c }\nfn main() { let c = 1\nc }\ntype Alias = c\n");
+    let (_, errors) = parse(
+        "struct c { x: i32 }\nfn c(c: c): c { c }\nfn main() { let c = 1\nc }\ntype Alias = c\nfn after_type() {}\n",
+    );
     assert_eq!(errors, "");
 }
 

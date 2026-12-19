@@ -159,12 +159,13 @@ WherePred     = Type ":" Bounds
                                                            The expression takes no struct literal, so `{` after it
                                                            opens the body *)
 
-StructItem    = { AnnotationList } [ "priv" ] "struct" IDENT [ GenericParams ] [ Derives ] [ "repr(C)" ] "{" [ FieldList ] "}" ;
+StructItem    = { AnnotationList } [ "priv" ] "struct" IDENT [ GenericParams ] [ Derives ] [ Packing ] "{" [ FieldList ] "}" ;
 FieldList     = Field { Sep Field } [ Sep ] ;
 Field         = { AnnotationList } [ "priv" ] IDENT ":" Type ;
 (* `: A, B` after the name: the interfaces the declaration implements by itself, each a built-in derive or an
    interface whose methods all have defaults. No trailing comma. `derives.md`, issue #825. *)
 Derives       = ":" TypePath { "," TypePath } ;
+Packing       = "repr" "(" "packed" [ "(" INT ")" ] ")" ;
 
 (* `annotation Name ...`: metadata declaration (`spec/reflection.md`, RFL16-RFL17). `annotation` is contextual. *)
 AnnotationItem = [ "priv" ] "annotation" IDENT { AnnotationClause } [ "{" [ AnnotationFieldList ] "}" ] ;
@@ -268,9 +269,18 @@ is a type path, which may name the arguments of a generic type (`Stack<i32>`, `P
 are not types are the block's own parameters, and the block covers the instances they match (`impls.md` IM1-IM2).
 An impl block may name the type through a type alias (`type-aliases.md` AL5).
 
-**`repr(C)`.** `struct Name repr(C) { ... }` gives a struct the C layout: fields in declaration order with C padding
-and alignment, reported by `Type.size()` and `Type.align()`. It may be used behind `CPtr<T>` in the C bridge; passing
-or returning it by value across the C ABI is E0162 (`stdlib.md`). `repr(...)` with another ABI is E0164.
+**C record layout.** `struct Name: C { ... }` gives a struct the target C layout: fields in declaration order
+with C padding and alignment, reported by `Type.size()` and `Type.align()`. `C` is a contextual declaration marker
+in the interface list, not an interface or a generic bound; it may appear before or after actual derives, once.
+Only a bare `C` names the marker (`module.C` and `C<T>` remain ordinary interface paths). It does not impose a new
+field check at the declaration: passing the record by value across the C ABI still requires recursively C-compatible
+fields and no `Drop`, under the existing CA/CU rules. Unions use the same marker (`union Value: C { ... }`).
+
+Packed structs use `: C repr(packed)` or `: C repr(packed(N))`; the default packing cap is one byte and `N` is
+1, 2, 4, 8, or 16. Packing without `C`, an unsupported representation, a repeated `C` marker, or the removed
+`repr(C)` / `repr(C, packed...)` spelling is E0164. The old syntax is not an alias: replace natural layout with
+`: C`, and packed layout with `: C repr(packed...)`. A union still has no generic parameters, derives or packing
+(CU1); `C` selects its layout and is not counted as a derive.
 
 **C items.** `c { ... }` and a bodyless `c fn` declare C functions. A top-level `c fn` with a body exports a
 Carrot function under its plain C symbol. The old ABI-string syntax `extern "C"` is rejected (E0001); use `c`
@@ -617,6 +627,11 @@ This form always denotes the target C ABI.
 
 ### C record layouts (CU1–CU3)
 
-`UnionItem = [ "priv" ] "union" IDENT "repr" "(" "C" ")" "{" { FieldDecl } "}" ;`
-`union` is contextual at item start. A struct's representation clause may be
-`repr(C, packed)` or `repr(C, packed(N))`.
+`UnionItem = [ "priv" ] "union" IDENT ":" "C" "{" { FieldDecl } "}" ;`
+`union` is contextual at item start. A packed struct combines the `C` declaration marker with
+`repr(packed)` or `repr(packed(N))`. The removed `repr(C...)` form is E0164.
+
+
+Marker-layout witnesses: `tests/m08_modules/c_layout_marker.ct`, `c_layout_marker_invalid.ct`, and
+`c_layout_removed.ct`; parser tests in `parser::c_layout_tests` and formatter test
+`c_layout_markers_are_preserved_with_order_and_packing` pin lowering, diagnostics, and spelling.

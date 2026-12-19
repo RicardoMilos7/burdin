@@ -38,7 +38,7 @@ const VMIN: i32 = 6
 /// use linux.termios.termios
 /// assert(termios.size() > 0)
 /// ```
-struct termios: C, Copy {
+struct termios : C, Copy {
     c_iflag: u32,
     c_oflag: u32,
     c_cflag: u32,

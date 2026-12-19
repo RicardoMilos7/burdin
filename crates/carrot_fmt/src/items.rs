@@ -201,6 +201,7 @@ impl Fmt<'_> {
             || self.at_fuzz_item()
             || self.at(&TokenKind::Hash)
             || self.at_annotation_decl()
+            || lookahead::c_item_ahead(&self.raw, self.pos)
         {
             return true;
         }
@@ -216,7 +217,7 @@ impl Fmt<'_> {
                 | TokenKind::Type
                 | TokenKind::Const
                 | TokenKind::Extern
-        ) || matches!(self.kind(), TokenKind::Ident(w) if w == "static" || w == "union" || w == "c")
+        ) || matches!(self.kind(), TokenKind::Ident(w) if w == "static" || w == "union")
     }
 
     fn at_test_item(&self) -> bool {
@@ -295,7 +296,7 @@ impl Fmt<'_> {
             {
                 self.static_decl()?
             }
-            TokenKind::Ident(word) if word == "c" && matches!(self.nth(1), TokenKind::LBrace | TokenKind::Fn | TokenKind::Priv | TokenKind::Unsafe | TokenKind::Ident(_)) => self.c_item()?,
+            TokenKind::Ident(_) if lookahead::c_item_ahead(&self.raw, self.pos) => self.c_item()?,
             TokenKind::Ident(word) if word == "annotation" && matches!(self.nth(1), TokenKind::Ident(_)) => {
                 self.annotation_decl()?
             }
@@ -366,7 +367,7 @@ impl Fmt<'_> {
             parts.push(self.generic_params()?);
         }
         let params = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| f.param())?;
-        parts.push(self.list_doc(params, false));
+        parts.push(self.params_doc(params));
         if self.at(&TokenKind::Colon) {
             parts.push(self.tok_doc());
             parts.push(space());

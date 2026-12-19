@@ -3799,9 +3799,7 @@ priv fn list_coreaudio_devices(): List<DeviceInfo> {
         match cf_opt {
             Result.Ok(cf) => {
                 match cf.symbol("CFStringGetCString") {
-                    Result.Ok(p) => {
-                        cf_get_cstr = Option.Some(p as c fn(CPtr<CVoid>, CPtr<CChar>, i64, u32): u8)
-                    }
+                    Result.Ok(p) => { cf_get_cstr = Option.Some(p as c fn(CPtr<CVoid>, CPtr<CChar>, i64, u32): u8) }
                     Result.Err(_) => {}
                 }
                 match cf.symbol("CFRelease") {

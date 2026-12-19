@@ -305,7 +305,7 @@ impl FnCx<'_> {
         mk(kind, ret, span)
     }
 
-    /// A call to an `extern "C"` function: it always requires an `unsafe` context, and its arguments are passed
+    /// A call to an `c` function: it always requires an `unsafe` context, and its arguments are passed
     /// by value.
     fn extern_call(&mut self, name: &ast::Ident, id: usize, args: &[ast::Arg], span: Span) -> tir::Expr {
         let info = &self.globals.externs[id];
@@ -2879,7 +2879,7 @@ impl FnCx<'_> {
         if name.name == "from" && matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) {
             return self.primitive_from_call(ty, args, span);
         }
-        // `Type.size()` and `Type.align()`: the C layout of a type, for `repr(C)` size assertions (issue #490).
+        // `Type.size()` and `Type.align()`: the C layout of a type, for `C` layout size assertions (issue #490).
         if matches!(name.name.as_str(), "size" | "align") && args.is_empty() {
             let user_method = crate::globals::adt_key(ty).is_some_and(|key| self.globals.has_method(key, &name.name));
             if !user_method {

@@ -5,7 +5,7 @@ priv use terminal.TerminalError
 
 priv const ESC: char = (27 as u32).to_char().unwrap()
 
-priv struct ScreenInfo: C {
+priv struct ScreenInfo : C {
     buffer_x: i16,
     buffer_y: i16,
     cursor_x: i16,
@@ -21,7 +21,7 @@ priv struct ScreenInfo: C {
 
 // INPUT_RECORD's union is four 32-bit words. Its members have the same offsets
 // on the 64-bit Windows targets. Decode the members by the record tag.
-priv struct InputRecord: C, Copy {
+priv struct InputRecord : C, Copy {
     kind: u16,
     padding: u16,
     words: [u32; 4],

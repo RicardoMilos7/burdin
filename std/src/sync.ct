@@ -23,7 +23,7 @@ use task.{Waiter, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_ne
 use time.{Duration, Instant}
 
 /// The type-erased state of a lock. Guarded by the scheduler's lock.
-priv struct LockHead: C {
+priv struct LockHead : C {
     /// 1 while a writer holds the lock.
     writer: usize,
     /// The number of readers holding the lock.
@@ -35,7 +35,7 @@ priv struct LockHead: C {
 }
 
 /// A waiter's registration with one lock: it is in the lock's list while `linked` is 1.
-priv struct LockLink: C {
+priv struct LockLink : C {
     next: CPtr<LockLink>,
     waiter: CPtr<Waiter>,
     head: CPtr<LockHead>,

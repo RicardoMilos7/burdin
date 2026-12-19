@@ -17,7 +17,7 @@ struct TerminalSize : Copy, Clone, Eq, Debug {
     height: usize,
 }
 
-priv struct ScreenInfo: C {
+priv struct ScreenInfo : C {
     buffer_x: i16,
     buffer_y: i16,
     cursor_x: i16,

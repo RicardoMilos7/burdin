@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn function_heads_drop_the_body_and_priv() {
-        let src = "fn add<T: Add>(a: T,\n    b: T = zero()): T\n    where T: Copy {\n    a + b\n}\nextern \"C\" {\n    fn abs(x: i32): i32\n}\n";
+        let src = "fn add<T: Add>(a: T,\n    b: T = zero()): T\n    where T: Copy {\n    a + b\n}\nc {\n    fn abs(x: i32): i32\n}\n";
         let ast = parse(src);
         let Item::Fn(f) = &ast.items[0] else { panic!() };
         assert_eq!(fn_head(src, f), "fn add<T: Add>(a: T, b: T = zero()): T where T: Copy");

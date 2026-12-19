@@ -38,7 +38,7 @@ const VTIME: i32 = 17
 /// use macos.termios.termios
 /// assert(termios.size() > 0)
 /// ```
-struct termios: C, Copy {
+struct termios : C, Copy {
     c_iflag: u64,
     c_oflag: u64,
     c_cflag: u64,

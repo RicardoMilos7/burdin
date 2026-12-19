@@ -53,6 +53,7 @@ module.exports = grammar({
     _item: $ => choice($._hole_item, ':'),
 
     _hole_item: $ => choice(
+      $.c_declaration,
       $.function_declaration,
       $.type_declaration,
       $.test_declaration,
@@ -71,12 +72,26 @@ module.exports = grammar({
       $.self,
       $.self_type,
       $.identifier,
+      alias('c', $.identifier),
       ...KEYWORDS.filter(k => !['true', 'false', 'self', 'Self'].includes(k)),
       ...OPERATORS,
       ',',
       ';',
       '.',
     ),
+
+    // Contextual C declarations and function-pointer types. `c` remains an ordinary identifier elsewhere.
+    // Only the prefix is structural, just like `fn name`; signatures and bodies remain lexical items.
+    c_declaration: $ => prec.right(4, seq(
+      field('keyword', alias('c', $.identifier)),
+      choice(
+        $.block,
+        seq(
+          repeat(field('modifier', choice('priv', alias('blocking', $.identifier), 'unsafe'))),
+          choice($.function_declaration, seq('fn', $.parenthesized)),
+        ),
+      ),
+    )),
 
     // `fn name` and the extension form `fn Type.name`.
     function_declaration: $ => prec.right(2, seq(
@@ -85,9 +100,9 @@ module.exports = grammar({
       field('name', $.identifier),
     )),
 
-    type_declaration: $ => prec(2, seq(
+    type_declaration: $ => prec(5, seq(
       field('kind', choice(...TYPE_DECLARATIONS)),
-      field('name', $.identifier),
+      field('name', choice($.identifier, alias('c', $.identifier))),
     )),
 
     // `test` is contextual: a test item is the word `test` followed by its name (spec/test-runner.md).
@@ -126,12 +141,12 @@ module.exports = grammar({
 
     argument_name: $ => prec(3, seq(field('name', $.identifier), ':')),
 
-    call: $ => prec(1, seq(field('function', $.identifier), field('arguments', $.arguments))),
+    call: $ => prec(1, seq(field('function', choice($.identifier, alias('c', $.identifier))), field('arguments', $.arguments))),
 
     // `.name` and `.name(...)`: a field, a method, an enum variant, or a module member.
     member: $ => prec.right(1, seq(
       '.',
-      field('name', choice($.identifier, ...MEMBER_KEYWORDS.map(k => alias(k, $.identifier)))),
+      field('name', choice($.identifier, alias('c', $.identifier), ...MEMBER_KEYWORDS.map(k => alias(k, $.identifier)))),
       optional(field('arguments', $.arguments)),
     )),
 

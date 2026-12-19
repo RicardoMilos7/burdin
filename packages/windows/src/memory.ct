@@ -24,7 +24,7 @@ const PAGE_EXECUTE_READWRITE: u32 = 64
 /// use windows.memory.SYSTEM_INFO
 /// assert(SYSTEM_INFO.size() > 0)
 /// ```
-struct SYSTEM_INFO: C, Copy {
+struct SYSTEM_INFO : C, Copy {
     wProcessorArchitecture: u16,
     wReserved: u16,
     dwPageSize: u32,

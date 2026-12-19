@@ -147,7 +147,7 @@ fn extract_module(cx: &Ctx, m: &ModuleInput) -> Module {
             ast::Item::Extern(block) => {
                 for d in &block.decls {
                     if cx.keep(block.is_priv || d.is_priv) && !docs::is_internal_name(&d.name.name) {
-                        let sig = format!("extern \"{}\" {}", block.abi, signature::fn_head(text, d));
+                        let sig = format!("c {}", signature::fn_head(text, d));
                         items.push(simple_item(
                             cx,
                             text,
@@ -227,7 +227,7 @@ fn item_of(cx: &Ctx, text: &str, item: &ast::Item) -> Option<Item> {
     Some(match item {
         ast::Item::Fn(f) => simple_item(cx, text, kind, &f.name, f.span, signature::fn_head(text, f), private),
         ast::Item::ExternFn(x) => {
-            let sig = format!("extern \"{}\" {}", x.abi, signature::fn_head(text, &x.decl));
+            let sig = format!("c {}", signature::fn_head(text, &x.decl));
             simple_item(cx, text, kind, &x.decl.name, x.decl.span, sig, private)
         }
         ast::Item::Struct(s) => {

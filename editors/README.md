@@ -91,7 +91,7 @@ the grammar's directory. After changing the grammar or its `src/`, commit it and
 `tree-sitter-carrot/` is the grammar Zed highlights with. Like the TextMate grammar, it is lexical: comments, strings
 with their `{...}` holes and format specifiers, numbers, keywords, and operators, nested by their brackets, plus the
 shapes highlighting needs (the name after `fn`, `struct`, `enum`, `interface`, `type`, and `error`; calls; members after
-`.`; `test "..."`; an `annotation` declaration's head; `#[...]` annotation lists). It does not parse statements, so a new expression form needs no change; the language server's
+`.`; contextual `c` blocks/functions/types; `test "..."`; an `annotation` declaration's head; `#[...]` annotation lists). It does not parse statements, so a new expression form needs no change; the language server's
 semantic tokens color names by what they resolve to. `queries/highlights.scm` is the highlighting, and
 `zed/languages/carrot/highlights.scm` is a copy of it.
 
@@ -106,6 +106,16 @@ npx tree-sitter-cli@0.26.13 test                 # test/corpus (trees) and test/
 then copy `queries/highlights.scm` to `zed/languages/carrot/`. `carrot_test_driver check_lsp` checks that the grammar's keywords
 are the lexer's, that `src/` is not older than them, that every node and field the queries name exists, and that the two
 copies of `highlights.scm` agree.
+
+The `c` in a C block, declaration/export, or function-pointer type is contextual, not a global keyword. Both
+highlighters leave variables, parameters, calls, and members named `c` alone; `C` in a layout marker is colored as
+a type. The VS Code grammar has a real TextMate/Oniguruma regression test (development dependencies only):
+
+```
+cd editors/vscode
+npm install
+npm run test:grammar
+```
 
 ## Neovim
 

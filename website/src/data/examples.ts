@@ -149,9 +149,9 @@ export const examples: Example[] = [
 	},
 	{
 		slug: 'c-interop',
-		title: 'Calling C with extern "C"',
-		description: 'Declare C standard library functions with extern "C", pass a CString, and call them inside unsafe.',
-		features: ['extern "C"', 'CString', 'unsafe'],
+		title: 'Calling C from Carrot',
+		description: 'Declare C standard library functions with a c declaration, pass a CString, and call them inside unsafe.',
+		features: ['C interop', 'CString', 'unsafe'],
 		file: 'c-interop.ct',
 		source: cInteropSource,
 		output: cInteropOutput,

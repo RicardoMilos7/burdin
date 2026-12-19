@@ -62,7 +62,7 @@ pub fn generate(options: &Options) -> Result<Output, Error> {
     let header = options.header.display().to_string().replace('\\', "/");
     let settings = parse::Settings {
         wrappers: options.wrappers.is_some(),
-        long_bits: if cfg!(windows) { 32 } else { 64 },
+        long_bits: unit.long_bits().map_err(Error::Clang)?,
         include_headers: options.include_headers.clone(),
     };
     let generated = parse::generate(&unit, &header, settings);
@@ -79,7 +79,7 @@ pub fn generate(options: &Options) -> Result<Output, Error> {
         None => None,
     };
     let warnings = generated.module.notes.clone();
-    Ok(Output { module: generated.module.render(), wrappers, warnings, inputs: unit.inputs() })
+    Ok(Output { module: generated.module.render(), wrappers, warnings, inputs: unit.inputs().map_err(Error::Clang)? })
 }
 
 /// The command line the C front end is given: `-x c`, the caller's options, and on macOS the SDK's sysroot when the

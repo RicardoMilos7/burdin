@@ -22,12 +22,12 @@ c {
     priv fn GetProcessHandleCount(process: CPtr<CVoid>, count: CPtr<u32>): i32
 }
 
-priv struct TimevalLinux: C {
+priv struct TimevalLinux : C {
     tv_sec: i64,
     tv_usec: i64,
 }
 
-priv struct RUsageLinux: C {
+priv struct RUsageLinux : C {
     ru_utime: TimevalLinux,
     ru_stime: TimevalLinux,
     ru_maxrss: i64,
@@ -46,12 +46,12 @@ priv struct RUsageLinux: C {
     ru_nivcsw: i64,
 }
 
-priv struct TimevalMac: C {
+priv struct TimevalMac : C {
     tv_sec: i64,
     tv_usec: i32,
 }
 
-priv struct RUsageMac: C {
+priv struct RUsageMac : C {
     ru_utime: TimevalMac,
     ru_stime: TimevalMac,
     ru_maxrss: i64,
@@ -70,12 +70,12 @@ priv struct RUsageMac: C {
     ru_nivcsw: i64,
 }
 
-priv struct FileTime: C {
+priv struct FileTime : C {
     low: u32,
     high: u32,
 }
 
-priv struct ProcessMemoryCounters: C {
+priv struct ProcessMemoryCounters : C {
     cb: u32,
     page_fault_count: u32,
     peak_working_set_size: usize,

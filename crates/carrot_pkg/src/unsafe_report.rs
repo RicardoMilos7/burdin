@@ -4,6 +4,9 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use carrot_diag::{Diagnostics, FileId};
+use carrot_syntax::{lexer, token::TokenKind};
+
 use carrot_query::lockfile::{self, Lockfile};
 
 /// Unsafe & foreign-code counts for one package.
@@ -109,19 +112,40 @@ fn json_str(s: &str) -> String {
     out
 }
 
-/// Scan a Carrot source file for `unsafe`, raw-pointer operations, and `extern "C"`.
+/// Scan a Carrot source file for `unsafe`, raw-pointer operations, and C ABI groups/signatures.
+/// The `extern_c_decls` report field retains its JSON name, but scans the current `c` spelling.
+/// Foreign syntax is token-scanned so comments, strings, and ordinary identifiers named `c` do not count.
 pub fn scan_carrot_source(src: &str) -> (usize, usize, usize) {
     let mut unsafe_blocks = 0usize;
     let mut raw_ptrs = 0usize;
-    let mut extern_c = 0usize;
+    let mut diags = Diagnostics::default();
+    let lexed = lexer::lex(FileId(0), src, &mut diags);
+    let tokens = &lexed.tokens;
+    let extern_c = tokens
+        .iter()
+        .enumerate()
+        .filter(|(i, token)| {
+            if !matches!(&token.kind, TokenKind::Ident(name) if name == "c")
+                || (*i > 0 && tokens[*i - 1].kind == TokenKind::Dot)
+            {
+                return false;
+            }
+            let mut j = *i + 1;
+            while let Some(token) = tokens.get(j) {
+                match &token.kind {
+                    TokenKind::Priv | TokenKind::Unsafe => j += 1,
+                    TokenKind::Ident(name) if name == "blocking" => j += 1,
+                    _ => break,
+                }
+            }
+            tokens.get(j).is_some_and(|t| matches!(t.kind, TokenKind::LBrace | TokenKind::Fn))
+        })
+        .count();
 
     for raw_line in src.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
-        }
-        if line.contains("extern \"C\"") {
-            extern_c += 1;
         }
         if line.contains("unsafe ") || line.contains("unsafe{") {
             unsafe_blocks += 1;
@@ -270,8 +294,8 @@ mod tests {
     #[test]
     fn scans_unsafe_raw_ptr_and_extern_c() {
         let src = r#"
-extern "C" {
-    fn puts(s: *const u8) -> i32
+c {
+    fn puts(s: *const u8): i32
 }
 fn demo() {
     let p = buf.as_ptr()
@@ -284,5 +308,25 @@ fn demo() {
         assert_eq!(u, 1);
         assert_eq!(r, 2);
         assert_eq!(e, 1);
+    }
+    #[test]
+    fn scans_c_groups_and_signatures_without_counting_ordinary_c_names_or_text() {
+        let source = r#"
+// c { fn ignored() }
+/* c fn ignored_too() */
+let c = 1
+let abc = c + 1
+let description = "c fn example()"
+fn ordinary(c: i32) { c.to_string() }
+c /* comment before the declaration */ {
+    fn from_c()
+}
+priv c blocking fn read(): i32
+c fn exported(): i32 { 42 }
+type Callback = c fn(i32): i32
+"#;
+        let (_, _, count) = scan_carrot_source(source);
+        assert_eq!(count, 4);
+        assert_eq!(scan_carrot_source("let c = value\nlet s = c\"literal\"\n").2, 0);
     }
 }

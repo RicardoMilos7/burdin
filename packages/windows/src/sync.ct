@@ -6,7 +6,7 @@
 /// use windows.sync.CRITICAL_SECTION
 /// assert(CRITICAL_SECTION.size() > 0)
 /// ```
-struct CRITICAL_SECTION: C, Copy {
+struct CRITICAL_SECTION : C, Copy {
     DebugInfo: CPtr<CVoid>,
     LockCount: i32,
     RecursionCount: i32,

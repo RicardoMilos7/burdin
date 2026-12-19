@@ -108,7 +108,7 @@ const NOTE_REVOKE: u32 = 64
 /// use macos.files.pollfd
 /// assert(pollfd.size() > 0)
 /// ```
-struct pollfd: C, Copy {
+struct pollfd : C, Copy {
     fd: i32,
     events: i16,
     revents: i16,
@@ -125,7 +125,7 @@ priv const POLLFD_ALIGN_CHECK: () = if pollfd.align() == 4 {} else {
 /// use macos.files.kevent_t
 /// assert(kevent_t.size() > 0)
 /// ```
-struct kevent_t: C, Copy {
+struct kevent_t : C, Copy {
     ident: usize,
     filter: i16,
     flags: u16,
@@ -145,7 +145,7 @@ priv const KEVENT_T_ALIGN_CHECK: () = if kevent_t.align() == 8 {} else {
 /// use macos.files.timespec_kevent
 /// assert(timespec_kevent.size() > 0)
 /// ```
-struct timespec_kevent: C, Copy {
+struct timespec_kevent : C, Copy {
     tv_sec: i64,
     tv_nsec: i64,
 }
@@ -161,7 +161,7 @@ priv const TIMESPEC_KEVENT_ALIGN_CHECK: () = if timespec_kevent.align() == 8 {} 
 /// use macos.files.iovec
 /// assert(iovec.size() > 0)
 /// ```
-struct iovec: C, Copy {
+struct iovec : C, Copy {
     iov_base: CPtr<CVoid>,
     iov_len: usize,
 }

@@ -41,7 +41,7 @@ c {
 
 /// A wait: one task's registration with the reactor. The fields at offsets 0 (`next`) and 24 (`kind`) are read by
 /// the runtime, so the two pointers before `kind` and the field order must not change.
-priv struct Wait: C {
+priv struct Wait : C {
     next: CPtr<Wait>,
     waiter: CPtr<Waiter>,
     /// The descriptor being watched, or -1 for a timer or an offloaded call.
@@ -55,7 +55,7 @@ priv struct Wait: C {
 }
 
 /// One pending deadline, kept in a list sorted by deadline.
-priv struct Timer: C {
+priv struct Timer : C {
     deadline: u64,
     wait: CPtr<Wait>,
     prev: CPtr<Timer>,
@@ -64,7 +64,7 @@ priv struct Timer: C {
 
 /// The process-wide reactor: the runtime's event facility, the timer list, its lock, and the descriptors a
 /// `wait_ready` call is waiting on.
-priv struct Reactor: C {
+priv struct Reactor : C {
     io: CPtr<u8>,
     lock: CPtr<u8>,
     timers: CPtr<Timer>,
@@ -75,7 +75,7 @@ priv struct Reactor: C {
 }
 
 /// One descriptor a `wait_ready` call holds, on that call's stack.
-priv struct FdClaim: C {
+priv struct FdClaim : C {
     fd: i64,
     next: CPtr<FdClaim>,
 }
@@ -499,14 +499,14 @@ struct Ready : Copy, Clone, Eq, Debug {
 }
 
 /// The `pollfd` of Linux and macOS.
-priv struct PollFd: C {
+priv struct PollFd : C {
     fd: i32,
     events: i16,
     revents: i16,
 }
 
 /// The `WSAPOLLFD` of Windows.
-priv struct WsaPollFd: C {
+priv struct WsaPollFd : C {
     fd: i64,
     events: i16,
     revents: i16,
@@ -872,13 +872,13 @@ c {
 }
 
 /// The `struct iovec` of Linux and macOS.
-priv struct IoVec: C {
+priv struct IoVec : C {
     base: CPtr<u8>,
     len: usize,
 }
 
 /// The `WSABUF` of Windows.
-priv struct WsaBuf: C {
+priv struct WsaBuf : C {
     len: u32,
     buf: CPtr<u8>,
 }

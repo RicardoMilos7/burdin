@@ -1,0 +1,35 @@
+c { fn abs(value: i32): i32 }
+// <- keyword
+//     ^ function
+
+priv c blocking fn read(fd: i32): isize
+//   ^ keyword
+//     ^ keyword
+//                 ^ function
+
+type Callback = c fn(i32): i32
+//              ^ keyword
+
+c fn add_one(value: i32): i32 { value + 1 }
+// <- keyword
+//   ^ function
+
+struct Point: C, Copy { x: f64, y: f64 }
+//            ^ type
+
+fn ordinary(c: i32) {
+//          ^ variable
+    let blocking = c
+//      ^ variable
+//                 ^ variable
+    thing.c
+//        ^ property
+    c(1)
+//  ^ function
+}
+
+fn c() {}
+// ^ function
+
+struct c {}
+//     ^ type

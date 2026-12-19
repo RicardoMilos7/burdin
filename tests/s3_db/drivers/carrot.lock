@@ -51,12 +51,12 @@ dependencies = ["crypto", "db", "dbnet"]
 name = "sqlite"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:33160e3380fbe6b50684995ae9ca12e82a89c0a6f54b5926f9937c6287a00072"
+checksum = "sha256:85811bee133e0a6e0e73457d3fa6d75a860f32c4253a8f5c2614455ded4991bb"
 dependencies = ["db"]
 
 [[package]]
 name = "tls"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:8e9e822ff3c9bf47d6138d069fe14540a4514e51ec8d831421f0637ecc0ca0a9"
+checksum = "sha256:bcd6ced6b8b9b1e45da2c599b42f8ded3e7b892c2dc7d74e28bf43b5ad7bdac6"
 dependencies = ["openssl_link"]

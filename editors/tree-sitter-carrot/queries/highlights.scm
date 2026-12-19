@@ -82,6 +82,13 @@
 (rule_clause
   annotation: (identifier) @attribute)
 
+; `c` and `blocking` are keywords only in a C declaration prefix, not every identifier with that name.
+(c_declaration
+  keyword: (identifier) @keyword)
+
+(c_declaration
+  modifier: (_) @keyword)
+
 ; Keywords.
 [
   "break"

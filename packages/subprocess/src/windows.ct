@@ -4,7 +4,7 @@ use std.target.{Os, os}
 
 use native.{operation_error, system_error}
 
-priv struct StartupInfoEx: C {
+priv struct StartupInfoEx : C {
     size: u32,
     reserved: usize,
     desktop: usize,

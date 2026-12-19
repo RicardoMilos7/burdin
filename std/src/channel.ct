@@ -67,7 +67,7 @@ enum TryRecv<T> {
 
 /// The type-erased part of a channel: the counts and the queue of nodes (a node is a pointer to the next node, then an
 /// `Option<T>` holding the value), and the two lists of waiters. Guarded by the scheduler's lock.
-priv struct Head: C {
+priv struct Head : C {
     refs: usize,
     closed: usize,
     len: usize,
@@ -82,7 +82,7 @@ priv struct Head: C {
 }
 
 /// A waiter's registration with one channel: it is in the channel's list of receivers or senders while `linked` is 1.
-priv struct Link: C {
+priv struct Link : C {
     next: CPtr<Link>,
     waiter: CPtr<Waiter>,
     head: CPtr<Head>,

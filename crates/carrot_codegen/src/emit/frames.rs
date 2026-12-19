@@ -103,7 +103,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             let name = value.get_name().to_bytes().to_vec();
             entries.push(self.frame_entry(value, &name, b"", 0, false));
         }
-        // The sweep: every other externally visible function with a body (`main`, an exported `extern "C" fn`).
+        // The sweep: every other externally visible function with a body (`main`, an exported `c fn`).
         // The unreachable functions have internal linkage (they are `dead_function` stubs) and so do the
         // runtime's own functions, so neither can appear here.
         // Only the places of made functions hold one: the others held a stand-in that is deleted by now.

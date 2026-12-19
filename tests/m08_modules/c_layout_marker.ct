@@ -1,0 +1,35 @@
+//@ run
+//@ keep-run: checks target C record size/alignment and unsafe union reads in a compiled program
+//> 8
+//> 4
+//> 6
+//> 2
+//> 8
+//> 42
+//> 4
+
+// `C` selects exactly the existing target C layout; it is not an implemented interface.
+struct Natural: C, Copy {
+    tag: u8
+    value: i32
+}
+struct Packed: Copy, C repr(packed(2)) {
+    tag: u8
+    value: i32
+}
+union Value: C {
+    number: u64
+    real: f64
+}
+struct Slot<T>: C { value: T }
+
+fn main() {
+    println(Natural.size().to_string())
+    println(Natural.align().to_string())
+    println(Packed.size().to_string())
+    println(Packed.align().to_string())
+    println(Value.size().to_string())
+    let v = Value { number: 42 }
+    unsafe { println(v.number.to_string()) }
+    println(Slot<i32>.size().to_string())
+}

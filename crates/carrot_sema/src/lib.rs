@@ -1,7 +1,7 @@
 //! Name resolution and type checking. Produces the typed tree in [`carrot_tir`].
 //!
 //! The checker covers the stage 0 language up to milestone 9: every file is a module, packages import each other
-//! with `use`, `priv` items are package-private, and `extern "C"` declarations plus `unsafe` blocks expose the C
+//! with `use`, `priv` items are package-private, and `c` declarations plus `unsafe` blocks expose the C
 //! ABI (see `modules.rs` and `unsafe.rs`). Everything else is reported with `Code::UNSUPPORTED` until its milestone;
 //! `spec/e9000-audit.md` lists every remaining site with the milestone and issue that remove it.
 //!

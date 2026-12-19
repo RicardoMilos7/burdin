@@ -4,7 +4,7 @@ use std.target.{Os, os}
 
 use native.{operation_error, system_error}
 
-priv struct PollFd: C {
+priv struct PollFd : C {
     fd: i32,
     events: i16,
     ready: i16,

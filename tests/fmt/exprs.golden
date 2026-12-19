@@ -43,7 +43,7 @@ fn select_it(a: Channel<i32>, b: Channel<i32>) {
 }
 
 fn with_defaults(a: i32, b: i32 = 5) {}
-extern "C" {
+c {
     fn c_call(x: i32): i32
 }
 unsafe fn raw(p: CPtr<u8>) {}

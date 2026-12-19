@@ -18,7 +18,7 @@ error enum PromptError : Clone, Eq, Debug {
     Io { message: String } "input failed: {message}",
 }
 
-priv struct LinuxTermios: C, Copy {
+priv struct LinuxTermios : C, Copy {
     input: u32,
     output: u32,
     control: u32,
@@ -29,7 +29,7 @@ priv struct LinuxTermios: C, Copy {
     output_speed: u32,
 }
 
-priv struct DarwinTermios: C, Copy {
+priv struct DarwinTermios : C, Copy {
     input: u64,
     output: u64,
     control: u64,

@@ -560,7 +560,7 @@ fn bindgen_helper_records_transitive_headers_and_reuses_the_script_cache() {
     for input in ["c/entry header.h", "c/include dir/leaf.h", "c/second.h"] {
         let canonical = app.join(input).canonicalize().unwrap();
         assert!(inputs.lines().any(|line| Path::new(line) == canonical), "missing input {input}: {inputs}");
-        assert!(read(&run.join("deps.txt")).contains(input), "--emit-deps includes {input}");
+        assert!(read(&run.join("deps.txt")).replace('\\', "/").contains(input), "--emit-deps includes {input}");
     }
     assert!(out.join("bindgen/ffi/generated/wrappers.c").is_file());
     let reused = carrot(&run, &["build", path_text(&app)]);

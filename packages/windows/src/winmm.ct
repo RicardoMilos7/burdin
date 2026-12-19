@@ -116,7 +116,7 @@ type HWAVEIN = i64
 /// use windows.winmm.WAVEFORMATEX_PACKED
 /// assert(WAVEFORMATEX_PACKED.size() == 18)
 /// ```
-struct WAVEFORMATEX_PACKED: C, Copy {
+struct WAVEFORMATEX_PACKED : C, Copy {
     bytes: [u8; 18],
 }
 
@@ -173,7 +173,7 @@ fn encode_waveformatex(
 /// use windows.winmm.WAVEHDR
 /// assert(WAVEHDR.size() == 48)
 /// ```
-struct WAVEHDR: C, Copy {
+struct WAVEHDR : C, Copy {
     lpData: CPtr<u8>,
     dwBufferLength: u32,
     dwBytesRecorded: u32,
@@ -198,7 +198,7 @@ priv const WAVEHDR_ALIGN_CHECK: () = if WAVEHDR.align() == 8 {} else {
 /// use windows.winmm.WAVEOUTCAPSW
 /// assert(WAVEOUTCAPSW.size() == 84)
 /// ```
-struct WAVEOUTCAPSW: C, Copy {
+struct WAVEOUTCAPSW : C, Copy {
     wMid: u16,
     wPid: u16,
     vDriverVersion: u32,
@@ -223,7 +223,7 @@ priv const WAVEOUTCAPSW_ALIGN_CHECK: () = if WAVEOUTCAPSW.align() == 4 {} else {
 /// use windows.winmm.WAVEINCAPSW
 /// assert(WAVEINCAPSW.size() == 80)
 /// ```
-struct WAVEINCAPSW: C, Copy {
+struct WAVEINCAPSW : C, Copy {
     wMid: u16,
     wPid: u16,
     vDriverVersion: u32,
@@ -247,7 +247,7 @@ priv const WAVEINCAPSW_ALIGN_CHECK: () = if WAVEINCAPSW.align() == 4 {} else {
 /// use windows.winmm.MMTIME
 /// assert(MMTIME.size() == 12)
 /// ```
-struct MMTIME: C, Copy {
+struct MMTIME : C, Copy {
     wType: u32,
     u_data: [u8; 8],
 }

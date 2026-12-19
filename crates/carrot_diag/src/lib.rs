@@ -256,12 +256,12 @@ impl Code {
     pub const PRIVATE_ITEM: Code = Code("E0150");
     pub const QUESTION_OUTSIDE: Code = Code("E0160");
     pub const UNSAFE_REQUIRED: Code = Code("E0161");
-    /// A type or convention that cannot cross the `extern "C"` boundary.
+    /// A type or convention that cannot cross the `c` boundary.
     pub const C_ABI: Code = Code("E0162");
-    /// An `extern` declaration with a runtime-reserved symbol, a generic function, or a signature that
+    /// A `c` declaration with a runtime-reserved symbol, a generic function, or a signature that
     /// conflicts with an earlier declaration of the same symbol.
     pub const INVALID_EXTERN: Code = Code("E0163");
-    /// A `repr` other than `repr(C)`.
+    /// An unsupported or legacy `repr` layout clause.
     pub const UNSUPPORTED_REPR: Code = Code("E0164");
     /// A `test` attribute that is unknown, repeated, has a value it does not take, or conflicts with another.
     pub const TEST_ATTRIBUTE: Code = Code("E0170");
@@ -405,7 +405,7 @@ impl Code {
     /// An invalid `Send` or `Sync` declaration: not written `unsafe`, naming a type that is not a struct or enum
     /// of this package, or an `unsafe` block for another interface (`spec/shared.md`, SH5).
     pub const INVALID_MARKER_IMPL: Code = Code("E0281");
-    /// An invalid `blocking` marker: on a declaration that is not an `extern "C"` function, or two declarations
+    /// An invalid `blocking` marker: on a declaration that is not a `c` function, or two declarations
     /// of one C symbol that disagree about it (`spec/io.md`, IO4).
     pub const INVALID_BLOCKING: Code = Code("E0290");
     pub const INVALID_SERIALIZE_ATTR: Code = Code("E0291");

@@ -62,6 +62,16 @@ impl Fmt<'_> {
     /// The comma list as a group: on one line when it fits, otherwise one element per line with a trailing comma.
     /// `always_comma` keeps the comma after the last element on one line too (a tuple of one element).
     pub fn list_doc(&mut self, d: Delimited, always_comma: bool) -> D {
+        self.comma_list_doc(d, always_comma, true)
+    }
+
+    /// Function parameter lists have no trailing comma after a final C ellipsis.
+    pub fn params_doc(&mut self, d: Delimited) -> D {
+        let variadic = self.raw.get(self.pos.saturating_sub(2)).is_some_and(|tok| tok.kind == TokenKind::DotDotDot);
+        self.comma_list_doc(d, false, !variadic)
+    }
+
+    fn comma_list_doc(&mut self, d: Delimited, always_comma: bool, trailing_comma: bool) -> D {
         let Delimited { open, elems, close, keep_broken, .. } = d;
         let dangling = self.dangling(&close.lead, !elems.is_empty());
         let has_dangling = !close.lead.is_empty();
@@ -73,7 +83,9 @@ impl Fmt<'_> {
         for (i, e) in elems.into_iter().enumerate() {
             inner.push(e.doc);
             if i == last {
-                inner.push(if always_comma { text(",") } else { if_break(text(","), Doc::Nil) });
+                if trailing_comma {
+                    inner.push(if always_comma { text(",") } else { if_break(text(","), Doc::Nil) });
+                }
                 inner.push(e.after);
             } else {
                 inner.push(text(","));
