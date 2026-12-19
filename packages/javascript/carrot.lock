@@ -11,7 +11,7 @@ dependencies = ["json", "subprocess", "tempfile"]
 name = "json"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:da4dd166e2628abc55e385a6939594801f1b10e9d947c7c28053e11dde29bf8b"
+checksum = "sha256:a8136b217c6179097043bdd398b0020c7e4f1a8ea47441bd0c53d5917a2c7d06"
 dependencies = []
 
 [[package]]
