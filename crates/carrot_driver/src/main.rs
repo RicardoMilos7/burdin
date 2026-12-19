@@ -629,8 +629,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     }
     if let Some(target) = args.cross {
         if args.command != "build" && !(target.is_wasm() && matches!(args.command.as_str(), "run" | "test")) {
-            return Err("`--target` is only valid for `carrot build` and `carrot check`: a program built for another \
-                        platform cannot run, test, or benchmark here"
+            return Err("`--target` is only valid for `carrot build` and `carrot check`, or for `carrot run` and \
+                        `carrot test` with a WebAssembly target"
                 .to_string());
         }
         if target.is_wasm() {

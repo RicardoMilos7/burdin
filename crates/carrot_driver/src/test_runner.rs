@@ -607,13 +607,24 @@ pub(crate) fn run(args: &Args) -> ExitCode {
             }
         });
     }
+    // A WASI runner gets access only to protocol outputs, not the directory containing modules to run.
+    let capture_dir = if crate::platform::wasi() {
+        let path = binaries.path.join("capture");
+        if let Err(error) = std::fs::create_dir(&path) {
+            eprintln!("error: cannot create test capture directory {}: {error}", path.display());
+            return ExitCode::from(2);
+        }
+        path
+    } else {
+        binaries.path.clone()
+    };
     let started = Instant::now();
     let outcomes = match execute(
         &effective_args,
         &plan,
         &runnable,
         effective_args.jobs,
-        &binaries.path,
+        &capture_dir,
         &shared_dir,
         run_seed,
         stream.as_ref(),
@@ -645,7 +656,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
     // Snapshots are compared after every test has finished, so `--review` asks its questions in declaration order
     // and an accepted snapshot counts before the report is printed.
     let mut outcomes = outcomes;
-    let settled = match snapshots::settle(&plan.tests, &mut outcomes, &binaries.path, args.snapshots) {
+    let settled = match snapshots::settle(&plan.tests, &mut outcomes, &capture_dir, args.snapshots) {
         Ok(settled) => settled,
         Err(error) => {
             eprintln!("error: {error}");
@@ -1372,7 +1383,8 @@ fn run_one(
         }
     }
     if crate::platform::wasi() {
-        command = crate::wasm::test(exe, &work.path, &[&work.path, capture_dir, shared_dir], &command)?;
+        let cache = shared_dir.with_file_name("wasmtime-host-cache");
+        command = crate::wasm::test(exe, &work.path, &[&work.path, capture_dir, shared_dir], &cache, &command)?;
     }
     command
         .current_dir(&work.path)
@@ -1596,7 +1608,8 @@ fn run_hook_process(exe: &Path, hook_idx: usize, name: &str, shared_dir: &Path) 
     cmd.env("CARROT_TEST_SHARED", shared_dir);
     let work = if crate::platform::wasi() {
         let work = TempDir::new().map_err(|error| format!("cannot create hook working directory: {error}"))?;
-        cmd = crate::wasm::test(exe, &work.path, &[shared_dir], &cmd)?;
+        let cache = shared_dir.with_file_name("wasmtime-host-cache");
+        cmd = crate::wasm::test(exe, &work.path, &[shared_dir], &cache, &cmd)?;
         Some(work)
     } else {
         None

@@ -33,15 +33,11 @@ fn command(
     guest_env: &[(&OsStr, &OsStr)],
 ) -> Result<Command, String> {
     let mut command = Command::new(runner()?);
-    command.arg("run");
-    let mut cwd_mount = OsString::from("--dir=");
-    cwd_mount.push(work);
-    cwd_mount.push("::.");
-    command.arg(cwd_mount);
+    // Resolve the relative preopen using `current_dir`, so a literal `::` in the host cwd
+    // cannot accidentally be parsed as a HOST::GUEST remapping.
+    command.args(["run", "--dir=."]);
     for mount in mounts {
-        let mut arg = OsString::from("--dir=");
-        arg.push(mount);
-        command.arg(arg);
+        command.arg(mount_argument(mount)?);
     }
     for (name, value) in guest_env {
         // Put only the name in argv. Explicitly inherited values stay in the process environment.
@@ -51,6 +47,14 @@ fn command(
     }
     command.arg("--").arg(executable).current_dir(work);
     Ok(command)
+}
+
+fn mount_argument(mount: &Path) -> Result<OsString, String> {
+    let path = mount.to_str().ok_or_else(|| format!("WASI cannot preopen a non-UTF-8 path: {}", mount.display()))?;
+    if path.contains("::") {
+        return Err(format!("WASI cannot preopen {}: `::` is reserved for Wasmtime path remapping", mount.display()));
+    }
+    Ok(format!("--dir={path}").into())
 }
 
 /// Run a normal program with an explicit current-directory preopen and only opted-in guest environment variables.
@@ -85,6 +89,7 @@ pub(crate) fn test(
     executable: &Path,
     work: &Path,
     mounts: &[&Path],
+    cache: &Path,
     test_environment: &Command,
 ) -> Result<Command, String> {
     let guest_env: Vec<_> = test_environment
@@ -115,7 +120,7 @@ pub(crate) fn test(
     command.env_clear();
     // Keep the host-only Wasmtime code cache writable even if HOME is read-only. Prefer a configured
     // external cache so repeated test processes can reuse the compiled module.
-    command.env("XDG_CACHE_HOME", std::env::var_os("XDG_CACHE_HOME").unwrap_or_else(|| work.join(".cache").into()));
+    command.env("XDG_CACHE_HOME", std::env::var_os("XDG_CACHE_HOME").unwrap_or_else(|| cache.into()));
     // Keep host loader setup (not guest data) available under test-runner isolation.
     for (key, value) in test_environment.get_envs() {
         if let Some(value) = value {
@@ -163,6 +168,12 @@ pub(crate) fn link(objects: &[PathBuf], output: &Path, opts: &LinkOptions) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_mounts_cannot_reinterpret_literal_delimiters() {
+        assert_eq!(mount_argument(Path::new("/spaces allowed")).unwrap(), "--dir=/spaces allowed");
+        assert!(mount_argument(Path::new("/user::path")).unwrap_err().contains("reserved"));
+    }
 
     #[test]
     fn environment_names_cannot_smuggle_runner_flags_or_values() {
