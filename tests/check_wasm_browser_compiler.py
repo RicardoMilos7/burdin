@@ -225,6 +225,16 @@ def toolchain_boundaries(carrot, node, cwd, env):
     require(loader.is_file(), "compiler did not preserve the custom filename when emitting the loader")
     compare("freestanding module without a WASI SDK/sysroot/runner configuration",
             run([node, "--", loader, artifact], cwd=cwd, env=env), case.expected)
+    from_default = cwd / "run-default.mjs"
+    from_default.write_text(
+        "import { pathToFileURL } from 'node:url';\n"
+        "const { instantiate } = await import(pathToFileURL(process.argv[2]));\n"
+        "const session = await instantiate(undefined, { stdout: bytes => process.stdout.write(bytes) });\n"
+        "try { process.exitCode = session.run(); } finally { session.dispose(); }\n",
+        encoding="utf-8",
+    )
+    compare("custom filename resolves relative to the generated loader without an explicit module URL",
+            run([node, "--", from_default, loader], cwd=cwd, env=env), case.expected)
 
     artifact = cwd / "preserve.wasm"
     loader = artifact.with_suffix(".mjs")
