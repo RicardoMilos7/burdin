@@ -2078,7 +2078,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     }
 
     pub(super) fn browser_math(
-        &self,
+        &mut self,
         dispatch: u64,
         ft: FloatTy,
         values: &[BasicValueEnum<'ctx>],
