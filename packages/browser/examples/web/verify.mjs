@@ -12,8 +12,9 @@ export async function verify({instantiate, utf8Function, f64Function}, source, d
     };
     let releaseGreeting;
     const stdout = [];
+    const output = new TextDecoder();
     const app = await instantiate(source, {
-        stdout: text => stdout.push(text),
+        stdout: bytes => stdout.push(output.decode(bytes, {stream: true})),
         functions: {
             "app.greet": utf8Function(text => new Promise(resolve => {
                 releaseGreeting = () => {
