@@ -46,7 +46,22 @@ static class Program
     {
         if (args.Length == 3)
         {
-            if (args[0] != "reverse") return 7;
+            switch (args[0])
+            {
+                case "missing-response": return 0;
+                case "directory-response": Directory.CreateDirectory(args[2]); return 0;
+                case "oversize-response":
+                    using (var oversized = new FileStream(args[2], FileMode.CreateNew))
+                        oversized.SetLength(1_048_577);
+                    return 0;
+                case "sleep":
+                    // Too long for the fixture's timeout; a broken deadline fails the test.
+                    Thread.Sleep(TimeSpan.FromSeconds(15));
+                    return 0;
+                case "reverse":
+                case "quote \" and space": break;
+                default: return 7;
+            }
             using var input = File.OpenRead(args[1]);
             if (input.Length > 1_048_576) return 8;
             var bytes = new byte[(int)input.Length];
@@ -61,7 +76,16 @@ static class Program
             (name, _, _) => name == Native.Library ? NativeLibrary.Load(args[0]) : IntPtr.Zero);
         var pair = Native.Swap(new Pair { Left = 7, Right = -9 });
         Check(pair.Left == -9 && pair.Right == 7);
-        using (var counter = new Counter(42)) Check(counter.Value == 42 && Counter.Live == 1);
+        var counter = new Counter(42);
+        using (counter)
+        {
+            Check(counter.Value == 42 && Counter.Live == 1);
+            using var distinct = new Counter(-15);
+            Check(distinct.Value == -15 && counter.Value == 42 && Counter.Live == 2);
+        }
+        counter.Dispose();
+        try { _ = counter.Value; throw new InvalidOperationException("closed handle was accepted"); }
+        catch (ObjectDisposedException) { }
         Check(Counter.Live == 0);
         AbandonHandle();
         GC.Collect(); GC.WaitForPendingFinalizers();
@@ -70,7 +94,15 @@ static class Program
         fixed (byte* src = source, dst = destination)
             Check(Native.Reverse(src, dst, 3) == NativeStatus.Ok);
         Check(destination[0] == 255 && destination[1] == 0 && destination[2] == 1);
+        Check(Native.Reverse(null, null, 0) == NativeStatus.Ok);
         Check(Native.Reverse(null, null, 1) == NativeStatus.InvalidBuffer);
+        fixed (byte* src = source, dst = destination)
+        {
+            Check(Native.Reverse(src, dst, 1_048_577) == NativeStatus.InvalidBuffer);
+            Check(Native.Reverse(src, null, 3) == NativeStatus.InvalidBuffer);
+            Check(Native.Reverse(null, dst, 3) == NativeStatus.InvalidBuffer);
+        }
+        Check(destination[0] == 255 && destination[1] == 0 && destination[2] == 1);
         Console.WriteLine("C# → Carrot record, handle, binary and status checks passed");
         return 0;
     }

@@ -1,6 +1,8 @@
 use std.env
+use std.time.Duration
 
 use csharp
+use csharp.InteropError
 
 fn main() {
     let args = env.args()
@@ -8,9 +10,76 @@ fn main() {
     let exe = args[1].as_str()
     let dll = args[2].as_str()
     let input = List<u8>.from([1, 0, 255])
-    let result = csharp.call(exe, dll, "reverse", input.as_slice()).unwrap()
-    assert_eq(result, List<u8>.from([255, 0, 1]))
-    assert(csharp.call(exe, dll, "unknown", input.as_slice()).is_err())
-    assert(csharp.call("dotnet", dll, "reverse", input.as_slice()).is_err())
-    println("Carrot → C# binary round trip passed")
+    let reverse = List<u8>.from([255, 0, 1])
+    let empty = List<u8>.new()
+    assert_eq(csharp.call(exe, dll, "reverse", input.as_slice()).unwrap(), reverse)
+    assert_eq(csharp.call(exe, dll, "quote \" and space", input.as_slice()).unwrap(), reverse)
+    assert(csharp.call(exe, dll, "reverse", empty.as_slice()).unwrap().is_empty())
+    let mut max_input = List<u8>.new()
+    for _ in 0..1048576 {
+        max_input.push(17)
+    }
+    assert_eq(csharp.call(exe, dll, "reverse", max_input.as_slice()).unwrap(), max_input)
+    max_input.push(17)
+    let err = csharp.call(exe, dll, "reverse", max_input.as_slice()).unwrap_err().downcast<InteropError>()
+    assert(
+        match err {
+            Option.Some(InteropError.TooLarge) => true,
+            _ => false,
+        },
+    )
+    let err = csharp.call(exe, dll, "oversize-response", empty.as_slice()).unwrap_err().downcast<InteropError>()
+    assert(
+        match err {
+            Option.Some(InteropError.TooLarge) => true,
+            _ => false,
+        },
+    )
+    for operation in ["missing-response", "directory-response"] {
+        let err = csharp.call(exe, dll, operation, empty.as_slice()).unwrap_err().downcast<InteropError>()
+        assert(
+            match err {
+                Option.Some(InteropError.InvalidResponse) => true,
+                _ => false,
+            },
+        )
+    }
+    let err = csharp.call("dotnet", dll, "reverse", empty.as_slice()).unwrap_err().downcast<InteropError>()
+    assert(
+        match err {
+            Option.Some(InteropError.RelativePath) => true,
+            _ => false,
+        },
+    )
+    for operation in ["", "bad\0op"] {
+        let err = csharp.call(exe, dll, operation, empty.as_slice()).unwrap_err().downcast<InteropError>()
+        assert(
+            match err {
+                Option.Some(InteropError.BadOperation) => true,
+                _ => false,
+            },
+        )
+    }
+    let err = csharp.call(exe, dll, "unknown", empty.as_slice()).unwrap_err().downcast<InteropError>()
+    assert(
+        match err {
+            Option.Some(InteropError.Failed { code: 7 }) => true,
+            _ => false,
+        },
+    )
+    let err = csharp
+        .call_with_timeout(exe, dll, "sleep", empty.as_slice(), Duration.from_millis(800))
+        .unwrap_err()
+        .downcast<InteropError>()
+    assert(
+        match err {
+            Option.Some(InteropError.TimedOut) => true,
+            _ => false,
+        },
+    )
+    assert_eq(
+        csharp.call_with_timeout(exe, dll, "reverse", input.as_slice(), Duration.from_secs(10)).unwrap(),
+        reverse,
+    )
+    println("Carrot → C# binary, protocol and deadline checks passed")
 }

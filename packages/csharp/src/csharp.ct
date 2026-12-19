@@ -1,9 +1,11 @@
 //! Call a trusted local .NET assembly through a bounded binary file protocol.
 use std.fs
+use std.io.IoErrorKind
 use std.path.Path
-use std.process.{Command, Stdio}
 use std.rw.Read
+use std.time.Duration
 
+use subprocess.{Command, Stdio}
 use tempfile.TempDir
 
 const LIMIT: usize = 1048576
@@ -14,11 +16,23 @@ error enum InteropError {
     BadOperation "use a non-empty operation name of at most 64 bytes",
     Failed { code: i32 } "the .NET adapter failed with exit status {code}",
     Terminated "the .NET adapter terminated without an exit status",
+    TimedOut "the .NET adapter exceeded its execution timeout",
+    InvalidResponse "a successful .NET adapter must write a regular response file",
 }
 
 /// Run a trusted compiled console adapter with argv: operation, input path, output path.
 /// These are data arguments, not shell source. The adapter runs with your permissions.
 fn call(dotnet: str, assembly: str, operation: str, input: [u8]): Result<List<u8>> {
+    invoke(dotnet, assembly, operation, input, Option.None)
+}
+
+/// Run the same adapter protocol with an explicit execution timeout.
+/// An expired subprocess is terminated and reaped before removing the temporary files.
+fn call_with_timeout(dotnet: str, assembly: str, operation: str, input: [u8], timeout: Duration): Result<List<u8>> {
+    invoke(dotnet, assembly, operation, input, Option.Some(timeout))
+}
+
+priv fn invoke(dotnet: str, assembly: str, operation: str, input: [u8], timeout: Option<Duration>): Result<List<u8>> {
     if !Path.new(dotnet).is_absolute() || !Path.new(assembly).is_absolute() {
         return Result.Err(InteropError.RelativePath)
     }
@@ -39,15 +53,40 @@ fn call(dotnet: str, assembly: str, operation: str, input: [u8]): Result<List<u8
     command.arg(dst.as_str())
     command.stdin(Stdio.Null)
     command.stdout(Stdio.Null)
-    let status = command.status()?
+    let mut child = command.spawn()?
+    let status = match timeout {
+        Option.Some(limit) => {
+            match child.wait_timeout(limit) {
+                Result.Ok(status) => status,
+                Result.Err(failure) => {
+                    if failure.kind() == IoErrorKind.TimedOut {
+                        return Result.Err(InteropError.TimedOut)
+                    }
+                    return Result.Err(failure)
+                }
+            }
+        }
+        Option.None => child.wait()?,
+    }
     if !status.success() {
-        match status.code() {
+        match status.code {
             Option.Some(code) => { return Result.Err(InteropError.Failed { code }) }
             Option.None => { return Result.Err(InteropError.Terminated) }
         }
     }
-    let meta = fs.metadata(dst.as_str())?
-    if !meta.is_file() || meta.size > LIMIT as u64 {
+    let meta = match fs.metadata(dst.as_str()) {
+        Result.Ok(meta) => meta,
+        Result.Err(failure) => {
+            if failure.kind() == IoErrorKind.NotFound {
+                return Result.Err(InteropError.InvalidResponse)
+            }
+            return Result.Err(failure)
+        }
+    }
+    if !meta.is_file() {
+        return Result.Err(InteropError.InvalidResponse)
+    }
+    if meta.size > LIMIT as u64 {
         return Result.Err(InteropError.TooLarge)
     }
     let mut file = fs.File.open(dst.as_str())?

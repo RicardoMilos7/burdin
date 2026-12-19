@@ -34,9 +34,22 @@ unchanged. There is no shell, implicit code generation, package installation,
 or host probing. Inputs and returned payloads are capped at 1 MiB. The
 temporary files are cleaned up when the call returns. OS errors propagate as
 errors; adapter exit status is available in `InteropError.Failed`.
+A successful adapter that produces no response file (or a directory in its
+place) returns `InteropError.InvalidResponse`; a zero-byte file is valid.
+An oversized input or response returns `InteropError.TooLarge`.
+
+Use `csharp.call_with_timeout(dotnet, assembly, operation, input, timeout)`
+with a `std.time.Duration` (for example `Duration.from_secs(10)`) for an
+execution deadline. The subprocess package terminates and reaps the owned
+child on timeout and this API returns `InteropError.TimedOut`. The timer
+covers waiting for the launched adapter, not temp-file I/O or startup before
+launch. Plain `call` has no deadline. The adapter's stdout is discarded and
+stderr remains available for diagnostics. A typed protocol can be built on
+top: define your operation names, serialize the request/response explicitly,
+and reserve the exit code for failures to produce a response.
 
 Only run code you trust. This synchronous boundary is not a sandbox and
-does not impose a timeout or disk quota on the child. Never pass an arbitrary
+does not impose a disk quota on the child. Never pass an arbitrary
 assembly chosen by untrusted inputs. Build third-party source as an explicit
 step before selecting its output DLL.
 
@@ -55,9 +68,19 @@ layouts explicit. The sample uses:
   A typed status reports invalid arguments; no exceptions cross the ABI.
 
 ## Run both directions
-From the repository root on Linux, put Carrot on PATH and point
-`CARROT_PACKAGES` at this checkout's packages. Use a locally installed
-.NET 8 SDK. The fixture's `NuGet.Config` disables remote package feeds.
+Run the checked-in offline fixture with Carrot and a .NET 8 SDK on PATH
+(or set `CARROT` and `DOTNET` to absolute executable paths):
+
+```sh
+sh packages/csharp/examples/check.sh
+```
+
+The shell runner selects the platform library filename on Linux or macOS,
+builds in a disposable output directory, and runs real calls in both
+directions. The fixture's `NuGet.Config` disables remote package feeds.
+
+The equivalent manual commands for Linux, useful when adapting the test to
+another OS, are:
 
 ```sh
 export CARROT_PACKAGES="$PWD/packages"
@@ -69,6 +92,9 @@ carrot build --offline packages/csharp/examples/native -o "$OUT/libcarrot_csharp
 dotnet "$OUT/managed/Demo.dll" "$OUT/libcarrot_csharp_example.so"
 ```
 
-The native smoke test checks record layout, explicit disposal, GC finalization,
-binary bytes including NUL, and typed errors. Linux x64 is verified; macOS
-and Windows use their corresponding library suffixes and require native checks.
+The fixture checks C-layout records, multiple independent native handles,
+repeated disposal, access after disposal, GC finalization, null and oversized
+buffer handling, empty and 1 MiB process calls, binary bytes including NUL,
+argument quoting, malformed responses, exit status, timeout, a successful
+follow-up call, and temporary protocol cleanup. Linux x64 is verified; macOS (`.dylib`) and Windows (`.dll`)
+still need native runs.
