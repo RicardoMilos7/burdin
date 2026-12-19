@@ -242,6 +242,25 @@ fn is_word_char40(b: u8): bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
 }
 
+fn c_declaration_start40(rest: str): bool {
+    if rest.starts_with("{{") {
+        return true
+    }
+    let words = split_words40(rest)
+    let mut i: usize = 0
+    while i < words.len() {
+        let word = words[i].as_str()
+        if word == "fn" {
+            return true
+        }
+        if !(word == "priv" || word == "blocking" || word == "unsafe") {
+            return false
+        }
+        i = i + 1
+    }
+    false
+}
+
 fn declaration_start40(line: str): bool {
     if line.len() == 0 {
         return false
@@ -257,6 +276,12 @@ fn declaration_start40(line: str): bool {
     let first = line.get(0, end).unwrap().to_string()
     let next_ok = end >= line.len() || !is_word_char40(line.as_bytes()[end])
     if next_ok {
+        if first.as_str() == "c" {
+            let rest = line.get(end, line.len()).unwrap().trim_start().to_string()
+            if c_declaration_start40(rest.as_str()) {
+                return true
+            }
+        }
         for kw in [
             "use",
             "fn",
@@ -395,6 +420,12 @@ fn module_source40(src: str, out_text: &mut String): bool {
                 if after.starts_with("fn") {
                     return false
                 }
+            }
+        }
+        if trimmed.as_str() == "c" || trimmed.starts_with("c ") || trimmed.starts_with("c\t") {
+            let rest = trimmed.get(1, trimmed.len()).unwrap().trim_start().to_string()
+            if !rest.starts_with("{{") && c_declaration_start40(rest.as_str()) {
+                return false
             }
         }
         if trimmed.starts_with("test") && (trimmed.len() == 4 || !is_word_char40(trimmed.as_bytes()[4])) {

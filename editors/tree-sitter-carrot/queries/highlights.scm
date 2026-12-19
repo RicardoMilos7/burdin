@@ -87,7 +87,7 @@
   keyword: (identifier) @keyword)
 
 (c_declaration
-  modifier: (_) @keyword)
+  modifier: (identifier) @keyword)
 
 ; Keywords.
 [
