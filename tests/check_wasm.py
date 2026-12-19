@@ -344,9 +344,10 @@ def profile_matrix(carrot, wasmtime, label, profile, cwd, env):
             result = run([carrot, "run", "--offline", *profile, *WASI_TARGET, case.target, "--", *case.args],
                          cwd=guest_dir, env=env, stdin=case.stdin)
             compare(f"carrot run/{label} {case.source.name}", result, case.expected)
-        env_case = wasi_case("env.ct", b"environment\n")
+        env_case = wasi_case("runner_env.ct", b"explicit guest environment\n")
         env_result = run([carrot, "run", "--offline", *profile, *WASI_TARGET, env_case.target], cwd=guest_dir,
-                         env=dict(env, CARROT_WASI_ENV="CARROT_WASM_TEST_VALUE"))
+                         env=dict(env, CARROT_WASI_ENV="CARROT_WASM_TEST_VALUE",
+                                  CARROT_WASM_TEST_AMBIENT="only on the host"))
         compare(f"carrot run/{label} explicit environment forwarding", env_result, env_case.expected)
         print(f"{label}: {len(cases)} native/WASI program pairs, {len(UNIT_TESTS)} unit selections, "
               f"3 WASI capability/target cases, 2 error paths, 4 CLI runs; median WASI build "

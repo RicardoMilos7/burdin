@@ -1,0 +1,6 @@
+// The runner copies explicitly allowed variables but not the ambient host environment.
+fn main() {
+    assert_eq(env.get("CARROT_WASM_TEST_VALUE").unwrap(), "two words 🌱".to_string())
+    assert(env.get("CARROT_WASM_TEST_AMBIENT").is_none())
+    println("explicit guest environment")
+}
