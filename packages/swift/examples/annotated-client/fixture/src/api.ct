@@ -1,19 +1,24 @@
 annotation swift on fn
 
-
 struct ScoreReport : Serialize, Deserialize {
     label: String,
     scores: List<i32>,
     trusted: Option<bool>,
 }
 
-error enum DemoError { Outside "value is outside the accepted range" }
+error enum DemoError {
+    Outside "value is outside the accepted range",
+}
 
 #[swift]
-fn add(left: i32, right: i32): i32 { left + right }
+fn add(left: i32, right: i32): i32 {
+    left + right
+}
 
 #[swift]
-fn greet(name: String): String { format("Hello, {name}") }
+fn greet(name: String): String {
+    format("Hello, {name}")
+}
 
 #[swift]
 fn summarize(label: String, scores: List<i32>, trusted: Option<bool>): ScoreReport {
@@ -22,6 +27,8 @@ fn summarize(label: String, scores: List<i32>, trusted: Option<bool>): ScoreRepo
 
 #[swift]
 fn checked(value: i32): Result<i32, DemoError> {
-    if value < 0 { return Result.Err(DemoError.Outside) }
+    if value < 0 {
+        return Result.Err(DemoError.Outside)
+    }
     Result.Ok(value)
 }

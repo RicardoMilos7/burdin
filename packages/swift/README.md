@@ -142,6 +142,6 @@ Add the generated `main.ct` as a Carrot binary target. Compile
 the Swift client. Create `CarrotExports(executable:)` with the trusted
 compiled runner's absolute file URL. The methods run synchronously in a
 separate process, so keep them off your UI thread. The adapter does not impose
-a wall-clock timeout. See [the working example](examples/annotated-client)
+a wall-clock timeout. See [the working example](https://github.com/RicardoMilos7/carrot/tree/main/packages/swift/examples/annotated-client)
 and run `bash packages/swift/examples/annotated-client/smoke.sh` to test
 generation, compilation, and real Swift calls end-to-end.
