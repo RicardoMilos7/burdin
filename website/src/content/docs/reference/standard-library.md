@@ -182,6 +182,30 @@ fn main() {
 TCP sockets and their addresses. Inside a task, socket operations wait without blocking a thread. See
 [concurrency](/guide/concurrency/).
 
+`std.net` also has pure value types for IPv4 and IPv6 addresses and CIDR prefixes: `Ipv4Addr`, `Ipv6Addr`, `IpAddr`,
+`Ipv4Prefix`, `Ipv6Prefix`, and `IpPrefix`. They parse and format addresses (canonical RFC 5952 IPv6), construct
+prefixes strictly or with explicit normalization, and test containment and overlap without any OS or DNS access.
+`Ipv4Prefix.new(addr, len)` and `Ipv4Prefix.parse("addr/len")` reject nonzero host bits; `new_normalized` and
+`parse_normalized` clear them. `IpPrefix` checks across IPv4 and IPv6 return false. See the
+[standard library specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/stdlib.md).
+
+```carrot
+use std.net.{IpAddr, IpPrefix, Ipv4Addr, Ipv4Prefix, Ipv6Prefix}
+
+fn main() {
+    let host = Ipv4Addr.parse("192.0.2.1").unwrap()
+    let prefix = Ipv4Prefix.parse_normalized("192.0.2.1/24").unwrap()
+    assert(prefix.contains(host))
+    assert_eq(prefix.to_text().as_str(), "192.0.2.0/24")
+
+    let v6 = Ipv6Prefix.parse("2001:0db8:0000:0000::/32").unwrap()
+    let mixed = IpPrefix.parse("2001:db8::/32").unwrap()
+    println("{}", v6)
+    println("{}", mixed.contains(IpAddr.parse("2001:db8:1::1").unwrap()))
+    println("{}", mixed.overlaps(IpPrefix.parse("192.0.2.128/25").unwrap()))
+}
+```
+
 ## Tasks, channels, and shared state
 
 - **Tasks and threads.** Use `task.spawn` and `task.scope` to run work on the task pool, and `task.workers` to

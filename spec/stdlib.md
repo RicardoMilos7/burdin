@@ -2422,6 +2422,106 @@ helper pool that make that work are `spec/io.md` IO1-IO9. A socket is `Send` and
 kernel and its value is a descriptor; `TcpStream` and `UdpSocket` implement `Read`/`Write` where the interface
 applies. A failure is `IoError.Net { op, addr, kind, os_code }`, with the network kinds of ERR11.
 
+### IP addresses and CIDR prefixes (`std.net`, issue #1787)
+
+Decision: the address and prefix values are **additive value types in `std.net`**, not a separate official package. They
+are pure values with no OS calls, DNS, or unbounded enumeration, and they do not change `SocketAddr` or any socket API
+(which stay IPv4 only for now).
+
+```
+struct Ipv4Addr: Copy, Clone, Eq, Hash {
+    fn new(a: u8, b: u8, c: u8, d: u8): Ipv4Addr
+    fn from_u32(bits: u32): Ipv4Addr
+    fn to_u32(self): u32
+    fn octets(self): (u8, u8, u8, u8)
+    fn parse(text: str): Option<Ipv4Addr>
+    fn to_text(self): String
+}
+Ipv4Addr: Display, Debug
+
+struct Ipv6Addr: Copy, Clone, Eq, Hash {
+    fn new(octets: [u8; 16]): Ipv6Addr
+    fn octets(self): [u8; 16]
+    fn groups(self): [u16; 8]
+    fn parse(text: str): Option<Ipv6Addr>
+    fn to_text(self): String
+}
+Ipv6Addr: Display, Debug
+
+enum IpAddr: Copy, Clone, Eq, Hash, Debug { V4(Ipv4Addr), V6(Ipv6Addr) }
+IpAddr {
+    fn parse(text: str): Option<IpAddr>
+    fn to_text(self): String
+    fn is_v4(self): bool
+    fn is_v6(self): bool
+}
+IpAddr: Display
+
+struct Ipv4Prefix: Copy, Clone, Eq, Hash, Debug { ... }    // network + length 0..=32
+Ipv4Prefix {
+    fn new(addr: Ipv4Addr, prefix_len: u8): Option<Ipv4Prefix>              // strict
+    fn new_normalized(addr: Ipv4Addr, prefix_len: u8): Option<Ipv4Prefix>   // clears host bits
+    fn parse(text: str): Option<Ipv4Prefix>                                 // strict CIDR
+    fn parse_normalized(text: str): Option<Ipv4Prefix>                      // clears host bits
+    fn network(self): Ipv4Addr
+    fn prefix_len(self): u8
+    fn to_text(self): String
+    fn contains(self, addr: Ipv4Addr): bool
+    fn contains_prefix(self, other: Ipv4Prefix): bool
+    fn overlaps(self, other: Ipv4Prefix): bool
+}
+Ipv4Prefix: Display
+
+struct Ipv6Prefix: Copy, Clone, Eq, Hash, Debug { ... }    // network + length 0..=128
+Ipv6Prefix {
+    fn new(addr: Ipv6Addr, prefix_len: u8): Option<Ipv6Prefix>
+    fn new_normalized(addr: Ipv6Addr, prefix_len: u8): Option<Ipv6Prefix>
+    fn parse(text: str): Option<Ipv6Prefix>
+    fn parse_normalized(text: str): Option<Ipv6Prefix>
+    fn network(self): Ipv6Addr
+    fn prefix_len(self): u8
+    fn to_text(self): String
+    fn contains(self, addr: Ipv6Addr): bool
+    fn contains_prefix(self, other: Ipv6Prefix): bool
+    fn overlaps(self, other: Ipv6Prefix): bool
+}
+Ipv6Prefix: Display
+
+enum IpPrefix: Copy, Clone, Eq, Hash, Debug { V4(Ipv4Prefix), V6(Ipv6Prefix) }
+IpPrefix {
+    fn new(addr: IpAddr, prefix_len: u8): Option<IpPrefix>
+    fn new_normalized(addr: IpAddr, prefix_len: u8): Option<IpPrefix>
+    fn parse(text: str): Option<IpPrefix>
+    fn parse_normalized(text: str): Option<IpPrefix>
+    fn network(self): IpAddr
+    fn prefix_len(self): u8
+    fn to_text(self): String
+    fn is_v4(self): bool
+    fn is_v6(self): bool
+    fn contains(self, addr: IpAddr): bool
+    fn contains_prefix(self, other: IpPrefix): bool
+    fn overlaps(self, other: IpPrefix): bool
+}
+IpPrefix: Display
+```
+
+- IPv4 parsing is dotted decimal `a.b.c.d`, with each part 0 to 255; formatting drops leading zeros. IPv6 parsing
+  accepts RFC 4291/5952 text with `::` at most once and a dotted IPv4 tail in the last 32 bits; formatting is the RFC
+  5952 lowercase compressed form, the first longest run of two or more zero groups replaced by `::`, and an embedded
+  dotted IPv4 tail is written as two hexadecimal groups.
+- A prefix is stored as a network address with host bits zero and a length. Strict construction (`new`, `parse`)
+  returns `None` for a length over 32 (`Ipv4`/`/32`) or 128 (`Ipv6`/`/128`), a malformed length (`/`, non-digits,
+  extra slash, missing slash), or nonzero host bits. Explicit normalization (`new_normalized`, `parse_normalized`)
+  still rejects malformed lengths but clears host bits. `to_text` writes canonical `network/len` CIDR text.
+- `contains(addr)` tests an address. `contains_prefix(other)` tests containment of one prefix in another.
+  `overlaps(other)` is true when the two prefixes share at least one address: equal, nested, or equal to `/0`.
+  A `/0` prefix contains every address and every prefix of its family; a `/32` or `/128` contains only its own
+  address. For `IpPrefix`, `contains`, `contains_prefix`, and `overlaps` are always false across address families;
+  `Ipv4Prefix` and `Ipv6Prefix` are same-family by type.
+- Tests: `std/src/net.ct` (`ipv4 address values`, `ipv6 address values`, `ipv4 prefix values`, `ipv6 prefix values`,
+  `ip prefix mixed families`) cover `/0`, `/32`, `/128`, malformed lengths, canonical IPv6 formatting, nonzero host
+  bits, containment, overlap, and mixed address families.
+
 ### Readiness waits for packages (`std.reactor`, issue #1356)
 
 ```
