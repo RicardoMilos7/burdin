@@ -964,9 +964,11 @@ OutputStream {
     /// Pauses audio playback.
     fn pause(&self) {
         self.counters.get().paused.store(true)
-        if os == Os.Windows && self.backend_val == BackendKind.WinMm && self.winmm_handle != 0 {
-            unsafe {
-                let _ = waveOutPause(self.winmm_handle)
+        if os == Os.Windows {
+            if self.backend_val == BackendKind.WinMm && self.winmm_handle != 0 {
+                unsafe {
+                    let _ = waveOutPause(self.winmm_handle)
+                }
             }
         }
     }
@@ -974,9 +976,11 @@ OutputStream {
     /// Resumes audio playback after a pause.
     fn resume(&self) {
         self.counters.get().paused.store(false)
-        if os == Os.Windows && self.backend_val == BackendKind.WinMm && self.winmm_handle != 0 {
-            unsafe {
-                let _ = waveOutRestart(self.winmm_handle)
+        if os == Os.Windows {
+            if self.backend_val == BackendKind.WinMm && self.winmm_handle != 0 {
+                unsafe {
+                    let _ = waveOutRestart(self.winmm_handle)
+                }
             }
         }
     }

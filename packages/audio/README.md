@@ -1,6 +1,6 @@
 # audio
 
-Pure-Carrot audio decoding, encoding, format conversion, resampling, DSP, and real-time-safe playback and capture for Carrot (issue #627, [spec/audio.md](../../spec/audio.md)).
+Pure-Carrot audio decoding, encoding, format conversion, resampling, DSP, and real-time-safe playback and capture for Carrot (issue #627, [spec/audio.md](https://github.com/RicardoMilos7/carrot/blob/main/spec/audio.md)).
 
 ```carrot
 use audio.{AudioBuffer, ResampleQuality, decode, encode_wav, resample}
