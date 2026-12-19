@@ -102,6 +102,11 @@ def main():
             b"owned sum arguments\n",
             runtime_modes,
         ),
+        "small_result_propagation": (
+            (fixtures / "small_result_propagation.ct").read_text(encoding="utf-8"),
+            b"ok accepted\nreturned\n",
+            runtime_modes,
+        ),
     }
     for case, (program, expected, modes) in cases.items():
         reports[case] = compare(driver, program, expected, modes)

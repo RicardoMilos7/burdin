@@ -1,0 +1,18 @@
+fn step(yes: bool): Result<(), i32> {
+    if yes { Result.Ok(()) } else { Result.Err(-9) }
+}
+fn check(yes: bool): Result<(), i32> {
+    step(yes)?
+    print("ok ")
+    Result.Ok(())
+}
+fn main() {
+    match check(true) { Result.Ok(_) => println("accepted"), Result.Err(_) => panic("bad ok") }
+    match check(false) {
+        Result.Ok(_) => panic("bad err"),
+        Result.Err(code) => {
+            if code != -9 { panic("bad payload") }
+            println("returned")
+        },
+    }
+}

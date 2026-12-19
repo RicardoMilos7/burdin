@@ -329,9 +329,16 @@ impl Validation<'_> {
                 (0, []) if small_sum(self.program, &value.ty) == Some(SmallSum::Option) => {}
                 (0, [Pat::Wild]) if small_sum(self.program, &value.ty) == Some(SmallSum::Result) => {}
                 (1, [Pat::Wild]) => {}
-                (1, [Pat::Binding(id, tir::BindMode::Move | tir::BindMode::Copy)])
+                (index, [Pat::Binding(id, tir::BindMode::Move | tir::BindMode::Copy)])
                     if self.locals.get(id.0).is_some_and(|local| {
-                        local.ty == Ty::Int(tir::IntTy::I32)
+                        let payload = if index == 0 && small_sum(self.program, &value.ty) == Some(SmallSum::Result) {
+                            Some(Ty::Unit)
+                        } else if index == 1 {
+                            Some(Ty::Int(tir::IntTy::I32))
+                        } else {
+                            None
+                        };
+                        payload.as_ref() == Some(&local.ty)
                             && local.kind == tir::LocalKind::Owned
                             && !local.by_ref
                             && !local.ref_param
@@ -1283,7 +1290,11 @@ impl<M: Module> Emitter<'_, '_, M> {
             };
             self.builder.switch_to_block(cases[index]);
             self.ended = false;
-            if let [Pat::Binding(id, _)] = fields.as_slice() {
+            // The Result success variant can bind its Unit payload (notably for '?').
+            // It has no stack storage and carries no bits.
+            if index == 1
+                && let [Pat::Binding(id, _)] = fields.as_slice()
+            {
                 let payload = self.builder.ins().ireduce(types::I32, packed);
                 let storage = self.locals[id.0].ok_or("Cranelift sum payload has no storage")?;
                 self.builder.ins().store(MemFlags::trusted(), payload, storage, 0);

@@ -244,3 +244,14 @@ Result/Option values. Nine pinned Linux x64 warm edit-and-run pairs measured
 **79.16 ms LLVM vs. 47.04 ms canonical Cranelift AOT** (−39.9% median paired),
 with similar peak process RSS. Native Mac and Windows fixtures use the same
 source, but native execution remains pending CI.
+
+For the same exact small Result, `?` now propagates the checked error without
+running subsequent statements. The compiler-generated match can bind the Unit
+success payload without allocating storage for it. The error branch returns the
+original signed payload. This does not enable owned `AnyError` or test JIT.
+
+The propagation fixture measured **77.60 ms LLVM vs. 47.21 ms canonical
+Cranelift AOT** across nine alternating pinned Linux x64 warm edit-and-run pairs
+(−40.0% median paired), with similar peak process RSS. Both success and early
+return stdout matched LLVM exactly. Native macOS and Windows test sources
+reuse the fixture; execution awaits CI.

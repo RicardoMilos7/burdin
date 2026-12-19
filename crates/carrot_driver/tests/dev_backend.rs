@@ -538,3 +538,24 @@ fn canonical_runtime_small_sum_owned_arguments_match_llvm() {
     assert_result(name, "canonical Cranelift AOT", &canonical, 0, expected);
     assert!(String::from_utf8_lossy(&canonical.stderr).contains("private canonical-runtime AOT probe"));
 }
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+fn canonical_runtime_small_result_propagation_matches_llvm() {
+    let source = include_str!("dev_backend_cases/small_result_propagation.ct");
+    let tmp = fixture(source);
+    let name = "small Result propagation";
+    let expected = b"ok accepted\nreturned\n";
+    let llvm = verbose_run(&tmp, LLVM.1);
+    assert_result(name, LLVM.0, &llvm, 0, expected);
+    let canonical = output(tmp.driver().env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1").args([
+        "run",
+        "--backend",
+        "cranelift",
+        "--offline",
+        "-v",
+        "main.ct",
+    ]));
+    assert_result(name, "canonical Cranelift AOT", &canonical, 0, expected);
+    assert!(String::from_utf8_lossy(&canonical.stderr).contains("private canonical-runtime AOT probe"));
+}
