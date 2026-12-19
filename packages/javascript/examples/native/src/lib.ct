@@ -1,0 +1,11 @@
+extern "C" fn carrot_js_transform(src: CPtr<u8>, dest: CPtr<u8>, len: usize, key: u8): i32 {
+    if len > 1048576 || key == 0 || (len > 0 && unsafe { src.is_null() || dest.is_null() }) {
+        return 1
+    }
+    unsafe {
+        for i in 0..len {
+            *(dest + i as isize) = *(src + i as isize) ^ key
+        }
+    }
+    0
+}
