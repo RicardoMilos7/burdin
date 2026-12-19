@@ -1,0 +1,78 @@
+# Python interop for Carrot
+
+## Carrot calls Python
+
+Install CPython yourself, then pass absolute paths to that interpreter and the
+trusted local Python source file. Each call starts a fresh process. The entry
+point is a single explicit public callable with a `bytes → bytes` contract.
+For example, in `text_tools.py`:
+
+```python
+def upper(payload: bytes) -> bytes:
+    return payload.decode("utf-8").upper().encode("utf-8")
+```
+
+```carrot
+use python.Function
+
+fn main(): Result<()> {
+    let upper = Function.open("/usr/bin/python3", "/home/me/text_tools.py", "upper")?
+    println(upper.call_text("raíces")?)
+    Result.Ok(())
+}
+```
+
+`call` takes and returns raw bytes, preserving NUL; `call_text` checks the
+returned UTF-8. Both reject payloads larger than 1 MiB. The package hands the
+module a private temporary byte file, uses fixed argv without a shell, and
+discards child standard streams instead of buffering them. The temp directory
+is removed when the call returns. A raised exception is reported as a typed
+error without copying traceback text into the caller. Missing callables,
+unsupported results, and invalid UTF-8 have separate errors.
+
+The selected Python module is trusted executable code, not sandboxed input.
+It can use the current user's filesystem, environment, subprocesses and
+network. There is no execution timeout and calls are synchronous; use trusted,
+short-running functions. Interpreter isolation disables user/site startup and
+ambient import paths for the entry point; this API doesn't install dependencies,
+evaluate Python expressions or expose live Python object pointers. To convert
+other application types, write a local adapter that translates the agreed
+byte payload. Annotations in the example are ordinary Python annotations;
+there is no automatic ABI derivation from them.
+
+Test the actual adapter with a caller-provided absolute interpreter:
+
+```sh
+CARROT_TEST_PYTHON="$(command -v python3)" carrot test --offline packages/python
+```
+
+## Python calls Carrot
+
+The Linux example builds a local [CPython Limited API](https://docs.python.org/3/c-api/stable.html)
+wheel tagged `cp310-abi3`. Its C adapter obtains a borrowed byte span using
+the Limited API, calls a small Carrot static library, copies the result to
+Python bytes, then releases the Carrot-owned allocation through the exported
+Carrot free function even if Python allocation fails. The shim maps an
+oversize Carrot status to `ValueError` without crossing the ABI with an exception.
+No interpreter internals or objects are passed to Carrot.
+
+From the repository root, with local CPython headers, C compiler, setuptools,
+wheel and pip already installed:
+
+```sh
+example="$PWD/packages/python/examples/abi3-wheel"
+work="$(mktemp -d)"
+carrot build --offline --lib "$example/carrot" -o "$work/libcarrot_bytes.a"
+cp "$example/"{adapter.c,setup.py} "$work/"
+(
+    cd "$work"
+    CARROT_ABI3_LIBRARY="$work/libcarrot_bytes.a" python3 setup.py bdist_wheel
+    python3 -m pip --disable-pip-version-check install --no-index --no-deps \
+        --target "$work/site" dist/*.whl
+    PYTHONPATH="$work/site" python3 "$example/smoke.py"
+)
+```
+
+The example was verified by installing one wheel offline into separate
+CPython 3.12 and 3.13 targets and running the smoke program on each. Its wheel
+is host-specific, not tagged for manylinux or cross-platform distribution.
