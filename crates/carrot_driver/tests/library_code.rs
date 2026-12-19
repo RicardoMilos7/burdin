@@ -757,3 +757,44 @@ fn release_reports_archive_imports_and_runs_the_linked_program() {
     assert!(copies.and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n > 0), "{log}");
     assert_eq!(run(&exe), "25 2\n");
 }
+
+#[test]
+fn shared_codegen_timings_reports_archive_and_program_workers() {
+    for workers in ["1", "6"] {
+        let dir = workspace(&format!("worker-timings-{workers}"));
+        let exe = dir.0.join(if cfg!(windows) { "timed.exe" } else { "timed" });
+        let report = dir.0.join("timed.json");
+        let out = dir.carrot(
+            &[
+                "build",
+                "--release",
+                "-v",
+                "-j",
+                workers,
+                "app",
+                "-o",
+                exe.to_str().unwrap(),
+                "--timings-out",
+                report.to_str().unwrap(),
+            ],
+            false,
+        );
+        let log = text(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        assert_eq!(run(&exe), "25 2\n");
+        let json = fs::read_to_string(report).expect("read timings");
+        for field in [
+            "\"codegen_batches\":[{\"index\":1,\"worker_spans\":[",
+            "\"job\":\"middle\",\"job_kind\":\"archive\"",
+            "\"job_kind\":\"program\"",
+            "\"queue_ms\":",
+            "\"worker_ms\":",
+        ] {
+            assert!(json.contains(field), "missing {field}:\n{json}");
+        }
+        if workers == "1" {
+            assert!(json.contains("\"worker\":1,"), "{json}");
+            assert!(!json.contains("\"worker\":2,"), "{json}");
+        }
+    }
+}

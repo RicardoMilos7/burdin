@@ -277,6 +277,19 @@ per-unit compile and link times and generic monomorphization counts (issue #472)
   and `generic_instances` (grouped generic function and type monomorphizations with counts and instance names).
   Workspace builds (`--workspace`, `-p`) and multi-target builds (`--bins`, `--examples`, `--all-targets`) record
   every compiled unit in one report.
+- **Shared codegen worker timings.** When newly built library archives and/or the program use a shared codegen
+  pool, the JSON report also includes `codegen_batches`. Each batch contains `worker_spans` with job name and
+  kind (`archive` or `program`), a one-based worker index, operation, and one-based `cgu_index`/`cgu_total`
+  where applicable. `queued_ms` and `start_ms` are offsets since the report began; `queue_ms` covers when work was
+  enqueued until a worker picked it up, and `worker_ms` is the wall interval from pickup to operation return.
+  The initial queue can wait during remaining batch planning and pool startup. A `prepare_module` operation can
+  write a one-unit object itself or enqueue follow-on `split_unit` tasks; a `partition_unit` directly lowers and
+  compiles an independent unit. Worker elapsed time is not CPU time and excludes result collection, job
+  finalization, archive and manifest writing, and link. The existing per-phase times can include queue delay
+  and overlap other workers. `success` describes the worker operation, not the subsequent archive write or link.
+  Chrome Trace uses `codegen_worker` events on separate batch/worker lanes, with actual start/duration and
+  `queued_us`/`queue_us` in each event's arguments. This is additive to the existing codegen-unit summaries.
+  No worker spans are fabricated for standalone codegen or cache hits that skip codegen.
 - **Scope and errors.** `--timings` and `--timings-out` are valid only on `carrot build` (usage error, exit 2, on
   other commands). When a build fails, no report is written if compilation fails before any unit finishes; if a
   multi-target build fails after some units finish, the partial report is still written before exiting 1.

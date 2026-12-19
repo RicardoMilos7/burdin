@@ -3,7 +3,9 @@
 //! Collects per-unit compile and link timings (phases, front-end sub-phases, codegen units, cache hits, and generic
 //! monomorphization counts) and writes either a structured JSON report or a Chrome Trace Event Format file.
 
+use carrot_codegen::{CodegenWorkKind, CodegenWorkTiming, CompileJob, Emitted};
 use carrot_diag::{Json, json_escape};
+use carrot_tir::Program;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -113,6 +115,20 @@ pub(crate) struct UnitTiming {
     pub(crate) generic_instances: GenericInstancesSummary,
 }
 
+#[derive(Debug)]
+struct WorkerSpan {
+    job: String,
+    job_kind: &'static str,
+    worker: usize,
+    operation: &'static str,
+    cgu: Option<(usize, usize)>,
+    queued: Duration,
+    started: Duration,
+    queue: Duration,
+    elapsed: Duration,
+    success: bool,
+}
+
 /// One `carrot build --timings` session across all units built in the invocation.
 #[derive(Debug)]
 pub(crate) struct Session {
@@ -121,6 +137,7 @@ pub(crate) struct Session {
     pub(crate) profile: String,
     pub(crate) started: Instant,
     pub(crate) units: Vec<UnitTiming>,
+    codegen_batches: Vec<Vec<WorkerSpan>>,
     pending_phases: Vec<PhaseTiming>,
     post_check_cached: bool,
 }
@@ -133,6 +150,7 @@ impl Session {
             profile,
             started: Instant::now(),
             units: Vec::new(),
+            codegen_batches: Vec::new(),
             pending_phases: Vec::new(),
             post_check_cached: false,
         }
@@ -265,7 +283,44 @@ impl Session {
             gi.write(&mut out);
             out.push('}');
         }
-        out.push_str("]}\n");
+        out.push(']');
+        if !self.codegen_batches.is_empty() {
+            out.push_str(",\"codegen_batches\":[");
+            for (batch, spans) in self.codegen_batches.iter().enumerate() {
+                if batch > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{{\"index\":{},\"worker_spans\":[", batch + 1);
+                for (i, span) in spans.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    let _ = write!(
+                        out,
+                        concat!(
+                            "{{\"job\":\"{}\",\"job_kind\":\"{}\",\"worker\":{},",
+                            "\"operation\":\"{}\",\"queued_ms\":{},\"start_ms\":{},\"queue_ms\":{},\"worker_ms\":{},\"success\":{}"
+                        ),
+                        json_escape(&span.job),
+                        span.job_kind,
+                        span.worker,
+                        span.operation,
+                        format_ms_num(span.queued),
+                        format_ms_num(span.started),
+                        format_ms_num(span.queue),
+                        format_ms_num(span.elapsed),
+                        span.success
+                    );
+                    if let Some((index, total)) = span.cgu {
+                        let _ = write!(out, ",\"cgu_index\":{index},\"cgu_total\":{total}");
+                    }
+                    out.push('}');
+                }
+                out.push_str("]}");
+            }
+            out.push(']');
+        }
+        out.push_str("}\n");
         out
     }
 
@@ -333,6 +388,33 @@ impl Session {
                 }
             }
         }
+        for (batch, spans) in self.codegen_batches.iter().enumerate() {
+            for span in spans {
+                events.push(Json::obj([
+                    ("name", Json::str(format!("{}: {}", span.job, span.operation))),
+                    ("cat", Json::str("codegen_worker")),
+                    ("ph", Json::str("X")),
+                    ("ts", Json::Num(micros(span.started))),
+                    ("dur", Json::Num(micros(span.elapsed))),
+                    // Each pool's worker indices are local to that invocation, not OS thread IDs.
+                    ("pid", Json::Num((batch + 2) as u64)),
+                    ("tid", Json::Num(span.worker as u64)),
+                    (
+                        "args",
+                        Json::obj([
+                            ("job", Json::str(&span.job)),
+                            ("job_kind", Json::str(span.job_kind)),
+                            ("operation", Json::str(span.operation)),
+                            ("queued_us", Json::Num(micros(span.queued))),
+                            ("queue_us", Json::Num(micros(span.queue))),
+                            ("cgu_index", span.cgu.map_or(Json::Null, |(index, _)| Json::Num(index as u64))),
+                            ("cgu_total", span.cgu.map_or(Json::Null, |(_, total)| Json::Num(total as u64))),
+                            ("success", Json::Bool(span.success)),
+                        ]),
+                    ),
+                ]));
+            }
+        }
         let doc = Json::obj([("traceEvents", Json::Arr(events)), ("displayTimeUnit", Json::str("ms"))]);
         let mut out = String::new();
         doc.write(&mut out);
@@ -371,6 +453,53 @@ pub(crate) fn record_unit(unit: UnitTiming) {
     if let Some(session) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         session.units.push(unit);
     }
+}
+
+/// Runs the shared codegen pool, recording only when the explicit `--timings` session is active.
+pub(crate) fn codegen_batch<'a, F>(
+    jobs: &[CompileJob<'_>],
+    threads: usize,
+    job_label: impl Fn(usize) -> (&'a str, &'static str),
+    on_done: F,
+) -> Result<Vec<Result<Emitted, String>>, String>
+where
+    F: Fn(usize, &Program, &Result<Emitted, String>) + Sync,
+{
+    if !is_active() {
+        return carrot_codegen::emit_batch(jobs, threads, on_done);
+    }
+    let mut work: Vec<CodegenWorkTiming> = Vec::new();
+    let result = carrot_codegen::emit_batch_with_timings(jobs, threads, Some(&mut work), on_done);
+    if !work.is_empty()
+        && let Some(session) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    {
+        work.sort_by_key(|event| (event.started_at, event.worker_index));
+        let spans = work
+            .into_iter()
+            .map(|event| {
+                let (job, job_kind) = job_label(event.job_index);
+                let (operation, cgu) = match event.kind {
+                    CodegenWorkKind::PrepareModule => ("prepare_module", None),
+                    CodegenWorkKind::SplitUnit { index, total } => ("split_unit", Some((index + 1, total))),
+                    CodegenWorkKind::PartitionUnit { index, total } => ("partition_unit", Some((index + 1, total))),
+                };
+                WorkerSpan {
+                    job: job.to_string(),
+                    job_kind,
+                    worker: event.worker_index + 1,
+                    operation,
+                    cgu,
+                    queued: event.queued_at.saturating_duration_since(session.started),
+                    started: event.started_at.saturating_duration_since(session.started),
+                    queue: event.started_at.saturating_duration_since(event.queued_at),
+                    elapsed: event.finished_at.saturating_duration_since(event.started_at),
+                    success: event.success,
+                }
+            })
+            .collect();
+        session.codegen_batches.push(spans);
+    }
+    result
 }
 
 /// Appends a backend phase (`codegen` or `link`) to the currently compiling unit.
@@ -518,6 +647,35 @@ mod tests {
         assert!(text.contains("\"name\":\"codegen unit 1 of 2\""));
         assert!(text.contains("\"tid\":2"));
         assert!(text.contains("\"tid\":3"));
+    }
+
+    #[test]
+    fn batch_reports_keep_actual_worker_start_and_queue_delay_separate() {
+        let mut session = sample_session(TimingsFormat::Json);
+        assert!(!session.render(Duration::from_millis(50)).contains("\"codegen_batches\""));
+        session.codegen_batches.push(vec![WorkerSpan {
+            job: "std".into(),
+            job_kind: "archive",
+            worker: 2,
+            operation: "partition_unit",
+            cgu: Some((3, 5)),
+            queued: Duration::from_millis(27),
+            started: Duration::from_millis(30),
+            queue: Duration::from_millis(3),
+            elapsed: Duration::from_millis(5),
+            success: true,
+        }]);
+        let json = session.render(Duration::from_millis(50));
+        assert!(json.contains("\"codegen_batches\":[{\"index\":1,\"worker_spans\":["));
+        assert!(json.contains("\"job\":\"std\",\"job_kind\":\"archive\",\"worker\":2"));
+        assert!(json.contains("\"queued_ms\":27.000,\"start_ms\":30.000,\"queue_ms\":3.000,\"worker_ms\":5.000"));
+        assert!(json.contains("\"cgu_index\":3,\"cgu_total\":5"));
+        session.format = TimingsFormat::ChromeTrace;
+        let trace = session.render(Duration::from_millis(50));
+        assert!(
+            trace.contains("\"cat\":\"codegen_worker\",\"ph\":\"X\",\"ts\":30000,\"dur\":5000,\"pid\":2,\"tid\":2")
+        );
+        assert!(trace.contains("\"queued_us\":27000,\"queue_us\":3000"));
     }
 
     #[test]

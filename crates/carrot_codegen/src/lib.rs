@@ -43,7 +43,7 @@ mod split;
 mod taskrt;
 
 pub use emit::library_code::library_defines;
-pub use parallel::{CompileJob, emit_batch};
+pub use parallel::{CodegenWorkKind, CodegenWorkTiming, CompileJob, emit_batch, emit_batch_with_timings};
 
 use carrot_diag::SourceMap;
 use carrot_tir::Program;
