@@ -72,6 +72,72 @@ function floatText(value, precision, single) {
     return sign + shortest;
 }
 
+// Correctly rounded IEEE fused multiply-add, for engines without a hardware
+// FMA API. Multiply the exact significands, add before rounding, then round
+// once to the target width. The largest intermediates are bounded by the
+// binary64 exponent range.
+function fmaPart(value) {
+    floatBits.setFloat64(0, value);
+    const bits = floatBits.getBigUint64(0);
+    const e = Number((bits >> 52n) & 0x7ffn);
+    const m = (bits & 0xfffffffffffffn) | (e === 0 ? 0n : 0x10000000000000n);
+    return [m, (e === 0 ? 1 : e) - 1075, (bits >> 63n) !== 0n];
+}
+
+function fusedMultiplyAdd(a, b, c, single) {
+    if (single) {
+        a = Math.fround(a);
+        b = Math.fround(b);
+        c = Math.fround(c);
+    }
+    if (Number.isNaN(a) || Number.isNaN(b) || Number.isNaN(c)) return NaN;
+    if (!Number.isFinite(a) || !Number.isFinite(b)) {
+        const product = a * b;
+        return product + c;
+    }
+    // The exact product of finite operands is finite even when its rounded
+    // separately computed product would overflow to infinity.
+    if (!Number.isFinite(c)) return c;
+
+    const [am, ae, an] = fmaPart(a);
+    const [bm, be, bn] = fmaPart(b);
+    const [cm, ce, cn] = fmaPart(c);
+    const negativeProduct = an !== bn;
+    const product = am * bm;
+    if (product === 0n && cm === 0n) return negativeProduct && cn ? -0 : 0;
+
+    const exponent = Math.min(ae + be, ce);
+    const productScaled = product << BigInt(ae + be - exponent);
+    const addendScaled = cm << BigInt(ce - exponent);
+    const sum = (negativeProduct ? -productScaled : productScaled) + (cn ? -addendScaled : addendScaled);
+    if (sum === 0n) return 0; // Exact cancellation, round-to-nearest.
+
+    const negative = sum < 0n;
+    const magnitude = negative ? -sum : sum;
+    const digits = magnitude.toString(2).length;
+    const precision = single ? 24 : 53;
+    const minSubnormal = single ? -149 : -1074;
+    const maxExponent = single ? 127 : 1023;
+    const unitExponent = Math.max(minSubnormal, exponent + digits - precision);
+    const width = unitExponent - exponent;
+    let rounded;
+    if (width > 0) {
+        const shift = BigInt(width);
+        const middle = 1n << (shift - 1n);
+        rounded = magnitude >> shift;
+        const remainder = magnitude - (rounded << shift);
+        if (remainder > middle || (remainder === middle && (rounded & 1n) !== 0n)) rounded++;
+    } else {
+        rounded = magnitude << BigInt(-width);
+    }
+    if (rounded === 0n) return negative ? -0 : 0;
+    if (unitExponent + rounded.toString(2).length - 1 > maxExponent) {
+        return negative ? -Infinity : Infinity;
+    }
+    const exact = Number(rounded) * 2 ** unitExponent;
+    return negative ? -exact : exact;
+}
+
 function roundEven(value) {
     const magnitude = Math.abs(value);
     const floor = Math.floor(magnitude);
@@ -106,6 +172,7 @@ function browserMath(op, a, b, c) {
         case 18: return Math.cosh(a);
         case 19: return Math.tanh(a);
         case 20: return Math.hypot(a, b);
+        case 21: case 22: return fusedMultiplyAdd(a, b, c, op === 22);
         default: return NaN;
     }
 }

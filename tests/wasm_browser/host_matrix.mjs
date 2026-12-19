@@ -149,6 +149,10 @@ export async function testLoader(sdk, source, page = null) {
     if (!Object.is(math(8, -0.3), -0) || !Object.is(math(9, -0.5), -0)) throw new Error("signed zero lost");
     if (!Object.is(math(16, -0, 1), -0)) throw new Error("atan2 signed zero lost");
     same(math(20, 3, 4), 5, "hypot");
+    same(math(21, 1 + 2 ** -27, 1 - 2 ** -27, -1), -(2 ** -54), "fused binary64 cancellation");
+    same(math(22, 1 + 2 ** -13, 1 - 2 ** -13, -1), -(2 ** -26), "fused binary32 cancellation");
+    same(math(21, Number.MAX_VALUE, 2, -Number.MAX_VALUE), Number.MAX_VALUE, "fused result avoids intermediate overflow");
+    if (!Object.is(math(21, -0, 1, -0), -0)) throw new Error("fused signed zero lost");
     same(app.callExport("entropy_fill"), 0, "entropy up to 128 KiB via secure chunks");
     const scratch = app.callExport("large_scratch");
     if (!app.readBytes(scratch, 131072).some(byte => byte !== 0)) throw new Error("entropy produced only zero bytes");
