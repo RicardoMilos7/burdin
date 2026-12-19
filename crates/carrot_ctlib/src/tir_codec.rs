@@ -478,10 +478,12 @@ crate::codec_enum!(Os {
     0 => Linux,
     1 => MacOs,
     2 => Windows,
+    3 => Wasi,
 });
 crate::codec_enum!(Arch {
     0 => X86_64,
     1 => Aarch64,
+    2 => Wasm32,
 });
 crate::codec_struct!(Target { os, arch });
 crate::codec_enum!(ConstKind {
