@@ -72,7 +72,7 @@ pub fn validate(program: &Program, options: &CraneliftOptions) -> Result<Vec<usi
                 scalar(&local.ty)?;
             }
         }
-        let mut v = Validation { pending: &mut pending, options, error: None };
+        let mut v = Validation { locals: &f.locals, pending: &mut pending, options, error: None };
         tir::visit::Visit::block(&mut v, &f.body);
         if let Some(error) = v.error {
             return Err(format!("Cranelift in `{}`: {error}; use LLVM for this program", f.name));
@@ -141,7 +141,7 @@ fn scalar(ty: &Ty) -> Result<Option<ir::Type>, String> {
 }
 
 /// Local arrays share the scalar's natural alignment and stride. No aggregate convention crosses an ABI;
-/// there are no destructors, pointers or references in the cells and no implicit whole-value copy.
+/// there are no destructors, pointers or references in the cells.
 fn array_layout(ty: &Ty) -> Result<(ir::Type, u32), String> {
     let Ty::Array(element, count) = ty else { return Err("Cranelift needs a local fixed array".into()) };
     if !matches!(element.as_ref(), Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_)) {
@@ -167,7 +167,16 @@ fn array_index(base: &Expr, index: &Expr) -> Result<(tir::LocalId, i32), String>
     Ok((local, (index as u32 * element.bytes()) as i32))
 }
 
+/// A named local whose allocated slot owns all bytes of an array. Distinct slots cannot overlap. Aggregate
+/// parameter storage, borrowed aggregate places and non-Copy array elements are outside this subset.
+fn is_owned_array_slot(locals: &[tir::Local], id: tir::LocalId, ty: &Ty) -> bool {
+    locals.get(id.0).is_some_and(|local| {
+        !local.by_ref && !local.ref_param && local.kind == tir::LocalKind::Owned && local.ty == *ty
+    })
+}
+
 struct Validation<'a> {
+    locals: &'a [tir::Local],
     pending: &'a mut VecDeque<usize>,
     options: &'a CraneliftOptions,
     error: Option<String>,
@@ -187,9 +196,12 @@ impl tir::visit::Visit for Validation<'_> {
                                     self.expr(item);
                                 }
                             }
+                            (Pat::Binding(dest, tir::BindMode::Copy), K::Local(src), None, Ok(_))
+                                if is_owned_array_slot(self.locals, *dest, &init.ty)
+                                    && is_owned_array_slot(self.locals, *src, &init.ty) => {}
                             _ => {
                                 self.error = Some(
-                                    "Cranelift arrays require a named local initialized with a scalar list literal"
+                                    "Cranelift arrays require a named local initialized with a scalar list literal or copied from a same-type local"
                                         .into(),
                                 );
                                 return;
@@ -231,6 +243,17 @@ impl tir::visit::Visit for Validation<'_> {
         };
         if accesses_static {
             self.error = Some("static storage is not supported".into());
+            return;
+        }
+        if let K::Assign(place, value) = &e.kind
+            && matches!(place.ty, Ty::Array(..))
+        {
+            let valid = matches!((&place.kind, &value.kind), (K::Local(dest), K::Local(src))
+                if place.ty == value.ty && is_owned_array_slot(self.locals, *dest, &place.ty)
+                    && is_owned_array_slot(self.locals, *src, &value.ty));
+            if !valid || array_layout(&place.ty).is_err() {
+                self.error = Some("Cranelift array assignment needs two same-type named local arrays".into());
+            }
             return;
         }
         // String constants are accepted only as literal output/assertion messages, not as first-class values.
@@ -468,6 +491,7 @@ pub unsafe fn run_jit(program: &Program, sources: &SourceMap, options: &Cranelif
     let mut builder = JITBuilder::with_isa(native_isa(Output::Jit)?, default_libcall_names());
     builder.symbol("write", libc::write as *const u8);
     builder.symbol("abort", libc::abort as *const u8);
+    builder.symbol("memcpy", libc::memcpy as *const u8);
     let mut module = JITModule::new(builder);
     let entry = compile(program, sources, options, &ids, &mut module)?;
     module.finalize_definitions().map_err(|e| e.to_string())?;
@@ -701,6 +725,10 @@ impl<M: Module> Emitter<'_, '_, M> {
                             let offset = index as i32 * element.bytes() as i32;
                             self.builder.ins().store(MemFlags::trusted(), value, address, offset);
                         }
+                    } else if let (Pat::Binding(dest, _), K::Local(src)) = (pattern, &init.kind)
+                        && matches!(init.ty, Ty::Array(..))
+                    {
+                        self.copy_local_array(*dest, *src, &init.ty)?;
                     } else {
                         let value = self.expr(init)?;
                         if let Pat::Binding(id, _) = pattern
@@ -723,6 +751,29 @@ impl<M: Module> Emitter<'_, '_, M> {
             Ok(None)
         }
     }
+    fn copy_local_array(&mut self, dest: tir::LocalId, src: tir::LocalId, ty: &Ty) -> Result<(), String> {
+        if dest == src {
+            return Ok(()); // A self-copy has no effects and is not a valid non-overlapping memcpy.
+        }
+        let (element, count) = array_layout(ty)?;
+        let dest = self.locals[dest.0].ok_or("Cranelift array copy destination has no storage")?;
+        let src = self.locals[src.0].ok_or("Cranelift array copy source has no storage")?;
+        let width = element.bytes();
+        // Validation supplies two distinct, same-type owned stack slots. Slot alignment is the scalar's
+        // natural alignment, and every copied byte is an initialized scalar representation, not padding.
+        self.builder.emit_small_memory_copy(
+            self.module.target_config(),
+            dest,
+            src,
+            u64::from(width * count),
+            width as u8,
+            width as u8,
+            true,
+            MemFlags::new(),
+        );
+        Ok(())
+    }
+
     fn address(&mut self, e: &Expr) -> Result<Value, String> {
         match &e.kind {
             K::Local(id) => self.locals[id.0].ok_or_else(|| "unit local has no address".into()),
@@ -808,6 +859,13 @@ impl<M: Module> Emitter<'_, '_, M> {
                 let func = self.module.declare_func_in_func(self.functions[id.0].unwrap(), self.builder.func);
                 let call = self.builder.ins().call(func, &values);
                 self.builder.inst_results(call).first().copied()
+            }
+            K::Assign(place, value) if matches!(place.ty, Ty::Array(..)) => {
+                let (K::Local(dest), K::Local(src)) = (&place.kind, &value.kind) else {
+                    return Err("unsupported Cranelift array assignment escaped validation".into());
+                };
+                self.copy_local_array(*dest, *src, &place.ty)?;
+                None
             }
             K::Assign(place, value) => {
                 let value = self.value(value)?;
@@ -1307,6 +1365,48 @@ fn main() {
         let (program, sources) = checked(&source);
         // The real checked frontend creates this closed program, and the fixture must not panic.
         assert_eq!(unsafe { run_jit(&program, &sources, &CraneliftOptions::default()) }.unwrap(), 0);
+    }
+
+    const LOCAL_ARRAY_COPIES: &str = r#"
+fn main() {
+    let mut narrow: [u16; 3] = [1, 2, 3]
+    let snapshot = narrow
+    narrow[1] = 27
+    if snapshot[1] != 2 || narrow[1] != 27 { panic("let array copy aliased") }
+
+    let mut wide: [i64; 6] = [5, 6, 7, 8, 9, 10]
+    let mut dest = wide
+    wide[0] = 50
+    dest[5] = 77
+    if dest[0] != 5 || wide[5] != 10 { panic("wide array copy aliased") }
+    dest = wide
+    wide[5] = 96
+    dest = dest
+    if dest[0] != 50 || dest[1] != 6 || dest[5] != 10 || wide[5] != 96 { panic("array assignment aliased") }
+
+    let floats: [f32; 2] = [-0.0, 1.25]
+    let bits = floats
+    if 1.0 / bits[0] >= 0.0 || bits[1] != 1.25 { panic("float copy changed bits") }
+    println("array copy parity")
+}
+"#;
+
+    #[test]
+    fn local_array_copy_and_assignment_keep_independent_storage() {
+        // Exercises both the small inline copy and the larger libc copy, including JIT symbol resolution.
+        compare_aot_with_llvm(LOCAL_ARRAY_COPIES, b"array copy parity\n");
+        let source = LOCAL_ARRAY_COPIES.replace("println(\"array copy parity\")", "");
+        let (program, sources) = checked(&source);
+        assert_eq!(unsafe { run_jit(&program, &sources, &CraneliftOptions::default()) }.unwrap(), 0);
+    }
+
+    #[test]
+    fn array_assignment_does_not_skip_effectful_source() {
+        let (program, _) = checked(
+            "fn main() { let mut values = [4, 5]; values = [values[1], values[0]]; if values[0] != 5 { panic(\"bad\") } }",
+        );
+        let error = validate(&program, &CraneliftOptions::default()).unwrap_err();
+        assert!(error.contains("array assignment needs two same-type named local arrays"), "{error}");
     }
 
     #[test]

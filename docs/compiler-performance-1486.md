@@ -10,8 +10,9 @@ always selects LLVM; JIT is never automatic.
 This is a checkpoint, not a backend parity claim. It supports a single source file, scalar data and
 references, control flow, direct calls and literal output. Explicit selection also supports nonempty local
 arrays of plain scalar elements initialized with list literals, with constant in-range reads and writes.
-The limit is 4 KiB per array and 16 KiB per function; dynamic indices, repeat syntax, array parameters,
-returns and whole-value copies still require LLVM. An element can be borrowed as a scalar place. Explicit
+The limit is 4 KiB per array and 16 KiB per function. Whole-array copies and assignments are supported
+between same-type named locals; they do not alias. Dynamic indices, repeat syntax, aggregate expressions,
+array parameters and returns still require LLVM. An element can be borrowed as a scalar place. Explicit
 Cranelift rejects programs outside the checked subset. Automatic selection falls back
 within the same checked frontend and uses a separate executable cache key. It is narrower than
 explicit mode: local arrays, potentially trapping integer operations, assertions, early or repeated
@@ -118,3 +119,12 @@ The existing Linux x86-64 CI step now exercises exact output, status, and backen
 selection for six positive fixtures, plus explicit rejection of two checked programs
 still outside the preview. All nine focused backend tests and twelve CLI tests passed
 locally. The hosted CI job was not run for this checkpoint.
+
+Named local array copies and assignments add independent stack storage, not borrowed
+aliases or an aggregate calling convention. The copy fixture checks small and larger
+snapshots, assignment and self-assignment, and preservation of floating-point bits.
+In the same nine-trial warm edit-and-run comparison, medians were **78.88 ms LLVM,
+42.94 ms Cranelift AOT, and 37.63 ms Cranelift JIT** (paired changes −46.6% and −52.9%).
+The exact-output and backend checks passed; all 11 backend tests and the added
+end-to-end array-copy case passed locally. This is coverage of a new source fixture,
+not a speedup over the previous Cranelift version, which could not compile it.

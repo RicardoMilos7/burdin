@@ -335,7 +335,9 @@ remain LLVM-only.
 
 The experiment accepts a standalone Carrot source file and the unoptimized native Linux dev profile.
 It supports scalar computation, structured control flow, scalar borrowing, direct calls and literal
-output. Packages, statics accessed at run time, most aggregates and runtime services, external
+output. Explicit modes also support bounded local scalar arrays with literal indices, including copies
+and assignments between named locals of the same type. This does not add an aggregate calling
+convention or dynamic indexing. Packages, statics accessed at run time, most aggregates and runtime services, external
 libraries and FFI, program arguments, instrumented builds, cross-compilation, and `carrot test --jit`
 are not part of this checkpoint. The same checked front end runs first in each mode. An unsupported
 program fails before execution or output-file replacement. Experimental panic diagnostics do not

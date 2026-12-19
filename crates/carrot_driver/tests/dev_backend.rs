@@ -105,6 +105,8 @@ parity_cases! {
         (include_str!("dev_backend_cases/scalar_borrows.ct"), b"scalar borrows\n");
     parity_local_copy_arrays =>
         (include_str!("dev_backend_cases/local_arrays.ct"), b"array parity\n");
+    parity_local_array_value_copies =>
+        (include_str!("dev_backend_cases/local_array_copies.ct"), b"array copy parity\n");
     parity_literal_utf8_stdout =>
         (include_str!("dev_backend_cases/literal_output.ct"), "first 🌱\nsecond line\n".as_bytes());
 }
