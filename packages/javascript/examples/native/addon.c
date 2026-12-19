@@ -7,8 +7,8 @@
 extern int32_t carrot_js_transform(const uint8_t *, uint8_t *, size_t, uint8_t);
 
 static napi_value transform(napi_env env, napi_callback_info info) {
-    napi_value args[2], out;
-    size_t argc = 2, len = 0;
+    napi_value args[3], out;
+    size_t argc = 3, len = 0;
     bool is_buffer = false;
     double key;
     void *src = NULL, *dest = NULL;

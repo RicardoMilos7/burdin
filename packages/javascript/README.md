@@ -72,3 +72,22 @@ node "$example/generate-types.mjs" | diff -u "$example/index.d.ts" -
 types. It does not derive a C ABI or automatically bind arbitrary JS objects.
 The native fixture's build recipe is Linux-only; Windows/macOS linking,
 worker threads, and packaged npm distribution are not covered by this example.
+
+## Verify both directions offline
+
+From the repository root, point the matrix at the local compiler, headers and
+runtimes. Include all runtimes you want verified; each path is tested, not
+silently skipped. The script builds both examples in a scratch directory,
+runs both directions, and regenerates and compares the TypeScript declarations
+for every runtime.
+
+```sh
+NODE_INCLUDE=/path/to/node/include/node CARROT=/path/to/carrot \
+  packages/javascript/test-matrix.sh /path/to/node22 /path/to/node24 /path/to/bun
+```
+
+The Linux matrix has passed on Node 22.23.1, Node 24.24.0, and Bun 1.3.8.
+It checks exact-limit and oversized payloads, offset views, typed failures,
+UTF-8/NUL and binary bytes, timeout of running code and open handles, and
+native ownership across repeated calls. It does not substitute for running on
+macOS/Windows or with worker threads.
