@@ -2,11 +2,12 @@ use ops.{Filter, crop, fill_rect, flip_horizontal, flip_vertical, overlay, resiz
 
 /// Image decoding, encoding, format detection, and processing in pure Carrot.
 ///
-/// Supports PNG, baseline JPEG, GIF (including animations), lossless WebP,
+/// Supports PNG (and APNG frames through `decode_apng`), baseline JPEG, GIF (including animations), lossless WebP,
 /// BMP, ICO/CUR, QOI, PNM (P1–P7), and baseline TIFF, plus resizing, cropping,
 /// geometric transforms, and color conversion. Opt-in DDS DXT1 inspection
 /// and CPU mip decoding leave the default image format dispatch unchanged.
 
+use apng.{ApngAnimation, ApngBlend, ApngDispose, ApngFrame, decode_apng}
 use bmp.{decode_bmp, encode_bmp}
 use color.{ColorType, Rgb, Rgba, clamp_u8, linear_to_srgb, rgb_to_luma_bt601, rgb_to_luma_bt709, srgb_to_linear}
 use dds.{DdsBc1Level, decode_dds_bc1, decode_dds_bc1_mips, inspect_dds_bc1_mips}
