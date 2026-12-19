@@ -72,12 +72,20 @@ function listFiles(dir, predicate) {
 	return found.sort();
 }
 
-function runCarrot(args, input) {
-	return spawnSync(carrot, args, { encoding: 'utf8', input: input ?? '', timeout: 60_000 });
+const exampleTimeoutMs = 60_000;
+// An executable Radish guide block can build the UI stack from an empty package cache.
+// Keep the ordinary check budget for type checks, snippets and other examples.
+const radishExecutableTimeoutMs = 180_000;
+
+function runCarrot(args, input, timeout = exampleTimeoutMs) {
+	return spawnSync(carrot, args, { encoding: 'utf8', input: input ?? '', timeout });
 }
 
 function outputOf(result) {
-	return `${result.stdout ?? ''}${result.stderr ?? ''}`;
+	const details = [];
+	if (result.error) details.push(`${result.error.code ?? 'spawn error'}: ${result.error.message}`);
+	if (result.signal) details.push(`signal: ${result.signal}`);
+	return [`${result.stdout ?? ''}${result.stderr ?? ''}`, ...details].filter(Boolean).join('\n');
 }
 
 // 1. Examples: run, compare the output and the exit status.
@@ -95,7 +103,7 @@ for (const file of listFiles(examplesDir, (p) => extname(p) === '.ct')) {
 	const stdin = readOptional(`${base}.in`) ?? '';
 	const result = runCarrot(['run', file], stdin);
 	if (result.error) {
-		fail(name, String(result.error));
+		fail(name, outputOf(result));
 		continue;
 	}
 	const actual = normalize(result.stdout ?? '');
@@ -156,12 +164,13 @@ for (const file of listFiles(docsDir, (p) => /\.mdx?$/.test(p))) {
 		const line = text.slice(0, match.index).split('\n').length;
 		const where = `${name}:${line} (code block)`;
 		if (!selected(where)) continue;
-		const block = documentationSource(match[2], {
-			info, radish: relative(docsDir, file).split(/[\\/]/)[0] === 'radish',
-		});
+		const radish = relative(docsDir, file).split(/[\\/]/)[0] === 'radish';
+		const block = documentationSource(match[2], { info, radish });
 		const path = join(workDir, `block-${blockIndex}.ct`);
 		writeFileSync(path, block.source);
-		const result = runCarrot([block.command, path]);
+		const timeout = radish && (block.command === 'run' || block.command === 'test')
+			? radishExecutableTimeoutMs : exampleTimeoutMs;
+		const result = runCarrot([block.command, path], undefined, timeout);
 		if (result.status !== 0) {
 			fail(where, `exit status ${result.status}\n${outputOf(result)}`);
 		} else {

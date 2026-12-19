@@ -306,6 +306,11 @@ fn companions_br(binary: str, target: str): (String, String) {
     (format("{}/carrot-toolchain{}", parent, suffix), format("{}/carrot-lsp{}", parent, suffix))
 }
 
+// Only package the experimental backend on the native target where it has been exercised.
+fn includes_cranelift_br(target: str): bool {
+    target == "x86_64-unknown-linux-gnu"
+}
+
 fn build_binary_br(
     source_root: str,
     target_dir_in: str,
@@ -341,19 +346,24 @@ fn build_binary_br(
     if uses_static_llvm_br(target) {
         envs.push("CARROT_STATIC_LLVM=1".to_string())
     }
+    let mut cargo_args = List<String>.from([
+        "build".to_string(),
+        "--release".to_string(),
+        "--locked".to_string(),
+        "-p".to_string(),
+        "carrot_driver".to_string(),
+        "-p".to_string(),
+        "carrot_toolchain".to_string(),
+        "-p".to_string(),
+        "carrot_lsp".to_string(),
+    ])
+    if includes_cranelift_br(target) {
+        cargo_args.push("--features".to_string())
+        cargo_args.push("carrot_driver/cranelift".to_string())
+    }
     let res = run_command_r(
         "cargo",
-        &List<String>.from([
-            "build".to_string(),
-            "--release".to_string(),
-            "--locked".to_string(),
-            "-p".to_string(),
-            "carrot_driver".to_string(),
-            "-p".to_string(),
-            "carrot_toolchain".to_string(),
-            "-p".to_string(),
-            "carrot_lsp".to_string(),
-        ]),
+        &cargo_args,
         source_root,
         &envs,
         &List<String>.new(),
@@ -403,7 +413,7 @@ fn smoke_test_manager_br(manager: str): bool {
     true
 }
 
-fn smoke_test_br(binary: str, work: str): bool {
+fn smoke_test_br(binary: str, work: str, target: str): bool {
     write_text(format("{}/smoke_main.ct", work).as_str(), "fn main() {{\n    println(\"release smoke\")\n}}\n")
     write_text(format("{}/smoke_test.ct", work).as_str(), "test \"release smoke\" {{\n    assert_eq(1 + 1, 2)?\n}}\n")
     eprintln("smoke-testing build, run, and test")
@@ -441,6 +451,27 @@ fn smoke_test_br(binary: str, work: str): bool {
     if rstrip_nl_br(strip_cr(executed.stdout.as_str()).as_str()).as_str() != "release smoke" {
         die_br("carrot run printed the wrong output")
         return false
+    }
+    // Explicit selection cannot silently pass this smoke with an LLVM-only build.
+    if includes_cranelift_br(target) {
+        for option in ["--backend=cranelift", "--jit"] {
+            let experimental = run_binary_br(
+                binary,
+                &List<String>.from([
+                    "run".to_string(),
+                    "--offline".to_string(),
+                    option.to_string(),
+                    "smoke_main.ct".to_string(),
+                ]),
+                work,
+                false,
+            )
+            let out = rstrip_nl_br(strip_cr(experimental.stdout.as_str()).as_str())
+            if experimental.code != Option.Some(0) || out.as_str() != "release smoke" {
+                die_br(format("carrot run {} failed in the smoke test: {}", option, experimental.stderr).as_str())
+                return false
+            }
+        }
     }
     let tested = run_binary_br(
         binary,
@@ -1249,7 +1280,7 @@ fn build_release_main(raw_args: &List<String>): i32 {
         if !check_binary_version_br(binary_a.as_str(), version.as_str(), channel.as_str(), target.as_str()) {
             return 1
         }
-        if !skip_smoke && !smoke_test_br(binary_a.as_str(), work.as_str()) {
+        if !skip_smoke && !smoke_test_br(binary_a.as_str(), work.as_str(), target.as_str()) {
             return 1
         }
         let (manager_a, lsp_a) = companions_br(binary_a.as_str(), target.as_str())
@@ -1289,7 +1320,7 @@ fn build_release_main(raw_args: &List<String>): i32 {
         if !check_binary_version_br(binary_b.as_str(), version.as_str(), channel.as_str(), target.as_str()) {
             return 1
         }
-        if !skip_smoke && !smoke_test_br(binary_b.as_str(), work.as_str()) {
+        if !skip_smoke && !smoke_test_br(binary_b.as_str(), work.as_str(), target.as_str()) {
             return 1
         }
         let (manager_b, lsp_b) = companions_br(binary_b.as_str(), target.as_str())
@@ -1357,7 +1388,7 @@ fn build_release_main(raw_args: &List<String>): i32 {
     if !skip_smoke {
         let holder = temp_dir()
         let work = holder.path().to_string()
-        if !smoke_test_br(binary_built.as_str(), work.as_str()) {
+        if !smoke_test_br(binary_built.as_str(), work.as_str(), target.as_str()) {
             return 1
         }
         if !smoke_test_manager_br(mgr.as_str()) {

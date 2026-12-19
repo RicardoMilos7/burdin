@@ -55,6 +55,9 @@ fn main() {
 }
 ```
 
+When all the values are already in an array, `List.from([10, 20, 30])` moves them into a list in order. It reserves
+space for the array's known length up front rather than growing the list as elements arrive.
+
 Changing an element with `xs[i] = value` needs the list to be `let mut`. Reading `xs[i]` copies a `Copy` element. For a
 non-`Copy` element, read it through a reference: `&xs[i]`, or with `match xs.last() { Option.Some(v) => ..., Option.None => ... }`,
 which gives a reference.

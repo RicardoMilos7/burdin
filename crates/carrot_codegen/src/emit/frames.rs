@@ -65,13 +65,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let Some(lookup) = self.module.get_function("carrot_rt_frame_info") else {
             return Err("the runtime did not declare the frame lookup".into());
         };
-        let stub = |cg: &mut Self| -> GenResult<()> {
-            let ptr_ty = cg.cx.ptr_type(AddressSpace::default());
-            let entry = cg.cx.append_basic_block(lookup, "entry");
-            cg.builder.position_at_end(entry);
-            cg.builder.build_return(Some(&ptr_ty.const_null())).map_err(llvm_err)?;
-            Ok(())
-        };
+        let stub = |cg: &mut Self| crate::runtime::define_empty_frame_info(cg.cx, &cg.builder, lookup);
         if self.debug.is_none() {
             return stub(self);
         }

@@ -72,8 +72,41 @@ enum WorkItem {
     PartitionUnit { job_idx: usize, unit_idx: usize, data: Arc<PartitionData> },
 }
 
+/// Shared batch work with a real worker lane and three monotonic timestamps. The elapsed worker interval is
+/// wall time, not CPU time. It excludes result collection, job finalization and the completion callback.
+pub struct CodegenWorkTiming {
+    pub job_index: usize,
+    pub worker_index: usize,
+    pub kind: CodegenWorkKind,
+    pub queued_at: Instant,
+    pub started_at: Instant,
+    pub finished_at: Instant,
+    pub success: bool,
+}
+
+/// The exact worker operation, rather than a synthetic span at the beginning of the enclosing codegen phase.
+pub enum CodegenWorkKind {
+    /// Lowers the shared LLVM module and either emits its sole object or prepares bitcode for split units.
+    PrepareModule,
+    /// Reads source bitcode for this unit, then prunes, optimizes and emits it.
+    SplitUnit { index: usize, total: usize },
+    /// Independently lowers from TIR, optimizes and emits this unit.
+    PartitionUnit { index: usize, total: usize },
+}
+
+struct QueuedWork {
+    item: WorkItem,
+    queued_at: Option<Instant>,
+}
+
+impl QueuedWork {
+    fn new(item: WorkItem, traced: bool) -> Self {
+        Self { item, queued_at: traced.then(Instant::now) }
+    }
+}
+
 struct PoolState {
-    queue: VecDeque<WorkItem>,
+    queue: VecDeque<QueuedWork>,
     active_prepares: usize,
     jobs: Vec<JobState>,
 }
@@ -89,6 +122,21 @@ pub fn emit_batch<F>(
 where
     F: Fn(usize, &Program, &Result<Emitted, String>) + Sync,
 {
+    emit_batch_with_timings(jobs, threads, None, on_done)
+}
+
+/// As [`emit_batch`], optionally collecting precise queue and worker intervals for the requested report.
+/// Without a timing sink, enqueueing does not read the clock and workers do not allocate trace buffers.
+pub fn emit_batch_with_timings<F>(
+    jobs: &[CompileJob<'_>],
+    threads: usize,
+    mut timings: Option<&mut Vec<CodegenWorkTiming>>,
+    on_done: F,
+) -> Result<Vec<Result<Emitted, String>>, String>
+where
+    F: Fn(usize, &Program, &Result<Emitted, String>) + Sync,
+{
+    let traced = timings.is_some();
     if jobs.is_empty() {
         return Ok(Vec::new());
     }
@@ -106,12 +154,15 @@ where
             let units = plan.units;
             let data = Arc::new(PartitionData { plan, paths });
             for unit_idx in 0..units {
-                queue.push_back(WorkItem::PartitionUnit { job_idx, unit_idx, data: Arc::clone(&data) });
+                queue.push_back(QueuedWork::new(
+                    WorkItem::PartitionUnit { job_idx, unit_idx, data: Arc::clone(&data) },
+                    traced,
+                ));
             }
             states.push(JobState::Partition { data, results: (0..units).map(|_| None).collect(), remaining: units });
         } else {
             has_prepare = true;
-            queue.push_back(WorkItem::PrepareModule { job_idx });
+            queue.push_back(QueuedWork::new(WorkItem::PrepareModule { job_idx }, traced));
             states.push(JobState::PendingModule);
         }
     }
@@ -130,16 +181,18 @@ where
     std::thread::scope(|scope| -> Result<(), String> {
         let mut handles = Vec::with_capacity(workers);
         for worker in 0..workers {
+            let (pool, wake, final_results, shared, on_done) = (&pool, &wake, &final_results, &shared, &on_done);
             let handle = std::thread::Builder::new()
                 .name(format!("carrot-cgu-{worker}"))
                 .stack_size(split::UNIT_STACK)
-                .spawn_scoped(scope, || {
+                .spawn_scoped(scope, move || {
+                    let mut worker_timings = Vec::new();
                     loop {
                         let item = {
                             let mut state = pool.lock().expect("a codegen thread panicked");
                             loop {
                                 if let Some(item) = state.queue.pop_front() {
-                                    if matches!(item, WorkItem::PrepareModule { .. }) {
+                                    if matches!(item.item, WorkItem::PrepareModule { .. }) {
                                         state.active_prepares += 1;
                                     }
                                     break Some(item);
@@ -150,12 +203,27 @@ where
                                 state = wake.wait(state).expect("a codegen thread panicked");
                             }
                         };
-                        let Some(item) = item else { break };
+                        let Some(QueuedWork { item, queued_at }) = item else { break };
+                        let interval = queued_at.map(|queued| (queued, Instant::now()));
+                        let mut record = |job_index, kind, success| {
+                            if let Some((queued_at, started_at)) = interval {
+                                worker_timings.push(CodegenWorkTiming {
+                                    job_index,
+                                    worker_index: worker,
+                                    kind,
+                                    queued_at,
+                                    started_at,
+                                    finished_at: Instant::now(),
+                                    success,
+                                });
+                            }
+                        };
                         match item {
                             WorkItem::PrepareModule { job_idx } => {
                                 let job = shared.get(job_idx);
                                 let prepared =
                                     prepare_module(job.program, job.sources, job.module_name, &job.object, job.opts);
+                                record(job_idx, CodegenWorkKind::PrepareModule, prepared.is_ok());
                                 let done = {
                                     let mut state = pool.lock().expect("a codegen thread panicked");
                                     state.active_prepares -= 1;
@@ -186,11 +254,10 @@ where
                                             let data =
                                                 Arc::new(SplitData { bitcode, plan, paths, level, library_code });
                                             for unit_idx in 0..units {
-                                                state.queue.push_back(WorkItem::SplitUnit {
-                                                    job_idx,
-                                                    unit_idx,
-                                                    data: Arc::clone(&data),
-                                                });
+                                                state.queue.push_back(QueuedWork::new(
+                                                    WorkItem::SplitUnit { job_idx, unit_idx, data: Arc::clone(&data) },
+                                                    traced,
+                                                ));
                                             }
                                             state.jobs[job_idx] = JobState::Split {
                                                 emitted,
@@ -221,6 +288,11 @@ where
                                     data.library_code,
                                 );
                                 let took = started.elapsed();
+                                record(
+                                    job_idx,
+                                    CodegenWorkKind::SplitUnit { index: unit_idx, total: data.plan.units },
+                                    res.is_ok(),
+                                );
                                 let finished = {
                                     let mut state = pool.lock().expect("a codegen thread panicked");
                                     match &mut state.jobs[job_idx] {
@@ -262,7 +334,13 @@ where
                                     &data.paths[unit_idx],
                                     &mut info,
                                 );
-                                let entry = ((res, started.elapsed()), info);
+                                let took = started.elapsed();
+                                record(
+                                    job_idx,
+                                    CodegenWorkKind::PartitionUnit { index: unit_idx, total: data.plan.units },
+                                    res.is_ok(),
+                                );
+                                let entry = ((res, took), info);
                                 let finished = {
                                     let mut state = pool.lock().expect("a codegen thread panicked");
                                     match &mut state.jobs[job_idx] {
@@ -289,13 +367,15 @@ where
                             }
                         }
                     }
+                    worker_timings
                 })
                 .map_err(|e| format!("cannot start a code generation thread: {e}"))?;
             handles.push(handle);
         }
         for handle in handles {
-            if handle.join().is_err() {
-                return Err("a code generation thread panicked".to_string());
+            let done = handle.join().map_err(|_| "a code generation thread panicked".to_string())?;
+            if let Some(timings) = timings.as_deref_mut() {
+                timings.extend(done);
             }
         }
         Ok(())

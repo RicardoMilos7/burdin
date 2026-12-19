@@ -43,6 +43,37 @@ Development, release, and test builds for the same target reuse the checked libr
 features are unchanged. Switching to `--release` still compiles optimized library code, but does not check the
 libraries again. Release builds still omit error trace frames.
 
+### Experimental development backend
+
+On native Linux, a compiler built with `cargo build -p carrot_driver --features cranelift` can opt in
+to Cranelift for standalone scalar programs:
+
+```console
+$ carrot build --backend cranelift -o hello hello.ct
+$ carrot run --backend cranelift hello.ct
+$ carrot run --jit hello.ct
+```
+
+The JIT runs in a child process and skips system linking. This is a limited dev-mode experiment,
+not selected automatically. A feature-enabled driver on x86-64 Linux can select Cranelift AOT by default
+for simple standalone dev programs. It uses LLVM when the program needs unsupported runtime behaviour.
+`--backend llvm` pins LLVM, and release builds and tests still use LLVM.
+
+### Experimental direct library archives
+
+On native Linux, `CARROT_EXPERIMENTAL_DIRECT_ARCHIVES=1` opts eligible multi-member libraries into
+direct code generation. Each member is lowered from the checked program instead of reading the
+whole archive's LLVM bitcode. This targets fresh archive builds, not executable cache hits.
+
+```console
+$ CARROT_EXPERIMENTAL_DIRECT_ARCHIVES=1 carrot build --release -v app.ct
+```
+
+The legacy path remains the default; cross builds, unsupported archives, and builds forced through
+the whole-module route keep it. The experiment uses separate archive cache keys. Verbose output
+names archives actually lowered directly.
+It can change how code is optimized, so benchmark runtime-sensitive applications before shipping them.
+
 ### Profiling allocations
 
 `carrot run --profile-alloc` installs the tracking allocation profiler as the default allocator (implying `-g` for
@@ -79,6 +110,11 @@ package. See `spec/cross-compilation.md` for the exact rules.
 Single-file `.ct` targets have no manifest and reject feature flags. See [packages and modules](/guide/packages-and-modules/#features).
 
 ### Build timing reports
+
+`carrot build -v` prints phase and codegen-unit times. It also reports `library inliner copies`: the number of
+archive-owned function bodies lowered for potential inlining, counting each copy in each codegen unit. Optimized
+builds import small bodies directly reached from the program and at most one more layer of smaller helpers. Calls
+that remain out of line use the optimized library archive. The copy count is not a count of successful LLVM inline decisions.
 
 `carrot build --timings` writes a per-unit timing report recording compilation phases (`dependencies`, `load`,
 `build scripts`, `parse and check` with its sub-phases, `codegen` with per-unit times, and `link`), cache hits, and

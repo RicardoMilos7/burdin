@@ -4,9 +4,27 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# Experimental scalar-only dev backend; LLVM remains the default.
+cranelift = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-module", "dep:cranelift-native", "dep:cranelift-object", "dep:cranelift-jit"]
+
 [dependencies]
 carrot_diag.workspace = true
 carrot_sha256.workspace = true
 carrot_tir.workspace = true
 inkwell.workspace = true
 libc.workspace = true
+
+# Wasmtime v38.0.4, pinned together to preserve the Cranelift IR/module ABI.
+cranelift-codegen = { version = "=0.125.4", optional = true }
+cranelift-frontend = { version = "=0.125.4", optional = true }
+cranelift-module = { version = "=0.125.4", optional = true }
+cranelift-native = { version = "=0.125.4", optional = true }
+cranelift-object = { version = "=0.125.4", optional = true }
+cranelift-jit = { version = "=0.125.4", optional = true }
+
+[dev-dependencies]
+carrot_syntax.workspace = true
+carrot_sema.workspace = true
+carrot_check.workspace = true
+carrot_interp.workspace = true

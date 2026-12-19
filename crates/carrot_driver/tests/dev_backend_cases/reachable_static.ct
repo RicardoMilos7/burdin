@@ -1,0 +1,6 @@
+static ANSWER: i64 = 42
+
+fn main() {
+    println("before static read")
+    if ANSWER == 42 { println("static value") }
+}

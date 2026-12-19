@@ -28,6 +28,9 @@
 //! Every function starts with an `entry` block that holds only stack slots and their initialization, and branches to
 //! the body. After a terminator (`return`, `break`, a panic, ...) code generation continues in a fresh block without
 //! predecessors, so the rest of the tree can be generated without special cases.
+#[cfg(feature = "cranelift")]
+pub mod cranelift;
+
 mod cache;
 mod emit;
 mod legalize;
@@ -36,11 +39,12 @@ mod partition;
 mod platform;
 mod profrt;
 mod runtime;
+mod runtime_abi;
 mod split;
 mod taskrt;
 
 pub use emit::library_code::library_defines;
-pub use parallel::{CompileJob, emit_batch};
+pub use parallel::{CodegenWorkKind, CodegenWorkTiming, CompileJob, emit_batch, emit_batch_with_timings};
 
 use carrot_diag::SourceMap;
 use carrot_tir::Program;
@@ -52,6 +56,15 @@ use inkwell::targets::{CodeModel, FileType, InitializationConfig, RelocMode, Tar
 use std::path::{Path, PathBuf};
 
 pub use split::{MAX_UNITS, UNIT_INSTRUCTIONS};
+
+/// Opt-in while direct lowering of library archive members is being benchmarked and verified. Separate archive
+/// cache entries keep it possible to measure and fall back without reusing the other implementation's objects.
+pub fn direct_archives_requested() -> bool {
+    cfg!(target_os = "linux")
+        && !carrot_tir::target::is_cross()
+        && std::env::var_os("CARROT_WHOLE_MODULE").is_none()
+        && std::env::var_os("CARROT_EXPERIMENTAL_DIRECT_ARCHIVES").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
 
 /// About this many instructions make one member of the library archive, and the most members it has.
 const LIBRARY_UNIT_INSTRUCTIONS: usize = 4_000;
@@ -369,6 +382,8 @@ pub fn resolve_jobs(jobs: usize) -> usize {
 pub struct Emitted {
     pub objects: Vec<PathBuf>,
     pub unit_times: Vec<std::time::Duration>,
+    /// Archive members generated directly from TIR (zero for the legacy whole-module route).
+    pub direct_archive_units: usize,
     /// With [`LibraryCode::Build`], the functions the objects define for a program, by name.
     pub library_functions: Vec<String>,
     /// The functions of other archives the objects use, by name.
@@ -380,6 +395,8 @@ pub struct Emitted {
     pub compiled: Vec<usize>,
     /// Whether the program's bodies, its libraries' included, can start the scheduler of `std.task`.
     pub runs_tasks: bool,
+    /// Archive-owned function bodies lowered for the inliner, counting a separate copy in each codegen unit.
+    pub library_copies: usize,
 }
 
 /// Compiles the program to native object files for the host: `object` itself, and for a program large enough to
@@ -524,6 +541,7 @@ pub(crate) fn prepare_module(
             library_needs: cg.needed_library_functions(),
             compiled: cg.compiled_functions().to_vec(),
             runs_tasks: cg.reaches_task_worker(),
+            library_copies: cg.library_copies(),
             ..Default::default()
         },
     };
@@ -538,7 +556,7 @@ pub(crate) fn prepare_module(
         && carrot_tir::target::current().os == carrot_tir::target::Os::Linux
     {
         let names: Vec<String> = emitted.library_functions.iter().chain(&emitted.library_needs).cloned().collect();
-        emitted.library_uses = cg.uses_among(&names);
+        emitted.library_uses = emit::reach::uses_among(program, &names);
         emitted.library_uses.truncate(emitted.library_functions.len());
     }
     // Large arrays and structs move into memory before anything reads the module (issue #1156). Exported functions
@@ -596,6 +614,20 @@ pub(crate) fn prepare_module(
     }
     if units > 1 || library && !single {
         let plan = split::prepare(&module, units, &opts.local_prefix);
+        if plan.units == 1 {
+            // Small library archives still need the split policy (symbol naming, inliner imports and per-function
+            // sections), but have no independent unit to send to another worker. Reuse this worker's module and
+            // target machine, avoiding an otherwise redundant whole-module bitcode write/parse/context allocation.
+            let started = std::time::Instant::now();
+            split::isolate_unit(&module, &plan, 0, opts.opt_level, opts.library_code, &machine)?;
+            let key = split::compile_unit(&module, &machine, opts.opt_level, object, opts.object_cache.as_ref())?;
+            if let Some(cache) = &opts.object_cache {
+                cache.prune(&key.into_iter().collect());
+            }
+            emitted.objects = vec![object.to_path_buf()];
+            emitted.unit_times = vec![started.elapsed()];
+            return Ok(PreparedModule::Done(emitted));
+        }
         let bitcode = module.write_bitcode_to_memory().as_slice().to_vec();
         let paths = (0..plan.units).map(|index| split::unit_path(object, index)).collect();
         return Ok(PreparedModule::Split {

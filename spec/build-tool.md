@@ -277,6 +277,19 @@ per-unit compile and link times and generic monomorphization counts (issue #472)
   and `generic_instances` (grouped generic function and type monomorphizations with counts and instance names).
   Workspace builds (`--workspace`, `-p`) and multi-target builds (`--bins`, `--examples`, `--all-targets`) record
   every compiled unit in one report.
+- **Shared codegen worker timings.** When newly built library archives and/or the program use a shared codegen
+  pool, the JSON report also includes `codegen_batches`. Each batch contains `worker_spans` with job name and
+  kind (`archive` or `program`), a one-based worker index, operation, and one-based `cgu_index`/`cgu_total`
+  where applicable. `queued_ms` and `start_ms` are offsets since the report began; `queue_ms` covers when work was
+  enqueued until a worker picked it up, and `worker_ms` is the wall interval from pickup to operation return.
+  The initial queue can wait during remaining batch planning and pool startup. A `prepare_module` operation can
+  write a one-unit object itself or enqueue follow-on `split_unit` tasks; a `partition_unit` directly lowers and
+  compiles an independent unit. Worker elapsed time is not CPU time and excludes result collection, job
+  finalization, archive and manifest writing, and link. The existing per-phase times can include queue delay
+  and overlap other workers. `success` describes the worker operation, not the subsequent archive write or link.
+  Chrome Trace uses `codegen_worker` events on separate batch/worker lanes, with actual start/duration and
+  `queued_us`/`queue_us` in each event's arguments. This is additive to the existing codegen-unit summaries.
+  No worker spans are fabricated for standalone codegen or cache hits that skip codegen.
 - **Scope and errors.** `--timings` and `--timings-out` are valid only on `carrot build` (usage error, exit 2, on
   other commands). When a build fails, no report is written if compilation fails before any unit finishes; if a
   multi-target build fails after some units finish, the partial report is still written before exiting 1.
@@ -307,6 +320,37 @@ Issues #335 and #1487. A build links with the fastest linker that is installed, 
 - A failed link names the linker that was chosen and the variable that changes it.
 
 Tests: `carrot_test_driver check_linker`; the unit tests in `crates/carrot_driver/src/linker.rs` and `msvc.rs`.
+
+## BT14. Experimental Cranelift development backend
+
+A driver built with the optional `cranelift` Cargo feature accepts `--backend cranelift` on
+`carrot build` and `carrot run`. `carrot run --jit` selects Cranelift and executes its machine code
+in a separate child process, without invoking the system linker. Neither flag silently falls back.
+An explicit `--backend llvm` uses LLVM. On x86-64 Linux, a feature-enabled driver tries Cranelift AOT for
+supported single-file dev builds without a backend flag. Scripts, packages, instrumented builds, and programs
+whose runtime behaviour cannot be preserved use LLVM; the fallback reuses the already checked program. The
+standalone run cache distinguishes this automatic policy from explicit LLVM and still skips recompiling an
+unchanged file. JIT is never selected automatically. Release builds
+remain LLVM-only.
+
+The experiment accepts a standalone Carrot source file and the unoptimized native dev profile.
+Explicit bare AOT is available in feature-enabled builds on native Linux and is a preview on
+native x86-64 and ARM64 macOS or native x86-64 Windows MSVC. JIT remains Linux-only.
+It supports scalar computation, structured control flow, scalar borrowing, direct calls and literal
+output. Explicit modes also support bounded local scalar arrays with literal indices, including copies
+and assignments between named locals of the same type. This does not add an aggregate calling
+convention or dynamic indexing. Packages, statics accessed at run time, most aggregates and runtime services, external
+libraries and FFI, program arguments, instrumented builds, cross-compilation, and `carrot test --jit`
+are not part of this checkpoint. The same checked front end runs first in each mode. An unsupported
+program fails before execution or output-file replacement. Experimental panic diagnostics do not
+provide LLVM's full source-level backtrace.
+
+The Linux x86-64 CI step reuses `cargo test --profile ci --locked -p carrot_driver --features cranelift --test dev_backend`.
+Its explicit parity cases run the same standalone source with LLVM, Cranelift AOT and JIT. Each mode must match
+the fixture's exact stdout and exit status and report only its own codegen or execution phase. The named
+unsupported cases instead establish successful LLVM behavior and require an explicit Cranelift diagnostic, exit
+status 1, and no program output from either Cranelift mode. Promote a fixture from an unsupported case to the
+parity manifest when both Cranelift modes support it; do not skip it or test the automatic fallback in its place.
 
 ## Tests
 

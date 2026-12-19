@@ -1,0 +1,12 @@
+// Exercises library codegen without contacting a server.
+use http
+use json
+use regex.{Regex}
+
+fn main() {
+    let url = http.Url.parse("https://example.test/items/42").unwrap()
+    let count = json.from_str<i32>("42").unwrap()
+    let digits = Regex.new("[0-9]+").unwrap()
+    assert(digits.is_match(url.path.as_str()))
+    println("{}", count)
+}

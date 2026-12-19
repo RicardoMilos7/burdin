@@ -1,0 +1,11 @@
+fn main() {
+    let source = List<u64>.from([7, 11, 13, 19])
+    let mut total: u64 = 0
+    for i in 0..524288 {
+        let mut copy = source.clone()
+        let slot = (i as usize) & 3
+        copy[slot] = copy[slot] + ((i as u64) & 7)
+        total += copy[slot]
+    }
+    println("{} {}", source[0], total)
+}

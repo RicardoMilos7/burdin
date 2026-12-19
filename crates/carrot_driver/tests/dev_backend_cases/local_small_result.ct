@@ -1,0 +1,32 @@
+fn announce(): () {
+    print("construct ")
+}
+
+fn choose(ok: bool, code: i32): Result<(), i32> {
+    if ok { Result.Ok(announce()) } else { Result.Err(code) }
+}
+
+fn main() {
+    let ok = choose(true, -37)
+    let copy = ok
+    let first = match copy {
+        Result.Err(code) => code,
+        Result.Ok(_) => 1,
+    }
+    if first != 1 { panic("wrong ok") }
+    println("ok")
+
+    let second = match choose(false, 0) {
+        Result.Ok(_) => 1,
+        Result.Err(code) => code,
+    }
+    if second != 0 { panic("wrong zero") }
+    println("zero")
+
+    let third = match choose(false, -37) {
+        Result.Err(code) => code,
+        Result.Ok(_) => 1,
+    }
+    if third != -37 { panic("wrong signed payload") }
+    println("negative")
+}

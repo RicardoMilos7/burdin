@@ -1,0 +1,24 @@
+
+fn next(order: &mut usize): usize {
+    let old = *order
+    *order ^= 3
+    old
+}
+fn amount(order: &mut usize): u64 {
+    *order = 1
+    6
+}
+fn bump(cell: &mut u64) { *cell ^= 2 }
+fn main() {
+    let mut order: usize = 0
+    let mut values: [u64; 3] = [10, 20, 30]
+    values[next(&mut order)] ^= amount(&mut order)
+    if order != 2 || values[1] != 18 || values[2] != 30 { panic("compound index evaluated twice or before value") }
+    let read = values[next(&mut order)]
+    if order != 1 || read != 30 { panic("read index evaluated twice") }
+    values[next(&mut order)] = amount(&mut order)
+    if order != 2 || values[1] != 6 { panic("write index evaluated twice or before value") }
+    bump(&mut values[next(&mut order)])
+    if order != 1 || values[2] != 28 { panic("borrow did not address original element") }
+    println("dynamic array parity")
+}

@@ -1,0 +1,21 @@
+fn main() {
+    let mut narrow: [u16; 3] = [1, 2, 3]
+    let snapshot = narrow
+    narrow[1] = 27
+    if snapshot[1] != 2 || narrow[1] != 27 { panic("let array copy aliased") }
+
+    let mut wide: [i64; 6] = [5, 6, 7, 8, 9, 10]
+    let mut dest = wide
+    wide[0] = 50
+    dest[5] = 77
+    if dest[0] != 5 || wide[5] != 10 { panic("wide array copy aliased") }
+    dest = wide
+    wide[5] = 96
+    dest = dest
+    if dest[0] != 50 || dest[1] != 6 || dest[5] != 10 || wide[5] != 96 { panic("array assignment aliased") }
+
+    let floats: [f32; 2] = [-0.0, 1.25]
+    let bits = floats
+    if 1.0 / bits[0] >= 0.0 || bits[1] != 1.25 { panic("float copy changed bits") }
+    println("array copy parity")
+}

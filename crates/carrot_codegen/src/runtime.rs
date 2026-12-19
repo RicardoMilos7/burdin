@@ -412,13 +412,89 @@ pub(crate) fn generate<'ctx>(
     g.generate()
 }
 
+/// The conventional non-debug frame-table answer, also used by the experimental AOT runtime object.
+pub(crate) fn define_empty_frame_info<'ctx>(
+    cx: &'ctx Context,
+    builder: &Builder<'ctx>,
+    lookup: FunctionValue<'ctx>,
+) -> GenResult<()> {
+    let entry = cx.append_basic_block(lookup, "entry");
+    builder.position_at_end(entry);
+    builder.build_return(Some(&cx.ptr_type(AddressSpace::default()).const_null())).map_err(llvm_err)?;
+    Ok(())
+}
+
+/// Define the platform's canonical process provider needed by the Cranelift AOT probe, not the language
+/// program or an independent buffering/panic implementation. Only the typed ABI procedures it needs are linked.
+/// The caller checks that the target is native and matches both object generators.
+#[cfg(feature = "cranelift")]
+pub(crate) fn generate_aot_process_support<'ctx>(
+    cx: &'ctx Context,
+    module: &Module<'ctx>,
+    usize_ty: IntType<'ctx>,
+    target: carrot_tir::target::Target,
+) -> GenResult<()> {
+    use crate::runtime_abi::{INSTALL_STACK_GUARD, PANIC_BOUNDS, PANIC_CONTEXT, PREPARE_PROCESS_IO, PRINT};
+    use carrot_tir::target::{Arch, Os};
+    use inkwell::GlobalVisibility;
+
+    let windows = target.os == Os::Windows;
+    if usize_ty.get_bit_width() != 64 || (windows && target.arch != Arch::X86_64) {
+        return Err("the Cranelift process runtime requires a supported 64-bit target".into());
+    }
+    let ptr = cx.ptr_type(AddressSpace::default());
+    let string = cx.struct_type(&[ptr.into(), usize_ty.into(), usize_ty.into()], false);
+    let mut runtime = Gen::new(
+        cx,
+        module,
+        usize_ty,
+        string,
+        windows,
+        target.os == Os::MacOs,
+        target.arch == Arch::Aarch64,
+        false,
+        false,
+    );
+    runtime.define_output_lock()?;
+    // Windows Cranelift COFF does not carry unwind records for nonleaf frames.
+    let base = runtime.base_helpers(!windows)?;
+    runtime.define_argument_state()?;
+    runtime.print(&base)?;
+    runtime.panic_ctx(&base)?;
+    runtime.panic_bounds(&base)?;
+    if !windows {
+        let lookup = module.get_function("carrot_rt_frame_info").ok_or("runtime frame lookup declaration absent")?;
+        define_empty_frame_info(cx, &runtime.b, lookup)?;
+        lookup.set_linkage(Linkage::Internal);
+    }
+    macro_rules! export {
+        ($abi:expr) => {{
+            let abi = &$abi;
+            let f = module.get_function(abi.name).ok_or_else(|| format!("runtime did not define {}", abi.name))?;
+            if f.get_type() != cx.void_type().fn_type(&abi.llvm_params(cx, usize_ty), false) {
+                return Err(format!("wrong runtime ABI signature for {}", abi.name));
+            }
+            f.set_linkage(Linkage::External);
+            if !windows {
+                f.as_global_value().set_visibility(GlobalVisibility::Hidden);
+            }
+            // COFF needs ordinary externally linkable symbols; these are not DLL exports.
+        }};
+    }
+    export!(PREPARE_PROCESS_IO);
+    export!(INSTALL_STACK_GUARD);
+    export!(PRINT);
+    export!(PANIC_CONTEXT);
+    export!(PANIC_BOUNDS);
+    Ok(())
+}
+
 /// Defines the process entry point `main`, which calls the program's `main` and returns 0.
 pub(crate) fn define_main<'ctx>(
     cx: &'ctx Context,
     module: &Module<'ctx>,
     program_main: FunctionValue<'ctx>,
     statics: Option<FunctionValue<'ctx>>,
-    windows: bool,
     sanitized: bool,
 ) -> GenResult<()> {
     let i32_ty = cx.i32_type();
@@ -426,7 +502,7 @@ pub(crate) fn define_main<'ctx>(
     let f = module.add_function("main", i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
     let b = cx.create_builder();
     b.position_at_end(cx.append_basic_block(f, "entry"));
-    prepare_main(&b, module, f, statics, windows, sanitized)?;
+    prepare_main(&b, module, f, statics, sanitized)?;
     b.build_call(program_main, &[], "").map_err(llvm_err)?;
     b.build_return(Some(&i32_ty.const_zero())).map_err(llvm_err)?;
     Ok(())
@@ -511,7 +587,6 @@ pub(crate) fn define_fuzz_entry<'ctx>(
     target: FunctionValue<'ctx>,
     usize_ty: IntType<'ctx>,
     statics: Option<FunctionValue<'ctx>>,
-    windows: bool,
     sanitized: bool,
 ) -> GenResult<()> {
     let i32_ty = cx.i32_type();
@@ -524,7 +599,7 @@ pub(crate) fn define_fuzz_entry<'ctx>(
     let argv_ptr = init.get_nth_param(1).expect("argv").into_pointer_value();
     let argc = b.build_load(i32_ty, argc_ptr, "argc").map_err(llvm_err)?.into_int_value();
     let argv = b.build_load(ptr_ty, argv_ptr, "argv").map_err(llvm_err)?.into_pointer_value();
-    prepare_process(&b, module, argc, argv, windows, sanitized)?;
+    prepare_process(&b, module, argc, argv, sanitized)?;
     // The statics store their values once, before the first input (`spec/globals.md`, GL1).
     if let Some(init) = statics {
         b.build_call(init, &[], "").map_err(llvm_err)?;
@@ -659,7 +734,7 @@ pub(crate) fn define_test_main<'ctx>(
     let f = module.add_function("main", i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
     let b = cx.create_builder();
     b.position_at_end(cx.append_basic_block(f, "entry"));
-    prepare_main(&b, module, f, statics, windows, sanitized)?;
+    prepare_main(&b, module, f, statics, sanitized)?;
 
     let argc = f.get_nth_param(0).expect("main has argc").into_int_value();
     let argv = f.get_nth_param(1).expect("main has argv").into_pointer_value();
@@ -815,7 +890,6 @@ pub(crate) fn define_bench_main<'ctx>(
     benches: &[FunctionValue<'ctx>],
     rt: &Runtime<'ctx>,
     statics: Option<FunctionValue<'ctx>>,
-    windows: bool,
     sanitized: bool,
 ) -> GenResult<()> {
     let (i32_ty, i64_ty, ptr_ty, void_ty) =
@@ -825,7 +899,7 @@ pub(crate) fn define_bench_main<'ctx>(
     let f = module.add_function("main", i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
     let b = cx.create_builder();
     b.position_at_end(cx.append_basic_block(f, "entry"));
-    prepare_main(&b, module, f, statics, windows, sanitized)?;
+    prepare_main(&b, module, f, statics, sanitized)?;
     let argc = f.get_nth_param(0).expect("main has argc").into_int_value();
     let argv = f.get_nth_param(1).expect("main has argv").into_pointer_value();
     let has_mode =
@@ -1196,18 +1270,17 @@ fn bench_print_num<'ctx>(
     Ok(())
 }
 
-/// Saves `argc`/`argv` for `env.args()` and switches the standard handles to binary mode on Windows.
+/// Prepares native entry before running the program’s static initializer.
 fn prepare_main<'ctx>(
     b: &Builder<'ctx>,
     module: &Module<'ctx>,
     f: FunctionValue<'ctx>,
     statics: Option<FunctionValue<'ctx>>,
-    windows: bool,
     sanitized: bool,
 ) -> GenResult<()> {
     let argc = f.get_nth_param(0).expect("main has argc").into_int_value();
     let argv = f.get_nth_param(1).expect("main has argv").into_pointer_value();
-    prepare_process(b, module, argc, argv, windows, sanitized)?;
+    prepare_process(b, module, argc, argv, sanitized)?;
     // The statics store their values before `main` runs (`spec/globals.md`, GL1).
     if let Some(init) = statics {
         b.build_call(init, &[], "").map_err(llvm_err)?;
@@ -1215,19 +1288,24 @@ fn prepare_main<'ctx>(
     Ok(())
 }
 
-/// What every entry point does before Carrot code runs: records the arguments, makes output binary-safe on
-/// Windows, chooses the output buffering, registers the flush at exit, and installs the stack guard.
-fn prepare_process<'ctx>(
+/// Emits the runtime-owned process ABI. The first std archive member owns it exactly like the buffer and the
+/// other runtime definitions. Entry shims need not know the layout or linkage of any of that private storage.
+fn define_prepare_process_io<'ctx>(
+    cx: &'ctx Context,
     b: &Builder<'ctx>,
     module: &Module<'ctx>,
-    argc: IntValue<'ctx>,
-    argv: PointerValue<'ctx>,
+    usize_ty: IntType<'ctx>,
     windows: bool,
-    sanitized: bool,
 ) -> GenResult<()> {
-    let cx = b.get_insert_block().expect("positioned").get_context();
+    use crate::runtime_abi::PREPARE_PROCESS_IO;
     let i32_ty = cx.i32_type();
     let ptr_ty = cx.ptr_type(AddressSpace::default());
+    let params = PREPARE_PROCESS_IO.llvm_params(cx, usize_ty);
+    let f =
+        module.add_function(PREPARE_PROCESS_IO.name, cx.void_type().fn_type(&params, false), Some(Linkage::Internal));
+    b.position_at_end(cx.append_basic_block(f, "entry"));
+    let argc = f.get_nth_param(0).expect("process I/O has argc").into_int_value();
+    let argv = f.get_nth_param(1).expect("process I/O has argv").into_pointer_value();
     if let Some(global) = module.get_global("carrot_rt_argc") {
         b.build_store(global.as_pointer_value(), argc).map_err(llvm_err)?;
     }
@@ -1266,6 +1344,26 @@ fn prepare_process<'ctx>(
         let atexit = libc(module, "atexit", i32_ty.fn_type(&[ptr_ty.into()], false));
         b.build_call(atexit, &[flush.as_global_value().as_pointer_value().into()], "").map_err(llvm_err)?;
     }
+    b.build_return(None).map_err(llvm_err)?;
+    Ok(())
+}
+
+/// What native entry points do before initializing statics. Profiling hooks and sanitizer-dependent stack guard
+/// installation belong to this particular object, and retain their ordering after the shared I/O setup.
+fn prepare_process<'ctx>(
+    b: &Builder<'ctx>,
+    module: &Module<'ctx>,
+    argc: IntValue<'ctx>,
+    argv: PointerValue<'ctx>,
+    sanitized: bool,
+) -> GenResult<()> {
+    let cx = b.get_insert_block().expect("positioned").get_context();
+    let i32_ty = cx.i32_type();
+    let ptr_ty = cx.ptr_type(AddressSpace::default());
+    let setup = module
+        .get_function(crate::runtime_abi::PREPARE_PROCESS_IO.name)
+        .expect("runtime generation defines process I/O before entry lowering");
+    b.build_call(setup, &[argc.into(), argv.into()], "").map_err(llvm_err)?;
     if let Some(prof_flush) = module.get_function("carrot_rt_prof_flush") {
         let atexit = libc(module, "atexit", i32_ty.fn_type(&[ptr_ty.into()], false));
         b.build_call(atexit, &[prof_flush.as_global_value().as_pointer_value().into()], "").map_err(llvm_err)?;
@@ -1326,7 +1424,6 @@ struct Gen<'ctx, 'a> {
 /// Helpers used while generating the other functions.
 struct Helpers<'ctx> {
     write_all: FunctionValue<'ctx>,
-    flush: FunctionValue<'ctx>,
     die: FunctionValue<'ctx>,
     write_u64: FunctionValue<'ctx>,
     digits: FunctionValue<'ctx>,
@@ -1337,6 +1434,7 @@ struct Helpers<'ctx> {
 }
 
 /// The helpers that exist before the allocator, which they report an out-of-memory panic through.
+#[derive(Clone, Copy)]
 struct BaseHelpers<'ctx> {
     write_all: FunctionValue<'ctx>,
     flush: FunctionValue<'ctx>,
@@ -1352,7 +1450,6 @@ impl<'ctx> BaseHelpers<'ctx> {
     fn with_alloc_string(self, alloc_string: FunctionValue<'ctx>) -> Helpers<'ctx> {
         Helpers {
             write_all: self.write_all,
-            flush: self.flush,
             die: self.die,
             write_u64: self.write_u64,
             digits: self.digits,
@@ -1402,6 +1499,27 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         }
     }
 
+    fn define_output_lock(&mut self) -> GenResult<()> {
+        let out_lock = self.module.add_global(self.i32(), None, "carrot_rt_out_lock");
+        out_lock.set_initializer(&self.i32().const_zero());
+        out_lock.set_linkage(Linkage::Internal);
+        self.spin = Some(self.spin_functions()?);
+        Ok(())
+    }
+
+    fn define_argument_state(&mut self) -> GenResult<(PointerValue<'ctx>, PointerValue<'ctx>)> {
+        // The arguments `define_main` receives, saved for `env.args()`.
+        let argc_ty = self.i32();
+        let argc = self.module.add_global(argc_ty, None, "carrot_rt_argc");
+        argc.set_initializer(&argc_ty.const_zero());
+        argc.set_linkage(Linkage::Internal);
+        let argv = self.module.add_global(self.ptr_ty, None, "carrot_rt_argv");
+        argv.set_initializer(&self.ptr_ty.const_null());
+        argv.set_linkage(Linkage::Internal);
+        define_prepare_process_io(self.cx, &self.b, self.module, self.usize_ty, self.windows)?;
+        Ok((argc.as_pointer_value(), argv.as_pointer_value()))
+    }
+
     fn generate(&mut self) -> GenResult<Runtime<'ctx>> {
         if self.checking {
             let live = self.module.add_global(self.ptr_ty, None, "carrot_rt_live");
@@ -1414,16 +1532,13 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             count.set_initializer(&self.i64().const_zero());
             count.set_linkage(Linkage::Internal);
         }
-        let out_lock = self.module.add_global(self.i32(), None, "carrot_rt_out_lock");
-        out_lock.set_initializer(&self.i32().const_zero());
-        out_lock.set_linkage(Linkage::Internal);
-        self.spin = Some(self.spin_functions()?);
+        self.define_output_lock()?;
         if self.darwin {
             let lock = self.module.add_global(self.i32(), None, "carrot_rt_process_fd_lock");
             lock.set_initializer(&self.i32().const_zero());
             lock.set_linkage(Linkage::Internal);
         }
-        let h0 = self.base_helpers()?;
+        let h0 = self.base_helpers(true)?;
         if self.profile_alloc {
             self.init_alloc_profiler()?;
         }
@@ -1442,14 +1557,8 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let h = h0.with_alloc_string(alloc_string);
         let string_push_str = self.string_push_str(&h)?;
         let string_push_char = self.string_push_char(string_push_str)?;
-        // The arguments `define_main` receives, saved for `env.args()`.
+        let (argc, argv) = self.define_argument_state()?;
         let argc_ty = self.i32();
-        let argc = self.module.add_global(argc_ty, None, "carrot_rt_argc");
-        argc.set_initializer(&argc_ty.const_zero());
-        argc.set_linkage(Linkage::Internal);
-        let argv = self.module.add_global(self.ptr_ty, None, "carrot_rt_argv");
-        argv.set_initializer(&self.ptr_ty.const_null());
-        argv.set_linkage(Linkage::Internal);
         // The standard-input block buffer, shared by every read of standard input, and the last read error's
         // OS code, which the failure path of `__stdin_read` and `__stdin_read_until` reports through `__stdin_error`. The file operations keep
         // their last error code the same way, for `__file_error`.
@@ -1487,7 +1596,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             self.windows_fs_path()?;
         }
         Ok(Runtime {
-            print: self.print(&h)?,
+            print: self.print(&h0)?,
             flush: self.module.get_function("carrot_rt_flush_locked").expect("the locked flush exists"),
             is_terminal: self.is_terminal()?,
             in_read_line: self.in_read_line(string_push_str, in_fill)?,
@@ -1496,11 +1605,11 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             in_read_until: self.in_read_until(string_push_str, in_fill, in_error_ptr)?,
             in_error: self.in_error(in_error_ptr)?,
             panic: self.panic(&h)?,
-            panic_ctx: self.panic_ctx(&h)?,
+            panic_ctx: self.panic_ctx(&h0)?,
             panic_with_str: self.panic_with_str(&h)?,
             panic_with_int: self.panic_with_int(&h)?,
             panic_overflow: self.panic_overflow(&h)?,
-            panic_bounds: self.panic_bounds(&h)?,
+            panic_bounds: self.panic_bounds(&h0)?,
             string_free: self.string_free()?,
             string_new: self.string_new()?,
             string_clone: self.string_clone(&h)?,
@@ -1553,7 +1662,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             rename: self.rename()?,
             metadata: self.metadata()?,
             canonicalize: self.canonicalize(&h)?,
-            args: self.args(argc.as_pointer_value(), argv.as_pointer_value(), alloc_string)?,
+            args: self.args(argc, argv, alloc_string)?,
             clock,
             entropy: self.entropy(clock)?,
             sleep: self.sleep()?,
@@ -1637,7 +1746,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(())
     }
 
-    fn base_helpers(&mut self) -> GenResult<BaseHelpers<'ctx>> {
+    fn base_helpers(&mut self, walk_stack: bool) -> GenResult<BaseHelpers<'ctx>> {
         let write_all = self.write_all()?;
         let globals = self.output_globals();
         let flush = self.flush(write_all, globals)?;
@@ -1657,7 +1766,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let write_u64 = self.write_u64(write_all, digits)?;
         let hex_digits = self.hex_digits()?;
         self.write_hex(write_all, hex_digits)?;
-        let print_backtrace = self.print_backtrace()?;
+        let print_backtrace = self.print_backtrace(walk_stack)?;
         let panic_start = self.panic_start(write_all, write_u64, flush)?;
         Ok(BaseHelpers { write_all, flush, die, write_u64, digits, panic_start, print_backtrace, panic_begin })
     }
@@ -1987,7 +2096,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 
     /// `print(fd: i32, ptr, len: usize, newline: i32)`: standard output goes through the buffer (and is flushed
     /// after a newline when the output is a terminal); standard error is written directly.
-    fn print(&mut self, h: &Helpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
+    fn print(&mut self, h: &BaseHelpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
         let (i32_ty, usize_ty, ptr_ty) = (self.i32(), self.usize_ty, self.ptr_ty);
         let void = self.cx.void_type();
         let ty = void.fn_type(&[i32_ty.into(), ptr_ty.into(), usize_ty.into(), i32_ty.into()], false);
@@ -2633,10 +2742,10 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
     }
 
     /// Calls `panic_start` with parameters 2..6 of `f`.
-    fn start_panic(&self, h: &Helpers<'ctx>, f: FunctionValue<'ctx>) -> GenResult<()> {
+    fn start_panic(&self, panic_start: FunctionValue<'ctx>, f: FunctionValue<'ctx>) -> GenResult<()> {
         let args: Vec<BasicMetadataValueEnum<'ctx>> =
             (2..6).map(|i| f.get_nth_param(i).expect("panic functions have 6 parameters").into()).collect();
-        self.call(h.panic_start, &args)?;
+        self.call(panic_start, &args)?;
         Ok(())
     }
 
@@ -2646,7 +2755,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let f = self.function("carrot_rt_panic", self.cx.void_type().fn_type(&params, false));
         self.mark_noreturn(f);
         self.call(h.panic_begin, &[])?;
-        self.start_panic(h, f)?;
+        self.start_panic(h.panic_start, f)?;
         let stderr = self.i32().const_int(2, false);
         self.call(h.write_all, &[stderr.into(), Self::ptr_param(f, 0).into(), Self::int_param(f, 1).into()])?;
         self.write_const(h.write_all, 2, b"\n")?;
@@ -2657,7 +2766,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
     }
 
     /// `panic_ctx(msg, msg_len: usize, snip, snip_len: usize, file, file_len: usize, line: i32, col: i32)`
-    fn panic_ctx(&mut self, h: &Helpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
+    fn panic_ctx(&mut self, h: &BaseHelpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
         let params = [
             &[self.ptr_ty.into(), self.usize_ty.into(), self.ptr_ty.into(), self.usize_ty.into()][..],
             &self.location_params()[..],
@@ -2807,12 +2916,12 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.b.build_unreachable().map_err(llvm_err)?;
         Ok(f)
     }
-    fn panic_bounds(&mut self, h: &Helpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
+    fn panic_bounds(&mut self, h: &BaseHelpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
         let params = [&[self.i64().into(), self.i64().into()][..], &self.location_params()[..]].concat();
         let f = self.function("carrot_rt_panic_bounds", self.cx.void_type().fn_type(&params, false));
         self.mark_noreturn(f);
         self.call(h.panic_begin, &[])?;
-        self.start_panic(h, f)?;
+        self.start_panic(h.panic_start, f)?;
         let stderr = self.i32().const_int(2, false);
         self.write_const(h.write_all, 2, b"index out of bounds: the index is ")?;
         self.call(h.write_u64, &[stderr.into(), Self::int_param(f, 0).into()])?;
@@ -2851,10 +2960,12 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
     /// `print_backtrace()`: writes `stack backtrace:` and the frames above the panic runtime to stderr. The first
     /// two frames (this function and `carrot_rt_panic`) are hidden, on Windows by the capture's skip count. A frame the
     /// `-g` table names prints `  #N  at <file>:<line> in <name>`; every other frame prints its raw address.
-    fn print_backtrace(&mut self) -> GenResult<FunctionValue<'ctx>> {
+    fn print_backtrace(&mut self, walk_stack: bool) -> GenResult<FunctionValue<'ctx>> {
         let void = self.cx.void_type();
         let f = self.function("carrot_rt_print_backtrace", void.fn_type(&[], false));
-        if self.windows {
+        if !walk_stack {
+            self.b.build_return(None).map_err(llvm_err)?;
+        } else if self.windows {
             self.print_backtrace_windows(f)?;
         } else {
             self.print_backtrace_unix(f)?;
@@ -10714,6 +10825,128 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "cranelift")]
+    #[test]
+    fn aot_process_support_uses_darwin_libc_and_stack_guard() {
+        use carrot_tir::target::Target;
+        use inkwell::GlobalVisibility;
+        use inkwell::targets::TargetTriple;
+        use inkwell::values::AnyValue;
+
+        for triple in ["x86_64-apple-darwin", "aarch64-apple-darwin"] {
+            let cx = Context::create();
+            let module = cx.create_module("darwin-process-support");
+            module.set_triple(&TargetTriple::create(triple));
+            let word = cx.i64_type();
+            generate_aot_process_support(&cx, &module, word, Target::parse(triple).unwrap()).unwrap();
+            module.verify().unwrap();
+            let write = module.get_function("write").unwrap();
+            let ptr = cx.ptr_type(AddressSpace::default());
+            assert_eq!(write.get_type(), word.fn_type(&[cx.i32_type().into(), ptr.into(), word.into()], false));
+            assert!(module.get_function("pthread_getattr_np").is_none());
+            assert!(module.get_function("_write").is_none());
+            let guard = module.get_function(crate::runtime_abi::INSTALL_STACK_GUARD.name).unwrap();
+            let ir = guard.print_to_string().to_string();
+            assert!(ir.contains("@pthread_get_stackaddr_np(") && ir.contains("@pthread_get_stacksize_np("), "{ir}");
+            assert!(ir.contains("@sigaction(i32 10,"), "Darwin guard must also install SIGBUS: {ir}");
+            assert_eq!(guard.get_linkage(), Linkage::External);
+            assert_eq!(guard.as_global_value().get_visibility(), GlobalVisibility::Hidden);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "cranelift")]
+    fn windows_canonical_process_support_uses_crt_and_stack_guard_without_frame_capture() {
+        let cx = Context::create();
+        let module = cx.create_module("canonical-windows-support");
+        module.set_triple(&inkwell::targets::TargetTriple::create("x86_64-pc-windows-msvc"));
+        generate_aot_process_support(
+            &cx,
+            &module,
+            cx.i64_type(),
+            carrot_tir::target::Target::parse("x86_64-pc-windows-msvc").unwrap(),
+        )
+        .unwrap();
+        module.verify().unwrap();
+        for name in [
+            "_write",
+            "_setmode",
+            "_isatty",
+            "atexit",
+            "_set_abort_behavior",
+            "SetThreadStackGuarantee",
+            "AddVectoredExceptionHandler",
+            "carrot_rt_panic_ctx",
+            "carrot_rt_panic_bounds",
+        ] {
+            assert!(module.get_function(name).is_some(), "missing {name}");
+        }
+        for unsupported in ["RtlCaptureStackBackTrace", "carrot_rt_frame_info", "backtrace", "write", "sigaction"] {
+            assert!(module.get_function(unsupported).is_none(), "unexpected {unsupported}");
+        }
+    }
+
+    #[test]
+    fn process_io_is_owned_by_runtime_and_called_before_entry_local_hooks() {
+        use inkwell::values::AnyValue;
+
+        for windows in [false, true] {
+            for sanitized in [false, true] {
+                let cx = Context::create();
+                let module = cx.create_module("process-test");
+                let i32_ty = cx.i32_type();
+                let ptr = cx.ptr_type(AddressSpace::default());
+                let line = cx.bool_type();
+                module.add_global(i32_ty, None, "carrot_rt_argc");
+                module.add_global(ptr, None, "carrot_rt_argv");
+                module.add_global(line, None, "carrot_rt_out_line_buffered");
+                let void = cx.void_type().fn_type(&[], false);
+                for name in [
+                    "carrot_rt_flush_locked",
+                    "carrot_rt_prof_flush",
+                    "carrot_rt_cpu_prof_stop",
+                    "carrot_rt_cpu_prof_start",
+                    "carrot_rt_install_stack_guard",
+                ] {
+                    module.add_function(name, void, None);
+                }
+                define_prepare_process_io(&cx, &cx.create_builder(), &module, cx.i64_type(), windows).unwrap();
+                let setup = module.get_function(crate::runtime_abi::PREPARE_PROCESS_IO.name).unwrap();
+                assert_eq!(setup.get_linkage(), Linkage::Internal);
+                assert_eq!(setup.get_type(), cx.void_type().fn_type(&[i32_ty.into(), ptr.into()], false));
+                let io = setup.print_to_string().to_string();
+                assert!(io.contains("@carrot_rt_argc") && io.contains("@carrot_rt_argv"), "{io}");
+                assert!(io.contains("@carrot_rt_out_line_buffered"), "{io}");
+                assert!(io.contains("@atexit(ptr @carrot_rt_flush_locked)"), "{io}");
+                assert_eq!(io.matches("@_setmode(").count(), if windows { 3 } else { 0 }, "{io}");
+                assert!(!io.contains("prof_") && !io.contains("stack_guard"), "{io}");
+
+                let app = module.add_function("test_app", void, None);
+                let statics = module.add_function("test_statics", void, None);
+                define_main(&cx, &module, app, Some(statics), sanitized).unwrap();
+                module.verify().unwrap();
+                let entry = module.get_function("main").unwrap().print_to_string().to_string();
+                let mut expected = vec![
+                    "@carrot_rt_prepare_process_io(",
+                    "@carrot_rt_prof_flush)",
+                    "@carrot_rt_cpu_prof_stop)",
+                    "@carrot_rt_cpu_prof_start(",
+                ];
+                if !sanitized {
+                    expected.push("@carrot_rt_install_stack_guard(");
+                } else {
+                    assert!(!entry.contains("@carrot_rt_install_stack_guard("), "{entry}");
+                }
+                expected.extend(["@test_statics(", "@test_app("]);
+                let mut remainder = entry.as_str();
+                for call in expected {
+                    let (_, right) = remainder.split_once(call).unwrap_or_else(|| panic!("missing {call}: {entry}"));
+                    remainder = right;
+                }
+            }
+        }
+    }
 
     /// Darwin's arm64 ABI passes unnamed arguments on the stack, so `open`'s mode argument only reaches the C
     /// library when the declaration is variadic. The Windows CRT's `_wopen` is variadic too.

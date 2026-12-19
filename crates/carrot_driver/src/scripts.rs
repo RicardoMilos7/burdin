@@ -3,7 +3,7 @@
 //! unchanged script starts instantly. The cache lives under the Carrot home; a cache that cannot be written is
 //! skipped, never fatal.
 
-use crate::{Args, CompileOptions, TempDir, compile};
+use crate::{Args, CompileOptions, TempDir, compile_bin_with_policy};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -56,7 +56,8 @@ pub(crate) fn is_script(text: &str) -> bool {
 }
 
 fn run_cached(target: &Path, text: &str, args: &Args, options: &CompileOptions, bucket: &str) -> ExitCode {
-    let key = match content_key(target, text, options) {
+    let automatic_cranelift = bucket == "files" && crate::dev_backend::automatic_requested(args, options);
+    let key = match content_key(target, text, options, automatic_cranelift) {
         Ok(key) => key,
         Err(message) => {
             eprintln!("error: {message}");
@@ -64,7 +65,7 @@ fn run_cached(target: &Path, text: &str, args: &Args, options: &CompileOptions, 
         }
     };
     let Some(cache) = carrot_query::package::home_dir().map(|home| home.join("cache").join(bucket).join(&key)) else {
-        return build_uncached(target, args, options);
+        return build_uncached(target, args, options, automatic_cranelift);
     };
     let exe = cache.join(binary_name());
     if exe.is_file() {
@@ -77,10 +78,10 @@ fn run_cached(target: &Path, text: &str, args: &Args, options: &CompileOptions, 
     if let Err(e) = std::fs::create_dir_all(&staging) {
         // An unwritable home is not a broken script: fall back to a build that is not cached.
         let _ = e;
-        return build_uncached(target, args, options);
+        return build_uncached(target, args, options, automatic_cranelift);
     }
     let staged_exe = staging.join(binary_name());
-    let code = build_and_run(target, &staging, &staged_exe, args, options);
+    let code = build_and_run(target, &staging, &staged_exe, args, options, automatic_cranelift);
     // The linker writes the binary only when the build succeeded; the program's own exit status is its own.
     if staged_exe.is_file() {
         if let Some(parent) = cache.parent() {
@@ -97,11 +98,11 @@ fn run_cached(target: &Path, text: &str, args: &Args, options: &CompileOptions, 
 }
 
 /// Builds without a cache, for a Carrot home that cannot hold one.
-fn build_uncached(target: &Path, args: &Args, options: &CompileOptions) -> ExitCode {
+fn build_uncached(target: &Path, args: &Args, options: &CompileOptions, automatic_cranelift: bool) -> ExitCode {
     match TempDir::new() {
         Ok(dir) => {
             let exe = dir.path.join(binary_name());
-            build_and_run(target, &dir.path, &exe, args, options)
+            build_and_run(target, &dir.path, &exe, args, options, automatic_cranelift)
         }
         Err(e) => {
             eprintln!("error: cannot create a temporary directory: {e}");
@@ -112,9 +113,18 @@ fn build_uncached(target: &Path, args: &Args, options: &CompileOptions) -> ExitC
 
 /// The script's content key (SC5): its text, every package of its dependency closure (manifests and sources),
 /// the compiler's identity, and the flags that change what a build produces.
-fn content_key(target: &Path, text: &str, options: &CompileOptions) -> Result<String, String> {
+fn content_key(
+    target: &Path,
+    text: &str,
+    options: &CompileOptions,
+    automatic_cranelift: bool,
+) -> Result<String, String> {
     let mut hasher = DefaultHasher::new();
     "carrot-script-v1".hash(&mut hasher);
+    // Keep existing pure-LLVM keys and never reuse a selected-or-fallback artifact for explicit LLVM.
+    if automatic_cranelift {
+        "automatic-cranelift-v1".hash(&mut hasher);
+    }
     env!("CARROT_VERSION").hash(&mut hasher);
     env!("CARROT_GIT_COMMIT").hash(&mut hasher);
     carrot_codegen::llvm_version().hash(&mut hasher);
@@ -171,8 +181,15 @@ fn hash_tree(root: &Path, dir: &Path, hasher: &mut DefaultHasher) -> Result<(), 
 }
 
 /// Builds `target` to `exe` and runs it, passing its exit status through.
-fn build_and_run(target: &Path, dir: &Path, exe: &Path, args: &Args, options: &CompileOptions) -> ExitCode {
-    match compile(target, dir, Some(exe), options) {
+fn build_and_run(
+    target: &Path,
+    dir: &Path,
+    exe: &Path,
+    args: &Args,
+    options: &CompileOptions,
+    automatic_cranelift: bool,
+) -> ExitCode {
+    match compile_bin_with_policy(target, dir, Some(exe), options, None, automatic_cranelift) {
         Ok(_) => run_exe(exe, args),
         Err(code) => code,
     }

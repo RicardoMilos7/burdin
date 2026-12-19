@@ -1,0 +1,5 @@
+fn main() {
+    print("first ")
+    println("🌱")
+    println("second line")
+}

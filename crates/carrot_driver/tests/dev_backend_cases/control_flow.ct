@@ -1,0 +1,16 @@
+fn sum_except_two(last: i32): i32 {
+    let mut i: i32 = 0
+    let mut total: i32 = 0
+    loop {
+        i += 1
+        if i > last { break }
+        if i == 2 { continue }
+        total += i
+    }
+    total
+}
+
+fn main() {
+    let marker = if sum_except_two(4) == 8 { 11 } else { 23 }
+    if marker == 11 { println("loop and branches") }
+}

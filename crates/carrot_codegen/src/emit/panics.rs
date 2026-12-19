@@ -30,7 +30,8 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         span: Span,
     ) -> GenResult<()> {
         let (file, line, col) = self.location(span);
-        let snip_text = if self.debug_assertions { self.panic_snippet(span) } else { String::new() };
+        let snip_text =
+            if self.debug_assertions { crate::runtime_abi::panic_snippet(self.sources, span) } else { String::new() };
         let snip = self.str_literal(snip_text.as_bytes());
         let snip_ptr = snip.get_field_at_index(0).expect("str has a pointer");
         let snip_len = snip.get_field_at_index(1).expect("str has a length");
@@ -52,27 +53,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             .set_tail_call_kind(LLVMTailCallKind::LLVMTailCallKindNoTail);
         self.builder.build_unreachable().map_err(llvm_err)?;
         Ok(())
-    }
-
-    fn panic_snippet(&self, span: Span) -> String {
-        if span.lo >= span.hi {
-            return String::new();
-        }
-        let sf = self.sources.get(span.file);
-        let (line_no, col_no) = sf.line_col(span.lo);
-        let Some(src_line) = sf.text.lines().nth(line_no.saturating_sub(1) as usize) else {
-            return String::new();
-        };
-        if src_line.trim().is_empty() || src_line.len() > 200 {
-            return String::new();
-        }
-        let num = line_no.to_string();
-        let gutter = " ".repeat(num.len());
-        let caret_pad = " ".repeat(col_no.saturating_sub(1) as usize);
-        let width = ((span.hi - span.lo) as usize)
-            .clamp(1, src_line.len().saturating_sub(col_no.saturating_sub(1) as usize).max(1));
-        let carets = "^".repeat(width.min(40));
-        format!("{gutter} |\n{num} | {src_line}\n{gutter} | {caret_pad}{carets}\n")
     }
 
     /// Guards an integer operation and panics with `verb` and operand values on overflow.

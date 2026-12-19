@@ -10,7 +10,7 @@
 use alloc.{AllocError, Allocator, Arena, Global}
 use deque.Deque
 use fmt.{Debug, Formatter}
-use iter.{FromIterator, Iterable, Iterator, list_from_iter}
+use iter.{FromIterator, Iterable, Iterator, list_from_iter, list_from_iter_with_list}
 use marker.{Send, Sync}
 use mem.drop
 use set.Set
@@ -95,8 +95,8 @@ List<T> {
         Result.Ok(out)
     }
 
-    /// The elements of an array, in order. Written without type arguments, `List.from([1, 2])` takes them from the
-    /// array.
+    /// Moves an array's elements, in order, into a list that reserves their space up front. Written without type
+    /// arguments, `List.from([1, 2])` takes them from the array.
     ///
     /// ```
     /// let l = List.from([1, 2, 3])
@@ -104,7 +104,7 @@ List<T> {
     /// assert_eq(l[2], 3)
     /// ```
     fn from<const N: usize>(items: [T; N]): List<T> {
-        list_from_iter(items.into_iter())
+        list_from_iter_with_list(items.into_iter(), List<T>.with_capacity(N))
     }
 }
 
@@ -887,8 +887,31 @@ where
     fn extend_from_slice(&mut self, values: [T]) {
         self.reserve(values.len())
         for x in values {
-            self.push(x.clone())
+            let item = x.clone()
+            // The reservation covers the whole slice. Keep len at the initialized prefix,
+            // and do not repeat push's capacity check for each item.
+            unsafe { __write(self.ptr + self.len, item) }
+            self.len = self.len + 1
         }
+    }
+}
+
+List<T> where T: Clone {
+    /// Clones the elements into an independently owned list with no spare capacity.
+    /// The source keeps its reservation. Use `clone()` if the new list needs the
+    /// existing reservation for subsequent appends.
+    ///
+    /// ```
+    /// let mut source = List<i32>.with_capacity(1024)
+    /// source.push(42)
+    /// let copy = source.clone_compact()
+    /// assert_eq(copy.capacity(), 1)
+    /// assert_eq(copy[0], 42)
+    /// ```
+    fn clone_compact(&self): List<T> {
+        let mut out = List<T>.with_capacity(self.len())
+        out.extend_from_slice(self.as_slice())
+        out
     }
 }
 
@@ -1422,6 +1445,37 @@ test "a clone copies the elements and leaves the original" {
     let mut b = a.clone()
     b.push(String.from("z"))
     assert_eq("{a:?} {b:?}".as_str(), "[\"x\", \"y\"] [\"x\", \"y\", \"z\"]")?
+}
+
+test "clone_compact reserves just enough space for independent owned items" {
+    let mut source = List<String>.with_capacity(4096)
+    source.push(String.from("first"))
+    source.push(String.from("second"))
+
+    let mut copy = source.clone_compact()
+    assert_eq(source.capacity(), 4096)?
+    assert_eq(copy.capacity(), 2)?
+    assert_eq(copy.len(), 2)?
+    copy[0].push_str(" copy")
+    copy.push(String.from("third"))
+
+    assert_eq(source.len(), 2)?
+    assert_eq(source[0].as_str(), "first")?
+    assert_eq(copy[0].as_str(), "first copy")?
+    assert_eq(copy[1].as_str(), "second")?
+    assert_eq(copy[2].as_str(), "third")?
+}
+
+test "clone_compact does not allocate for a reserved but empty list" {
+    let source = List<u64>.with_capacity(4096)
+    let before = __alloc_count()
+    let mut copy = source.clone_compact()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(source.capacity(), 4096)?
+    assert_eq(copy.capacity(), 0)?
+    copy.push(42)
+    assert(source.is_empty())?
+    assert_eq(copy[0], 42)?
 }
 
 // Tests moved from tests/m24_stdlib (issue #1145).
@@ -2289,4 +2343,39 @@ test "list swap remove out of bounds" {
     xs.push(1)
     println("before")
     let _ = xs.swap_remove(1)
+}
+
+priv struct ArrayListDrop {
+    label: String,
+}
+
+ArrayListDrop : Drop {
+    fn drop(&mut self) {
+        testout.line(self.label.clone())
+    }
+}
+
+test "list from array moves and drops in order" {
+    let items = [ArrayListDrop { label: String.from("first") }, ArrayListDrop { label: String.from("second") }]
+    let list = List.from(items)
+    assert_eq(list.len(), 2)?
+    assert_eq(list[0].label.as_str(), "first")?
+    assert_eq(list[1].label.as_str(), "second")?
+    assert_eq(testout.taken().as_str(), "")?
+    drop(list)
+    assert_eq(testout.taken(), testout.lines(["first", "second"]))?
+}
+
+test "list from empty arrays and zero-sized values" {
+    let empty: [ArrayListDrop; 0] = []
+    let empty_list = List.from(empty)
+    assert(empty_list.is_empty())?
+    assert_eq(empty_list.capacity(), 0)?
+    drop(empty_list)
+    assert_eq(testout.taken().as_str(), "")?
+
+    let units = List<()>.from([(); 33])
+    assert_eq(units.len(), 33)?
+    assert(units.get(32).is_some())?
+    assert(units.get(33).is_none())?
 }

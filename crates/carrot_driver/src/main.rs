@@ -18,6 +18,7 @@ mod cli;
 mod completions;
 mod cpu_profile;
 mod debug;
+mod dev_backend;
 mod doc;
 mod emit;
 mod expand;
@@ -89,6 +90,8 @@ pub(crate) struct Args {
     /// `--release`: the `release` profile. Kept alongside `profile` because a few link and PGO decisions still
     /// ask whether the build is the optimized `release` one.
     pub(crate) release: bool,
+    pub(crate) backend: Option<dev_backend::Backend>,
+    pub(crate) jit: bool,
     /// `--profile <name>`: the requested profile name, resolved against the package's manifest into `profile`.
     pub(crate) profile_name: Option<String>,
     /// `-O<n>`: the optimization level that replaces the profile's `opt-level` (`spec/profiles.md`, BP4).
@@ -329,6 +332,13 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         };
         match a {
             "--release" => args.release = flag_without_value(a, inline)?,
+            "--backend" if matches!(args.command.as_str(), "build" | "run") => {
+                let name = option_value(&mut it, inline, a, "a backend name")?;
+                if args.backend.replace(dev_backend::Backend::parse(&name)?).is_some() {
+                    return Err("`--backend` takes one backend".to_string());
+                }
+            }
+            "--jit" if args.command == "run" => args.jit = flag_without_value(a, inline)?,
             "--profile" => args.profile_name = Some(option_value(&mut it, inline, a, "a profile name")?),
             "-O" => {
                 let value = option_value(&mut it, inline, a, "an optimization level from 0 to 3")?;
@@ -1034,6 +1044,10 @@ fn driver_main() -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    let jit_child = argv.first().is_some_and(|arg| arg == dev_backend::JIT_CHILD);
+    if jit_child {
+        argv[0] = "run".to_string();
+    }
     let command = match cli::route(&argv) {
         cli::Route::Exit(code) => return code,
         cli::Route::Command(command) => command,
@@ -1184,6 +1198,9 @@ fn driver_main() -> ExitCode {
         fuzz_target: None,
         verbose: args.verbose && matches!(args.command.as_str(), "build" | "run"),
     };
+    if jit_child || args.jit || args.backend == Some(dev_backend::Backend::Cranelift) {
+        return dev_backend::dispatch(&args, &options, &argv, jit_child);
+    }
     match args.command.as_str() {
         "build" => build(&args, &options),
         "run" => run(&args, &options),
@@ -1320,7 +1337,14 @@ fn build_inner(args: &Args, options: &CompileOptions) -> ExitCode {
                 }
             }
         }
-        return match compile(&args.target, Path::new("."), args.output.as_deref(), options) {
+        return match compile_bin_with_policy(
+            &args.target,
+            Path::new("."),
+            args.output.as_deref(),
+            options,
+            None,
+            dev_backend::automatic_requested(args, options),
+        ) {
             Ok(_) => ExitCode::SUCCESS,
             Err(code) => code,
         };
@@ -1557,7 +1581,14 @@ fn run(args: &Args, options: &CompileOptions) -> ExitCode {
         }
     };
     set_one_shot(true);
-    let exe = match compile_bin(&args.target, &dir.path, None, options, args.bin_target.as_deref()) {
+    let exe = match compile_bin_with_policy(
+        &args.target,
+        &dir.path,
+        None,
+        options,
+        args.bin_target.as_deref(),
+        dev_backend::automatic_requested(args, options),
+    ) {
         Ok(compiled) => compiled.exe,
         Err(code) => return code,
     };
@@ -2184,6 +2215,17 @@ pub(crate) fn compile_bin(
     options: &CompileOptions,
     bin: Option<&str>,
 ) -> Result<Compiled, ExitCode> {
+    compile_bin_with_policy(target, output_dir, output, options, bin, false)
+}
+
+fn compile_bin_with_policy(
+    target: &Path,
+    output_dir: &Path,
+    output: Option<&Path>,
+    options: &CompileOptions,
+    bin: Option<&str>,
+    automatic_cranelift: bool,
+) -> Result<Compiled, ExitCode> {
     let record_timings = timings::is_active();
     let unit_start = if record_timings { timings::session_elapsed() } else { std::time::Duration::ZERO };
     let unit_instant = std::time::Instant::now();
@@ -2337,6 +2379,9 @@ pub(crate) fn compile_bin(
                 return Err(ExitCode::from(2));
             }
         }
+        None if automatic_cranelift
+            && rust_libs.is_empty()
+            && dev_backend::try_automatic(&program, &sources, &loaded, &output, options)? => {}
         None => {
             let libraries = library_code::Libraries { checked: &libraries, parsed: &parsed };
             write_executable(
@@ -2812,6 +2857,7 @@ fn emit_program_cached(
     let objects = emitted.objects;
     if options.verbose {
         eprintln!("phase codegen: {}", format_ms(cg_elapsed));
+        eprintln!("  library inliner copies: {}", emitted.library_copies);
         let units = emitted.unit_times.len();
         for (index, time) in emitted.unit_times.iter().enumerate() {
             eprintln!("  codegen unit {} of {units}: {}", index + 1, format_ms(*time));

@@ -109,6 +109,13 @@ impl Codegen<'_, '_> {
             if global.is_constant() || global.get_initializer().is_none() {
                 continue;
             }
+            // `finish_library_code` has already assigned archive runtime variables to a single owner;
+            // preserve its strong definitions instead of turning them into COMDATs.
+            if matches!(self.library_code, crate::LibraryCode::Build { .. })
+                && global.get_name().to_str().is_ok_and(|name| self.runtime_symbols.contains(name))
+            {
+                continue;
+            }
             match global.get_linkage() {
                 Linkage::AvailableExternally | Linkage::Appending => continue,
                 Linkage::Internal | Linkage::Private => {

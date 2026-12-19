@@ -8,6 +8,9 @@ publish.workspace = true
 name = "carrot"
 path = "src/main.rs"
 
+[features]
+cranelift = ["carrot_codegen/cranelift"]
+
 [dependencies]
 carrot_diag.workspace = true
 carrot_syntax.workspace = true

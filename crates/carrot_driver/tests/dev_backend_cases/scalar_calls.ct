@@ -1,0 +1,14 @@
+fn sum(n: i64): i64 {
+    let mut total: i64 = 0
+    let mut i: i64 = 0
+    while i < n {
+        total += i
+        i += 1
+    }
+    total
+}
+
+fn main() {
+    assert(sum(6) == 15)
+    println("same output")
+}

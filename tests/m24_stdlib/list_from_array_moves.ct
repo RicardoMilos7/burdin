@@ -1,0 +1,10 @@
+//@ compile-fail
+
+// Converting an owned array into a List moves its non-Copy elements.
+fn main() {
+    let items = [String.from("first"), String.from("second")]
+    let list = List.from(items)
+    let again = items //~ E0100
+    drop(list)
+    drop(again)
+}

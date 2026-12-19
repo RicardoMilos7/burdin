@@ -1,0 +1,14 @@
+fn main() {
+    let mut source = List<u64>.with_capacity(131072)
+    for i in 0..131072 {
+        source.push((i as u64) * 3 + 1)
+    }
+    let mut total: u64 = 0
+    for k in 0..192 {
+        let mut copy = source.clone()
+        let slot = (k as usize) * 1003 % copy.len()
+        copy[slot] = copy[slot] + 1
+        total = total + copy[slot] + copy[copy.len() - 1]
+    }
+    println("{} {}", source[0], total)
+}

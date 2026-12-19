@@ -32,12 +32,23 @@ fn find(program: &tir::Program, name: &str) -> Option<usize> {
 }
 
 impl Selection<'_> {
+    /// What the program's own bodies reach, without entering any body an archive defines. This chooses a bounded
+    /// first layer of library inliner copies, independently of the final reachability through those copies.
+    pub(crate) fn reachable_without_library_bodies(&self) -> Reach {
+        self.reachable_from(self.owned)
+    }
+
+    /// Reachability through the bodies already selected for the inliner, without roots added for the scheduler.
+    pub(crate) fn reachable_with_imports(&self) -> Reach {
+        let leaves: Vec<bool> = (0..self.program.functions.len()).map(|i| self.is_library_leaf(i)).collect();
+        self.reachable_from(&leaves)
+    }
+
     /// The functions and closure bodies the program can reach.
     pub(crate) fn reachable(&self) -> Reach {
         // The poll is inserted when the scheduler can run at all, which a walk that stops at the library's functions
         // would not see.
-        let leaves: Vec<bool> = (0..self.program.functions.len()).map(|i| self.is_library_leaf(i)).collect();
-        let stopped = self.reachable_from(&leaves);
+        let stopped = self.reachable_with_imports();
         match self.library_code {
             LibraryCode::Link if self.worker_checked() => {
                 Reach { task_safepoint: self.reachable_from(&[]).task_safepoint, ..stopped }
@@ -166,45 +177,44 @@ impl Codegen<'_, '_> {
     pub(crate) fn reaches_task_worker(&self) -> bool {
         self.selection().reaches_task_worker()
     }
+}
 
-    /// For each function of `names`, the others of `names` that it uses, as indices of `names`: directly, or through
-    /// functions and closures that have no name there.
-    pub(crate) fn uses_among(&self, names: &[String]) -> Vec<Vec<usize>> {
-        let program = self.program;
-        let places: HashMap<&str, usize> = names.iter().enumerate().map(|(i, name)| (name.as_str(), i)).collect();
-        let place = |id: tir::FuncId| places.get(program.functions[id.0].name.as_str()).copied();
-        let mut uses = vec![Vec::new(); names.len()];
-        for (i, f) in program.functions.made().filter(|(_, f)| f.body_checked) {
-            let Some(from) = place(tir::FuncId(i)) else { continue };
-            let (mut calls, mut closures, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
-            let (mut entered, mut entered_closures) = (HashSet::from([i]), HashSet::new());
-            let mut found = BTreeSet::new();
-            refs_in(program, &f.locals, &f.body, &mut calls, &mut closures, &mut seen);
-            loop {
-                let body = if let Some(id) = calls.pop() {
-                    if let Some(to) = place(id) {
-                        found.insert(to);
-                        continue;
-                    }
-                    if !entered.insert(id.0) {
-                        continue;
-                    }
-                    &program.functions[id.0]
-                } else if let Some(c) = closures.pop() {
-                    if !entered_closures.insert(c) {
-                        continue;
-                    }
-                    &program.closures[c].func
-                } else {
-                    break;
-                };
-                refs_in(program, &body.locals, &body.body, &mut calls, &mut closures, &mut seen);
-            }
-            found.remove(&from);
-            uses[from] = found.into_iter().collect();
+/// For each function of `names`, the others of `names` that it uses, as indices of `names`: directly, or through
+/// functions and closures that have no name there.
+pub(crate) fn uses_among(program: &tir::Program, names: &[String]) -> Vec<Vec<usize>> {
+    let places: HashMap<&str, usize> = names.iter().enumerate().map(|(i, name)| (name.as_str(), i)).collect();
+    let place = |id: tir::FuncId| places.get(program.functions[id.0].name.as_str()).copied();
+    let mut uses = vec![Vec::new(); names.len()];
+    for (i, f) in program.functions.made().filter(|(_, f)| f.body_checked) {
+        let Some(from) = place(tir::FuncId(i)) else { continue };
+        let (mut calls, mut closures, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
+        let (mut entered, mut entered_closures) = (HashSet::from([i]), HashSet::new());
+        let mut found = BTreeSet::new();
+        refs_in(program, &f.locals, &f.body, &mut calls, &mut closures, &mut seen);
+        loop {
+            let body = if let Some(id) = calls.pop() {
+                if let Some(to) = place(id) {
+                    found.insert(to);
+                    continue;
+                }
+                if !entered.insert(id.0) {
+                    continue;
+                }
+                &program.functions[id.0]
+            } else if let Some(c) = closures.pop() {
+                if !entered_closures.insert(c) {
+                    continue;
+                }
+                &program.closures[c].func
+            } else {
+                break;
+            };
+            refs_in(program, &body.locals, &body.body, &mut calls, &mut closures, &mut seen);
         }
-        uses
+        found.remove(&from);
+        uses[from] = found.into_iter().collect();
     }
+    uses
 }
 
 /// Whether the struct is a `List`, `ListIntoIter`, or `MapIntoIter` instance.

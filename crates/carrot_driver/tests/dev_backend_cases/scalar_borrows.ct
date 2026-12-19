@@ -1,0 +1,16 @@
+fn bump(value: &mut i32): bool {
+    *value += 3
+    true
+}
+
+fn read(value: &i32): i32 {
+    *value
+}
+
+fn main() {
+    let mut n: i32 = 7
+    let skipped = read(&n) != 7 && bump(&mut n)
+    if skipped || n != 7 { return }
+    let bumped = bump(&mut n)
+    if bumped && read(&n) == 10 { println("scalar borrows") }
+}

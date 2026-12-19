@@ -153,7 +153,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 self.module,
                 self.functions[main.0],
                 self.static_init,
-                self.windows,
                 self.sanitized,
             )?,
             // A library has no entry point: its constructor initializes it when it is loaded (`spec/library.md`, LB6).
@@ -168,7 +167,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     self.functions[target.func.0],
                     self.usize_ty,
                     self.static_init,
-                    self.windows,
                     self.sanitized,
                 )?
             }
@@ -182,7 +180,6 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     &benches,
                     &self.rt,
                     self.static_init,
-                    self.windows,
                     self.sanitized,
                 )?
             }

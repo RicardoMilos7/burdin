@@ -352,6 +352,8 @@ jobs:
           installed/bin/carrot --version
           printf 'fn main() {\n    println("installed release")\n}\n' > installed-smoke.ct
           [ "$(installed/bin/carrot run installed-smoke.ct)" = "installed release" ]
+          [ "$(installed/bin/carrot run --offline --backend=cranelift installed-smoke.ct)" = "installed release" ]
+          [ "$(installed/bin/carrot run --offline --jit installed-smoke.ct)" = "installed release" ]
           # The installed carrot is the toolchain manager's proxy: the release is its default toolchain.
           installed/bin/carrot toolchain list
           installed/bin/carrot toolchain show

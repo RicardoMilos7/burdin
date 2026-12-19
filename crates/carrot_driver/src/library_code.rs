@@ -317,7 +317,8 @@ impl Libraries<'_> {
             let key = hash_parts(
                 [fingerprint.as_str(), &flags, &layer.package, &layer.content]
                     .into_iter()
-                    .chain(before.iter().flat_map(|l| [l.package.as_str(), &l.interface])),
+                    .chain(before.iter().flat_map(|l| [l.package.as_str(), &l.interface]))
+                    .chain(carrot_codegen::direct_archives_requested().then_some("direct-archive-experimental-v1")),
             );
             let stem = library::file_stem(&layer.package, &key);
             let stale = match lookup(&stem) {
@@ -491,16 +492,29 @@ impl Libraries<'_> {
             plan.pending.iter().map(|p| (p.layer_index, p.stem.as_str(), p.started)).collect();
         let stored: std::sync::Mutex<Vec<Option<SavedArchive>>> =
             std::sync::Mutex::new((0..plan.pending.len()).map(|_| None).collect());
-        let batch_result = carrot_codegen::emit_batch(&jobs, threads, |idx, program, res| {
-            let (layer_index, stem, started) = meta[idx];
-            let before = &layers[..layer_index];
-            let saved = match res {
-                Ok(emitted) => store_archive(self.checked, self.parsed, before, stem, program, emitted)
-                    .map(|s| (s, started.elapsed())),
-                Err(e) => Err(e.clone()),
-            };
-            stored.lock().expect("a codegen thread panicked")[idx] = Some(saved);
-        });
+        let batch_result = crate::timings::codegen_batch(
+            &jobs,
+            threads,
+            |idx| (layers[meta[idx].0].package.as_str(), "archive"),
+            |idx, program, res| {
+                let (layer_index, stem, started) = meta[idx];
+                let before = &layers[..layer_index];
+                let saved = match res {
+                    Ok(emitted) => {
+                        if verbose && emitted.direct_archive_units > 0 {
+                            eprintln!(
+                                "  direct archive `{}`: {} unit(s)",
+                                layers[layer_index].package, emitted.direct_archive_units
+                            );
+                        }
+                        store_archive(self.checked, self.parsed, before, stem, program, emitted)
+                            .map(|s| (s, started.elapsed()))
+                    }
+                    Err(e) => Err(e.clone()),
+                };
+                stored.lock().expect("a codegen thread panicked")[idx] = Some(saved);
+            },
+        );
         if let Err(message) = batch_result
             && verbose
         {
@@ -596,20 +610,33 @@ impl Libraries<'_> {
             std::sync::Mutex::new((0..plan.pending.len()).map(|_| None).collect());
         let prog_started = std::time::Instant::now();
         let prog_elapsed: std::sync::Mutex<Option<std::time::Duration>> = std::sync::Mutex::new(None);
-        let mut results = carrot_codegen::emit_batch(&jobs, opts.jobs, |idx, program, res| {
-            if idx == prog_idx {
-                *prog_elapsed.lock().expect("a codegen thread panicked") = Some(prog_started.elapsed());
-                return;
-            }
-            let (layer_index, stem, started) = meta[idx];
-            let before = &layers[..layer_index];
-            let saved = match res {
-                Ok(emitted) => store_archive(self.checked, self.parsed, before, stem, program, emitted)
-                    .map(|s| (s, started.elapsed())),
-                Err(e) => Err(e.clone()),
-            };
-            stored.lock().expect("a codegen thread panicked")[idx] = Some(saved);
-        })?;
+        let mut results = crate::timings::codegen_batch(
+            &jobs,
+            opts.jobs,
+            |idx| if idx == prog_idx { (stem, "program") } else { (layers[meta[idx].0].package.as_str(), "archive") },
+            |idx, program, res| {
+                if idx == prog_idx {
+                    *prog_elapsed.lock().expect("a codegen thread panicked") = Some(prog_started.elapsed());
+                    return;
+                }
+                let (layer_index, stem, started) = meta[idx];
+                let before = &layers[..layer_index];
+                let saved = match res {
+                    Ok(emitted) => {
+                        if verbose && emitted.direct_archive_units > 0 {
+                            eprintln!(
+                                "  direct archive `{}`: {} unit(s)",
+                                layers[layer_index].package, emitted.direct_archive_units
+                            );
+                        }
+                        store_archive(self.checked, self.parsed, before, stem, program, emitted)
+                            .map(|s| (s, started.elapsed()))
+                    }
+                    Err(e) => Err(e.clone()),
+                };
+                stored.lock().expect("a codegen thread panicked")[idx] = Some(saved);
+            },
+        )?;
         let built: Vec<Option<Stored>> = stored
             .into_inner()
             .expect("a codegen thread panicked")

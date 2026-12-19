@@ -139,6 +139,10 @@ jobs:
         if: matrix.part == 'unit'
         run: cargo test --workspace --profile ci --exclude carrot_lsp -- --skip parity_shard_
 
+      - name: Check LLVM, Cranelift AOT and JIT parity on Linux x86-64
+        if: matrix.part == 'unit' && runner.arch == 'X64'
+        run: cargo test --profile ci --locked -p carrot_driver --features cranelift --test dev_backend
+
       - name: Parity and LSP integration tests
         if: matrix.part == 'parity'
         run: |
@@ -184,9 +188,12 @@ jobs:
 
       # The dependency audit (issue #449): every crate in Cargo.lock is reviewed in
       # tests/dependencies.txt, every license is permissive, every direct requirement is an exact
-      # pin, and the lockfile is current. It runs after the build so `cargo metadata --locked
-      # --offline` can re-verify the license fields from the crates themselves; the verification is
-      # required here (CARROT_DEPS_REQUIRE_METADATA), not best-effort.
+      # pin, and the lockfile is current. The ordinary build need not fetch the optional backend's
+      # entire graph, so populate the locked registry metadata before the mandatory offline audit.
+      - name: Load all locked dependency metadata
+        if: matrix.part == 'build'
+        run: cargo metadata --all-features --locked --format-version 1 > /dev/null
+
       - name: Audit dependencies and licenses
         if: matrix.part == 'build'
         env:
@@ -904,6 +911,10 @@ jobs:
         if: matrix.part == 'unit'
         run: cargo test --workspace --profile ci --exclude carrot_lsp -- --skip parity_shard_
 
+      - name: Check explicit Cranelift AOT on native macOS
+        if: matrix.part == 'unit' && (runner.arch == 'ARM64' || runner.arch == 'X64')
+        run: cargo test --profile ci --locked -p carrot_driver --features cranelift --test cranelift_native_apple_aot
+
       - name: Parity and LSP integration tests
         if: matrix.part == 'parity'
         run: |
@@ -949,9 +960,12 @@ jobs:
 
       # The dependency audit (issue #449): every crate in Cargo.lock is reviewed in
       # tests/dependencies.txt, every license is permissive, every direct requirement is an exact
-      # pin, and the lockfile is current. It runs after the build so `cargo metadata --locked
-      # --offline` can re-verify the license fields from the crates themselves; the verification is
-      # required here (CARROT_DEPS_REQUIRE_METADATA), not best-effort.
+      # pin, and the lockfile is current. The ordinary build need not fetch the optional backend's
+      # entire graph, so populate the locked registry metadata before the mandatory offline audit.
+      - name: Load all locked dependency metadata
+        if: matrix.part == 'build'
+        run: cargo metadata --all-features --locked --format-version 1 > /dev/null
+
       - name: Audit dependencies and licenses
         if: matrix.part == 'build'
         env:
@@ -1737,6 +1751,10 @@ jobs:
         if: matrix.part == 'unit'
         run: cargo test --workspace --profile ci --exclude carrot_lsp -- --skip parity_shard_
 
+      - name: Check explicit Cranelift AOT on native Windows MSVC x64
+        if: matrix.part == 'unit' && runner.os == 'Windows' && runner.arch == 'X64'
+        run: cargo test --profile ci --locked -p carrot_driver --features cranelift --test cranelift_native_windows_aot
+
       - name: Parity and LSP integration tests
         if: matrix.part == 'parity'
         run: |
@@ -1782,9 +1800,12 @@ jobs:
 
       # The dependency audit (issue #449): every crate in Cargo.lock is reviewed in
       # tests/dependencies.txt, every license is permissive, every direct requirement is an exact
-      # pin, and the lockfile is current. It runs after the build so `cargo metadata --locked
-      # --offline` can re-verify the license fields from the crates themselves; the verification is
-      # required here (CARROT_DEPS_REQUIRE_METADATA), not best-effort.
+      # pin, and the lockfile is current. The ordinary build need not fetch the optional backend's
+      # entire graph, so populate the locked registry metadata before the mandatory offline audit.
+      - name: Load all locked dependency metadata
+        if: matrix.part == 'build'
+        run: cargo metadata --all-features --locked --format-version 1 > /dev/null
+
       - name: Audit dependencies and licenses
         if: matrix.part == 'build'
         env:

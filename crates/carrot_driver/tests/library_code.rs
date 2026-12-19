@@ -206,6 +206,36 @@ fn the_archive_is_made_once_and_gives_the_same_program() {
 }
 
 #[test]
+fn native_entry_passes_args_and_flushes_output_inline_and_from_std_archive() {
+    let dir = TempDir::new("process-io-abi");
+    dir.write(
+        "main.ct",
+        r#"
+use std.env
+fn main() {
+    let args = env.args()
+    println("argc={args.len()}")
+    print(args[1].as_str())
+    print("|")
+    print(args[2].as_str())
+    eprint("stderr")
+}
+"#,
+    );
+    let exe = dir.0.join(if cfg!(windows) { "process-io.exe" } else { "process-io" });
+    for inline in [true, false] {
+        let output = dir.carrot(&["build", "--backend", "llvm", "-v", "main.ct", "-o", exe.to_str().unwrap()], inline);
+        let log = text(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert_eq!(log.contains("phase library code `std`:"), !inline, "{log}");
+        let run = Command::new(&exe).args(["first arg", "second"]).output().expect("run process I/O fixture");
+        assert!(run.status.success(), "{}", text(&run.stderr));
+        assert_eq!(run.stdout, b"argc=3\nfirst arg|second");
+        assert_eq!(run.stderr, b"stderr");
+    }
+}
+
+#[test]
 fn debug_and_release_share_checked_libraries_but_not_error_traces() {
     // Exercise both orders: a library first checked without traces must retain every location for a later build.
     for release_first in [false, true] {
@@ -739,6 +769,62 @@ fn native_doc_tests_keep_the_tested_entry_identity() {
                     assert!(log.contains(expected) && log.contains("0 failed"), "{log}");
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn release_reports_archive_imports_and_runs_the_linked_program() {
+    let dir = workspace("direct-imports");
+    let exe = dir.0.join(if cfg!(windows) { "direct.exe" } else { "direct" });
+    let output = exe.to_str().expect("a UTF-8 path");
+    // Emitting IR tells the driver to bypass library archives. Use a normal linked build to test this path.
+    let result = dir.carrot(&["build", "--release", "-v", "app", "-o", output], false);
+    let log = text(&result.stderr);
+    assert!(result.status.success(), "{log}");
+    assert!(log.contains("phase library code `middle`:"), "{log}");
+    let copies = log.lines().find_map(|line| line.trim().strip_prefix("library inliner copies: "));
+    assert!(copies.and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n > 0), "{log}");
+    assert_eq!(run(&exe), "25 2\n");
+}
+
+#[test]
+fn shared_codegen_timings_reports_archive_and_program_workers() {
+    for workers in ["1", "6"] {
+        let dir = workspace(&format!("worker-timings-{workers}"));
+        let exe = dir.0.join(if cfg!(windows) { "timed.exe" } else { "timed" });
+        let report = dir.0.join("timed.json");
+        let out = dir.carrot(
+            &[
+                "build",
+                "--release",
+                "-v",
+                "-j",
+                workers,
+                "app",
+                "-o",
+                exe.to_str().unwrap(),
+                "--timings-out",
+                report.to_str().unwrap(),
+            ],
+            false,
+        );
+        let log = text(&out.stderr);
+        assert!(out.status.success(), "{log}");
+        assert_eq!(run(&exe), "25 2\n");
+        let json = fs::read_to_string(report).expect("read timings");
+        for field in [
+            "\"codegen_batches\":[{\"index\":1,\"worker_spans\":[",
+            "\"job\":\"middle\",\"job_kind\":\"archive\"",
+            "\"job_kind\":\"program\"",
+            "\"queue_ms\":",
+            "\"worker_ms\":",
+        ] {
+            assert!(json.contains(field), "missing {field}:\n{json}");
+        }
+        if workers == "1" {
+            assert!(json.contains("\"worker\":1,"), "{json}");
+            assert!(!json.contains("\"worker\":2,"), "{json}");
         }
     }
 }

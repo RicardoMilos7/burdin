@@ -1,0 +1,18 @@
+fn choose(yes: bool): bool {
+    yes
+}
+
+fn main() {
+    let line: str = "♠\0leaf"
+    let copy: str = line
+    let empty: str = ""
+    if choose(true) {
+        let line: str = "inner "
+        print(line)
+    }
+    print(empty)
+    println(copy)
+    eprint(copy)
+    eprintln(empty)
+    print(line)
+}

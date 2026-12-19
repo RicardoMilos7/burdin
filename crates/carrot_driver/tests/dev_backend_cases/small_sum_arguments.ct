@@ -1,0 +1,29 @@
+fn make(yes: bool, code: i32): Result<(), i32> {
+    if yes { Result.Ok(()) } else { Result.Err(code) }
+}
+
+fn inspect(value: Result<(), i32>): i32 {
+    match value {
+        Result.Ok(_) => 1,
+        Result.Err(code) => code,
+    }
+}
+
+fn inspect_option(value: Option<i32>): i32 {
+    match value {
+        Option.Some(code) => code,
+        Option.None => 1,
+    }
+}
+
+fn main() {
+    let source = make(false, -37)
+    if inspect(source) != -37 { panic("owned named argument lost its payload") }
+    if inspect(source) != -37 { panic("passing a Copy source changed it") }
+    if inspect(make(false, 0)) != 0 { panic("owned temporary lost its tag") }
+    if inspect(make(true, -37)) != 1 { panic("owned temporary lost its tag") }
+    if inspect_option(Option.None) != 1 { panic("owned None lost its tag") }
+    if inspect_option(Option.Some(0)) != 0 { panic("owned Some lost its tag") }
+    if inspect_option(Option.Some(-9)) != -9 { panic("owned Some lost its payload") }
+    println("owned sum arguments")
+}

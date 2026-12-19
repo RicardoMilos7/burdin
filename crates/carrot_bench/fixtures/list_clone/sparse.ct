@@ -1,0 +1,18 @@
+fn main() {
+    // Each reservation is 16 MiB. The overwrite and checksum touch only initialized elements.
+    let mut source = List<u64>.with_capacity(2097152)
+    for i in 0..17 {
+        source.push((i as u64) + 1)
+    }
+    let mut held = List<List<u64>>.with_capacity(16)
+    for i in 0..16 {
+        let mut copy = source.clone()
+        copy[0] = copy[0] + (i as u64)
+        held.push(copy)
+    }
+    let mut total: u64 = 0
+    for i in 0..held.len() {
+        total = total + held[i][0] + held[i][16]
+    }
+    println("{} {} {}", source.len(), source[0], total)
+}

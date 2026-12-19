@@ -1,0 +1,5 @@
+fn main() {
+    println("before owned string")
+    let value = "abc".to_string()
+    println("{}", value)
+}
