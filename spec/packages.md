@@ -46,13 +46,21 @@ its `[package] name`, and package names are unique in a graph. Tests: `carrot_te
 tests (`dependency_forms`).
 
 **PKG2. A git dependency.** `name = { git = "<url>" }` builds the repository's default branch; at most one of
-`branch = "<b>"`, `tag = "<t>"`, and `rev = "<commit>"` picks another commit. The repository's root is the package.
-`path` and `git` together, two references, a reference without `git`, an empty URL, and a table with neither source
-are errors naming the manifest line; a table with only `version` says that there is no package registry yet. An
-unknown key in a dependency table is an error naming it, with the closest known key as a suggestion (PKG51): a
-manifest written for a newer compiler therefore fails here rather than being half-read. A script's inline manifest (`spec/scripts.md`,
-SC3) and `[rust.crates]` take only paths. Tests: the loader's unit tests (`git_dependency_forms`,
-`invalid_dependency_tables_are_rejected`, `scripts_and_rust_crates_take_only_paths`).
+`branch = "<b>"`, `tag = "<t>"`, and `rev = "<commit>"` picks another commit. The repository's root is the package
+unless `subdir = "<dir>"` selects a repository-relative subdirectory containing `carrot.toml` (so multiple
+independently named packages can be used from one pinned repository commit). `subdir` is normalized with `/`
+separators (dropping redundant `.` and empty segments); empty, root-only (`.`), absolute, NUL-containing, or
+`..`-escaping paths are errors, and symlink escapes or missing/non-directory paths inside the checkout are rejected
+with a diagnostic naming the selector. `path` and `git` together, two references, a reference or `subdir` without
+`git`, an empty URL, and a table with neither source are errors naming the manifest line; a table with only `version`
+says that there is no package registry yet. An unknown key in a dependency table is an error naming it, with the
+closest known key as a suggestion (PKG51): a manifest written for a newer compiler therefore fails here rather than
+being half-read. A script's inline manifest (`spec/scripts.md`, SC3) and `[rust.crates]` take only paths. Tests: the
+loader's unit tests (`git_dependency_forms`, `invalid_dependency_tables_are_rejected`,
+`scripts_and_rust_crates_take_only_paths`), `crates/carrot_query/src/lockfile.rs`
+(`git_subdir_round_trips_and_distinguishes_packages`, `normalize_git_subdir_validates_and_normalizes`,
+`git_package_dir_checks_existence_directory_and_escapes`), `crates/carrot_pkg/tests/git.rs`
+(`monorepo_subdirectories_at_one_pinned_commit_are_added_locked_and_loaded`).
 
 **PKG3. The git cache.** Git dependencies are kept under the Carrot home (`CARROT_HOME`, otherwise the platform's
 application-data directory; `spec/scripts.md` SC6): `git/db/<key>` is a bare clone of the repository, and
@@ -101,7 +109,8 @@ dependencies = []
 
 `version` is the package's `[package] version` and is left out when it has none; `dependencies` lists package names
 (not `use` names). A git package also records its `git` URL, the `branch`, `tag`, or `rev` the manifest asked for
-(none for the default branch), the full `commit`, and the `checksum`. An official package records
+(none for the default branch), the normalized `subdir` when the dependency selects a repository subdirectory (left
+out for root packages), the full `commit`, and the `checksum`. An official package records
 `source = "official"` and the `checksum` (PKG17). Rendering is deterministic, so two lockfiles
 of one graph are the same text. Tests: `crates/carrot_query/src/lockfile.rs` (`render_is_the_documented_text`,
 `parse_reads_what_render_writes`), `carrot_test_driver check_packages` (golden lockfiles).
@@ -159,7 +168,7 @@ does not know are ignored. Tests: `lockfile.rs` (`malformed_lockfiles_are_reject
 ```text
 carrot add [<name>] --path <dir> [--dev] [--optional] [--version <req>] [--features <list>]
              [--no-default-features] [--manifest-path <path>]
-carrot add [<name>] --git <url> [--branch <b> | --tag <t> | --rev <commit>] [--dev] [--optional]
+carrot add [<name>] --git <url> [--subdir <dir>] [--branch <b> | --tag <t> | --rev <commit>] [--dev] [--optional]
              [--version <req>] [--features <list>] [--no-default-features] [--manifest-path <path>]
 carrot remove <name> [--manifest-path <path>]
 ```
@@ -167,7 +176,7 @@ carrot remove <name> [--manifest-path <path>]
 The table and extras flags are PKG55; `remove` is defined there too.
 
 **PKG11. The command line.** Exactly one of `--path` and `--git`; at most one of `--branch`, `--tag`, and `--rev`,
-and only with `--git`. `<name>` is the `use` name and defaults to the dependency's package name; it must be an
+and only with `--git`; `--subdir <dir>` selects a repository-relative package directory and requires `--git`. `<name>` is the `use` name and defaults to the dependency's package name; it must be an
 identifier that is not a reserved word and not `std`. A bare name with neither source is refused: if it is an
 official package, the usage error says official packages are not declared and `use <name>` loads it (PKG15);
 otherwise, it says there is no package registry yet, names the official packages (or says there are none), and asks
@@ -177,7 +186,7 @@ for `--path` or `--git`. `--manifest-path` names the `carrot.toml` to edit or it
 
 **PKG12. The manifest edit.** `--path` is relative to the working directory and is written relative to the
 manifest, with `/` separators: `greet = { path = "../greet" }`. `--git` writes the URL and the reference as given:
-`colors = { git = "<url>", tag = "v1" }`. The line goes after the last entry of `[dependencies]`, or the section is
+`colors = { git = "<url>", tag = "v1" }` (with `subdir = "<dir>"` when `--subdir` is given). The line goes after the last entry of `[dependencies]`, or the section is
 appended to the end of the file; a dependency of the same name has its line replaced in place. Every other line,
 comment, and blank line stays, and a file with `\r\n` line endings keeps them. Tests: `add.rs` unit tests,
 `carrot_test_driver check_packages` (golden manifests).
@@ -344,6 +353,13 @@ and says to run `carrot vendor` with network access. A git dependency the lockfi
 `--offline`, because a reference cannot be resolved without the network. `--offline` combines with `--locked`.
 Tests: `crates/carrot_pkg/tests/vendor.rs`, `carrot_test_driver check_package_tools` (the build succeeds after the cache and the
 source repository are deleted, and fails without a vendored copy).
+
+Doc tests inherit these lockfile and network settings (#1783): each generated doc-test package is seeded from the
+documented package's pinned lockfile (its workspace root's, or its own), resolved into a temporary lockfile without
+rewriting the project's `carrot.lock`. Its examples therefore build from the same pinned git commits as the package's
+ordinary tests, `--locked`/`--offline`/`--frozen` apply to their resolution, and a missing cached checkout is a setup
+failure (exit 1, before any test is reported) rather than a compile error a `compile_fail` example could accept.
+Tests: `crates/carrot_driver/tests/build_tool_pkgs.rs` (`issue_1783_doc_tests_reuse_pinned_dependencies`).
 
 ## Dependency tables, features, and targets
 
@@ -733,7 +749,6 @@ one with no non-yanked versions is an error. Tests: `crates/carrot_driver/tests/
 - `carrot add --target <platform>`: declaring into a target table is by hand for now (the `--dev` table of
   PKG55 is written for you).
 - Weak features (`dep?/feature`), and a resolver that does not unify features across the graph.
-- A git dependency whose package is in a subdirectory of the repository.
 - Compressed archives, and `--offline` for `carrot add`. Vendoring copies no path packages.
 - Doc tests build each example as its own package, so an example of a package with git dependencies resolves them
   for that example instead of reading the documented package's lockfile.

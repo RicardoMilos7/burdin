@@ -145,19 +145,28 @@ Add a package from a Git repository with `carrot add`. Choose a branch, tag, or 
 $ carrot add colors --git https://example.com/colors.git --tag v1
 $ carrot add colors --git https://example.com/colors.git --branch stable
 $ carrot add colors --git https://example.com/colors.git --rev 4f6c0a7
+$ carrot add alpha --git https://example.com/mono.git --tag v1 --subdir packages/alpha
 ```
 
-The command records the URL and selected reference in `carrot.toml`, resolves a commit, and writes that commit and a
+The command records the URL, selected reference, and optional `subdir` in `carrot.toml`, resolves a commit, and writes that commit and a
 SHA-256 checksum to `carrot.lock`. Commit the lockfile with the manifest. The checksum covers the package's source
 files, not its own top-level `carrot.lock`, the `.git` directory, or `target/`, so refreshing a package's lockfile
 does not change the checksum other lockfiles record for it. A normal build keeps the lockfile current;
-`--locked` makes a stale or missing lockfile an error without changing it. Git dependency tables may also include a
+`--locked` makes a stale or missing lockfile an error without changing it. `carrot test` uses the same pins for its
+ordinary tests and its doc tests, and honors `--locked`, `--offline`, and `--frozen` for both. Git dependency tables may also include a
 SemVer `version` requirement to check that the package's declared version is compatible:
 
 ```toml
 [dependencies]
 colors = { git = "https://example.com/colors.git", tag = "v1", version = "^1.0" }
+alpha = { git = "https://example.com/mono.git", tag = "v1", subdir = "packages/alpha" }
+beta = { git = "https://example.com/mono.git", tag = "v1", subdir = "packages/beta" }
 ```
+
+Use `subdir` to depend on independently named packages inside one monorepo at the same pinned commit; omit `subdir`
+for a package at the repository root. `subdir` must be a relative path inside the repository (no leading `/`, no drive
+prefix, no `..`, and not `.`). Both `carrot.lock` and `carrot vendor` preserve the chosen directory for locked and
+offline builds.
 
 To prepare an air-gapped build, run `carrot vendor` from the package or workspace root. It copies pinned Git
 dependencies into `vendor/`; then build with `--offline`. For a workspace, the lockfile and `vendor/` belong beside

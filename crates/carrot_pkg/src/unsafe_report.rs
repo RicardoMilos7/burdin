@@ -214,9 +214,9 @@ pub fn audit_unsafe(dir: &Path) -> Result<UnsafeReport, String> {
             scan_package_dir(dir, &mut stats);
         } else if let Some(git) = &pkg.git
             && let Ok(checkout) = lockfile::git_checkout_dir(&git.url, &git.commit)
-            && checkout.exists()
+            && let Ok(pkg_dir) = lockfile::git_package_dir(&checkout, git.subdir.as_deref())
         {
-            scan_package_dir(&checkout, &mut stats);
+            scan_package_dir(&pkg_dir, &mut stats);
         }
         packages.push(stats);
     }
