@@ -45,9 +45,9 @@ median of seven warmed alternating samples, observed:
 
 | Primitive | Byte loop | Bulk memory |
 | --- | ---: | ---: |
-| Copy | 153.64 ms | 9.48 ms |
-| Overlapping move | 179.93 ms | 5.60 ms |
-| Fill | 66.80 ms | 4.90 ms |
+| Copy | 125.78 ms | 9.14 ms |
+| Overlapping move | 115.16 ms | 5.33 ms |
+| Fill | 65.49 ms | 4.61 ms |
 
 These times are for individual memory primitives, not whole apps. To run
 the same comparison, use [`bulk.sh`](bulk.sh) with `CARROT_CLANG` and
