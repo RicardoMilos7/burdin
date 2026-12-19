@@ -232,6 +232,28 @@ impl FnCx<'_> {
                             let sig = builtin_sig(b, self.globals);
                             (sig.params, sig.ret, Callee::Builtin(b))
                         }
+                        Some(b @ Builtin::Browser(_)) => {
+                            let module = &self.globals.modules[self.module];
+                            if !self.globals.std_modules.contains(&self.module)
+                                || module.path.as_slice() != ["browser_host"]
+                            {
+                                self.diags.error(
+                                    Code::UNKNOWN_NAME,
+                                    id.span,
+                                    "browser host primitives are private to the standard library; use the browser package",
+                                );
+                                return self.args_then_error(args, span);
+                            }
+                            if self.unsafe_depth == 0 {
+                                self.diags.error(
+                                    Code::UNSAFE_REQUIRED,
+                                    id.span,
+                                    "a browser host primitive requires an `unsafe` block",
+                                );
+                            }
+                            let sig = builtin_sig(b, self.globals);
+                            (sig.params, sig.ret, Callee::Builtin(b))
+                        }
                         Some(b @ (Builtin::ProcessPipe | Builtin::ProcessFork)) => {
                             if self.unsafe_depth == 0 {
                                 self.diags.error(

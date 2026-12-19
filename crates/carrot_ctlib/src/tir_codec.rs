@@ -171,6 +171,14 @@ crate::codec_enum!(Builtin {
     110 => ProcessPipe,
     111 => ProcessFork,
     112 => Simd(f0),
+    113 => Browser(f0),
+});
+crate::codec_enum!(BrowserOp {
+    0 => Call,
+    1 => Poll,
+    2 => ResultLen,
+    3 => ResultRead,
+    4 => Drop,
 });
 crate::codec_enum!(SimdOp {
     0 => Validate, 1 => Add, 2 => Sub, 3 => Mul, 4 => Div, 5 => Rem, 6 => Neg,

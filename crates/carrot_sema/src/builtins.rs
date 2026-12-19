@@ -1,10 +1,15 @@
 //! The built-in functions, types, and methods.
 
 use crate::globals::Globals;
-use carrot_tir::{Builtin, FloatOp, FloatTy, FnKind, FnSig, IntTy, Method, ParamSig, RtOp, Signature, Ty};
+use carrot_tir::{BrowserOp, Builtin, FloatOp, FloatTy, FnKind, FnSig, IntTy, Method, ParamSig, RtOp, Signature, Ty};
 
 pub(crate) fn builtin(name: &str) -> Option<Builtin> {
     Some(match name {
+        "__browser_call" => Builtin::Browser(BrowserOp::Call),
+        "__browser_poll" => Builtin::Browser(BrowserOp::Poll),
+        "__browser_result_len" => Builtin::Browser(BrowserOp::ResultLen),
+        "__browser_result_read" => Builtin::Browser(BrowserOp::ResultRead),
+        "__browser_drop" => Builtin::Browser(BrowserOp::Drop),
         "print" => Builtin::Print,
         "println" => Builtin::Println,
         "eprint" => Builtin::Eprint,
@@ -200,6 +205,17 @@ fn atomic_sig(op: carrot_tir::AtomicOp, width: carrot_tir::AtomicWidth) -> Signa
 }
 
 pub(crate) fn builtin_sig(b: Builtin, globals: &Globals) -> Signature {
+    if let Builtin::Browser(op) = b {
+        let handle = || ParamSig::plain(Ty::Int(IntTy::I32));
+        let ptr = || ParamSig::plain(Ty::CPtr(Box::new(Ty::Int(IntTy::U8))));
+        let len = || ParamSig::plain(Ty::Int(IntTy::Usize));
+        let params = match op {
+            BrowserOp::Call => vec![ptr(), len(), ptr(), len()],
+            BrowserOp::Poll | BrowserOp::ResultLen | BrowserOp::Drop => vec![handle()],
+            BrowserOp::ResultRead => vec![handle(), ptr(), len()],
+        };
+        return Signature::new(params, Ty::Int(IntTy::I32), false);
+    }
     if let Builtin::Rt(op) = b {
         return rt_sig(op, globals);
     }

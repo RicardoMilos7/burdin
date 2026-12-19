@@ -695,6 +695,7 @@ impl<'p> Interp<'p, '_> {
                 return Err(impure("running tasks and threads, or network I/O", span));
             }
             Builtin::DnsLookup => return Err(impure("resolving a host name", span)),
+            Builtin::Browser(_) => return Err(impure("calling the browser host", span)),
             Builtin::Atomic(..) => return Err(impure("an atomic operation", span)),
             Builtin::RunCommand => return Err(impure("running a command", span)),
             Builtin::ProcessSpawn | Builtin::ProcessFork => return Err(impure("starting a process", span)),
