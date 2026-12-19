@@ -6,6 +6,7 @@ import java.nio.file.Path
 import kotlinx.serialization.Serializable
 
 @Serializable data class AddArgs(val left: Int, val right: Int)
+@Serializable data class BadAddArgs(val left: Int, val right: Int, val extra: Int)
 @Serializable data class NameArgs(val name: String)
 @Serializable data class ScoresArgs(val scores: List<Int>)
 @Serializable data class AliasArgs(val name: String?)
@@ -23,6 +24,7 @@ object RunnerSmoke {
         check(runCatching { runner.invoke<NameArgs, Int>("not_exported", NameArgs("x")) }.exceptionOrNull() is CallException.Remote)
         check(runCatching { runner.invoke<NameArgs, String>("unknown", NameArgs("x")) }.exceptionOrNull() is CallException.Remote)
         check(runCatching { runner.invoke<NameArgs, String>("add", NameArgs("x")) }.exceptionOrNull() is CallException.Remote)
+        check(runCatching { runner.invoke<BadAddArgs, Int>("add", BadAddArgs(1, 2, 3)) }.exceptionOrNull() is CallException.Remote)
         check(runCatching { runner.invoke<AddArgs, String>("add", AddArgs(2, 3)) }.exceptionOrNull() is CallException.Protocol)
         check(runCatching { runner.invoke<NameArgs, String>("bad;operation", NameArgs("x")) }.exceptionOrNull() is IllegalArgumentException)
         println("Typed Kotlin → Carrot runner checks passed")
