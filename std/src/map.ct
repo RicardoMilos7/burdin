@@ -167,9 +167,9 @@ priv fn map_table_bytes<K, V>(cap: usize): usize {
 }
 
 /// The smallest power-of-two slot count (at least eight) that holds `needed` entries without passing the 3/4 load
-/// factor; `Err` past the limit of 2^62 entries.
+/// factor; `Err` past a quarter of the target address space.
 priv fn map_capacity_for(needed: usize): Result<usize, AllocError> {
-    if needed > 4611686018427387904 {
+    if needed > usize.MAX / 4 + 1 {
         return Result.Err(AllocError.CapacityOverflow)
     }
     let mut cap: usize = 8

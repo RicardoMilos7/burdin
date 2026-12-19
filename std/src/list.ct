@@ -181,7 +181,7 @@ List<T, A> {
         if cap == self.cap {
             return Result.Ok(())
         }
-        if T.size() > 0 && cap > 18446744073709551615 / T.size() {
+        if T.size() > 0 && cap > usize.MAX / T.size() {
             return Result.Err(AllocError.CapacityOverflow)
         }
         unsafe {
@@ -211,7 +211,7 @@ List<T, A> {
     }
 
     priv fn want(&self, additional: usize): Result<usize, AllocError> {
-        if additional > 18446744073709551615 - self.len {
+        if additional > usize.MAX - self.len {
             return Result.Err(AllocError.CapacityOverflow)
         }
         Result.Ok(self.len + additional)

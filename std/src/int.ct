@@ -12,6 +12,7 @@ use deque.Deque
 use fmt.{Debug, Display, Formatter, radix_text}
 use heap.PriorityHeap
 use set.Set
+use target.pointer_width
 use unicode.to_uppercase
 
 /// The error type of `i32.parse` and the other integer parsers.
@@ -3311,9 +3312,9 @@ priv fn i128_from_ne_bytes(b: [u8; 16]): i128 {
 
 // ---- isize ----
 
-priv const isize_MIN: isize = -9223372036854775807 - 1
-priv const isize_MAX: isize = 9223372036854775807
-priv const isize_BITS: u32 = 64
+priv const isize_MIN: isize = -isize_MAX - 1
+priv const isize_MAX: isize = ((u64.MAX >> (65 - pointer_width)) as isize)
+priv const isize_BITS: u32 = pointer_width
 
 /// `self` to the power `exp`. Overflow panics in a debug build and wraps in a release build, like `*`.
 ///
@@ -6880,8 +6881,8 @@ priv fn u128_from_ne_bytes(b: [u8; 16]): u128 {
 // ---- usize ----
 
 priv const usize_MIN: usize = 0
-priv const usize_MAX: usize = 18446744073709551615
-priv const usize_BITS: u32 = 64
+priv const usize_MAX: usize = ((u64.MAX >> (64 - pointer_width)) as usize)
+priv const usize_BITS: u32 = pointer_width
 
 /// `self` to the power `exp`. Overflow panics in a debug build and wraps in a release build, like `*`.
 ///

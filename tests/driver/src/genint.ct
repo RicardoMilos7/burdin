@@ -209,14 +209,24 @@ fn gen_int_type(t: str, bits: i64, signed: bool): String {
     let nbytes = g.nbytes
     g.w(format("// ---- {} ----", t).as_str())
     g.w("")
-    if signed {
+    if t == "isize" {
+        g.w("priv const isize_MIN: isize = -isize_MAX - 1")
+        g.w("priv const isize_MAX: isize = ((u64.MAX >> (65 - pointer_width)) as isize)")
+    } else if t == "usize" {
+        g.w("priv const usize_MIN: usize = 0")
+        g.w("priv const usize_MAX: usize = ((u64.MAX >> (64 - pointer_width)) as usize)")
+    } else if signed {
         g.w(format("priv const {}_MIN: {} = -{} - 1", t, t, signed_mag(bits)).as_str())
         g.w(format("priv const {}_MAX: {} = {}", t, t, signed_mag(bits)).as_str())
     } else {
         g.w(format("priv const {}_MIN: {} = 0", t, t).as_str())
         g.w(format("priv const {}_MAX: {} = {}", t, t, unsigned_max(bits)).as_str())
     }
-    g.w(format("priv const {}_BITS: u32 = {}", t, bits).as_str())
+    if t == "isize" || t == "usize" {
+        g.w(format("priv const {}_BITS: u32 = pointer_width", t).as_str())
+    } else {
+        g.w(format("priv const {}_BITS: u32 = {}", t, bits).as_str())
+    }
     g.w("")
 
     let b00: str = embed("templates/int/bodies/b00.txt")
