@@ -6,33 +6,36 @@
 /// An operating system.
 ///
 /// ```
-/// assert(target.os == Os.Linux || target.os == Os.MacOs || target.os == Os.Windows)
+/// assert(target.os == Os.Linux || target.os == Os.MacOs || target.os == Os.Windows || target.os == Os.Wasi)
 /// ```
 enum Os : Copy, Clone, Eq {
     Linux,
     MacOs,
     Windows,
+    Wasi,
 }
 
 /// A processor architecture.
 ///
 /// ```
-/// assert(target.arch == Arch.X86_64 || target.arch == Arch.Aarch64)
+/// assert(target.arch == Arch.X86_64 || target.arch == Arch.Aarch64 || target.arch == Arch.Wasm32)
 /// ```
 enum Arch : Copy, Clone, Eq {
     // lint: allow(non_pascal_case)
     X86_64,
     Aarch64,
+    Wasm32,
 }
 
 /// A family of operating systems: Linux and macOS are `Unix`.
 ///
 /// ```
-/// assert((target.family == Family.Unix) == (target.os != Os.Windows))
+/// assert((target.family == Family.Unix) == (target.os == Os.Linux || target.os == Os.MacOs))
 /// ```
 enum Family : Copy, Clone, Eq {
     Unix,
     Windows,
+    Wasi,
 }
 
 /// The vendor part of the target triple.
@@ -55,6 +58,7 @@ enum Env : Copy, Clone, Eq {
     Gnu,
     Msvc,
     None,
+    Wasi,
 }
 
 /// The byte order of the target's integers.
@@ -74,6 +78,7 @@ enum Endian : Copy, Clone, Eq {
 ///     Os.Linux => "linux",
 ///     Os.MacOs => "macos",
 ///     Os.Windows => "windows",
+///     Os.Wasi => "wasi",
 /// }
 /// assert(name.len() > 0)
 /// ```
@@ -97,9 +102,14 @@ const arch: Arch = current_arch()
 /// assert(sep == target.path_list_separator)
 /// ```
 // lint: allow(non_screaming_case)
-const family: Family = if os == Os.Windows { Family.Windows } else { Family.Unix }
+const family: Family = match os {
+    Os.Linux => Family.Unix,
+    Os.MacOs => Family.Unix,
+    Os.Windows => Family.Windows,
+    Os.Wasi => Family.Wasi,
+}
 
-/// The vendor of the target triple: `Apple` for macOS, `Pc` for Windows, `Unknown` for Linux.
+/// The vendor of the target triple: `Apple` for macOS, `Pc` for Windows, `Unknown` for Linux/WASI.
 ///
 /// ```
 /// assert(target.vendor != Vendor.Pc || target.os == Os.Windows)
@@ -109,9 +119,10 @@ const vendor: Vendor = match os {
     Os.Linux => Vendor.Unknown,
     Os.MacOs => Vendor.Apple,
     Os.Windows => Vendor.Pc,
+    Os.Wasi => Vendor.Unknown,
 }
 
-/// The environment of the target triple: `Gnu` for Linux, `Msvc` for Windows, `None` for macOS.
+/// The environment of the target triple: `Gnu` for Linux, `Msvc` for Windows, `None` for macOS, `Wasi` for WASI.
 ///
 /// ```
 /// assert(target.env != Env.Gnu || target.os == Os.Linux)
@@ -121,27 +132,29 @@ const env: Env = match os {
     Os.Linux => Env.Gnu,
     Os.MacOs => Env.None,
     Os.Windows => Env.Msvc,
+    Os.Wasi => Env.Wasi,
 }
 
 /// The target triple, as `--target` names it (spec/cross-compilation.md, XC1).
 ///
 /// ```
-/// assert(target.triple.starts_with("x86_64-") || target.triple.starts_with("aarch64-"))
+/// assert(target.triple.starts_with("x86_64-") || target.triple.starts_with("aarch64-") || target.triple == "wasm32-wasi")
 /// ```
 // lint: allow(non_screaming_case)
 const triple: str = match os {
     Os.Linux => if arch == Arch.Aarch64 { "aarch64-unknown-linux-gnu" } else { "x86_64-unknown-linux-gnu" }
     Os.MacOs => if arch == Arch.Aarch64 { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" }
     Os.Windows => if arch == Arch.Aarch64 { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+    Os.Wasi => "wasm32-wasi",
 }
 
 /// The width of a pointer, and so of `isize` and `usize`, in bits.
 ///
 /// ```
-/// assert(target.pointer_width == 64)
+/// assert(target.pointer_width == (if target.arch == Arch.Wasm32 { 32 } else { 64 }))
 /// ```
 // lint: allow(non_screaming_case)
-const pointer_width: u32 = 64
+const pointer_width: u32 = if arch == Arch.Wasm32 { 32 } else { 64 }
 
 /// The byte order of the target.
 ///
@@ -152,14 +165,18 @@ const pointer_width: u32 = 64
 // lint: allow(non_screaming_case)
 const endian: Endian = Endian.Little
 
-/// The extension of an executable: `".exe"` on Windows, empty elsewhere.
+/// The extension of an executable: `".exe"` on Windows, `".wasm"` on WASI, empty elsewhere.
 ///
 /// ```
 /// let name = "app{target.exe_suffix}"
 /// assert(name.starts_with("app"))
 /// ```
 // lint: allow(non_screaming_case)
-const exe_suffix: str = if os == Os.Windows { ".exe" } else { "" }
+const exe_suffix: str = match os {
+    Os.Windows => ".exe",
+    Os.Wasi => ".wasm",
+    _ => "",
+}
 
 /// The prefix of a dynamic library's file name: `"lib"` on Unix, empty on Windows.
 ///
@@ -168,18 +185,19 @@ const exe_suffix: str = if os == Os.Windows { ".exe" } else { "" }
 /// assert(name.contains("z"))
 /// ```
 // lint: allow(non_screaming_case)
-const dll_prefix: str = if os == Os.Windows { "" } else { "lib" }
+const dll_prefix: str = if os == Os.Windows || os == Os.Wasi { "" } else { "lib" }
 
-/// The extension of a dynamic library: `".so"` on Linux, `".dylib"` on macOS, `".dll"` on Windows.
+/// The extension of a dynamic library: `".so"` on Linux, `".dylib"` on macOS, `".dll"` on Windows, empty on WASI.
 ///
 /// ```
-/// assert(target.dll_suffix.starts_with("."))
+/// assert(target.os == Os.Wasi || target.dll_suffix.starts_with("."))
 /// ```
 // lint: allow(non_screaming_case)
 const dll_suffix: str = match os {
     Os.Linux => ".so",
     Os.MacOs => ".dylib",
     Os.Windows => ".dll",
+    Os.Wasi => "",
 }
 
 /// The prefix of a static library's file name: `"lib"` on Unix, empty on Windows.
@@ -220,6 +238,7 @@ priv fn current_os(): Os {
     match __target_os() {
         "windows" => Os.Windows,
         "macos" => Os.MacOs,
+        "wasi" => Os.Wasi,
         _ => Os.Linux,
     }
 }
@@ -227,6 +246,7 @@ priv fn current_os(): Os {
 priv fn current_arch(): Arch {
     match __target_arch() {
         "aarch64" => Arch.Aarch64,
+        "wasm32" => Arch.Wasm32,
         _ => Arch.X86_64,
     }
 }

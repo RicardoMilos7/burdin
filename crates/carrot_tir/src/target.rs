@@ -14,6 +14,7 @@ pub enum Os {
     Linux,
     MacOs,
     Windows,
+    Wasi,
 }
 
 /// A processor architecture a program can be built for.
@@ -21,9 +22,10 @@ pub enum Os {
 pub enum Arch {
     X86_64,
     Aarch64,
+    Wasm32,
 }
 
-/// An operating system and an architecture: one of the six platforms the compiler supports.
+/// An operating system and an architecture: one of the platforms the compiler supports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
     pub os: Os,
@@ -31,14 +33,15 @@ pub struct Target {
 }
 
 impl Target {
-    /// The six supported platforms, with the triple that names each.
-    pub const SUPPORTED: [(Target, &'static str); 6] = [
+    /// The supported platforms, with the triple that names each.
+    pub const SUPPORTED: [(Target, &'static str); 7] = [
         (Target { os: Os::Linux, arch: Arch::X86_64 }, "x86_64-unknown-linux-gnu"),
         (Target { os: Os::Linux, arch: Arch::Aarch64 }, "aarch64-unknown-linux-gnu"),
         (Target { os: Os::MacOs, arch: Arch::X86_64 }, "x86_64-apple-darwin"),
         (Target { os: Os::MacOs, arch: Arch::Aarch64 }, "aarch64-apple-darwin"),
         (Target { os: Os::Windows, arch: Arch::X86_64 }, "x86_64-pc-windows-msvc"),
         (Target { os: Os::Windows, arch: Arch::Aarch64 }, "aarch64-pc-windows-msvc"),
+        (Target { os: Os::Wasi, arch: Arch::Wasm32 }, "wasm32-wasi"),
     ];
 
     /// The machine this compiler runs on.
@@ -54,9 +57,10 @@ impl Target {
         Target { os, arch }
     }
 
-    /// The platform a triple names: exactly one of the six `SUPPORTED` spellings.
+    /// The platform a supported triple names. LLVM also spells the preview 1 ABI `wasm32-wasip1`.
     pub fn parse(triple: &str) -> Result<Target, String> {
-        if let Some((target, _)) = Self::SUPPORTED.iter().find(|(_, name)| *name == triple) {
+        let canonical = if triple == "wasm32-wasip1" { "wasm32-wasi" } else { triple };
+        if let Some((target, _)) = Self::SUPPORTED.iter().find(|(_, name)| *name == canonical) {
             return Ok(*target);
         }
         let list: Vec<&str> = Self::SUPPORTED.iter().map(|(_, name)| *name).collect();
@@ -68,21 +72,33 @@ impl Target {
         Self::SUPPORTED.iter().find(|(target, _)| *target == self).map_or("", |(_, name)| name)
     }
 
-    /// `linux`, `macos`, or `windows`, as `target.os` and `target_os = "..."` spell it.
+    /// `linux`, `macos`, `windows`, or `wasi`, as `target.os` and `target_os = "..."` spell it.
     pub fn os_name(self) -> &'static str {
         match self.os {
             Os::Linux => "linux",
             Os::MacOs => "macos",
             Os::Windows => "windows",
+            Os::Wasi => "wasi",
         }
     }
 
-    /// `x86_64` or `aarch64`, as `target.arch` and `target_arch = "..."` spell it.
+    /// `x86_64`, `aarch64`, or `wasm32`, as `target.arch` and `target_arch = "..."` spell it.
     pub fn arch_name(self) -> &'static str {
         match self.arch {
             Arch::X86_64 => "x86_64",
             Arch::Aarch64 => "aarch64",
+            Arch::Wasm32 => "wasm32",
         }
+    }
+
+    /// Whether this build produces WebAssembly rather than a native object.
+    pub fn is_wasm(self) -> bool {
+        self.arch == Arch::Wasm32
+    }
+
+    /// The bit width of pointers and `usize` / `isize` in the program.
+    pub fn pointer_width(self) -> u32 {
+        if self.is_wasm() { 32 } else { 64 }
     }
 
     fn index(self) -> u8 {
@@ -127,6 +143,15 @@ mod tests {
             assert_eq!(Target::parse(triple), Ok(target));
             assert_eq!(target.triple(), triple);
         }
+    }
+
+    #[test]
+    fn wasi_preview_one_alias_and_facts_are_canonical() {
+        let wasi = Target::parse("wasm32-wasi").unwrap();
+        assert_eq!(Target::parse("wasm32-wasip1"), Ok(wasi));
+        assert_eq!((wasi.os_name(), wasi.arch_name(), wasi.pointer_width()), ("wasi", "wasm32", 32));
+        assert!(wasi.is_wasm());
+        assert_eq!(Target::host().pointer_width(), 64);
     }
 
     #[test]

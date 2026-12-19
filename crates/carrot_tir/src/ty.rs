@@ -84,9 +84,6 @@ pub enum IntTy {
     Usize,
 }
 
-/// Every supported target is 64-bit, so `isize` and `usize` are 64 bits wide.
-pub const POINTER_BITS: u32 = 64;
-
 impl IntTy {
     pub fn signed(self) -> bool {
         matches!(self, IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::I128 | IntTy::Isize)
@@ -99,7 +96,7 @@ impl IntTy {
             IntTy::I32 | IntTy::U32 => 32,
             IntTy::I64 | IntTy::U64 => 64,
             IntTy::I128 | IntTy::U128 => 128,
-            IntTy::Isize | IntTy::Usize => POINTER_BITS,
+            IntTy::Isize | IntTy::Usize => crate::target::current().pointer_width(),
         }
     }
 
@@ -555,8 +552,8 @@ mod tests {
         assert_eq!(IntTy::I64.min(), i64::MIN as i128);
         assert_eq!(IntTy::I64.max(), i64::MAX as i128);
         assert_eq!(IntTy::U64.max(), u64::MAX as i128);
-        // Every supported target is 64-bit, so the pointer types are too.
-        assert_eq!(IntTy::Isize.bits(), POINTER_BITS);
+        // The build target is the 64-bit host when no explicit target is set.
+        assert_eq!(IntTy::Isize.bits(), crate::target::current().pointer_width());
         assert_eq!(IntTy::Usize.bits(), 64);
         assert_eq!(IntTy::Usize.max(), u64::MAX as i128);
         // The 128-bit types: `u128::MAX` is the bit pattern `-1`, and `key` keeps the order of the values.

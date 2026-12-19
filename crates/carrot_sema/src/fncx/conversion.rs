@@ -10,7 +10,7 @@ use carrot_syntax::ast;
 use carrot_tir::{self as tir, FloatTy, FuncId, IntTy, Ty};
 
 /// Whether every value of `from` converts to `to` exactly, so that `as` from `from` to `to` gives back the same
-/// value (FR1). `isize` and `usize` are 64 bits (`POINTER_BITS`).
+/// value (FR1). `isize` and `usize` use the build target's pointer width.
 pub(crate) fn lossless_from(to: &Ty, from: &Ty) -> bool {
     match (from, to) {
         (Ty::Int(f), Ty::Int(t)) => t.min() <= f.min() && f.max() <= t.max(),
