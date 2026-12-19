@@ -1,0 +1,12 @@
+use std.env
+use swift
+
+fn main(): Result<()> {
+    let args = env.args()
+    assert_eq(args.len(), 2)?
+    let bytes = [0u8, 1, 255]
+    assert_eq(swift.transform(args[1].as_str(), bytes.as_slice())?, List<u8>.from([255u8, 1, 0]))?
+    assert_eq(swift.transform(args[1].as_str(), bytes[0..0])?.len(), 0)?
+    assert(swift.transform(args[1].as_str(), bytes[2..3]).is_err())?
+    Result.Ok(())
+}
