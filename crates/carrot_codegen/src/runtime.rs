@@ -6124,7 +6124,10 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             let type_at = self.offset(ent, usize_ty.const_int(self.sys.dirent_type_offset, false))?;
             let d_type = self.b.build_load(self.i8(), type_at, "d_type").map_err(llvm_err)?.into_int_value();
             let mut code = i64_ty.const_int(KIND_OTHER, false);
-            for (dt, kind) in [(DT_UNKNOWN, KIND_UNKNOWN), (DT_REG, KIND_FILE), (DT_DIR, KIND_DIR), (DT_LNK, KIND_LINK)]
+            // wasi-libc exposes the Preview 1 filetype discriminants in d_type.
+            let (regular, directory, symlink) = if self.wasi { (4, 3, 7) } else { (DT_REG, DT_DIR, DT_LNK) };
+            for (dt, kind) in
+                [(DT_UNKNOWN, KIND_UNKNOWN), (regular, KIND_FILE), (directory, KIND_DIR), (symlink, KIND_LINK)]
             {
                 let hit = self
                     .b
