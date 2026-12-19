@@ -1,7 +1,6 @@
 //! A single-layer, offline pixel editor built on Radish custom widgets.
 use std.env
 use std.fs
-use std.rw.{Read, Write}
 
 use images
 use images.{ColorType, Format, Image, ImageError, decode_format, encode}
@@ -26,7 +25,6 @@ use radish.{
     text,
     text_input,
 }
-
 
 // The 32x32 RGBA document, bounded undo history, and PNG round trip.
 const SIDE: i32 = 32
