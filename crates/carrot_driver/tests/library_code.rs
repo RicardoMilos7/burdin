@@ -742,3 +742,18 @@ fn native_doc_tests_keep_the_tested_entry_identity() {
         }
     }
 }
+
+#[test]
+fn release_reports_archive_imports_and_runs_the_linked_program() {
+    let dir = workspace("direct-imports");
+    let exe = dir.0.join(if cfg!(windows) { "direct.exe" } else { "direct" });
+    let output = exe.to_str().expect("a UTF-8 path");
+    // Emitting IR tells the driver to bypass library archives. Use a normal linked build to test this path.
+    let result = dir.carrot(&["build", "--release", "-v", "app", "-o", output], false);
+    let log = text(&result.stderr);
+    assert!(result.status.success(), "{log}");
+    assert!(log.contains("phase library code `middle`:"), "{log}");
+    let copies = log.lines().find_map(|line| line.trim().strip_prefix("library inliner copies: "));
+    assert!(copies.and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n > 0), "{log}");
+    assert_eq!(run(&exe), "25 2\n");
+}

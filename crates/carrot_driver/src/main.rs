@@ -2812,6 +2812,7 @@ fn emit_program_cached(
     let objects = emitted.objects;
     if options.verbose {
         eprintln!("phase codegen: {}", format_ms(cg_elapsed));
+        eprintln!("  library inliner copies: {}", emitted.library_copies);
         let units = emitted.unit_times.len();
         for (index, time) in emitted.unit_times.iter().enumerate() {
             eprintln!("  codegen unit {} of {units}: {}", index + 1, format_ms(*time));

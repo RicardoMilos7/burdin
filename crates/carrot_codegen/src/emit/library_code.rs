@@ -12,8 +12,9 @@
 //!
 //! Everything else (glue, closures, vtables, literals) is local to the object that uses it.
 //!
-//! An optimized program also compiles the small library functions it reaches, for the inliner alone: the copies are
-//! dropped after the last pass, and a call that was not inlined goes to the archive.
+//! An optimized program also compiles small library functions directly reached from its own code, for the inliner
+//! alone. It can copy one more layer of smaller helpers, not an entire recursive library call chain. Calls not
+//! inlined go to the archive.
 
 use super::{Codegen, GenResult};
 use crate::LibraryCode;
@@ -26,21 +27,25 @@ use std::collections::HashSet;
 /// inlines a call of about 45 instructions, which a body this large is far above once it is simplified.
 const IMPORT_EXPRESSIONS: usize = 150;
 
-/// Whether `f` has at most [`IMPORT_EXPRESSIONS`] expressions.
-fn is_small(f: &carrot_tir::Function) -> bool {
+/// The smaller budget for nested helpers: less than half the direct budget, enough for a forwarding wrapper's
+/// helper to specialize on the caller's known arguments, e.g. the ASCII comparison loop or a path component scan.
+const NESTED_IMPORT_EXPRESSIONS: usize = 64;
+
+/// Whether `f` has at most `limit` expressions.
+fn is_small(f: &carrot_tir::Function, limit: usize) -> bool {
     use carrot_tir::visit::{Visit, walk_expr};
-    struct Count(usize);
+    struct Count(usize, usize);
     impl Visit for Count {
         fn expr(&mut self, e: &carrot_tir::Expr) {
             self.0 += 1;
-            if self.0 <= IMPORT_EXPRESSIONS {
+            if self.0 <= self.1 {
                 walk_expr(self, e);
             }
         }
     }
-    let mut count = Count(0);
+    let mut count = Count(0, limit);
     count.block(&f.body);
-    count.0 <= IMPORT_EXPRESSIONS
+    count.0 <= limit
 }
 
 /// The functions and variables the generated runtime has put in `module` so far. The frame lookup is only declared
@@ -66,6 +71,7 @@ pub(crate) fn library_flags(
     library_code: LibraryCode,
     library_functions: &HashSet<String>,
     import_library: bool,
+    library: bool,
 ) -> Option<(Vec<bool>, Vec<bool>)> {
     // A library takes only what the ones before it define.
     let before = match library_code {
@@ -77,9 +83,33 @@ pub(crate) fn library_flags(
     let count = program.functions.len();
     let mut owned = vec![false; count];
     let mut imported = vec![false; count];
+    let narrow_imports = import_library && library_code == LibraryCode::Link;
     for (i, f) in program.functions.made() {
         owned[i] = precompiled.owner(i).is_some_and(|owner| owner < before) && library_functions.contains(&f.name);
-        imported[i] = owned[i] && import_library && f.body_checked && is_small(f);
+        // Archives keep their existing inliner policy. Only the final program limits which imports it lowers.
+        imported[i] =
+            owned[i] && import_library && !narrow_imports && f.body_checked && is_small(f, IMPORT_EXPRESSIONS);
+    }
+    if narrow_imports {
+        // Stop at every archive body when choosing imports. Otherwise each small imported body pulls in its small
+        // callees recursively, even though the archive already has their code (#1526). Keep the same size policy
+        // for the program's direct library calls, including callbacks, drop glue, and calls through local wrappers.
+        let selection = Selection { program, library_code, library, owned: &owned, imported: &[] };
+        let direct = selection.reachable_without_library_bodies();
+        for (i, f) in program.functions.made() {
+            imported[i] = owned[i] && direct.functions[i] && f.body_checked && is_small(f, IMPORT_EXPRESSIONS);
+        }
+        if imported.iter().any(|&copy| copy) {
+            // Look through just the first layer selected above. Do not iterate: a new helper does not make its
+            // archive-owned callees candidates, even when they are tiny too. This keeps small forwarding wrappers
+            // from blocking specialization outright without rebuilding a large library call graph in the app.
+            let selection = Selection { program, library_code, library, owned: &owned, imported: &imported };
+            let nested = selection.reachable_with_imports();
+            for (i, f) in program.functions.made() {
+                imported[i] |=
+                    owned[i] && nested.functions[i] && f.body_checked && is_small(f, NESTED_IMPORT_EXPRESSIONS);
+            }
+        }
     }
     Some((owned, imported))
 }
@@ -111,7 +141,7 @@ impl<'ctx> Codegen<'ctx, '_> {
     /// Finds the functions other archives define, by the lists made with them.
     pub(super) fn find_library_owned(&mut self) {
         if let Some((owned, imported)) =
-            library_flags(self.program, self.library_code, &self.library_functions, self.import_library)
+            library_flags(self.program, self.library_code, &self.library_functions, self.import_library, self.library)
         {
             (self.library_owned, self.library_imported) = (owned, imported);
         }
@@ -149,6 +179,12 @@ impl<'ctx> Codegen<'ctx, '_> {
             })
             .map(|(_, f)| f.name.clone())
             .collect()
+    }
+
+    /// How many archive-owned bodies this module lowered solely for the inliner. A function copied into multiple
+    /// codegen units counts once per copy; this is work performed, not the number of unique library symbols.
+    pub(crate) fn library_copies(&self) -> usize {
+        self.compiled.iter().filter(|&&i| self.library_owned.get(i).copied().unwrap_or(false)).count()
     }
 
     /// The functions whose bodies were compiled here, by index.
@@ -256,7 +292,7 @@ fn declare(global: GlobalValue<'_>) {
 /// without running LLVM (`issue #1522`). Matches [`Codegen::compiled_library_functions`].
 pub fn library_defines(program: &carrot_tir::Program, opts: &crate::Options) -> Vec<String> {
     let Some((owned, imported)) =
-        library_flags(program, opts.library_code, &opts.library_functions, opts.opt_level.optimized())
+        library_flags(program, opts.library_code, &opts.library_functions, opts.opt_level.optimized(), opts.library)
     else {
         return Vec::new();
     };
@@ -410,5 +446,160 @@ impl LayoutCache {
         };
         self.enums.insert(enum_id, layout);
         layout
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use carrot_diag::{FileId, Span};
+    use carrot_tir as tir;
+
+    fn span() -> Span {
+        Span::new(FileId(0), 0, 0)
+    }
+
+    fn function(name: &str, calls: &[usize]) -> tir::Function {
+        let stmts = calls
+            .iter()
+            .map(|&i| {
+                tir::Stmt::Expr(tir::Expr {
+                    kind: tir::ExprKind::Call(tir::FuncId(i), Vec::new(), Vec::new()),
+                    ty: tir::Ty::Unit,
+                    span: span(),
+                })
+            })
+            .collect();
+        tir::Function {
+            name: name.into(),
+            span: span(),
+            params: Vec::new(),
+            ret: tir::Ty::Unit,
+            ret_origins: Vec::new(),
+            symbolic: false,
+            exported: false,
+            internal: false,
+            body_checked: true,
+            memory_checked: true,
+            no_const_conds: true,
+            code: tir::Code::new(Vec::new(), tir::Block { stmts, tail: None, close: span() }).into(),
+            memory: tir::MemoryFacts::default().into(),
+        }
+    }
+
+    fn program(functions: Vec<tir::Function>, owners: Vec<Option<u32>>) -> tir::Program {
+        let mut program = tir::Program {
+            functions: Default::default(),
+            closures: Vec::new(),
+            consts: Vec::new(),
+            structs: Default::default(),
+            enums: Default::default(),
+            signatures: Default::default(),
+            externs: Vec::new(),
+            main: Some(tir::FuncId(0)),
+            tests: Vec::new(),
+            test_hooks: Vec::new(),
+            no_mutate_funcs: Vec::new(),
+            benches: Vec::new(),
+            fuzzes: Vec::new(),
+            fuzz_target: None,
+            static_init: None,
+            any_ifaces: Vec::new(),
+            any_vtables: Vec::new(),
+            any_type_ids: Vec::new(),
+            build_inputs: Vec::new(),
+            allocator_fns: Vec::new(),
+            global_alloc_ty: None,
+            precompiled: None,
+            evaluated: Vec::new(),
+            bundled_consts: 0,
+            extra_consts: Vec::new(),
+        };
+
+        program.functions = functions.into();
+        program.precompiled = Some(tir::Precompiled {
+            layers: vec![tir::LibraryLayer { package: "base".into(), key: "test".into() }],
+            private: vec![false; owners.len()],
+            owners,
+            consts: 0,
+        });
+        program
+    }
+
+    fn flags(program: &tir::Program, import: bool) -> (Vec<bool>, Vec<bool>) {
+        let names = program.functions.made().map(|(_, f)| f.name.clone()).collect();
+        library_flags(program, LibraryCode::Link, &names, import, false).unwrap()
+    }
+
+    #[test]
+    fn library_imports_keep_one_smaller_helper_layer_but_not_its_callees() {
+        let program = program(
+            vec![
+                function("main", &[1]),
+                function("base.outer", &[2]),
+                function("base.inner", &[3]),
+                function("base.deep", &[1]),
+            ],
+            vec![None, Some(0), Some(0), Some(0)],
+        );
+        let (owned, imported) = flags(&program, true);
+        assert_eq!(owned, [false, true, true, true]);
+        assert_eq!(imported, [false, true, true, false], "even a tiny deeper callee must not expand the imports");
+        let selected = Selection {
+            program: &program,
+            library_code: LibraryCode::Link,
+            library: false,
+            owned: &owned,
+            imported: &imported,
+        };
+        assert_eq!(selected.reachable().functions, [true, true, true, true], "deep still has an archive declaration");
+        assert_eq!(flags(&program, false).1, [false, false, false, false]);
+    }
+
+    #[test]
+    fn local_wrappers_and_unarchived_library_instances_keep_direct_imports() {
+        let program = program(
+            vec![
+                function("main", &[1]),
+                function("local.wrapper", &[2]),
+                function("base.generic", &[3]),
+                function("base.outer", &[4]),
+                function("base.inner", &[4; NESTED_IMPORT_EXPRESSIONS + 1]),
+            ],
+            vec![None, None, Some(0), Some(0), Some(0)],
+        );
+        let names = ["base.outer".into(), "base.inner".into()].into_iter().collect();
+        let (owned, imported) = library_flags(&program, LibraryCode::Link, &names, true, false).unwrap();
+        assert_eq!(owned, [false, false, false, true, true]);
+        assert_eq!(imported, [false, false, false, true, false], "larger nested helper stays in the archive");
+    }
+
+    #[test]
+    fn the_existing_size_and_checked_body_limits_still_apply() {
+        let mut large = function("base.large", &vec![2; IMPORT_EXPRESSIONS + 1]);
+        large.body_checked = true;
+        let mut unchecked = function("base.unchecked", &[]);
+        unchecked.body_checked = false;
+        let program = program(vec![function("main", &[1, 2]), large, unchecked], vec![None, Some(0), Some(0)]);
+        assert_eq!(flags(&program, true).1, [false, false, false]);
+    }
+
+    #[test]
+    fn archive_builds_keep_the_existing_import_policy_for_the_previous_layer() {
+        let mut program = program(
+            vec![function("base.previous", &[1]), function("base.private", &[]), function("next.public", &[0])],
+            vec![Some(0), Some(0), Some(1)],
+        );
+        program.main = None;
+        program
+            .precompiled
+            .as_mut()
+            .unwrap()
+            .layers
+            .push(tir::LibraryLayer { package: "next".into(), key: "test".into() });
+        let names = ["base.previous".into(), "base.private".into()].into_iter().collect();
+        let (_, imported) =
+            library_flags(&program, LibraryCode::Build { layer: 1, checking: false }, &names, true, true).unwrap();
+        assert_eq!(imported, [true, true, false], "archive builds can still inline earlier layers transitively");
     }
 }

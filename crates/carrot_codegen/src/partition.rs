@@ -125,7 +125,7 @@ pub(crate) fn plan(program: &Program, opts: &Options) -> Option<Plan> {
         return None;
     }
     let (owned, imported) =
-        library_flags(program, opts.library_code, &opts.library_functions, opts.opt_level.optimized())
+        library_flags(program, opts.library_code, &opts.library_functions, opts.opt_level.optimized(), opts.library)
             .unwrap_or_default();
     let selection = Selection {
         program,
@@ -177,6 +177,7 @@ pub(crate) struct UnitInfo {
     pub(crate) compiled: Vec<usize>,
     pub(crate) library_needs: Vec<String>,
     pub(crate) runs_tasks: bool,
+    pub(crate) library_copies: usize,
 }
 
 /// Lowers and compiles every unit of `plan` with up to `opts.jobs` threads, and writes their objects next to
@@ -250,6 +251,7 @@ pub(crate) fn finalize(
         compiled.extend(info.compiled);
         needs.extend(info.library_needs);
         emitted.runs_tasks |= info.runs_tasks;
+        emitted.library_copies += info.library_copies;
     }
     if let Some(cache) = &opts.object_cache {
         cache.prune(&keys);
@@ -307,6 +309,7 @@ pub(crate) fn emit_unit(
     cg.program()?;
     if opts.library_code != LibraryCode::Inline {
         info.compiled = cg.compiled_functions().to_vec();
+        info.library_copies = cg.library_copies();
         info.library_needs = cg.needed_library_functions();
         if index == 0 {
             info.runs_tasks = cg.reaches_task_worker();

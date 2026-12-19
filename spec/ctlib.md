@@ -213,8 +213,13 @@ per-package flags, a `carrot fuzz` build, a package that builds a library (`spec
 exports `carrot_before_panic`, which the runtime would have to call.
 
 *Optimized builds* have optimized archives. A call into one would stop the inliner, so the program also compiles a copy
-of each small library function it reaches, for the inliner alone: the copies are dropped after the last pass, and a call
-that was not inlined goes to the archive (`crates/carrot_codegen/src/emit/library_code.rs`).
+of each small library function its own code directly reaches, for the inliner alone. This includes calls through the
+program's local wrappers and callbacks. It may also import one further layer of smaller library callees, using a lower
+size limit (64 TIR expressions rather than 150), so thin wrappers do not hide simple helpers. It does not recursively
+copy deeper library bodies. The archives themselves retain their transitive import policy when compiling against an
+earlier library. A call that was not inlined goes to the optimized archive; copies are dropped after the last pass
+(`crates/carrot_codegen/src/emit/library_code.rs`). `-v` reports how many library bodies were copied for the inliner
+(a body copied into two codegen units counts twice). This is not a count of successful inline decisions.
 
 *`--lto` does not use the archives* (decided). They could hold bitcode, and did for a time: the linker then optimizes
 whole libraries instead of the functions the program reaches, and hello world took about 1.4 times as long to build, for

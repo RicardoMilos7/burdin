@@ -80,6 +80,11 @@ Single-file `.ct` targets have no manifest and reject feature flags. See [packag
 
 ### Build timing reports
 
+`carrot build -v` prints phase and codegen-unit times. It also reports `library inliner copies`: the number of
+archive-owned function bodies lowered for potential inlining, counting each copy in each codegen unit. Optimized
+builds import small bodies directly reached from the program and at most one more layer of smaller helpers. Calls
+that remain out of line use the optimized library archive. The copy count is not a count of successful LLVM inline decisions.
+
 `carrot build --timings` writes a per-unit timing report recording compilation phases (`dependencies`, `load`,
 `build scripts`, `parse and check` with its sub-phases, `codegen` with per-unit times, and `link`), cache hits, and
 generic monomorphization counts:

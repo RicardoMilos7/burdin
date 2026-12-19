@@ -380,6 +380,8 @@ pub struct Emitted {
     pub compiled: Vec<usize>,
     /// Whether the program's bodies, its libraries' included, can start the scheduler of `std.task`.
     pub runs_tasks: bool,
+    /// Archive-owned function bodies lowered for the inliner, counting a separate copy in each codegen unit.
+    pub library_copies: usize,
 }
 
 /// Compiles the program to native object files for the host: `object` itself, and for a program large enough to
@@ -524,6 +526,7 @@ pub(crate) fn prepare_module(
             library_needs: cg.needed_library_functions(),
             compiled: cg.compiled_functions().to_vec(),
             runs_tasks: cg.reaches_task_worker(),
+            library_copies: cg.library_copies(),
             ..Default::default()
         },
     };

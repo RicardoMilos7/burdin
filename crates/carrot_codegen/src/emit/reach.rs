@@ -32,12 +32,23 @@ fn find(program: &tir::Program, name: &str) -> Option<usize> {
 }
 
 impl Selection<'_> {
+    /// What the program's own bodies reach, without entering any body an archive defines. This chooses a bounded
+    /// first layer of library inliner copies, independently of the final reachability through those copies.
+    pub(crate) fn reachable_without_library_bodies(&self) -> Reach {
+        self.reachable_from(self.owned)
+    }
+
+    /// Reachability through the bodies already selected for the inliner, without roots added for the scheduler.
+    pub(crate) fn reachable_with_imports(&self) -> Reach {
+        let leaves: Vec<bool> = (0..self.program.functions.len()).map(|i| self.is_library_leaf(i)).collect();
+        self.reachable_from(&leaves)
+    }
+
     /// The functions and closure bodies the program can reach.
     pub(crate) fn reachable(&self) -> Reach {
         // The poll is inserted when the scheduler can run at all, which a walk that stops at the library's functions
         // would not see.
-        let leaves: Vec<bool> = (0..self.program.functions.len()).map(|i| self.is_library_leaf(i)).collect();
-        let stopped = self.reachable_from(&leaves);
+        let stopped = self.reachable_with_imports();
         match self.library_code {
             LibraryCode::Link if self.worker_checked() => {
                 Reach { task_safepoint: self.reachable_from(&[]).task_safepoint, ..stopped }
