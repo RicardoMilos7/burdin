@@ -5,7 +5,7 @@ use std.time.Duration
 
 use tempfile.TempDir
 
-use python.{Function, PythonError}
+use python.{Function, Module, PythonError}
 
 const MAX_BYTES: usize = 1048576
 
@@ -22,7 +22,8 @@ fn main(): Result<()> {
     roundtrip(interpreter)?
     cleanup(interpreter)?
     imports(interpreter)?
-    println("Python inbound roundtrip, typed failure, timeout, cleanup and import checks passed")
+    typed(interpreter)?
+    println("Python inbound roundtrip, typed failure, timeout, cleanup, import and typed call checks passed")
     Result.Ok(())
 }
 
@@ -104,5 +105,65 @@ priv fn imports(interpreter: str): Result<()> {
     assert_eq(convert.call_text("ok").unwrap_err().downcast<PythonError>().unwrap(), PythonError.Raised)
     fs.remove_file(path.as_str())?
     assert_eq(convert.call_text("ok").unwrap_err().downcast<PythonError>().unwrap(), PythonError.MissingCallable)
+    Result.Ok(())
+}
+
+priv struct Detail : Serialize {
+    note: Option<String>,
+}
+
+priv struct ReportInput : Serialize {
+    title: String,
+    values: List<i32>,
+    twice: bool,
+    factor: f64,
+    detail: Detail,
+}
+
+priv struct Report : Deserialize {
+    title: String,
+    values: List<f64>,
+    note: Option<String>,
+    ok: bool,
+}
+
+priv fn typed(interpreter: str): Result<()> {
+    let dir = TempDir.new()?
+    let path = fixture(&dir)
+    fs.write(path.as_str(), embed("inbound_fixture.py"))?
+    let module = Module.open(interpreter, path.as_str())?
+    let report = module.function<ReportInput, Report>("format_report")?
+    let data = report.call_with_timeout(
+        &ReportInput {
+            title: "raíces 🌱\0".to_string(),
+            values: List<i32>.from([1, 3]),
+            twice: true,
+            factor: 1.25,
+            detail: Detail { note: Option.Some("embedded \" and \n".to_string()) },
+        },
+        Duration.from_secs(10),
+    )?
+    assert_eq(data.title, "RAÍCES 🌱\0".to_string())
+    assert_eq(data.values, List<f64>.from([2.5, 7.5]))
+    assert_eq(data.note, Option.Some("embedded \" and \n".to_string()))
+    assert(data.ok)
+    let add = module.function<List<i32>, i32>("add")?
+    assert_eq(add.call(&List<i32>.from([123, -3, 10]))?, 130)
+    let null = module.function<List<i32>, Option<String>>("returns_null")?
+    assert_eq(null.call(&List<i32>.new())?, Option.None)
+    let wrong = module.function<List<i32>, bool>("add")?
+    assert_eq(wrong.call(&List<i32>.from([1])).unwrap_err().downcast<PythonError>().unwrap(), PythonError.ResultType)
+    let scalar = module.function<i32, i32>("add")?
+    assert_eq(scalar.call(&3).unwrap_err().downcast<PythonError>().unwrap(), PythonError.InvalidArguments)
+    for (name, expected) in [
+        ("unsupported_json", PythonError.ResultEncoding),
+        ("nonfinite_json", PythonError.ResultEncoding),
+        ("cyclic_json", PythonError.ResultEncoding),
+        ("huge_json", PythonError.Oversize),
+        ("absent", PythonError.MissingCallable),
+    ] {
+        let fun = module.function<List<i32>, String>(name)?
+        assert_eq(fun.call(&List<i32>.new()).unwrap_err().downcast<PythonError>().unwrap(), expected)
+    }
     Result.Ok(())
 }

@@ -2,6 +2,63 @@
 
 ## Carrot calls Python
 
+Call ordinary Python functions with Carrot types. For a trusted local file
+`text_tools.py`:
+
+```python
+def summarize(*, title: str, values: list[int]) -> dict:
+    return {"title": title.upper(), "total": sum(values)}
+```
+
+```carrot
+use python.Module
+use std.time.Duration
+
+struct SummaryArgs : Serialize {
+    title: String,
+    values: List<i32>,
+}
+
+struct Summary : Deserialize {
+    title: String,
+    total: i32,
+}
+
+fn main(): Result<()> {
+    let tools = Module.open("/usr/bin/python3", "/home/me/text_tools.py")?
+    let summarize = tools.function<SummaryArgs, Summary>("summarize")?
+    let report = summarize.call_with_timeout(
+        &SummaryArgs { title: "raíces".to_string(), values: List<i32>.from([5, 7]) },
+        Duration.from_secs(5),
+    )?
+    println(report.title) // RAÍCES
+    println(report.total) // 12
+    Result.Ok(())
+}
+```
+
+A record (or map with string keys) supplies Python keyword arguments; a list
+supplies positional arguments. Use an empty list for a zero-argument function.
+You can bind multiple functions from one module with different argument and
+return types. The adapter handles the JSON wire format, including nested
+records/lists, strings, booleans, finite numbers and optional values. A Python
+return value that cannot be encoded as JSON, such as a function or a cyclic
+list, produces `PythonError.ResultEncoding`. Valid JSON that does not match
+the selected Carrot type produces `PythonError.ResultType`. Exceptions from
+the Python function remain `PythonError.Raised`. Python annotations serve as
+documentation; they are not needed to call the function and are not inspected.
+
+Each call opens a fresh process, so Python state is not shared across calls.
+Set an optional trusted dependency directory on the module **before** binding
+its functions:
+
+```carrot
+let mut tools = Module.open("/usr/bin/python3", "/home/me/text_tools.py")?
+tools.set_import_root("/home/me/python-deps")?
+```
+
+### Raw bytes or UTF-8 text
+
 Install CPython yourself, then pass absolute paths to that interpreter and the
 trusted local Python source file. Each call starts a fresh process. The entry
 point is a single explicit public callable with a `bytes → bytes` contract.
@@ -23,7 +80,7 @@ fn main(): Result<()> {
 ```
 
 `call` takes and returns raw bytes, preserving NUL; `call_text` checks the
-returned UTF-8. Both reject payloads larger than 1 MiB. The package hands the
+returned UTF-8. All methods reject request or response wire payloads larger than 1 MiB. The package hands the
 module a private temporary byte file, uses fixed argv without a shell, and
 discards child standard streams instead of buffering them. The temp directory
 is removed when the call returns. A raised exception is reported as a typed

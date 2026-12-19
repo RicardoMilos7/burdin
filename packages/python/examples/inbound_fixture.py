@@ -40,3 +40,39 @@ def record(data):
     if data == b"raise":
         raise RuntimeError("after recording")
     return data
+
+
+def format_report(*, title, values, twice, factor, detail):
+    scale = factor * (2 if twice else 1)
+    return {
+        "title": title.upper(),
+        "values": [value * scale for value in values],
+        "note": detail["note"],
+        "ok": True,
+    }
+
+
+def add(*values):
+    return sum(values)
+
+
+def unsupported_json():
+    return b"bytes are not JSON"
+
+
+def nonfinite_json():
+    return float("inf")
+
+
+def huge_json():
+    return "a" * (1024 * 1024)
+
+
+def cyclic_json():
+    data = []
+    data.append(data)
+    return data
+
+
+def returns_null():
+    return None
