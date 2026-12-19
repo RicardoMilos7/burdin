@@ -1,10 +1,11 @@
-//! Call a trusted local .NET assembly through a bounded binary file protocol.
+//! Call trusted local .NET code with typed records or a bounded binary file protocol.
 use std.fs
 use std.io.IoErrorKind
 use std.path.Path
 use std.rw.Read
 use std.time.Duration
 
+use json
 use subprocess.{Command, Stdio}
 use tempfile.TempDir
 
@@ -18,6 +19,77 @@ error enum InteropError {
     Terminated "the .NET adapter terminated without an exit status",
     TimedOut "the .NET adapter exceeded its execution timeout",
     InvalidResponse "a successful .NET adapter must write a regular response file",
+    EncodeArguments "could not encode C# method arguments as JSON",
+    InvalidReply "the C# method returned an invalid reply or a value of the wrong type",
+    Remote { code: String, message: String } "C# method failed ({code}): {message}",
+}
+
+/// A reusable typed entry point into a trusted local .NET console adapter.
+struct Module {
+    priv dotnet: String,
+    priv assembly: String,
+    priv timeout: Duration,
+}
+
+priv struct Value<T> : Deserialize {
+    value: T,
+}
+
+priv struct RemoteFailure : Deserialize {
+    code: String,
+    message: String,
+}
+
+priv struct Reply<T> : Deserialize {
+    result: Option<Value<T>>,
+    fault: Option<RemoteFailure>,
+}
+
+Module {
+    /// Select a built adapter with absolute paths and a 30-second execution deadline.
+    fn open(dotnet: str, assembly: str): Result<Module> {
+        if !Path.new(dotnet).is_absolute() || !Path.new(assembly).is_absolute() {
+            return Result.Err(InteropError.RelativePath)
+        }
+        Result.Ok(
+            Module { dotnet: dotnet.to_string(), assembly: assembly.to_string(), timeout: Duration.from_secs(30) },
+        )
+    }
+
+    /// Set the execution deadline for subsequent calls on this module.
+    fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout
+    }
+
+    /// Call a registered method by name with a typed argument and result.
+    fn invoke<Args: Serialize, Output: Deserialize>(&self, method: str, args: &Args): Result<Output> {
+        let request = match json.to_string(args) {
+            Result.Ok(text) => text,
+            Result.Err(_) => { return Result.Err(InteropError.EncodeArguments) }
+        }
+        let bytes = call_with_timeout(
+            self.dotnet.as_str(),
+            self.assembly.as_str(),
+            method,
+            request.as_bytes(),
+            self.timeout,
+        )?
+        let text = match String.from_utf8(bytes) {
+            Result.Ok(text) => text,
+            Result.Err(_) => { return Result.Err(InteropError.InvalidReply) }
+        }
+        let reply = match json.from_str<Reply<Output>>(text.as_str()) {
+            Result.Ok(reply) => reply,
+            Result.Err(_) => { return Result.Err(InteropError.InvalidReply) }
+        }
+        match (reply.result, reply.fault) {
+            (Option.Some(value), Option.None) => Result.Ok(value.value),
+            (Option.None, Option.Some(failure)) => Result.Err(
+                InteropError.Remote { code: failure.code, message: failure.message },
+            ),
+            _ => Result.Err(InteropError.InvalidReply),
+        }
+    }
 }
 
 /// Run a trusted compiled console adapter with argv: operation, input path, output path.

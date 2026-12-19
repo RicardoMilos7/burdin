@@ -5,4 +5,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../managed/Dispatcher.cs" Link="Dispatcher.cs" />
+    <Compile Include="../../managed/CarrotModule.cs" Link="CarrotModule.cs" />
+  </ItemGroup>
 </Project>

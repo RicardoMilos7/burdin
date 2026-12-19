@@ -31,3 +31,4 @@ if [ -n "$(find "$out/protocol" -name '.tmp*')" ]; then
 fi
 "$carrot" build --offline "$examples/native" -o "$out/$library"
 "$dotnet" "$managed/Demo.dll" "$out/$library"
+"$dotnet" "$managed/Demo.dll" --typed-carrot "$out/carrot-managed-check"
