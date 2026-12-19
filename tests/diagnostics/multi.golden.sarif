@@ -7,7 +7,7 @@
         "driver": {
           "name": "carrot",
           "version": "VERSION",
-          "informationUri": "https://ricardomilos7.github.io/burdin",
+          "informationUri": "https://ricardomilos7.github.io/carrot",
           "rules": "RULES"
         }
       },

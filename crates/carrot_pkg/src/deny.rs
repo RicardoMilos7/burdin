@@ -399,6 +399,7 @@ deny = ["bad_pkg"]
                     git: Some(GitSource {
                         url: "https://github.com/carrot-lang/good_pkg.git".into(),
                         reference: GitRef::Branch("main".into()),
+                        subdir: None,
                         commit: "abc".into(),
                     }),
                     official: false,
@@ -412,6 +413,7 @@ deny = ["bad_pkg"]
                     git: Some(GitSource {
                         url: "https://evil.example.com/bad_pkg.git".into(),
                         reference: GitRef::Branch("main".into()),
+                        subdir: None,
                         commit: "def".into(),
                     }),
                     official: false,

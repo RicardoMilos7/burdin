@@ -1027,7 +1027,7 @@ fn check_diagnostic_invariants59(checker: &mut Checker, description: str, obj: &
     }
     let expected_url = if code_text.as_str() != "E9000" {
         let kind = if code_text.starts_with("E") { "errors" } else { "lints" }
-        format("https://ricardomilos7.github.io/burdin/{}/{}", kind, code_text)
+        format("https://ricardomilos7.github.io/carrot/{}/{}", kind, code_text)
     } else {
         String.new()
     }
@@ -1357,6 +1357,10 @@ fn check_diagnostics(_args: &List<String>): i32 {
         "struct Thing {{\n    id: i32\n}}\n\nfn take(t: Thing) {{}}\n\nfn main() {{\n    let t = Thing {{ id: 1 }}\n    take(t)\n    let u = t\n}}\n",
     )
     write_text(format("{}/run_bad.ct", work_path).as_str(), "fn main() {{\n    let n: i32 = \"x\"\n}}\n")
+    write_text(
+        format("{}/e9000.ct", work_path).as_str(),
+        "struct Thing {{\n    id: i32\n}}\n\nfn main() {{\n    let xs = [Thing {{ id: 1 }}, Thing {{ id: 2 }}]\n    let i: usize = 1\n    let t = xs[i]\n}}\n",
+    )
 
     // --- Default output and color (issue #434) ---
     drive59(
@@ -2559,9 +2563,9 @@ fn check_diagnostics(_args: &List<String>): i32 {
                         checker.bump()
                         let rule_id = jstr59(&rule, "id")
                         let expected = if rule_id.starts_with("E") {
-                            format("https://ricardomilos7.github.io/burdin/errors/{}", rule_id)
+                            format("https://ricardomilos7.github.io/carrot/errors/{}", rule_id)
                         } else {
-                            format("https://ricardomilos7.github.io/burdin/lints/{}", rule_id)
+                            format("https://ricardomilos7.github.io/carrot/lints/{}", rule_id)
                         }
                         if jstr59(&rule, "helpUri").as_str() != expected.as_str() {
                             let actual = match jget59(&rule, "helpUri") {
@@ -3027,7 +3031,7 @@ fn check_diagnostics(_args: &List<String>): i32 {
         &no_envs,
     )
     checker.bump()
-    if !state.stdout.contains("Online: https://ricardomilos7.github.io/burdin/errors/E0003") {
+    if !state.stdout.contains("Online: https://ricardomilos7.github.io/carrot/errors/E0003") {
         checker.problems.push("carrot explain E0003 does not print the link to the reference".to_string())
     }
 
@@ -3067,8 +3071,8 @@ fn check_diagnostics(_args: &List<String>): i32 {
         }
         if !(
             opening.len() == 2
-                && opening[0].as_str() == "https://ricardomilos7.github.io/burdin/errors/E0003"
-                && opening[1].as_str() == "https://ricardomilos7.github.io/burdin/errors/E0003"
+                && opening[0].as_str() == "https://ricardomilos7.github.io/carrot/errors/E0003"
+                && opening[1].as_str() == "https://ricardomilos7.github.io/carrot/errors/E0003"
         ) {
             checker.problems.push(format("hyperlinks: expected two links to E0003, found {:?}", opening))
         }
@@ -3133,6 +3137,68 @@ fn check_diagnostics(_args: &List<String>): i32 {
     checker.bump()
     if state.stderr.contains("http") {
         checker.problems.push("short format: contains a URL".to_string())
+    }
+
+    // --- Internal E9000 has no link in JSON, SARIF, or human hyperlinks ---
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "e9000.ct".to_string(), "--diagnostic-format=json".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "e9000 json", 1)
+    checker.bump()
+    {
+        let objects = json_objects59(&mut checker, "e9000 json", state.stderr.as_str(), true)
+        let mut found = false
+        for obj in objects.iter() {
+            if jstr59(&obj, "type").as_str() == "diagnostic" && jstr59(&obj, "code").as_str() == "E9000" {
+                found = true
+                if !is_null59(&jget59(&obj, "url")) {
+                    checker.problems.push("e9000 json: url is not null".to_string())
+                }
+            }
+        }
+        if !found {
+            checker.problems.push("e9000 json: no E9000 diagnostic".to_string())
+        }
+    }
+    drive59(
+        &mut checker,
+        &mut state,
+        carrot.as_str(),
+        work_path.as_str(),
+        &List<String>.from(
+            ["build".to_string(), "e9000.ct".to_string(), "--diagnostic-format=sarif".to_string()],
+        ),
+        &no_envs,
+    )
+    expect_status59(&mut checker, &state, "e9000 sarif", 1)
+    checker.bump()
+    if !state.stderr.contains(
+        "\"id\":\"E9000\",\"name\":\"E9000\",\"shortDescription\":{{\"text\":\"E9000\"}}}}",
+    )
+        || state.stderr.contains("errors/E9000") {
+        checker.problems.push("e9000 sarif: E9000 has a reference link or no rule".to_string())
+    }
+    {
+        let envs = List<String>.from(["FORCE_HYPERLINK=1".to_string()])
+        drive59(
+            &mut checker,
+            &mut state,
+            carrot.as_str(),
+            work_path.as_str(),
+            &List<String>.from(["build".to_string(), "e9000.ct".to_string(), "--color=always".to_string()]),
+            &envs,
+        )
+        checker.bump()
+        if String.from_utf8_lossy(state.stderr_raw.as_slice()).contains("\x1b]8") {
+            checker.problems.push("e9000 hyperlinks: E9000 has a link".to_string())
+        }
     }
 
     // --- Human snippet golden test (issues #287, #1046) ---

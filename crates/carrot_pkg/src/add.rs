@@ -19,6 +19,7 @@ pub enum Source {
     Git {
         url: String,
         reference: GitRef,
+        subdir: Option<String>,
     },
 }
 
@@ -111,24 +112,41 @@ pub fn add(request: &Request) -> Result<Added, String> {
             let value = format!("{{ path = {}{extras} }}", quote(&relative));
             (dep_dir, value, format!("path {relative}"), None)
         }
-        Source::Git { url, reference } => {
+        Source::Git { url, reference, subdir } => {
+            let subdir = match subdir {
+                Some(raw) => Some(lockfile::normalize_git_subdir(raw)?),
+                None => None,
+            };
             let commit = git::resolve(url, reference)?;
-            let dep_dir = git::checkout(url, &commit)?;
+            let checkout = git::checkout(url, &commit)?;
+            let dep_dir = lockfile::git_package_dir(&checkout, subdir.as_deref())?;
             let mut value = format!("{{ git = {}", quote(url));
             let mut shown = format!("git {url}");
             if let Some((key, ref_value)) = reference.key_value() {
                 value.push_str(&format!(", {key} = {}", quote(ref_value)));
                 shown.push_str(&format!(", {key} {ref_value}"));
             }
+            if let Some(sub) = &subdir {
+                value.push_str(&format!(", subdir = {}", quote(sub)));
+                shown.push_str(&format!(", subdir {sub}"));
+            }
             value.push_str(&extras);
             value.push_str(" }");
             shown.push_str(&format!(", commit {}", &commit[..12.min(commit.len())]));
-            (dep_dir, value, shown, Some(commit))
+            (dep_dir, value, shown, Some((commit, subdir)))
         }
     };
     let dep_manifest = dep_dir.join("carrot.toml");
     if !dep_manifest.is_file() {
-        return Err(format!("{} is not a Carrot package: it has no carrot.toml", source_path_text(&dep_dir)));
+        return Err(match &request.source {
+            Source::Git { url, subdir: Some(raw), .. } => {
+                let sub = lockfile::normalize_git_subdir(raw).unwrap_or_else(|_| raw.clone());
+                let short =
+                    fresh_commit.as_ref().map(|(commit, _)| &commit[..12.min(commit.len())]).unwrap_or("unknown");
+                format!("git repository `{url}` at {short} has no carrot.toml in subdir `{sub}`")
+            }
+            _ => format!("{} is not a Carrot package: it has no carrot.toml", source_path_text(&dep_dir)),
+        });
     }
     let dep_name = package::parse_manifest(&dep_manifest)?.name;
     let name = request.name.clone().unwrap_or(dep_name);
@@ -145,11 +163,13 @@ pub fn add(request: &Request) -> Result<Added, String> {
     // A member's lockfile is the workspace's, beside the workspace root's manifest (WS14).
     let lock_dir = workspace::lock_dir(&manifest_dir)?;
     let mut existing = lockfile::read(&lock_dir)?;
-    if let (Source::Git { url, reference }, Some(lock), Some(commit)) =
+    if let (Source::Git { url, reference, .. }, Some(lock), Some((commit, subdir))) =
         (&request.source, existing.as_mut(), &fresh_commit)
     {
         for package in &mut lock.packages {
-            if let Some(git) = package.git.as_mut().filter(|g| &g.url == url && &g.reference == reference) {
+            if let Some(git) =
+                package.git.as_mut().filter(|g| &g.url == url && &g.reference == reference && g.subdir == *subdir)
+            {
                 git.commit = commit.clone();
                 package.checksum = None;
             }
