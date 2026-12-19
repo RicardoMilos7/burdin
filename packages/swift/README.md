@@ -12,7 +12,7 @@ the Carrot example; no ambient library lookup is used:
 
 ```sh
 cd packages/swift
-swiftc -emit-library examples/inbound/Provider.swift -o /tmp/libCarrotSwift.dylib
+swiftc -emit-library sdk/CarrotDispatch.swift examples/inbound/Provider.swift -o /tmp/libCarrotSwift.dylib
 carrot run --offline examples/inbound -- /tmp/libCarrotSwift.dylib
 ```
 
@@ -42,6 +42,43 @@ dereference them. Data is bytes, not a C string: embedded NUL is kept.
 The adapter bounds the allocation to 1 MiB and retains the loaded library
 until the call finishes. **Loading a native library executes trusted code**;
 never pass a downloaded or untrusted library.
+
+## Call typed Swift methods from Carrot
+
+A library with the `carrot_swift_json_v1` export can register ordinary
+Codable Swift functions with `CarrotDispatch.add("name", function)`.
+The example provider implements `summarize` and `uppercase`; its one C
+entry point forwards to the table. On the Carrot side:
+
+```carrot
+use swift.JsonBridge
+
+struct Reading : Serialize {
+    label: String,
+    values: List<i32>,
+    trusted: bool,
+}
+struct Summary : Deserialize {
+    label: String,
+    values: List<i32>,
+    sum: i32,
+    trusted: bool,
+}
+
+fn summarize(provider: str, reading: Reading): Result<Summary> {
+    let swift = JsonBridge.open(provider)?
+    swift.invoke<Reading, Summary>("summarize", reading)
+}
+```
+
+The bridge encodes the request and decodes the answer; callers do not build a
+byte payload. Request JSON is capped at 1 MiB. Response capacity defaults to
+64 KiB and can be set up to 1 MiB with `response_capacity` when opening a
+bridge. A response that cannot fit fails without retrying the Swift method.
+Known nonzero provider statuses distinguish malformed input (2), unknown
+method (3), a failed Swift method (4), and insufficient capacity (5).
+Invalid output length, UTF-8 or an incompatible response type is rejected.
+This is a synchronous native call, not a sandbox or deadline mechanism.
 
 ## Call Carrot from SwiftPM
 
@@ -82,8 +119,9 @@ the real Swift provider and uses the real Carrot-generated header and static
 archive. It also checks a library without the expected symbol. It requires no
 SwiftPM dependencies or package installation.
 
-Verified on Linux x86-64 with Swift 6.4.4: both directions, including embedded
-NUL, empty input, 1 MiB and oversized payloads, typed failures, caller-owned
+Verified on Linux x86-64 with Swift 6.4.4: both directions, including named
+Codable calls with records, arrays, Unicode and NUL, unknown methods, schema
+and capacity errors, empty input, 1 MiB and oversized payloads, caller-owned
 results, and repeated calls. The reverse bridge has four XCTest cases. The
 existing C stand-in is also usable for low-level ABI checks on hosts without
 Swift. Native macOS execution, Intel/Apple Silicon slices, and XCFramework

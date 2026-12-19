@@ -1,6 +1,23 @@
 use std.env
 
-use swift.{Bridge, MAX_BYTES, SwiftError, transform}
+use swift.{Bridge, JsonBridge, MAX_BYTES, SwiftError, transform}
+
+struct Reading : Serialize {
+    label: String,
+    values: List<i32>,
+    trusted: bool,
+}
+
+struct Summary : Deserialize {
+    label: String,
+    values: List<i32>,
+    sum: i32,
+    trusted: bool,
+}
+
+struct Query : Serialize {
+    text: String,
+}
 
 fn main(): Result<()> {
     let args = env.args()
@@ -36,5 +53,23 @@ fn main(): Result<()> {
         Result.Err(SwiftError.TooLarge) => {}
         _ => { assert(false) }
     }
+    let typed = JsonBridge.open(path)?
+    let result = typed.invoke<Reading, Summary>("summarize", Reading {
+        label: "raíces\0🌱".to_string(),
+        values: List<i32>.from([5, -2, 8]),
+        trusted: true,
+    })?
+    assert_eq(result.label, "raíces\0🌱".to_string())
+    assert_eq(result.values, List<i32>.from([5, -2, 8]))
+    assert_eq(result.sum, 11)
+    assert(result.trusted)
+    let upper = typed.invoke<Query, String>("uppercase", Query { text: "rábano".to_string() })?
+    assert_eq(upper, "RÁBANO".to_string())
+    assert(typed.invoke<Query, String>("not_present", Query { text: "x".to_string() }).is_err())
+    assert(typed.invoke<Query, Summary>("summarize", Query { text: "not a reading".to_string() }).is_err())
+    assert(typed.invoke<Query, String>("uppercase", Query { text: "".to_string() }).is_err())
+    assert(typed.invoke<Query, bool>("uppercase", Query { text: "x".to_string() }).is_err())
+    let small = JsonBridge.open(path, response_capacity: 1)?
+    assert(small.invoke<Query, String>("uppercase", Query { text: "cannot fit".to_string() }).is_err())
     Result.Ok(())
 }

@@ -1,5 +1,7 @@
 use std.dylib.Library
 
+use json_bridge.{JsonBridge, JsonBridgeError}
+
 /// The fixed ABI uses caller-owned input and output buffers and keeps neither.
 const MAX_BYTES: usize = 1048576
 

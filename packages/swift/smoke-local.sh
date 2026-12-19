@@ -29,7 +29,7 @@ provider="$scratch/libSwiftProvider.$suffix"
 without_symbol="$scratch/libNoSwiftProvider.$suffix"
 printf '%s\n' 'int no_swift_provider(void) { return 0; }' \
   | "$cc" -x c "${missing[@]}" - -o "$without_symbol"
-"$swiftc" -emit-library -o "$provider" "$root/examples/inbound/Provider.swift"
+"$swiftc" -emit-library -o "$provider" "$root/sdk/CarrotDispatch.swift" "$root/examples/inbound/Provider.swift"
 "$carrot" test --offline "$root"
 "$carrot" run --offline "$scratch/inbound" -- "$provider" "$without_symbol"
 "$carrot" build --offline "$scratch/carrot" -o "$scratch/libCarrotBytes.a"

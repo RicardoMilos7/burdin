@@ -3,11 +3,18 @@
 version = 1
 
 [[package]]
+name = "json"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:da4dd166e2628abc55e385a6939594801f1b10e9d947c7c28053e11dde29bf8b"
+dependencies = []
+
+[[package]]
 name = "swift"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:d6f46c2044e2a02201f6ac777fad344a382809fa2df7c12e87cc8ceb0301dbf2"
-dependencies = []
+checksum = "sha256:230cd2050f4cdea9340e19d08fbfbff917a0ebf8175368ec27972708cd2e450f"
+dependencies = ["json"]
 
 [[package]]
 name = "swift_inbound"
