@@ -31,8 +31,11 @@ runtime for you.
 
 ## Generate named, typed bindings
 
-With a compiler that includes `carrot interop`, you can export ordinary Carrot
-functions without writing a C shim. In `src/api.ct`, declare the marker once:
+`carrot interop` exports ordinary Carrot functions without writing a C shim.
+In `src/api.ct`, declare the marker with `annotation <language> on fn`, or
+import an existing marker, and apply `#[python]`, `#[javascript]`,
+`#[csharp]`, `#[swift]`, or `#[kotlin]` to the functions you want to expose.
+The markers can be combined on one function:
 
 ```carrot
 annotation python on fn
@@ -43,22 +46,46 @@ fn add(left: i32, right: i32): i32 {
 }
 ```
 
-```sh
-carrot interop --lang python --module api --source src/api.ct --out src/interop_python
+Declare a binary target for the generated runner, then generate it:
+
+```toml
+[[bin]]
+name = "interop-python"
+path = "src/interop_python/main.ct"
 ```
 
-Add the generated `src/interop_python/main.ct` as a binary target and build
-it. Python's `carrot_exports.load` takes the executable and the generated
-`bindings.json`, then gives you `client.add(20, right=22)`. The other markers
-are `#[javascript]` (Node.js and Bun), `#[csharp]`, `#[swift]`, and
-`#[kotlin]`. C#, Swift, and Kotlin get generated typed source; the JavaScript
-helper emits an ES module and TypeScript declarations.
+```sh
+carrot interop --lang python --module api --source src/api.ct --out src/interop_python
+carrot build . --bin interop-python -o ./interop-python
+```
 
-Calls can take several named arguments and pass lists, optional values, and
-records. Errors from a fallible Carrot function are reported as failed calls.
-Large exact integers should cross the JavaScript boundary as strings.
+`carrot interop` parses the source without executing or rewriting it and
+writes `main.ct`, `bindings.json`, and, for C#, Swift, and Kotlin, a typed
+`CarrotExports` source file. The generated output directory must be new or
+removed before regenerating. Python's `carrot_exports.load` binds
+`bindings.json` to an executable and gives you `client.add(20, right=22)`;
+JavaScript's `generate-client.mjs` emits an ES module and TypeScript
+declarations. Combine the generated host file with the runtime client for that
+package (`CarrotModule.cs`, `GeneratedCarrotModule.swift`, or Kotlin
+`Runner.kt`).
+
+Calls can take several named arguments and pass `String`, `bool`, `i32`,
+`f64`, unit, recursive `List<T>`, `Option<T>`, and public structs from the
+same file that derive `Serialize` and `Deserialize`. `i64` is supported for
+Python, C#, Swift, and Kotlin; the JavaScript client rejects `i64` rather than
+rounding, so pass large integers as `String` there. Integer fields require
+plain JSON integer tokens, and nested nullable values such as
+`Option<Option<T>>` are not accepted. A fallible Carrot function returning
+`Result<T, E>` publishes `T` on success and exits with status 3 on failure;
+invalid input, unknown operations, and transport failures exit with status 2.
+The generated runner takes three arguments — the operation name, an absolute
+request JSON path, and a new absolute response JSON path — and bound requests
+and responses at 1 MiB.
+
 Generated bindings use a local process, not the native ABI in the table
-above. Keep the native adapters when you need in-process calls.
+above. Keep the native adapters when you need in-process calls. See
+[the annotation reference](https://github.com/RicardoMilos7/carrot/blob/main/docs/annotated-interop.md)
+for the full contract and limits.
 
 ## Know which side owns the boundary
 

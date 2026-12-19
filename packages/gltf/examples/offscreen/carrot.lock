@@ -37,7 +37,7 @@ dependencies = ["compress"]
 name = "json"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:da4dd166e2628abc55e385a6939594801f1b10e9d947c7c28053e11dde29bf8b"
+checksum = "sha256:cd69ebc392d655a399de07bfe2ee5ebee27bfb6061f8c5bfd8e177b24a040047"
 dependencies = []
 
 [[package]]
