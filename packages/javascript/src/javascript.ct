@@ -1,0 +1,89 @@
+//! Explicit, one-shot calls to trusted local JavaScript modules on Node or Bun.
+use std.fs
+use std.path.Path
+use std.process.{Command, Stdio}
+use std.rw.Read
+
+use tempfile.TempDir
+
+const LIMIT: usize = 1048576
+
+error enum JavascriptError {
+    Configuration "use absolute paths to the Node/Bun executable and the local JavaScript module",
+    InputLimit "JavaScript input is larger than 1 MiB",
+    Export "the local module does not export the requested function",
+    ResultType "the JavaScript function must return Uint8Array",
+    OutputLimit "JavaScript output is larger than 1 MiB",
+    Execution "the JavaScript module could not be loaded or the call failed",
+}
+
+/// A runtime executable, trusted local module, and a single named export.
+/// The module is evaluated afresh for each call and has the user's normal permissions.
+struct LocalModule {
+    priv executable: String,
+    priv module_path: String,
+    priv function: String,
+}
+
+LocalModule {
+    fn new(executable: str, module_path: str, function: str): Result<LocalModule, JavascriptError> {
+        if !Path.new(executable).is_absolute() || !Path.new(module_path).is_absolute() || function.len() == 0 {
+            return Result.Err(JavascriptError.Configuration)
+        }
+        Result.Ok(
+            LocalModule {
+                executable: executable.to_string(),
+                module_path: module_path.to_string(),
+                function: function.to_string(),
+            },
+        )
+    }
+
+    /// Sends bytes to the named export; awaits a returned Uint8Array or promise.
+    fn call(&self, input: [u8]): Result<List<u8>> {
+        if input.len() > LIMIT {
+            return Result.Err(JavascriptError.InputLimit)
+        }
+        let work = TempDir.new()?
+        let runner = format("{}/bridge.mjs", work.path())
+        let source = format("{}/input.bin", work.path())
+        let dest = format("{}/output.bin", work.path())
+        let bridge: [u8] = embed("bridge.mjs")
+        fs.write(runner.as_str(), bridge)?
+        fs.write(source.as_str(), input)?
+        let mut command = Command.new(self.executable.as_str())
+        command.arg(runner.as_str())
+        command.arg(self.module_path.as_str())
+        command.arg(self.function.as_str())
+        command.arg(source.as_str())
+        command.arg(dest.as_str())
+        command.stdin(Stdio.Null)
+        command.stdout(Stdio.Null)
+        command.stderr(Stdio.Null)
+        let result = command.status()?
+        if !result.success() {
+            return Result.Err(
+                match result.code().unwrap_or(0) {
+                    20 => JavascriptError.Export,
+                    21 => JavascriptError.ResultType,
+                    22 => JavascriptError.OutputLimit,
+                    _ => JavascriptError.Execution,
+                },
+            )
+        }
+        let mut file = fs.File.open(dest.as_str())?
+        let mut bytes = List<u8>.new()
+        loop {
+            let available = LIMIT + 1 - bytes.len()
+            let count = file.read(&mut bytes, available)?
+            if bytes.len() > LIMIT {
+                return Result.Err(JavascriptError.OutputLimit)
+            }
+            if count == 0 {
+                break
+            }
+        }
+        file.close()?
+        Result.Ok(bytes)
+    }
+}
