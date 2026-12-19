@@ -328,6 +328,13 @@ are not part of this checkpoint. The same checked front end runs first in each m
 program fails before execution or output-file replacement. Experimental panic diagnostics do not
 provide LLVM's full source-level backtrace.
 
+The Linux x86-64 CI step reuses `cargo test --profile ci --locked -p carrot_driver --features cranelift --test dev_backend`.
+Its explicit parity cases run the same standalone source with LLVM, Cranelift AOT and JIT. Each mode must match
+the fixture's exact stdout and exit status and report only its own codegen or execution phase. The named
+unsupported cases instead establish successful LLVM behavior and require an explicit Cranelift diagnostic, exit
+status 1, and no program output from either Cranelift mode. Promote a fixture from an unsupported case to the
+parity manifest when both Cranelift modes support it; do not skip it or test the automatic fallback in its place.
+
 ## Tests
 
 `carrot_test_driver check_cli` checks:

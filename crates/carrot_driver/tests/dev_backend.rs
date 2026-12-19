@@ -33,79 +33,137 @@ fn output(command: &mut Command) -> Output {
     command.output().unwrap()
 }
 
-const PROGRAM: &str = r#"
-fn sum(n: i64): i64 {
-    let mut total: i64 = 0
-    let mut i: i64 = 0
-    while i < n {
-        total += i
-        i += 1
-    }
-    total
+const PROGRAM: &str = include_str!("dev_backend_cases/scalar_calls.ct");
+const OWNED_STRING: &str = include_str!("dev_backend_cases/owned_string.ct");
+
+// Explicit modes must provide their own execution marker, not succeed via automatic selection or fallback.
+// Match line prefixes rather than timing values.
+const LLVM: (&str, &str, &str) = ("LLVM", "--backend=llvm", "phase codegen:");
+const AOT: (&str, &str, &str) = ("Cranelift AOT", "--backend=cranelift", "phase Cranelift codegen:");
+const JIT: (&str, &str, &str) = ("Cranelift JIT", "--jit", "phase Cranelift JIT compile and run:");
+const MODES: [(&str, &str, &str); 3] = [LLVM, AOT, JIT];
+
+fn fixture(program: &str) -> Temp {
+    let tmp = Temp::new();
+    std::fs::write(tmp.0.join("main.ct"), program).unwrap();
+    tmp
 }
 
-fn main() {
-    assert(sum(6) == 15)
-    println("same output")
+fn verbose_run(tmp: &Temp, flag: &str) -> Output {
+    output(tmp.driver().args(["run", flag, "--offline", "-v", "main.ct"]))
 }
-"#;
+
+fn assert_result(name: &str, mode: &str, result: &Output, code: i32, stdout: &[u8]) {
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(code), "{name} ({mode}): {stderr}");
+    assert_eq!(
+        result.stdout,
+        stdout,
+        "{name} ({mode}): unexpected stdout {:?}; stderr:\n{stderr}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+}
+
+fn assert_backend(name: &str, mode: &str, result: &Output, expected_phase: Option<&str>) {
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    for (_, _, phase) in MODES {
+        let seen = stderr.lines().any(|line| line.starts_with(phase));
+        assert_eq!(seen, Some(phase) == expected_phase, "{name} ({mode}): phase {phase:?}; stderr:\n{stderr}");
+    }
+    assert!(!stderr.contains("codegen backend: "), "{name} ({mode}): entered automatic dispatch:\n{stderr}");
+}
+
+fn supported(name: &str, program: &str, stdout: &[u8]) {
+    let tmp = fixture(program);
+    for (mode, flag, phase) in MODES {
+        let result = verbose_run(&tmp, flag);
+        assert_result(name, mode, &result, 0, stdout);
+        assert_backend(name, mode, &result, Some(phase));
+    }
+}
+
+// This is the explicit parity manifest. Each row generates its own named libtest case.
+// Never auto-discover, ignore, or fall back on a fixture that a backend cannot execute.
+macro_rules! parity_cases {
+    ($($name:ident => ($program:expr, $stdout:expr);)+) => {
+        $(
+            #[test]
+            fn $name() {
+                supported(stringify!($name), $program, $stdout);
+            }
+        )+
+    };
+}
+
+parity_cases! {
+    parity_scalar_calls_and_while => (PROGRAM, b"same output\n");
+    parity_loop_break_continue_and_if_value =>
+        (include_str!("dev_backend_cases/control_flow.ct"), b"loop and branches\n");
+    parity_float_and_integer_widths =>
+        (include_str!("dev_backend_cases/numeric_widths.ct"), b"numeric widths\n");
+    parity_scalar_borrows_and_short_circuit =>
+        (include_str!("dev_backend_cases/scalar_borrows.ct"), b"scalar borrows\n");
+    parity_local_copy_arrays =>
+        (include_str!("dev_backend_cases/local_arrays.ct"), b"array parity\n");
+    parity_literal_utf8_stdout =>
+        (include_str!("dev_backend_cases/literal_output.ct"), "first 🌱\nsecond line\n".as_bytes());
+}
+
+fn unsupported(name: &str, program: &str, llvm_stdout: &[u8], reason: &str) {
+    let tmp = fixture(program);
+    // Establish that this is a valid, runnable Carrot program, not a generic front-end failure.
+    let llvm = verbose_run(&tmp, LLVM.1);
+    assert_result(name, LLVM.0, &llvm, 0, llvm_stdout);
+    assert_backend(name, LLVM.0, &llvm, Some(LLVM.2));
+    for (mode, flag, _) in [AOT, JIT] {
+        let rejected = verbose_run(&tmp, flag);
+        assert_result(name, mode, &rejected, 1, b"");
+        assert_backend(name, mode, &rejected, None);
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            stderr.lines().any(|line| line.starts_with("error: Cranelift: ") && line.contains(reason)),
+            "{name} ({mode}): expected Cranelift rejection {reason:?}; stderr:\n{stderr}"
+        );
+    }
+}
 
 #[test]
-fn explicit_aot_and_jit_match_llvm() {
-    let tmp = Temp::new();
-    std::fs::write(tmp.0.join("main.ct"), PROGRAM).unwrap();
+fn unsupported_owned_string_does_not_run_or_fall_back() {
+    unsupported("owned String", OWNED_STRING, b"before owned string\nabc\n", "unsupported experimental Cranelift type");
+}
 
-    let llvm = output(tmp.driver().args(["run", "--backend", "llvm", "--offline", "main.ct"]));
-    assert!(llvm.status.success(), "{}", String::from_utf8_lossy(&llvm.stderr));
-    for args in
-        [&["run", "--backend=cranelift", "--offline", "main.ct"][..], &["run", "--jit", "--offline", "main.ct"][..]]
-    {
-        let native = output(tmp.driver().args(args));
-        assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
-        assert_eq!(native.stdout, llvm.stdout);
-        assert!(native.stderr.is_empty(), "{}", String::from_utf8_lossy(&native.stderr));
-    }
+#[test]
+fn unsupported_reachable_static_does_not_run_or_fall_back() {
+    unsupported(
+        "reachable static",
+        include_str!("dev_backend_cases/reachable_static.ct"),
+        b"before static read\nstatic value\n",
+        "static storage is not supported",
+    );
+}
 
-    // Explicit JIT does not require the system linker or compiler driver.
+#[test]
+fn explicit_jit_does_not_require_a_system_linker() {
+    let tmp = fixture(PROGRAM);
     let jit =
         output(tmp.driver().env("CARROT_CC", tmp.0.join("missing-cc")).args(["run", "--jit", "--offline", "main.ct"]));
-    assert!(jit.status.success(), "{}", String::from_utf8_lossy(&jit.stderr));
-    assert_eq!(jit.stdout, b"same output\n");
+    assert_result("missing-cc", "Cranelift JIT", &jit, 0, b"same output\n");
+    assert!(jit.stderr.is_empty(), "{}", String::from_utf8_lossy(&jit.stderr));
 }
 
 #[test]
 fn dev_backend_rejects_release_and_preserves_output_on_unsupported_code() {
-    let tmp = Temp::new();
-    // A runtime-owned aggregate is deliberately outside this first closed subset.
-    std::fs::write(tmp.0.join("main.ct"), "fn main() { let x = \"abc\".to_string(); println(\"{}\", x) }\n").unwrap();
+    let tmp = fixture(OWNED_STRING);
     let release = output(tmp.driver().args(["run", "--jit", "--release", "--offline", "main.ct"]));
-    assert_eq!(release.status.code(), Some(2));
+    assert_result("release profile", "Cranelift JIT", &release, 2, b"");
     assert!(String::from_utf8_lossy(&release.stderr).contains("unoptimized dev profile"));
 
     std::fs::write(tmp.0.join("existing"), b"keep this").unwrap();
     let unsupported =
         output(tmp.driver().args(["build", "--backend", "cranelift", "--offline", "main.ct", "-o", "existing"]));
-    assert_eq!(unsupported.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("Cranelift"));
+    assert_result("existing output", "Cranelift AOT", &unsupported, 1, b"");
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("unsupported experimental Cranelift type"));
     assert_eq!(std::fs::read(tmp.0.join("existing")).unwrap(), b"keep this");
-}
-
-#[test]
-fn jit_rejects_reachable_static_access_before_running() {
-    let tmp = Temp::new();
-    std::fs::write(
-        tmp.0.join("main.ct"),
-        "static ANSWER: i64 = 42\nfn main() { if ANSWER == 42 { println(\"static value\") } }\n",
-    )
-    .unwrap();
-    let normal = output(tmp.driver().args(["run", "--offline", "main.ct"]));
-    assert!(normal.status.success(), "{}", String::from_utf8_lossy(&normal.stderr));
-    assert_eq!(normal.stdout, b"static value\n");
-    let jit = output(tmp.driver().args(["run", "--jit", "--offline", "main.ct"]));
-    assert_eq!(jit.status.code(), Some(1));
-    let diagnostics = String::from_utf8_lossy(&jit.stderr);
-    assert!(diagnostics.contains("static"), "{diagnostics}");
-    assert!(jit.stdout.is_empty());
 }
 
 #[cfg(target_arch = "x86_64")]

@@ -139,7 +139,7 @@ jobs:
         if: matrix.part == 'unit'
         run: cargo test --workspace --profile ci --exclude carrot_lsp -- --skip parity_shard_
 
-      - name: Test the optional Cranelift backend on Linux x86-64
+      - name: Check LLVM, Cranelift AOT and JIT parity on Linux x86-64
         if: matrix.part == 'unit' && runner.arch == 'X64'
         run: cargo test --profile ci --locked -p carrot_driver --features cranelift --test dev_backend
 

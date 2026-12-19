@@ -8,10 +8,14 @@ AOT automatically for a conservative subset of standalone dev programs. `--backe
 always selects LLVM; JIT is never automatic.
 
 This is a checkpoint, not a backend parity claim. It supports a single source file, scalar data and
-references, control flow, direct calls and literal output. Explicit Cranelift rejects programs outside the checked subset. Automatic selection falls back
+references, control flow, direct calls and literal output. Explicit selection also supports nonempty local
+arrays of plain scalar elements initialized with list literals, with constant in-range reads and writes.
+The limit is 4 KiB per array and 16 KiB per function; dynamic indices, repeat syntax, array parameters,
+returns and whole-value copies still require LLVM. An element can be borrowed as a scalar place. Explicit
+Cranelift rejects programs outside the checked subset. Automatic selection falls back
 within the same checked frontend and uses a separate executable cache key. It is narrower than
-explicit mode: potentially trapping integer operations, assertions, early or repeated output,
-and deep or recursive calls use LLVM to preserve runtime behaviour. Package builds, broad runtime and FFI coverage, full panic
+explicit mode: local arrays, potentially trapping integer operations, assertions, early or repeated
+output, and deep or recursive calls use LLVM to preserve runtime behaviour. Package builds, broad runtime and FFI coverage, full panic
 backtraces, non-Linux targets, and `carrot test --jit` are not implemented here.
 
 ## Explicit-mode measurements
@@ -91,3 +95,26 @@ linker. JIT for `carrot test` and full backend parity remain open.
 The release packager was compiled, the CI and required all-feature offline dependency audits passed,
 and the explicit AOT/JIT smoke source ran on the feature-enabled driver. A complete packaged
 archive and cross-platform release reproducibility run were not performed in this check.
+
+## Local Copy arrays and CI parity
+
+Explicit Cranelift AOT and JIT now run the same bounded local-array fixture as LLVM,
+checking initialization order, scalar mutation and element borrows. On one pinned Linux
+x86-64 CPU, with one compiler job and nine rotating warm edit-and-run trials, median
+wall time was **77.21 ms for LLVM, 41.78 ms for Cranelift AOT, and 37.13 ms for JIT**.
+The median paired changes were −44.7% and −52.0% respectively. Median peak RSS
+was 87.0, 77.9, and 77.5 MiB. All trials checked the same stdout and the expected
+backend trace. This is compile-and-run latency for one small fixture, not a standalone
+program throughput measurement or a reason to enable array support automatically.
+
+```sh
+taskset -c 2 python3 crates/carrot_bench/compare_development.py \
+  target/ci/carrot /tmp/carrot-clif-arrays.json --jobs 1 --rounds 9 \
+  --source crates/carrot_driver/tests/dev_backend_cases/local_arrays.ct \
+  --expected-line 'array parity'
+```
+
+The existing Linux x86-64 CI step now exercises exact output, status, and backend
+selection for six positive fixtures, plus explicit rejection of two checked programs
+still outside the preview. All nine focused backend tests and twelve CLI tests passed
+locally. The hosted CI job was not run for this checkpoint.

@@ -1,0 +1,27 @@
+fn next(counter: &mut i32): i64 {
+    *counter += 1
+    *counter as i64 * 11
+}
+fn bump(cell: &mut i64) {
+    *cell += 7
+}
+fn main() {
+    let mut counter = 0
+    let mut entries: [i64; 3] = [next(&mut counter), next(&mut counter), next(&mut counter)]
+    if counter != 3 || entries[0] != 11 || entries[1] != 22 || entries[2] != 33 {
+        panic("initializer order")
+    }
+    let bytes: [u8; 3] = [23, 42, 63]
+    let flags: [bool; 2] = [true, false]
+    let floats: [f64; 2] = [1.25, 2.5]
+    if bytes[1] != 42 || flags[1] || !flags[0] || floats[1] != 2.5 {
+        panic("element stride")
+    }
+    entries[1] = 9
+    entries[2] += entries[1]
+    bump(&mut entries[0])
+    if entries[0] != 18 || entries[1] != 9 || entries[2] != 42 {
+        panic("element place")
+    }
+    println("array parity")
+}

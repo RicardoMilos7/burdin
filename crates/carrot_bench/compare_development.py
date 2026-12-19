@@ -32,7 +32,7 @@ def fixture(n):
     return "".join(source) + "\n".join(["fn main() {", "    let mut total: i64 = 0", *terms,
                                            f"    assert(total == {expected})", '    println("scalar-ok")', "}", ""])
 
-def measure(exe, env, args, directory):
+def measure(exe, env, args, directory, expected):
     argv = [str(exe), "run", "--offline", "-v", *args]
     out, err = directory / "stdout", directory / "stderr"
     actions = [(os.POSIX_SPAWN_OPEN, i, str(file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -42,7 +42,7 @@ def measure(exe, env, args, directory):
     elapsed = time.perf_counter() - start
     stdout = out.read_bytes()
     stderr = err.read_text()
-    if os.waitstatus_to_exitcode(status) or stdout != b"scalar-ok\n":
+    if os.waitstatus_to_exitcode(status) or stdout != expected:
         raise RuntimeError(f"{args} failed: {stdout!r}\n{stderr}")
     return {"ms": elapsed * 1000, "max_rss_kib": usage.ru_maxrss,
             "cpu_ms": (usage.ru_utime + usage.ru_stime) * 1000, "trace": stderr}
@@ -54,6 +54,8 @@ def main():
     parser.add_argument("--rounds", type=int, default=9)
     parser.add_argument("--functions", type=int, default=120)
     parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--source", type=Path, help="use a standalone Carrot source instead of the generated fixture")
+    parser.add_argument("--expected-line", default="scalar-ok", help="exact stdout line (excluding its newline)")
     args = parser.parse_args()
     if args.rounds < 1 or args.functions < 1 or args.jobs < 1:
         parser.error("--rounds, --functions, and --jobs must be positive")
@@ -65,18 +67,20 @@ def main():
     results = {mode: [] for mode, _ in modes}
     with tempfile.TemporaryDirectory(prefix="carrot-dev-perf-") as directory:
         root = Path(directory)
-        src = root / "scalar.ct"
-        src.write_text(fixture(args.functions))
+        src = root / (args.source.name if args.source else "scalar.ct")
+        content = args.source.read_text(encoding="utf-8") if args.source else fixture(args.functions)
+        expected = (args.expected_line + "\n").encode("utf-8")
+        src.write_text(content, encoding="utf-8")
         env = dict(os.environ, CARROT_HOME=str(root / "home"), CARROT_TARGET_DIR=str(root / "target"),
                    CARROT_JOBS=str(args.jobs))
         # Warm the frontend and LLVM archives once so this tests repeated edit/run costs, not installing the stdlib.
         for mode, options in modes:
-            measure(args.driver.resolve(), env, [*options, str(src)], root)
+            measure(args.driver.resolve(), env, [*options, str(src)], root, expected)
         for i in range(args.rounds):
             # A semantically inert source edit makes any whole-artifact cache miss in every round.
-            src.write_text(fixture(args.functions) + f"// round {i}\n")
+            src.write_text(content + f"\n// round {i}\n", encoding="utf-8")
             for mode, options in modes[i % 3:] + modes[:i % 3]:
-                results[mode].append(measure(args.driver.resolve(), env, [*options, str(src)], root))
+                results[mode].append(measure(args.driver.resolve(), env, [*options, str(src)], root, expected))
     medians = {mode: {key: statistics.median(row[key] for row in samples)
                       for key in ["ms", "max_rss_kib", "cpu_ms"]} for mode, samples in results.items()}
     for mode, row in medians.items():
@@ -84,7 +88,8 @@ def main():
             100 * (y["ms"] - x["ms"]) / x["ms"] for x, y in zip(results["llvm"], results[mode], strict=True)
         )
     with args.output.open("x") as stream:
-        json.dump({"cases": results, "medians": medians, "functions": args.functions, "jobs": args.jobs}, stream, indent=2)
+        json.dump({"cases": results, "medians": medians, "functions": None if args.source else args.functions,
+                   "source": str(args.source) if args.source else None, "jobs": args.jobs}, stream, indent=2)
     print(json.dumps(medians, indent=2))
 
 if __name__ == "__main__":

@@ -56,8 +56,21 @@ pub fn validate(program: &Program, options: &CraneliftOptions) -> Result<Vec<usi
             return Err(format!("Cranelift cannot yet compile function `{}`", f.name));
         }
         scalar(&f.ret)?;
+        for &param in &f.params {
+            // Fixed arrays in this milestone are local storage, not first-class ABI values or parameters.
+            scalar(&f.locals[param.0].ty)?;
+        }
+        let mut array_bytes = 0;
         for local in &f.locals {
-            scalar(&local.ty)?;
+            if matches!(local.ty, Ty::Array(..)) && !local.by_ref && !local.ref_param {
+                let (element, count) = array_layout(&local.ty)?;
+                array_bytes += element.bytes() * count;
+                if array_bytes > 16_384 {
+                    return Err("Cranelift local arrays exceed 16 KiB in one function; use LLVM".into());
+                }
+            } else {
+                scalar(&local.ty)?;
+            }
         }
         let mut v = Validation { pending: &mut pending, options, error: None };
         tir::visit::Visit::block(&mut v, &f.body);
@@ -127,12 +140,80 @@ fn scalar(ty: &Ty) -> Result<Option<ir::Type>, String> {
     })
 }
 
+/// Local arrays share the scalar's natural alignment and stride. No aggregate convention crosses an ABI;
+/// there are no destructors, pointers or references in the cells and no implicit whole-value copy.
+fn array_layout(ty: &Ty) -> Result<(ir::Type, u32), String> {
+    let Ty::Array(element, count) = ty else { return Err("Cranelift needs a local fixed array".into()) };
+    if !matches!(element.as_ref(), Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_)) {
+        return Err("Cranelift local arrays need plain scalar elements".into());
+    }
+    let element = scalar(element)?.expect("validated scalar array element is stored");
+    let count = u32::try_from(*count).unwrap_or(u32::MAX);
+    if count == 0 || count > 4096 / element.bytes() {
+        return Err("Cranelift local arrays must be nonempty and at most 4 KiB".into());
+    }
+    Ok((element, count))
+}
+
+/// The exact source subexpression has no effects and is proven in range. Reject all other indices before
+/// any executable output is opened; a later slice can implement dynamic checks with the canonical panic.
+fn array_index(base: &Expr, index: &Expr) -> Result<(tir::LocalId, i32), String> {
+    let K::Local(local) = base.kind else { return Err("Cranelift can index only directly named local arrays".into()) };
+    let (element, count) = array_layout(&base.ty)?;
+    let K::Int(index) = index.kind else { return Err("Cranelift array indices must be integer literals".into()) };
+    if !(0..i128::from(count)).contains(&index) {
+        return Err("Cranelift array index is out of bounds; use LLVM for the normal bounds panic".into());
+    }
+    Ok((local, (index as u32 * element.bytes()) as i32))
+}
+
 struct Validation<'a> {
     pending: &'a mut VecDeque<usize>,
     options: &'a CraneliftOptions,
     error: Option<String>,
 }
 impl tir::visit::Visit for Validation<'_> {
+    fn block(&mut self, block: &Block) {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let(pattern, init, otherwise) => {
+                    if let Ty::Array(element, _) = &init.ty {
+                        let item_count = array_layout(&init.ty).map(|(_, count)| count as usize);
+                        match (pattern, &init.kind, otherwise, item_count) {
+                            (Pat::Binding(..), K::Array(items), None, Ok(count))
+                                if items.len() == count && items.iter().all(|item| item.ty == **element) =>
+                            {
+                                for item in items {
+                                    self.expr(item);
+                                }
+                            }
+                            _ => {
+                                self.error = Some(
+                                    "Cranelift arrays require a named local initialized with a scalar list literal"
+                                        .into(),
+                                );
+                                return;
+                            }
+                        }
+                    } else {
+                        self.expr(init);
+                        self.pat(pattern);
+                        if let Some(otherwise) = otherwise {
+                            self.block(otherwise);
+                        }
+                    }
+                }
+                Stmt::Expr(e) => self.expr(e),
+            }
+            if self.error.is_some() {
+                return;
+            }
+        }
+        if let Some(tail) = &block.tail {
+            self.expr(tail);
+        }
+    }
+
     fn pat(&mut self, p: &Pat) {
         match p {
             Pat::Wild | Pat::Binding(..) => {}
@@ -167,6 +248,10 @@ impl tir::visit::Visit for Validation<'_> {
             }
             _ => {}
         }
+        if let K::Index(base, index) = &e.kind {
+            self.error = array_index(base, index).err();
+            return;
+        }
         if let Err(error) = scalar(&e.ty) {
             self.error = Some(error);
             return;
@@ -187,7 +272,7 @@ impl tir::visit::Visit for Validation<'_> {
             K::Break { label: None, value: None } => {}
             K::Call(f, _, _) => self.pending.push_back(f.0),
             K::Assign(place, _) | K::CompoundAssign(_, place, _)
-                if matches!(place.kind, K::Local(_) | K::DerefRef(_)) => {}
+                if matches!(place.kind, K::Local(_) | K::DerefRef(_) | K::Index(..)) => {}
             K::Binary(op, a, _)
                 if matches!(a.ty, Ty::Float(_))
                     && matches!(
@@ -236,6 +321,9 @@ fn check_automatic(program: &Program, options: &CraneliftOptions, ids: &[usize])
     let mut calls = std::collections::BTreeMap::new();
     for &id in ids {
         let f = &program.functions[id];
+        if f.locals.iter().any(|local| matches!(local.ty, Ty::Array(..))) {
+            return Err("local arrays currently require explicit Cranelift selection".into());
+        }
         let mut check = Automatic {
             options,
             final_expr: if id == root { final_expr } else { None },
@@ -452,7 +540,16 @@ fn compile<M: Module>(
             if local.by_ref {
                 continue;
             }
-            if let Some(ty) = scalar(&local.ty)? {
+            if matches!(local.ty, Ty::Array(..)) {
+                let (element, count) = array_layout(&local.ty)?;
+                let size = element.bytes();
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    size * count,
+                    size.trailing_zeros() as u8,
+                ));
+                locals[i] = Some(builder.ins().stack_addr(ptr, slot, 0));
+            } else if let Some(ty) = scalar(&local.ty)? {
                 locals[i] = Some(scalar_slot(&mut builder, ptr, ty));
             }
         }
@@ -590,11 +687,27 @@ impl<M: Module> Emitter<'_, '_, M> {
             }
             match stmt {
                 Stmt::Let(pattern, init, _) => {
-                    let value = self.expr(init)?;
-                    if let Pat::Binding(id, _) = pattern
-                        && let Some(value) = value
-                    {
-                        self.builder.ins().store(MemFlags::trusted(), value, self.locals[id.0].unwrap(), 0);
+                    if let (Pat::Binding(id, _), K::Array(items)) = (pattern, &init.kind) {
+                        let (element, _) = array_layout(&init.ty)?;
+                        let address = self.locals[id.0].expect("validated local array slot");
+                        // Each scalar value is produced exactly once, in source order. The binding is not in
+                        // scope during initialization, and there is no destructor for a partial array.
+                        for (index, item) in items.iter().enumerate() {
+                            let value = self.expr(item)?;
+                            if self.ended {
+                                break;
+                            }
+                            let value = value.ok_or("Cranelift expected a scalar array element")?;
+                            let offset = index as i32 * element.bytes() as i32;
+                            self.builder.ins().store(MemFlags::trusted(), value, address, offset);
+                        }
+                    } else {
+                        let value = self.expr(init)?;
+                        if let Pat::Binding(id, _) = pattern
+                            && let Some(value) = value
+                        {
+                            self.builder.ins().store(MemFlags::trusted(), value, self.locals[id.0].unwrap(), 0);
+                        }
                     }
                 }
                 Stmt::Expr(e) => {
@@ -614,6 +727,11 @@ impl<M: Module> Emitter<'_, '_, M> {
         match &e.kind {
             K::Local(id) => self.locals[id.0].ok_or_else(|| "unit local has no address".into()),
             K::DerefRef(inner) => self.value(inner),
+            K::Index(base, index) => {
+                let (local, offset) = array_index(base, index)?;
+                let address = self.locals[local.0].ok_or("Cranelift array has no local storage")?;
+                Ok(self.builder.ins().iadd_imm(address, i64::from(offset)))
+            }
             _ => Err("Cranelift references need a scalar local place".into()),
         }
     }
@@ -623,6 +741,7 @@ impl<M: Module> Emitter<'_, '_, M> {
         match &e.kind {
             K::Local(id) => Ok(self.locals[id.0]),
             K::DerefRef(inner) => self.expr(inner),
+            K::Index(..) => self.address(e).map(Some),
             _ => {
                 let Some(value) = self.expr(e)? else { return Ok(None) };
                 let ty = self.builder.func.dfg.value_type(value);
@@ -649,6 +768,11 @@ impl<M: Module> Emitter<'_, '_, M> {
             }),
             K::Local(id) => {
                 scalar(&e.ty)?.map(|ty| self.builder.ins().load(ty, MemFlags::trusted(), self.locals[id.0].unwrap(), 0))
+            }
+            K::Index(..) => {
+                let address = self.address(e)?;
+                let ty = scalar(&e.ty)?.ok_or("Cranelift expected a scalar array element")?;
+                Some(self.builder.ins().load(ty, MemFlags::trusted(), address, 0))
             }
             K::Ref { place, .. } => self.borrow_address(place)?,
             K::DerefRef(inner) => {
@@ -1127,9 +1251,8 @@ fn main() {
 }
 "#;
 
-    #[test]
-    fn scalar_object_matches_llvm() {
-        let (program, sources) = checked(SCALARS);
+    fn compare_aot_with_llvm(source: &str, expected: &[u8]) {
+        let (program, sources) = checked(source);
         let dir = scratch();
         let clif = dir.join("clif.o");
         let llvm = dir.join("llvm.o");
@@ -1146,8 +1269,67 @@ fn main() {
             results.push((output.stdout, output.stderr));
         }
         assert_eq!(results[0], results[1]);
-        assert_eq!(results[0].0, b"scalar parity\n");
+        assert_eq!(results[0].0, expected);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scalar_object_matches_llvm() {
+        compare_aot_with_llvm(SCALARS, b"scalar parity\n");
+    }
+
+    const LOCAL_ARRAYS: &str = r#"
+fn next(counter: &mut i32): i64 {
+    *counter += 1
+    *counter as i64 * 11
+}
+fn bump(cell: &mut i64) { *cell += 7 }
+fn main() {
+    let mut counter = 0
+    let mut entries: [i64; 3] = [next(&mut counter), next(&mut counter), next(&mut counter)]
+    if counter != 3 || entries[0] != 11 || entries[1] != 22 || entries[2] != 33 { panic("initializer order") }
+    let bytes: [u8; 3] = [23, 42, 63]
+    let flags: [bool; 2] = [true, false]
+    let floats: [f64; 2] = [1.25, 2.5]
+    if bytes[1] != 42 || flags[1] || !flags[0] || floats[1] != 2.5 { panic("element stride") }
+    entries[1] = 9
+    entries[2] += entries[1]
+    bump(&mut entries[0])
+    if entries[0] != 18 || entries[1] != 9 || entries[2] != 42 { panic("element place") }
+    println("array parity")
+}
+"#;
+
+    #[test]
+    fn local_arrays_match_llvm_and_execute_via_jit() {
+        compare_aot_with_llvm(LOCAL_ARRAYS, b"array parity\n");
+        let source = LOCAL_ARRAYS.replace("println(\"array parity\")", "");
+        let (program, sources) = checked(&source);
+        // The real checked frontend creates this closed program, and the fixture must not panic.
+        assert_eq!(unsafe { run_jit(&program, &sources, &CraneliftOptions::default()) }.unwrap(), 0);
+    }
+
+    #[test]
+    fn arrays_do_not_bypass_bounds_abi_or_automatic_backend_gate() {
+        let options = CraneliftOptions::default();
+        for (text, reason) in [
+            ("fn main() { let a = [1, 2]; if a[2] != 3 { panic(\"bad\") } }", "out of bounds"),
+            ("fn main() { let a = [1; 2]; if a[0] != 1 { panic(\"bad\") } }", "list literal"),
+            (
+                "fn whole(a: [i32; 2]): i32 { a[0] }\nfn main() { let a = [1, 2]; if whole(a) != 1 { panic(\"bad\") } }",
+                "unsupported experimental Cranelift type",
+            ),
+        ] {
+            let (program, _) = checked(text);
+            let error = validate(&program, &options).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+        assert!(array_layout(&Ty::Array(Box::new(Ty::Int(tir::IntTy::I64)), 512)).is_ok());
+        assert!(array_layout(&Ty::Array(Box::new(Ty::Int(tir::IntTy::I64)), 513)).is_err());
+        let (program, _) = checked("fn main() { let values = [4, 5]; if values[0] != 4 { return }\nprintln(\"ok\") }");
+        let ids = validate(&program, &options).unwrap();
+        let error = check_automatic(&program, &options, &ids).unwrap_err();
+        assert!(error.contains("arrays currently require explicit Cranelift selection"), "{error}");
     }
 
     #[test]
@@ -1161,7 +1343,7 @@ fn main() {
     #[test]
     fn unsupported_program_is_rejected_before_output_or_jit_execution() {
         let (program, sources) = checked(
-            "fn main() { println(\"must not execute\"); let value = [1, 2]; if value[0] != 1 { panic(\"wrong value\") } }",
+            "fn main() { println(\"must not execute\"); let value = [1, 2]; let index: usize = 0; if value[index] != 1 { panic(\"wrong value\") } }",
         );
         let dir = scratch();
         let object = dir.join("unchanged.o");
