@@ -412,6 +412,58 @@ pub(crate) fn generate<'ctx>(
     g.generate()
 }
 
+/// The conventional non-debug frame-table answer, also used by the experimental AOT runtime object.
+pub(crate) fn define_empty_frame_info<'ctx>(
+    cx: &'ctx Context,
+    builder: &Builder<'ctx>,
+    lookup: FunctionValue<'ctx>,
+) -> GenResult<()> {
+    let entry = cx.append_basic_block(lookup, "entry");
+    builder.position_at_end(entry);
+    builder.build_return(Some(&cx.ptr_type(AddressSpace::default()).const_null())).map_err(llvm_err)?;
+    Ok(())
+}
+
+/// Define the exact canonical Linux process provider needed by the Cranelift AOT probe, not the language
+/// program or an independent buffering/panic implementation. Only its four typed ABI procedures are linked.
+#[cfg(feature = "cranelift")]
+pub(crate) fn generate_aot_process_support<'ctx>(
+    cx: &'ctx Context,
+    module: &Module<'ctx>,
+    usize_ty: IntType<'ctx>,
+) -> GenResult<()> {
+    use crate::runtime_abi::{INSTALL_STACK_GUARD, PANIC_CONTEXT, PREPARE_PROCESS_IO, PRINT};
+    use inkwell::GlobalVisibility;
+
+    let ptr = cx.ptr_type(AddressSpace::default());
+    let string = cx.struct_type(&[ptr.into(), usize_ty.into(), usize_ty.into()], false);
+    let mut runtime = Gen::new(cx, module, usize_ty, string, false, false, false, false, false);
+    runtime.define_output_lock()?;
+    let base = runtime.base_helpers()?;
+    runtime.define_argument_state()?;
+    runtime.print(&base)?;
+    runtime.panic_ctx(&base)?;
+    let lookup = module.get_function("carrot_rt_frame_info").ok_or("runtime frame lookup declaration absent")?;
+    define_empty_frame_info(cx, &runtime.b, lookup)?;
+    lookup.set_linkage(Linkage::Internal);
+    macro_rules! export {
+        ($abi:expr) => {{
+            let abi = &$abi;
+            let f = module.get_function(abi.name).ok_or_else(|| format!("runtime did not define {}", abi.name))?;
+            if f.get_type() != cx.void_type().fn_type(&abi.llvm_params(cx, usize_ty), false) {
+                return Err(format!("wrong runtime ABI signature for {}", abi.name));
+            }
+            f.set_linkage(Linkage::External);
+            f.as_global_value().set_visibility(GlobalVisibility::Hidden);
+        }};
+    }
+    export!(PREPARE_PROCESS_IO);
+    export!(INSTALL_STACK_GUARD);
+    export!(PRINT);
+    export!(PANIC_CONTEXT);
+    Ok(())
+}
+
 /// Defines the process entry point `main`, which calls the program's `main` and returns 0.
 pub(crate) fn define_main<'ctx>(
     cx: &'ctx Context,
@@ -1217,15 +1269,13 @@ fn define_prepare_process_io<'ctx>(
     cx: &'ctx Context,
     b: &Builder<'ctx>,
     module: &Module<'ctx>,
+    usize_ty: IntType<'ctx>,
     windows: bool,
 ) -> GenResult<()> {
-    use crate::runtime_abi::{PREPARE_PROCESS_IO, Parameter};
+    use crate::runtime_abi::PREPARE_PROCESS_IO;
     let i32_ty = cx.i32_type();
     let ptr_ty = cx.ptr_type(AddressSpace::default());
-    let params = PREPARE_PROCESS_IO.params.map(|p| match p {
-        Parameter::I32 => i32_ty.into(),
-        Parameter::Ptr => ptr_ty.into(),
-    });
+    let params = PREPARE_PROCESS_IO.llvm_params(cx, usize_ty);
     let f =
         module.add_function(PREPARE_PROCESS_IO.name, cx.void_type().fn_type(&params, false), Some(Linkage::Internal));
     b.position_at_end(cx.append_basic_block(f, "entry"));
@@ -1349,7 +1399,6 @@ struct Gen<'ctx, 'a> {
 /// Helpers used while generating the other functions.
 struct Helpers<'ctx> {
     write_all: FunctionValue<'ctx>,
-    flush: FunctionValue<'ctx>,
     die: FunctionValue<'ctx>,
     write_u64: FunctionValue<'ctx>,
     digits: FunctionValue<'ctx>,
@@ -1360,6 +1409,7 @@ struct Helpers<'ctx> {
 }
 
 /// The helpers that exist before the allocator, which they report an out-of-memory panic through.
+#[derive(Clone, Copy)]
 struct BaseHelpers<'ctx> {
     write_all: FunctionValue<'ctx>,
     flush: FunctionValue<'ctx>,
@@ -1375,7 +1425,6 @@ impl<'ctx> BaseHelpers<'ctx> {
     fn with_alloc_string(self, alloc_string: FunctionValue<'ctx>) -> Helpers<'ctx> {
         Helpers {
             write_all: self.write_all,
-            flush: self.flush,
             die: self.die,
             write_u64: self.write_u64,
             digits: self.digits,
@@ -1425,6 +1474,27 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         }
     }
 
+    fn define_output_lock(&mut self) -> GenResult<()> {
+        let out_lock = self.module.add_global(self.i32(), None, "carrot_rt_out_lock");
+        out_lock.set_initializer(&self.i32().const_zero());
+        out_lock.set_linkage(Linkage::Internal);
+        self.spin = Some(self.spin_functions()?);
+        Ok(())
+    }
+
+    fn define_argument_state(&mut self) -> GenResult<(PointerValue<'ctx>, PointerValue<'ctx>)> {
+        // The arguments `define_main` receives, saved for `env.args()`.
+        let argc_ty = self.i32();
+        let argc = self.module.add_global(argc_ty, None, "carrot_rt_argc");
+        argc.set_initializer(&argc_ty.const_zero());
+        argc.set_linkage(Linkage::Internal);
+        let argv = self.module.add_global(self.ptr_ty, None, "carrot_rt_argv");
+        argv.set_initializer(&self.ptr_ty.const_null());
+        argv.set_linkage(Linkage::Internal);
+        define_prepare_process_io(self.cx, &self.b, self.module, self.usize_ty, self.windows)?;
+        Ok((argc.as_pointer_value(), argv.as_pointer_value()))
+    }
+
     fn generate(&mut self) -> GenResult<Runtime<'ctx>> {
         if self.checking {
             let live = self.module.add_global(self.ptr_ty, None, "carrot_rt_live");
@@ -1437,10 +1507,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             count.set_initializer(&self.i64().const_zero());
             count.set_linkage(Linkage::Internal);
         }
-        let out_lock = self.module.add_global(self.i32(), None, "carrot_rt_out_lock");
-        out_lock.set_initializer(&self.i32().const_zero());
-        out_lock.set_linkage(Linkage::Internal);
-        self.spin = Some(self.spin_functions()?);
+        self.define_output_lock()?;
         if self.darwin {
             let lock = self.module.add_global(self.i32(), None, "carrot_rt_process_fd_lock");
             lock.set_initializer(&self.i32().const_zero());
@@ -1465,15 +1532,8 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let h = h0.with_alloc_string(alloc_string);
         let string_push_str = self.string_push_str(&h)?;
         let string_push_char = self.string_push_char(string_push_str)?;
-        // The arguments `define_main` receives, saved for `env.args()`.
+        let (argc, argv) = self.define_argument_state()?;
         let argc_ty = self.i32();
-        let argc = self.module.add_global(argc_ty, None, "carrot_rt_argc");
-        argc.set_initializer(&argc_ty.const_zero());
-        argc.set_linkage(Linkage::Internal);
-        let argv = self.module.add_global(self.ptr_ty, None, "carrot_rt_argv");
-        argv.set_initializer(&self.ptr_ty.const_null());
-        argv.set_linkage(Linkage::Internal);
-        define_prepare_process_io(self.cx, &self.b, self.module, self.windows)?;
         // The standard-input block buffer, shared by every read of standard input, and the last read error's
         // OS code, which the failure path of `__stdin_read` and `__stdin_read_until` reports through `__stdin_error`. The file operations keep
         // their last error code the same way, for `__file_error`.
@@ -1511,7 +1571,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             self.windows_fs_path()?;
         }
         Ok(Runtime {
-            print: self.print(&h)?,
+            print: self.print(&h0)?,
             flush: self.module.get_function("carrot_rt_flush_locked").expect("the locked flush exists"),
             is_terminal: self.is_terminal()?,
             in_read_line: self.in_read_line(string_push_str, in_fill)?,
@@ -1520,7 +1580,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             in_read_until: self.in_read_until(string_push_str, in_fill, in_error_ptr)?,
             in_error: self.in_error(in_error_ptr)?,
             panic: self.panic(&h)?,
-            panic_ctx: self.panic_ctx(&h)?,
+            panic_ctx: self.panic_ctx(&h0)?,
             panic_with_str: self.panic_with_str(&h)?,
             panic_with_int: self.panic_with_int(&h)?,
             panic_overflow: self.panic_overflow(&h)?,
@@ -1577,7 +1637,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             rename: self.rename()?,
             metadata: self.metadata()?,
             canonicalize: self.canonicalize(&h)?,
-            args: self.args(argc.as_pointer_value(), argv.as_pointer_value(), alloc_string)?,
+            args: self.args(argc, argv, alloc_string)?,
             clock,
             entropy: self.entropy(clock)?,
             sleep: self.sleep()?,
@@ -2011,7 +2071,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 
     /// `print(fd: i32, ptr, len: usize, newline: i32)`: standard output goes through the buffer (and is flushed
     /// after a newline when the output is a terminal); standard error is written directly.
-    fn print(&mut self, h: &Helpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
+    fn print(&mut self, h: &BaseHelpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
         let (i32_ty, usize_ty, ptr_ty) = (self.i32(), self.usize_ty, self.ptr_ty);
         let void = self.cx.void_type();
         let ty = void.fn_type(&[i32_ty.into(), ptr_ty.into(), usize_ty.into(), i32_ty.into()], false);
@@ -2681,7 +2741,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
     }
 
     /// `panic_ctx(msg, msg_len: usize, snip, snip_len: usize, file, file_len: usize, line: i32, col: i32)`
-    fn panic_ctx(&mut self, h: &Helpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
+    fn panic_ctx(&mut self, h: &BaseHelpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
         let params = [
             &[self.ptr_ty.into(), self.usize_ty.into(), self.ptr_ty.into(), self.usize_ty.into()][..],
             &self.location_params()[..],
@@ -10763,7 +10823,7 @@ mod tests {
                 ] {
                     module.add_function(name, void, None);
                 }
-                define_prepare_process_io(&cx, &cx.create_builder(), &module, windows).unwrap();
+                define_prepare_process_io(&cx, &cx.create_builder(), &module, cx.i64_type(), windows).unwrap();
                 let setup = module.get_function(crate::runtime_abi::PREPARE_PROCESS_IO.name).unwrap();
                 assert_eq!(setup.get_linkage(), Linkage::Internal);
                 assert_eq!(setup.get_type(), cx.void_type().fn_type(&[i32_ty.into(), ptr.into()], false));

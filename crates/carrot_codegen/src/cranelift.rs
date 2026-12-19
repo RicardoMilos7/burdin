@@ -4,6 +4,9 @@
 //! unsupported types/effects fail before writing an object or running code. A JIT invocation must be isolated in a
 //! child process: a Carrot panic aborts the process. LLVM remains the default and release backend.
 
+use crate::runtime_abi::{
+    INSTALL_STACK_GUARD, PANIC_CONTEXT, PREPARE_PROCESS_IO, PRINT, Parameter, Procedure, panic_snippet,
+};
 use carrot_diag::{SourceMap, Span};
 use carrot_tir::{self as tir, BinOp, Block, Builtin, Expr, ExprKind as K, Function, Pat, Program, Stmt, Ty, UnOp};
 use cranelift_codegen::ir::{
@@ -448,7 +451,7 @@ pub fn emit_object(
     options: &CraneliftOptions,
 ) -> Result<(), String> {
     let ids = validate(program, options)?;
-    emit_validated_object(program, sources, output, options, &ids)
+    emit_validated_object(program, sources, output, options, &ids, false)
 }
 
 /// The default may select Cranelift only where its current runtime subset cannot change observable behaviour.
@@ -462,7 +465,45 @@ pub fn emit_automatic_object(
 ) -> Result<(), String> {
     let ids = validate(program, options)?;
     check_automatic(program, options, &ids)?;
-    emit_validated_object(program, sources, output, options, &ids)
+    emit_validated_object(program, sources, output, options, &ids, false)
+}
+
+/// Private AOT probe: code for this checked program is produced only by Cranelift. Its small canonical
+/// process runtime is generated separately by the existing LLVM runtime emitter and must be linked beside it.
+/// No runtime/ABI smoke result should be treated as full Cranelift migration or backtrace parity.
+pub fn emit_canonical_process_objects(
+    program: &Program,
+    sources: &SourceMap,
+    object: &Path,
+    support: &Path,
+    options: &CraneliftOptions,
+) -> Result<(), String> {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))
+        || tir::target::is_cross()
+        || object == support
+    {
+        return Err(
+            "the private Cranelift runtime probe requires native Linux GNU x86-64 and separate object paths".into()
+        );
+    }
+    let ids = validate(program, options)?;
+    emit_validated_object(program, sources, object, options, &ids, true)?;
+    emit_runtime_support(support)
+}
+
+fn emit_runtime_support(path: &Path) -> Result<(), String> {
+    use inkwell::{context::Context, passes::PassBuilderOptions, targets::FileType};
+    let machine = crate::target_machine(crate::OptLevel::None)?;
+    let cx = Context::create();
+    let module = cx.create_module("carrot-cranelift-process-runtime");
+    let data = machine.get_target_data();
+    module.set_triple(&machine.get_triple());
+    module.set_data_layout(&data.get_data_layout());
+    crate::runtime::generate_aot_process_support(&cx, &module, cx.ptr_sized_int_type(&data, None))?;
+    crate::add_unwind_tables(&module, false);
+    module.verify().map_err(|e| e.to_string())?;
+    module.run_passes("globaldce", &machine, PassBuilderOptions::create()).map_err(|e| e.to_string())?;
+    machine.write_to_file(&module, FileType::Object, path).map_err(|e| e.to_string())
 }
 
 fn emit_validated_object(
@@ -471,11 +512,12 @@ fn emit_validated_object(
     output: &Path,
     options: &CraneliftOptions,
     ids: &[usize],
+    canonical_runtime: bool,
 ) -> Result<(), String> {
     let builder = ObjectBuilder::new(native_isa(Output::Object)?, "carrot-cranelift", default_libcall_names())
         .map_err(|e| e.to_string())?;
     let mut module = ObjectModule::new(builder);
-    compile(program, sources, options, ids, &mut module)?;
+    compile(program, sources, options, ids, &mut module, canonical_runtime)?;
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;
     std::fs::write(output, bytes).map_err(|e| format!("cannot write `{}`: {e}", output.display()))
 }
@@ -493,7 +535,7 @@ pub unsafe fn run_jit(program: &Program, sources: &SourceMap, options: &Cranelif
     builder.symbol("abort", libc::abort as *const u8);
     builder.symbol("memcpy", libc::memcpy as *const u8);
     let mut module = JITModule::new(builder);
-    let entry = compile(program, sources, options, &ids, &mut module)?;
+    let entry = compile(program, sources, options, &ids, &mut module, false)?;
     module.finalize_definitions().map_err(|e| e.to_string())?;
     let address = module.get_finalized_function(entry);
     // The backend owns both declaration and definition of this exact no-argument, i32-returning entry ABI.
@@ -522,21 +564,53 @@ fn signature<M: Module>(module: &M, f: &Function) -> Result<ir::Signature, Strin
     Ok(sig)
 }
 
+#[derive(Clone, Copy)]
+enum RuntimeCalls {
+    Scalar { write: FuncId, abort: FuncId },
+    Canonical { prepare: FuncId, install_stack_guard: FuncId, print: FuncId, panic: FuncId },
+}
+
+fn import_procedure<M: Module, const N: usize>(module: &mut M, procedure: &Procedure<N>) -> Result<FuncId, String> {
+    let mut sig = module.make_signature();
+    let word = module.target_config().pointer_type();
+    sig.params = procedure
+        .params
+        .map(|p| {
+            AbiParam::new(match p {
+                Parameter::I32 => types::I32,
+                Parameter::Ptr | Parameter::Usize => word,
+            })
+        })
+        .into();
+    module.declare_function(procedure.name, Linkage::Import, &sig).map_err(|e| e.to_string())
+}
+
 fn compile<M: Module>(
     program: &Program,
     sources: &SourceMap,
     options: &CraneliftOptions,
     ids: &[usize],
     module: &mut M,
+    canonical_runtime: bool,
 ) -> Result<FuncId, String> {
     let ptr = module.target_config().pointer_type();
-    let mut write_sig = module.make_signature();
-    write_sig.params = vec![AbiParam::new(types::I32), AbiParam::new(ptr), AbiParam::new(ptr)];
-    write_sig.returns.push(AbiParam::new(ptr));
-    let raw_write = module.declare_function("write", Linkage::Import, &write_sig).map_err(|e| e.to_string())?;
-    let write = define_write_all(module, raw_write)?;
-    let abort =
-        module.declare_function("abort", Linkage::Import, &module.make_signature()).map_err(|e| e.to_string())?;
+    let runtime = if canonical_runtime {
+        RuntimeCalls::Canonical {
+            prepare: import_procedure(module, &PREPARE_PROCESS_IO)?,
+            install_stack_guard: import_procedure(module, &INSTALL_STACK_GUARD)?,
+            print: import_procedure(module, &PRINT)?,
+            panic: import_procedure(module, &PANIC_CONTEXT)?,
+        }
+    } else {
+        let mut write_sig = module.make_signature();
+        write_sig.params = vec![AbiParam::new(types::I32), AbiParam::new(ptr), AbiParam::new(ptr)];
+        write_sig.returns.push(AbiParam::new(ptr));
+        let raw_write = module.declare_function("write", Linkage::Import, &write_sig).map_err(|e| e.to_string())?;
+        let write = define_write_all(module, raw_write)?;
+        let abort =
+            module.declare_function("abort", Linkage::Import, &module.make_signature()).map_err(|e| e.to_string())?;
+        RuntimeCalls::Scalar { write, abort }
+    };
     let mut functions = vec![None; program.functions.len()];
     for &id in ids {
         functions[id] = Some(
@@ -599,8 +673,7 @@ fn compile<M: Module>(
             locals,
             loops: Vec::new(),
             ended: false,
-            write,
-            abort,
+            runtime,
             data_index: &mut data_index,
         };
         let value = emit.block(&f.body)?;
@@ -613,12 +686,23 @@ fn compile<M: Module>(
         module.clear_context(&mut context);
     }
     let mut sig = module.make_signature();
+    if canonical_runtime {
+        sig.params.extend([AbiParam::new(types::I32), AbiParam::new(ptr)]);
+    }
     sig.returns.push(AbiParam::new(types::I32));
     let entry = module.declare_function("main", Linkage::Export, &sig).map_err(|e| e.to_string())?;
     context.func.signature = sig;
     let mut b = FunctionBuilder::new(&mut context.func, &mut front);
     let block = b.create_block();
+    b.append_block_params_for_function_params(block);
     b.switch_to_block(block);
+    if let RuntimeCalls::Canonical { prepare, install_stack_guard, .. } = runtime {
+        let [argc, argv] = [b.block_params(block)[0], b.block_params(block)[1]];
+        let prepare = module.declare_func_in_func(prepare, b.func);
+        b.ins().call(prepare, &[argc, argv]);
+        let guard = module.declare_func_in_func(install_stack_guard, b.func);
+        b.ins().call(guard, &[]);
+    }
     let main = module.declare_func_in_func(functions[program.main.unwrap().0].unwrap(), b.func);
     b.ins().call(main, &[]);
     let zero = b.ins().iconst(types::I32, 0);
@@ -699,8 +783,7 @@ struct Emitter<'a, 'b, M: Module> {
     locals: Vec<Option<Value>>,
     loops: Vec<(ir::Block, ir::Block)>,
     ended: bool,
-    write: FuncId,
-    abort: FuncId,
+    runtime: RuntimeCalls,
     data_index: &'b mut usize,
 }
 impl<M: Module> Emitter<'_, '_, M> {
@@ -1136,29 +1219,75 @@ impl<M: Module> Emitter<'_, '_, M> {
         let gv = self.module.declare_data_in_func(id, self.builder.func);
         Ok(self.builder.ins().global_value(self.module.target_config().pointer_type(), gv))
     }
-    fn output(&mut self, fd: i64, bytes: &[u8]) -> Result<(), String> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let ptr = self.bytes(bytes)?;
+    fn byte_slice(&mut self, bytes: &[u8]) -> Result<[Value; 2], String> {
+        // Give the runtime a valid address even for zero-length writes and snippets.
+        let ptr = self.bytes(if bytes.is_empty() { &[0] } else { bytes })?;
         let ty = self.module.target_config().pointer_type();
         let len = self.builder.ins().iconst(ty, bytes.len() as i64);
-        let fd = self.builder.ins().iconst(types::I32, fd);
-        let write = self.module.declare_func_in_func(self.write, self.builder.func);
-        self.builder.ins().call(write, &[fd, ptr, len]);
+        Ok([ptr, len])
+    }
+
+    fn output(&mut self, fd: i64, bytes: &[u8], newline: bool) -> Result<(), String> {
+        if let RuntimeCalls::Canonical { print, .. } = self.runtime {
+            let [ptr, len] = self.byte_slice(bytes)?;
+            let fd = self.builder.ins().iconst(types::I32, fd);
+            let newline = self.builder.ins().iconst(types::I32, i64::from(newline));
+            let print = self.module.declare_func_in_func(print, self.builder.func);
+            self.builder.ins().call(print, &[fd, ptr, len, newline]);
+            return Ok(());
+        }
+        let RuntimeCalls::Scalar { write, .. } = self.runtime else { unreachable!() };
+        let line;
+        let bytes = if newline {
+            line = [bytes, b"\n"].concat();
+            line.as_slice()
+        } else {
+            bytes
+        };
+        if !bytes.is_empty() {
+            let [ptr, len] = self.byte_slice(bytes)?;
+            let fd = self.builder.ins().iconst(types::I32, fd);
+            let write = self.module.declare_func_in_func(write, self.builder.func);
+            self.builder.ins().call(write, &[fd, ptr, len]);
+        }
         Ok(())
     }
+
     fn panic(&mut self, message: &str, span: Span) -> Result<(), String> {
         let source = self.sources.get(span.file);
         let (line, col) = source.line_col(span.lo);
-        self.output(2, format!("{}:{line}:{col}: panic: {message}\n", source.path).as_bytes())?;
-        let abort = self.module.declare_func_in_func(self.abort, self.builder.func);
-        self.builder.ins().call(abort, &[]);
+        match self.runtime {
+            RuntimeCalls::Canonical { panic, .. } => {
+                let path = carrot_diag::portable_path(&source.path);
+                let snippet =
+                    if self.options.debug_assertions { panic_snippet(self.sources, span) } else { String::new() };
+                let [message, message_len] = self.byte_slice(message.as_bytes())?;
+                let [snippet, snippet_len] = self.byte_slice(snippet.as_bytes())?;
+                let [file, file_len] = self.byte_slice(path.as_bytes())?;
+                let line = self.builder.ins().iconst(types::I32, i64::from(line));
+                let col = self.builder.ins().iconst(types::I32, i64::from(col));
+                let panic = self.module.declare_func_in_func(panic, self.builder.func);
+                self.builder
+                    .ins()
+                    .call(panic, &[message, message_len, snippet, snippet_len, file, file_len, line, col]);
+            }
+            RuntimeCalls::Scalar { abort, .. } => {
+                self.output(2, format!("{}:{line}:{col}: panic: {message}\n", source.path).as_bytes(), false)?;
+                let abort = self.module.declare_func_in_func(abort, self.builder.func);
+                self.builder.ins().call(abort, &[]);
+            }
+        }
         self.builder.ins().trap(TrapCode::unwrap_user(1));
         self.ended = true;
         Ok(())
     }
     fn guard(&mut self, condition: Value, message: &str, span: Span) -> Result<(), String> {
+        if matches!(self.runtime, RuntimeCalls::Canonical { .. }) {
+            return Err(
+                "the private canonical-runtime probe does not yet support dynamic checked arithmetic or assertions"
+                    .into(),
+            );
+        }
         let pass = self.builder.create_block();
         let fail = self.builder.create_block();
         self.builder.ins().brif(condition, pass, &[], fail, &[]);
@@ -1172,11 +1301,11 @@ impl<M: Module> Emitter<'_, '_, M> {
         match builtin {
             Builtin::Print | Builtin::Println | Builtin::Eprint | Builtin::Eprintln => {
                 let K::Str(text) = &args[0].kind else { unreachable!() };
-                let mut bytes = text.as_bytes().to_vec();
-                if matches!(builtin, Builtin::Println | Builtin::Eprintln) {
-                    bytes.push(b'\n');
-                }
-                self.output(if matches!(builtin, Builtin::Eprint | Builtin::Eprintln) { 2 } else { 1 }, &bytes)?;
+                self.output(
+                    if matches!(builtin, Builtin::Eprint | Builtin::Eprintln) { 2 } else { 1 },
+                    text.as_bytes(),
+                    matches!(builtin, Builtin::Println | Builtin::Eprintln),
+                )?;
             }
             Builtin::Panic => {
                 let K::Str(text) = &args[0].kind else { unreachable!() };
@@ -1512,7 +1641,7 @@ fn main() {
             builder.symbol("write", short_write as *const u8);
             builder.symbol("abort", libc::abort as *const u8);
             let mut module = JITModule::new(builder);
-            let entry = compile(&program, &sources, &options, &ids, &mut module).unwrap();
+            let entry = compile(&program, &sources, &options, &ids, &mut module, false).unwrap();
             module.finalize_definitions().unwrap();
             // Exactly the private entry ABI defined above, called while its JIT allocation is live.
             let entry: extern "C" fn() -> i32 = unsafe { std::mem::transmute(module.get_finalized_function(entry)) };

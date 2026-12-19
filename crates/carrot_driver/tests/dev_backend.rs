@@ -19,7 +19,11 @@ impl Temp {
 
     fn driver(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_carrot"));
-        command.current_dir(&self.0).env("CARROT_HOME", self.0.join("home")).env("CARROT_JOBS", "1");
+        command
+            .current_dir(&self.0)
+            .env("CARROT_HOME", self.0.join("home"))
+            .env("CARROT_JOBS", "1")
+            .env_remove("CARROT_CRANELIFT_RUNTIME_EXPERIMENT");
         command
     }
 }
@@ -226,4 +230,93 @@ fn automatic_file_cache_is_reused_and_isolated_from_explicit_llvm() {
         output(tmp.driver().env("CARROT_CC", &missing_cc).args(["run", "--backend=llvm", "--offline", "main.ct"]));
     assert!(!llvm.status.success(), "explicit LLVM cannot take the automatic artifact");
     assert!(llvm.stdout.is_empty());
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+fn canonical_runtime_aot_flushes_and_uses_native_panic_header() {
+    let tmp = Temp::new();
+    let source = tmp.0.join("main.ct");
+    let native = |backend: &str| {
+        let mut command = tmp.driver();
+        if backend == "cranelift" {
+            command.env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1");
+        }
+        output(command.args(["run", "--backend", backend, "--offline", "main.ct"]))
+    };
+    std::fs::write(
+        &source,
+        r#"
+fn main() {
+    print("first ")
+    println("♠")
+    println("")
+    eprint("err")
+    eprintln("")
+    print("flush on return")
+}
+"#,
+    )
+    .unwrap();
+    let llvm = native("llvm");
+    let canonical = native("cranelift");
+    assert!(llvm.status.success(), "{}", String::from_utf8_lossy(&llvm.stderr));
+    assert!(canonical.status.success(), "{}", String::from_utf8_lossy(&canonical.stderr));
+    assert_eq!(canonical.stdout, "first ♠\n\nflush on return".as_bytes());
+    assert_eq!(canonical.stdout, llvm.stdout);
+    assert_eq!(canonical.stderr, b"err\n");
+    assert_eq!(canonical.stderr, llvm.stderr);
+
+    std::fs::write(
+        &source,
+        r#"
+fn main() {
+    print("flush on panic")
+    panic("explicit native panic")
+}
+"#,
+    )
+    .unwrap();
+    let llvm = native("llvm");
+    let canonical = native("cranelift");
+    assert_eq!(llvm.status.code(), Some(134));
+    assert_eq!(canonical.status.code(), llvm.status.code());
+    assert_eq!(canonical.stdout, b"flush on panic");
+    assert_eq!(canonical.stdout, llvm.stdout);
+    // Compare canonical message and snippet; this probe does not promise native unwinding/frame parity.
+    let llvm = String::from_utf8_lossy(&llvm.stderr);
+    let canonical = String::from_utf8_lossy(&canonical.stderr);
+    let llvm = llvm.split("stack backtrace:").next().unwrap();
+    let canonical = canonical.split("stack backtrace:").next().unwrap();
+    assert!(canonical.contains("panic: explicit native panic"), "{canonical}");
+    assert_eq!(canonical, llvm);
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+fn canonical_runtime_aot_declines_unmatched_dynamic_panic_without_writing_output() {
+    let tmp = Temp::new();
+    let source = tmp.0.join("main.ct");
+    std::fs::write(
+        &source,
+        "fn divide(n: i32, d: i32): i32 { n / d }\nfn main() { if divide(6, 2) == 3 { println(\"valid\") } }\n",
+    )
+    .unwrap();
+    let llvm = verbose_run(&tmp, "--backend=llvm");
+    assert_result("checked division", "LLVM", &llvm, 0, b"valid\n");
+    let expected = tmp.0.join("unchanged");
+    std::fs::write(&expected, b"do not replace").unwrap();
+    let status = output(tmp.driver().env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1").args([
+        "build",
+        "--backend",
+        "cranelift",
+        "--offline",
+        "main.ct",
+        "-o",
+        "unchanged",
+    ]));
+    assert_eq!(status.status.code(), Some(1));
+    let diagnostics = String::from_utf8_lossy(&status.stderr);
+    assert!(diagnostics.contains("dynamic checked arithmetic or assertions"), "{diagnostics}");
+    assert_eq!(std::fs::read(expected).unwrap(), b"do not replace");
 }

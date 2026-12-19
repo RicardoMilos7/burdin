@@ -130,7 +130,14 @@ pub(crate) fn try_automatic(
     Ok(false)
 }
 
+fn canonical_runtime_requested() -> bool {
+    std::env::var_os("CARROT_CRANELIFT_RUNTIME_EXPERIMENT").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 pub(crate) fn dispatch(args: &Args, options: &CompileOptions, argv: &[String], child: bool) -> ExitCode {
+    if args.jit && canonical_runtime_requested() {
+        return cli::usage_error(&args.command, "the private canonical-runtime experiment is AOT-only");
+    }
     if child && !args.jit {
         return cli::usage_error("run", "the JIT child requires `--jit`");
     }
@@ -237,6 +244,7 @@ fn execute(args: &Args, options: &CompileOptions) -> Result<ExitCode, ExitCode> 
         eprintln!("error: Cranelift: {message}");
         ExitCode::from(1)
     };
+    let canonical_runtime = canonical_runtime_requested();
     let started = Instant::now();
     if args.jit {
         // This is the dedicated JIT child. open_front_end().check() ran the checked frontend, including
@@ -250,13 +258,23 @@ fn execute(args: &Args, options: &CompileOptions) -> Result<ExitCode, ExitCode> 
     }
     let work = crate::TempDir::new().map_err(|error| fail(error.to_string()))?;
     let obj = work.path.join("program.o");
-    cranelift::emit_object(&program, &sources, &obj, &opts).map_err(fail)?;
+    let (objects, link_options) = if canonical_runtime {
+        let support = work.path.join("process-runtime.o");
+        cranelift::emit_canonical_process_objects(&program, &sources, &obj, &support, &opts).map_err(fail)?;
+        if options.verbose {
+            eprintln!("codegen backend: Cranelift (private canonical-runtime AOT probe)");
+        }
+        (vec![obj, support], crate::LinkOptions::program(options))
+    } else {
+        cranelift::emit_object(&program, &sources, &obj, &opts).map_err(fail)?;
+        (vec![obj], crate::LinkOptions::default())
+    };
     if options.verbose {
         eprintln!("phase Cranelift codegen: {}", crate::format_ms(started.elapsed()));
     }
     let exe = work.path.join("program");
     let started = Instant::now();
-    crate::link(&[obj], &exe, &[], &crate::LinkOptions::default()).map_err(fail)?;
+    crate::link(&objects, &exe, &[], &link_options).map_err(fail)?;
     if options.verbose {
         eprintln!("phase link: {}", crate::format_ms(started.elapsed()));
     }
