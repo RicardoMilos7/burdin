@@ -65,6 +65,8 @@ struct CxUnsavedFile {
     length: c_ulong,
 }
 
+type InclusionVisitor = extern "C" fn(*mut c_void, *mut CxSourceLocation, c_uint, *mut c_void);
+
 type Visitor = extern "C" fn(CxCursor, CxCursor, *mut c_void) -> c_int;
 
 // --- The function table -----------------------------------------------------------------------------------------
@@ -102,6 +104,7 @@ api! {
     fn clang_formatDiagnostic(*mut c_void, c_uint) -> CxString;
     fn clang_defaultDiagnosticDisplayOptions() -> c_uint;
     fn clang_disposeDiagnostic(*mut c_void);
+    fn clang_getInclusions(*mut c_void, InclusionVisitor, *mut c_void);
     fn clang_getTranslationUnitCursor(*mut c_void) -> CxCursor;
     fn clang_visitChildren(CxCursor, Visitor, *mut c_void) -> c_uint;
     fn clang_getCursorKind(CxCursor) -> c_int;
@@ -517,6 +520,30 @@ impl TranslationUnit {
             }
             found
         }
+    }
+
+    /// Every file read by the C preprocessor, including the main header and transitive/system includes.
+    /// A stable, canonical path list can be used as content-keyed build-script inputs.
+    pub fn inputs(&self) -> Vec<PathBuf> {
+        struct State<'a> {
+            api: &'a Api,
+            paths: Vec<PathBuf>,
+        }
+        extern "C" fn visit(file: *mut c_void, _: *mut CxSourceLocation, _: c_uint, data: *mut c_void) {
+            // SAFETY: libclang calls synchronously with the State passed below and a live CXFile.
+            let state = unsafe { &mut *data.cast::<State<'_>>() };
+            let name = unsafe { take_string(state.api, (state.api.clang_getFileName)(file)) };
+            if !name.is_empty() {
+                let path = PathBuf::from(name);
+                state.paths.push(path.canonicalize().unwrap_or(path));
+            }
+        }
+        let mut state = State { api: &self.api, paths: Vec::new() };
+        // SAFETY: the translation unit and State live throughout the synchronous visitor call.
+        unsafe { (self.api.clang_getInclusions)(self.unit, visit, (&mut state as *mut State<'_>).cast()) };
+        state.paths.sort();
+        state.paths.dedup();
+        state.paths
     }
 
     /// The translation unit's own cursor: the parent of every top-level declaration.

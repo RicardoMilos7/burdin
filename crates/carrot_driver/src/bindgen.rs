@@ -27,6 +27,7 @@ struct Request {
     include_headers: Vec<String>,
     wrappers: Option<String>,
     wrapper_include: Option<String>,
+    inputs: Option<String>,
     /// How `--export` renders its diagnostics; it is the same group every other command takes.
     diagnostics: DiagnosticOptions,
 }
@@ -43,7 +44,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         if request.header.is_some() || request.export.is_some() {
             return usage_error("`--rust` takes a crate, not a header or `--export`");
         }
-        if !request.clang_args.is_empty() || request.wrappers.is_some() || request.wrapper_include.is_some() {
+        if !request.clang_args.is_empty()
+            || request.wrappers.is_some()
+            || request.wrapper_include.is_some()
+            || request.inputs.is_some()
+        {
             return usage_error("`--rust` takes no C compiler options and no wrapper options");
         }
         let Some(shim) = request.shim.clone() else {
@@ -58,7 +63,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         if request.header.is_some() {
             return usage_error("`--export` takes a package or file, not a header");
         }
-        if !request.clang_args.is_empty() || request.wrappers.is_some() || request.wrapper_include.is_some() {
+        if !request.clang_args.is_empty()
+            || request.wrappers.is_some()
+            || request.wrapper_include.is_some()
+            || request.inputs.is_some()
+        {
             return usage_error("`--export` takes no C compiler options and no wrapper options");
         }
         return crate::export::run(Path::new(target), Path::new(&out), request.guard.as_deref(), &request.diagnostics);
@@ -169,6 +178,36 @@ fn import(request: &Request, header: &str, out: &str) -> ExitCode {
     {
         return code;
     }
+    if let Some(path) = &request.inputs {
+        let mut previous = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                eprintln!("error: cannot read {path}: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        if !previous.is_empty() && !previous.ends_with('\n') {
+            previous.push('\n');
+        }
+        for input in &generated.inputs {
+            let Some(text) = input.to_str() else {
+                eprintln!("error: cannot record a non-UTF-8 bindgen input");
+                return ExitCode::from(2);
+            };
+            if text.contains(['\n', '\r']) || text.trim() != text || text.starts_with('#') {
+                eprintln!("error: cannot record bindgen input as a build-script input line: {text:?}");
+                return ExitCode::from(2);
+            }
+            if !previous.lines().any(|line| line == text) {
+                previous.push_str(text);
+                previous.push('\n');
+            }
+        }
+        if let Err(code) = write_file(path, &previous) {
+            return code;
+        }
+    }
     ExitCode::SUCCESS
 }
 
@@ -202,6 +241,7 @@ fn parse(args: &[String]) -> Result<Request, String> {
         include_headers: Vec::new(),
         wrappers: None,
         wrapper_include: None,
+        inputs: None,
         diagnostics: DiagnosticOptions::default(),
     };
     let mut iterator = args.iter();
@@ -229,6 +269,7 @@ fn parse(args: &[String]) -> Result<Request, String> {
             "--rust-toolchain" => request.rust_toolchain = Some(value("--rust-toolchain")?),
             "--rustdoc-json" => request.rustdoc_json = Some(value("--rustdoc-json")?),
             "--guard" => request.guard = Some(value("--guard")?),
+            "--inputs" => request.inputs = Some(value("--inputs")?),
             "--wrappers" => request.wrappers = Some(value("--wrappers")?),
             "--wrapper-include" => request.wrapper_include = Some(value("--wrapper-include")?),
             "--clang-arg" => request.clang_args.push(value("--clang-arg")?),

@@ -35,6 +35,8 @@ pub struct Output {
     pub wrappers: Option<String>,
     /// What was skipped or changed, one line each.
     pub warnings: Vec<String>,
+    /// Actual header inputs, including transitive/system includes, in sorted canonical path order.
+    pub inputs: Vec<PathBuf>,
 }
 
 /// Why a run failed.
@@ -77,7 +79,7 @@ pub fn generate(options: &Options) -> Result<Output, Error> {
         None => None,
     };
     let warnings = generated.module.notes.clone();
-    Ok(Output { module: generated.module.render(), wrappers, warnings })
+    Ok(Output { module: generated.module.render(), wrappers, warnings, inputs: unit.inputs() })
 }
 
 /// The command line the C front end is given: `-x c`, the caller's options, and on macOS the SDK's sysroot when the

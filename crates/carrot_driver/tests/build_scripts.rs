@@ -518,3 +518,76 @@ fn main() {
     assert!(!out_src.join("a.ct").exists(), "a generated module the script stopped writing must not survive");
     assert!(out_src.join("b.ct").is_file(), "the module the script still writes is present");
 }
+
+#[test]
+fn bindgen_helper_records_transitive_headers_and_reuses_the_script_cache() {
+    let temp = TempDir::new("bindgen helper spaces");
+    let app = temp.path().join("package with spaces");
+    let run = temp.path().join("run");
+    package(
+        &app,
+        "helper",
+        &manifest("helper"),
+        Some(
+            r#"fn main(): Result<()> {
+    println("helper ran")
+    build.Bindgen.new("c/entry header.h")
+        .module("ffi.generated")
+        .include_dir("c/include dir")
+        .define("EXTRA=4")
+        .clang_arg("-std=c11")
+        .include_header("leaf.h")
+        .wrappers()
+        .generate()?
+    build.Bindgen.new("c/second.h").module("second").generate()?
+    Result.Ok(())
+}
+"#,
+        ),
+        "use ffi.generated.{ANSWER, EXTRA_VALUE}\n\nfn main() {\n    println(\"{}\", ANSWER + EXTRA_VALUE)\n}\n",
+    );
+    write(
+        &app.join("c/entry header.h"),
+        "#include <leaf.h>\n#define EXTRA_VALUE EXTRA\nstatic inline int add_one(int x) { return x + 1; }\n",
+    );
+    write(&app.join("c/include dir/leaf.h"), "#define ANSWER 11\n");
+    write(&app.join("c/second.h"), "#define OTHER 2\n");
+    let built = carrot(&run, &["build", path_text(&app), "--emit-deps", "deps.txt"]);
+    succeed(&built, "the build-script binding helper");
+    assert!(stderr(&built).contains("helper ran"));
+    let out = app.join("target/carrot/debug");
+    let inputs = read(&out.join("inputs"));
+    for input in ["c/entry header.h", "c/include dir/leaf.h", "c/second.h"] {
+        let canonical = app.join(input).canonicalize().unwrap();
+        assert!(inputs.lines().any(|line| Path::new(line) == canonical), "missing input {input}: {inputs}");
+        assert!(read(&run.join("deps.txt")).contains(input), "--emit-deps includes {input}");
+    }
+    assert!(out.join("bindgen/ffi/generated/wrappers.c").is_file());
+    let reused = carrot(&run, &["build", path_text(&app)]);
+    succeed(&reused, "the cached binding build");
+    assert!(!stderr(&reused).contains("helper ran"), "unchanged inputs reuse the script");
+    write(&app.join("c/include dir/leaf.h"), "#define ANSWER 17\n");
+    let changed = carrot(&run, &["build", path_text(&app)]);
+    succeed(&changed, "the transitive-header rebuild");
+    assert!(stderr(&changed).contains("helper ran"), "a transitive edit reruns bindgen");
+    assert!(read(&out.join("src/ffi/generated.ct")).contains("17"));
+}
+
+#[test]
+fn bindgen_helper_invalid_modules_fail_before_loading_libclang() {
+    let temp = TempDir::new("bindgen-invalid-module");
+    let app = temp.path().join("app");
+    package(
+        &app,
+        "helper",
+        &manifest("helper"),
+        Some(
+            "fn main(): Result<()> {\n    build.Bindgen.new(\"missing.h\").module(\"../escape\").generate()?\n    Result.Ok(())\n}\n",
+        ),
+        "fn main() {}\n",
+    );
+    let output = carrot(temp.path(), &["build", path_text(&app)]);
+    let errors = fail(&output);
+    assert!(errors.contains("E0261") && errors.contains("invalid module name"), "{errors}");
+    assert!(!app.join("target/carrot/escape.ct").exists());
+}

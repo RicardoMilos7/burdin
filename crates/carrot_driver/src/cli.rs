@@ -1745,6 +1745,7 @@ fn bindgen() -> Command {
                         "Also emit declarations from included headers matching this path, suffix, or directory prefix; may repeat",
                     )
                     .action(ArgAction::Append),
+                    option("inputs", "file", "Append actual header dependencies to a build-script input list"),
                     option("wrappers", "file.c", "Write C wrappers for the functions that need them to this file"),
                     option("wrapper-include", "text", "The #include line the wrapper file starts with"),
                 ]

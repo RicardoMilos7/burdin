@@ -338,3 +338,12 @@ own, and the generated module's constant, struct size, enumeration, and libc `st
 The parts the black-box check cannot reach are unit tests in the crate: `crates/carrot_bindgen/src/macros.rs` for
 the evaluation of macro bodies, `model.rs` for the rendering of each layout, and `export.rs` for C's spelling of a
 type.
+
+## BG12. Build-script dependency output
+
+`--inputs <file>` on a C-header import appends actual preprocessor input paths (including the main header and
+transitive/system includes) in canonical sorted order to a UTF-8 build-script input list. It preserves existing
+lines and omits duplicate paths; it is not a Makefile depfile. Paths containing CR/LF or otherwise not representable
+as an input line fail with status 2. This option is invalid with `--export` and `--rust`. It does not change which
+included declarations are emitted (`--include-header` remains independent). `build.Bindgen` uses it for the ordinary
+BS5 cache; see BS9 for its explicit file, target, wrapper and library-link policy.

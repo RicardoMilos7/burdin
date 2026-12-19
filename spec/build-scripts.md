@@ -187,3 +187,64 @@ path and every failure path with its code and exit status, the stdout/stderr spl
 environment, every rerun rule, and the dependency grant (including `carrot test -p`, where the selected package is the
 entry and its own script is trusted); `cargo test --workspace` runs it. The generator itself is covered by
 `carrot_test_driver check_bindgen` (`spec/bindgen.md`).
+
+## BS9. The `build.Bindgen` helper
+
+Issue #1779 adds a standard-library wrapper around BS7, without a new compiler import form:
+
+```carrot
+fn main(): Result<()> {
+    build.Bindgen.new("c/strings.h").module("bindings").generate()?
+    Result.Ok(())
+}
+```
+
+`Bindgen.new(header)` selects **one C header**, not a C implementation or shared library. `module(name)` selects
+an ASCII dotted module path (default `bindings`); reserved words, empty components, separators, and `..` are
+rejected before invoking the generator. `ffi.geometry` writes `<out>/src/ffi/geometry.ct`. Separate calls can
+create separate modules, but a second call cannot replace the first call's output. Include multiple headers through
+a user-authored umbrella header if they need one C preprocessor namespace; concatenating generated modules does
+not merge their C namespaces.
+
+The builder's consuming methods can be chained:
+
+- `include_dir(path)`, `define("NAME=value")`, and `clang_arg(argument)` forward the corresponding clang options.
+- `include_header(pattern)` forwards BG2's included-declaration filter. This does **not** control dependency tracking.
+- `wrappers()` requests `<out>/bindgen/<module path>/wrappers.c` for BG8 static-inline wrappers.
+  `wrapper_include(text)` optionally selects the wrapper's include spelling.
+- `input(path)` adds another BS5 file or recursively watched directory. For example, declaring an include search
+  directory tracks new/removed files that could change which header wins a search. The path must fit one input
+  line (no newlines, leading `#`, or surrounding whitespace).
+
+`generate(): Result<Bindings>` starts the exact `CARROT` executable with `process.Command`, explicit argv, and the
+package working directory. Header and option paths may contain spaces; **no shell quoting or expansion occurs**.
+The header must not start with `-` (write `./-name.h`). The helper requires the driver's `CARROT`,
+`CARROT_MANIFEST_DIR`, `CARROT_OUT_DIR`, and `CARROT_BUILD_TARGET` environment. Calling it from an ordinary
+one-file program without that context fails; one-file targets do not implicitly gain build scripts. A script still
+requires the same dependency grant as BS2. Libclang is loaded only in the child `bindgen` command, never added as a
+compiler link dependency.
+
+`Bindings.module_path` names the generated Carrot source. `Bindings.wrappers` is `Some(path)` when requested.
+The helper **does not compile C**, execute wrappers, discover a native toolchain, or load a shared library. The
+script may compile the returned source with a separate explicit `process.Command`; C include/define/target flags
+must match generation. Link the resulting object/archive through existing `[link] libs`/`--link-lib` rules (PKG34),
+whose file paths are not inferred by this helper. System libraries belong in the same manifest table. Compiling a
+C source file and importing its header remain intentionally separate operations.
+
+The driver passes the package target in `CARROT_BUILD_TARGET`, even though the script itself is compiled for the
+host. The helper supplies it as clang's `--target` before caller-specified clang arguments. A caller needing a target
+SDK/sysroot must pass it explicitly; a missing SDK/header is an error, not a fallback to host layouts. Script cache
+keys include this target. Packed-record and C call safety rules are unchanged.
+
+On successful generation, `bindgen --inputs <out>/inputs` appends the canonical main header and every actual
+transitive/system header read by libclang, deduplicating paths and preserving previous input lines. Thus multiple
+helper calls retain each other's dependencies, and a transitive header change participates in both BS5 reruns and
+`--emit-deps`. The generated C wrapper is also recorded as an input so editing/deleting it invalidates a successful
+cached script. Header names that cannot fit the UTF-8 input-line format fail rather than being silently untracked.
+Arbitrary `clang_arg` files (response files, custom SDK configuration), environment-selected toolchain changes, and
+additional wrapper compilation inputs must still be declared with `input` or otherwise handled by the script;
+this is not a hermetic C build system.
+
+Generator warnings remain visible on stderr. A nonzero generator exit or signal returns `BindgenError.Failed`;
+configuration errors use `BindgenError.Config`, and process/filesystem failures retain their ordinary errors through
+`AnyError`. A script which propagates any of these with `?` fails with E0261 and does not create a fresh cache key.

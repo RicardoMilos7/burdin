@@ -205,6 +205,7 @@ fn key_header(fingerprint: &str, profile: &str, script: &[u8], manifest: &[u8]) 
         KEY_VERSION.to_string(),
         format!("compiler {fingerprint}"),
         format!("profile {profile}"),
+        format!("target {}", carrot_tir::target::current().triple()),
         format!("script {:016x}", hash_bytes(script)),
         format!("manifest {:016x}", hash_bytes(manifest)),
     ]
@@ -378,6 +379,7 @@ fn run_program(exe: &Path, dir: &Path, out: &Path, profile: &str) -> std::io::Re
     command.env("CARROT_MANIFEST_DIR", &script_dir);
     command.env("CARROT_OUT_DIR", &script_out);
     command.env("CARROT_PROFILE", profile);
+    command.env("CARROT_BUILD_TARGET", carrot_tir::target::current().triple());
     if let Ok(current) = std::env::current_exe() {
         command.env("CARROT", &current);
         if let Some(parent) = current.parent() {
