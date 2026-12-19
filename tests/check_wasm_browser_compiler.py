@@ -7,14 +7,16 @@ This suite uses the actual Carrot compiler, not a C stand-in.
 
 import argparse
 from functools import partial
-from html.parser import HTMLParser
+import json
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
+import time
 
 from check_wasm import (
     Case, FIXTURES as WASI_FIXTURES, PROGRAMS as WASI_PROGRAMS, ROOT, UNIT_TESTS as WASI_UNIT_TESTS, assert_marked_refusal,
@@ -28,34 +30,9 @@ TARGET = ("--target", "wasm32-unknown-unknown")
 # includes argv (supplied explicitly, not the ambient environment), stdout,
 # stderr, exit, UTF-8, allocators, consts, generics, and build scripts.
 PROGRAMS = tuple(item for item in WASI_PROGRAMS if item != "m24_stdlib/io_stdin_read_bytes.ct")
-UNIT_TESTS = tuple(item for item in WASI_UNIT_TESTS if not item[0].startswith("wasm/"))
-
-
-class QuietHandler(SimpleHTTPRequestHandler):
-    def log_message(self, _format, *_args):
-        pass
-
-
-class BrowserResult(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.value = None
-        self.open = False
-        self.result = ""
-
-    def handle_starttag(self, tag, attrs):
-        info = dict(attrs)
-        if tag == "pre" and info.get("id") == "carrot-result":
-            self.value = info.get("data-state")
-            self.open = True
-
-    def handle_endtag(self, tag):
-        if tag == "pre":
-            self.open = False
-
-    def handle_data(self, data):
-        if self.open:
-            self.result += data
+UNIT_TESTS = tuple(item for item in WASI_UNIT_TESTS if not item[0].startswith("wasm/")) + (
+    ("m24_stdlib/float_math_exact.ct", "", 4),
+)
 
 
 def in_chromium(chromium, folder, script, expected, cwd, env):
@@ -64,44 +41,80 @@ def in_chromium(chromium, folder, script, expected, cwd, env):
     page = folder / "index.html"
     page.write_text(
         f'''<!doctype html><meta charset="utf-8"><title>Carrot browser conformance</title>
-<pre id="carrot-result" data-state="pending"></pre>
+<pre id="carrot-result"></pre>
 <script type="module">
 const status = document.getElementById("carrot-result");
+let result;
 try {{
     const {{verify}} = await import("./{script}");
-    status.textContent = await verify();
-    status.dataset.state = "passed";
+    result = {{ok: true, text: await verify()}};
 }} catch (error) {{
-    status.textContent = String(error?.stack ?? error);
-    status.dataset.state = "failed";
+    result = {{ok: false, text: String(error?.stack ?? error)}};
 }}
+status.textContent = result.text;
+await fetch("/__result", {{method: "POST", body: JSON.stringify(result)}});
 </script>''',
         encoding="utf-8",
     )
-    handler = partial(QuietHandler, directory=folder)
+    complete = Event()
+    reports = []
+
+    class Handler(SimpleHTTPRequestHandler):
+        def log_message(self, _format, *_args):
+            pass
+
+        def do_POST(self):
+            if self.path != "/__result":
+                self.send_error(404)
+                return
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 16384:
+                self.send_error(400)
+                return
+            reports.append(self.rfile.read(size))
+            self.send_response(204)
+            self.end_headers()
+            complete.set()
+
+    handler = partial(Handler, directory=folder)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         server.daemon_threads = True
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             url = f"http://127.0.0.1:{server.server_port}/index.html"
-            with tempfile.TemporaryDirectory(prefix="chrome-profile-", dir=cwd) as profile:
-                result = run(
-                    [chromium, "--headless", "--disable-gpu", "--disable-background-networking", "--no-first-run",
-                     "--no-proxy-server", f"--user-data-dir={profile}", "--dump-dom", "--virtual-time-budget=10000", url],
-                    cwd=cwd, env=env,
-                )
+            with tempfile.TemporaryDirectory(prefix="chrome-profile-", dir=cwd) as profile, tempfile.TemporaryFile() as log:
+                # A continuous page event loop, not --dump-dom: dump-dom can
+                # finish before a promise or a fetch on the page has settled.
+                cmd = [
+                    chromium, "--headless", "--disable-gpu", "--disable-background-networking", "--no-first-run",
+                    "--no-proxy-server", "--remote-debugging-port=0", f"--user-data-dir={profile}", url,
+                ]
+                process = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                try:
+                    deadline = time.monotonic() + 30
+                    while not complete.wait(0.1) and process.poll() is None and time.monotonic() < deadline:
+                        pass
+                    if not complete.is_set():
+                        log.seek(0, os.SEEK_END)
+                        log.seek(max(0, log.tell() - 6000))
+                        raise RuntimeError(f"Chromium did not report a result (exit {process.poll()}): {log.read()!r}")
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
         finally:
             server.shutdown()
             thread.join()
-    success(result)
-    page_result = BrowserResult()
-    page_result.feed(result.stdout.decode("utf-8"))
-    require((page_result.value, page_result.result) == ("passed", expected),
-            f"Chromium conformance result: {page_result.value} {page_result.result!r}\n{describe(result)}")
+    observed = json.loads(reports[0])
+    require(observed == {"ok": True, "text": expected}, f"Chromium conformance result: {observed!r}")
 
 
-def keyboard_and_output_programs(carrot, node, profile, cwd, env):
+def program_matrix(carrot, node, profile, cwd, env):
     modules = []
     for i, relative in enumerate(PROGRAMS):
         case = parity_case(relative)
@@ -120,6 +133,16 @@ def keyboard_and_output_programs(carrot, node, profile, cwd, env):
     expected = (0, b"32-bit browser target\n", b"")
     build(carrot, Case(source, source), profile, artifact, TARGET, cwd, env)
     compare("browser target facts", run([node, "--", artifact.with_suffix(".mjs"), artifact], cwd=cwd, env=env), expected)
+    modules.append(artifact)
+    source = FIXTURES / "numeric.ct"
+    numeric = Case(source, source)
+    native = cwd / "numeric-native"
+    artifact = cwd / "numeric.wasm"
+    expected = (0, b"numeric 1.25 -0.5\n", b"")
+    build(carrot, numeric, profile, native, (), cwd, env)
+    compare("native clocks/entropy/float math", run([native], cwd=cwd, env=env), expected)
+    build(carrot, numeric, profile, artifact, TARGET, cwd, env)
+    compare("browser clocks/entropy/float math", run([node, "--", artifact.with_suffix(".mjs"), artifact], cwd=cwd, env=env), expected)
     modules.append(artifact)
     success(run([node, FIXTURES / "verify_modules.mjs", *modules], cwd=cwd, env=env))
 
@@ -145,6 +168,35 @@ def headless_hello(carrot, chromium, profile, cwd, env):
     in_chromium(chromium, folder, script, "browser compiler hello passed", cwd, env)
 
 
+
+def typed_interop(carrot, node, chromium, profile, cwd, env):
+    project = ROOT / "packages" / "browser" / "examples" / "web"
+    folder = cwd / "typed-page"
+    folder.mkdir()
+    artifact = folder / "typed.wasm"
+    build(carrot, Case(project / "src/main.ct", project), profile, artifact, TARGET, cwd, env)
+    shutil.copyfile(project / "verify.mjs", folder / "api_verify.mjs")
+    script = folder / "typed_browser.mjs"
+    shutil.copyfile(FIXTURES / script.name, script)
+    expected = "browser API interoperability passed"
+    program = f"import {{verify}} from {json.dumps(script.as_uri())}; console.log(await verify());"
+    result = run([node, "--input-type=module", "-e", program], cwd=cwd, env=env)
+    compare("typed browser API under Node", result, (0, (expected + "\n").encode(), b""))
+    in_chromium(chromium, folder, script.name, expected, cwd, env)
+
+
+def cli_refusals(carrot, cwd, env):
+    source = ROOT / "tests" / "m01_hello" / "hello.ct"
+    for extra, diagnostic in (
+        (("--sanitize", "address"), b"`--target` cannot be combined"),
+        (("--pgo-generate",), b"profile-guided optimization"),
+        (("--link-lib", "not-a-browser-library"), b"`--link-lib` is not supported"),
+        (("--backend", "cranelift"), b"`--backend cranelift` is not supported"),
+    ):
+        result = run([carrot, "build", source, *TARGET, *extra], cwd=cwd, env=env)
+        require(result.returncode == 2 and diagnostic in result.stderr, describe(result))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--carrot", default=os.environ.get("CARROT", ROOT / "target/ci/carrot"))
@@ -165,11 +217,13 @@ def main():
             work = cwd / label
             work.mkdir()
             profile = ("--release",) if label == "release" else ()
-            keyboard_and_output_programs(carrot, node, profile, work, env)
+            program_matrix(carrot, node, profile, work, env)
             direct_cli_runs(carrot, profile, work, env)
             headless_hello(carrot, chromium, profile, work, env)
-            print(f"{label}: {len(PROGRAMS)} native/Node pairs, target facts and module validation, "
-                  f"{len(UNIT_TESTS)} unit selections, CLI run, and real headless Chromium")
+            typed_interop(carrot, node, chromium, profile, work, env)
+            print(f"{label}: {len(PROGRAMS)} native/Node pairs, numeric/clock/entropy, target facts and module validation, "
+                  f"{len(UNIT_TESTS)} unit selections, CLI run, real Chromium, typed Promise/DOM interop")
+        cli_refusals(carrot, cwd, env)
         paths = sorted((WASI_FIXTURES / "refusals").glob("*.ct")) + sorted((FIXTURES / "refusals").glob("*.ct"))
         for fixture in paths:
             assert_marked_refusal(carrot, fixture, cwd, env, target=TARGET)

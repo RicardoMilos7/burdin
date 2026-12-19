@@ -1,0 +1,17 @@
+use std.random.Random
+use std.time.{Instant, SystemTime}
+
+fn main() {
+    let a: f64 = 0.1
+    let b: f32 = -0.5
+    assert_eq(a.mul_add(10.0, -1.0).to_bits(), 0x3c90000000000000)
+    assert(((f64.PI / 2.0).sin() - 1.0).abs() < 0.000000000000001)
+    assert_eq((3.0).hypot(4.0), 5.0)
+    assert(SystemTime.now().unix_secs() > 1600000000)
+    let before = Instant.now()
+    assert(Instant.now() >= before)
+    let mut first = Random.from_entropy()
+    let mut second = Random.from_entropy()
+    assert((first.next_u64(), first.next_u64()) != (second.next_u64(), second.next_u64()))
+    println("numeric {} {}", 1.25, b)
+}
