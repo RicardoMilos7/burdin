@@ -2544,3 +2544,24 @@ fn main() {}
 <!-- /error-example -->
 
 **How to fix:** replace the native binding with Carrot code or use a package selected only for a native target.
+
+## E0315: synchronous OS services on browser WebAssembly
+
+A browser module cannot open OS files, read or modify the environment or
+working directory, read standard input, or put the browser thread to sleep
+(WB6). It can receive data from JavaScript and use a host timer asynchronously.
+WASI is a different target and can use those services when its runner grants
+the relevant capabilities.
+
+<!-- error-example: E0315 mode=wasm-browser -->
+```carrot
+use std.fs
+
+fn main() {
+    let _ = fs.read("settings.txt") //~ E0315
+}
+```
+<!-- /error-example -->
+
+**How to fix:** have the JavaScript host pass bytes, settings, or an
+asynchronous timer result through the browser bridge.

@@ -496,6 +496,7 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0312 | A reachable child-process or pipe operation on WebAssembly, where only exiting the current program is supported (WA6) |
 | E0313 | A reachable native dynamic-library, terminal or memory-map operation on WebAssembly (WA6) |
 | E0314 | A native C ABI declaration, call, or library linkage on WebAssembly (WA6) |
+| E0315 | An OS file, environment, console input or synchronous sleep operation on browser WebAssembly (WB6) |
 
 Target-typed initializers (`spec/target-typing.md`, TT12) add no code: their errors are E0001, E0002, and E0003, which
 are registered above.

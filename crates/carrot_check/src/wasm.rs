@@ -37,6 +37,7 @@ enum Feature {
     Process,
     NativeService,
     NativeFfi,
+    BrowserOsService,
 }
 
 impl Feature {
@@ -47,6 +48,9 @@ impl Feature {
             Self::Process => (Code::WASM_PROCESS, "launching OS processes and using their pipes"),
             Self::NativeService => (Code::WASM_NATIVE_SERVICE, "native libraries, terminals, and memory maps"),
             Self::NativeFfi => (Code::WASM_NATIVE_FFI, "native C ABI calls"),
+            Self::BrowserOsService => {
+                (Code::BROWSER_OS_SERVICE, "OS files, environment variables, standard input, and synchronous sleep")
+            }
         }
     }
 }
@@ -230,6 +234,44 @@ impl Visit for Walk<'_> {
                     self.function(f, e.span);
                 }
             }
+            ExprKind::Builtin(
+                Builtin::ReadToString
+                | Builtin::WriteFile
+                | Builtin::FileOpen
+                | Builtin::FileRead
+                | Builtin::FileWrite
+                | Builtin::FileSeek
+                | Builtin::FileSize
+                | Builtin::FileSync
+                | Builtin::FileSetLen
+                | Builtin::FileClose
+                | Builtin::FileError
+                | Builtin::ReadDir
+                | Builtin::DirOpen
+                | Builtin::DirNext
+                | Builtin::DirClose
+                | Builtin::CreateDir
+                | Builtin::RemoveDir
+                | Builtin::RemoveFile
+                | Builtin::RenamePath
+                | Builtin::Metadata
+                | Builtin::Canonicalize
+                | Builtin::EnvGet
+                | Builtin::EnvSet
+                | Builtin::EnvSetBytes
+                | Builtin::EnvRemove
+                | Builtin::EnvList
+                | Builtin::CurrentDir
+                | Builtin::SetCurrentDir
+                | Builtin::SetCurrentDirBytes
+                | Builtin::StdinReadLine
+                | Builtin::StdinReadToString
+                | Builtin::StdinRead
+                | Builtin::StdinReadUntil
+                | Builtin::StdinError
+                | Builtin::Sleep,
+                ..,
+            ) if self.target == "wasm32-unknown-unknown" => self.report(Feature::BrowserOsService, e.span),
             ExprKind::Builtin(Builtin::DnsLookup, ..) => self.report(Feature::Network, e.span),
             ExprKind::Builtin(Builtin::Rt(_), ..) => self.report(Feature::Concurrency, e.span),
             ExprKind::Builtin(

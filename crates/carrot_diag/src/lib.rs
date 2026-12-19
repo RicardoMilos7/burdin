@@ -435,6 +435,8 @@ impl Code {
     pub const WASM_NATIVE_SERVICE: Code = Code("E0313");
     /// Native C ABI calls, declarations and linking are not available on WebAssembly (WA6).
     pub const WASM_NATIVE_FFI: Code = Code("E0314");
+    /// The browser has no synchronous OS file, environment, input, or sleep facility.
+    pub const BROWSER_OS_SERVICE: Code = Code("E0315");
     /// Not in the registry: a construct the language has but this compiler does not implement yet.
     /// Every remaining site is assigned to a milestone in `spec/e9000-audit.md`, and `carrot_test_driver check_e9000`
     /// fails when a site is unassigned, stale, or belongs to a milestone that has shipped.
