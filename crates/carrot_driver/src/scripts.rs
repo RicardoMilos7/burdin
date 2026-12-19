@@ -7,7 +7,7 @@ use crate::{Args, CompileOptions, TempDir, compile_bin_with_policy};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 /// The binary's name inside one cache entry. It does not depend on the script's name, so the key alone decides
 /// where a script's build lives.
@@ -16,7 +16,8 @@ const BINARY: &str = "script";
 /// The file name of a script's binary: `script` plus the platform's executable suffix (`.exe` on Windows, nothing
 /// elsewhere). `EXE_EXTENSION` has no dot, so it cannot be appended to a name directly.
 fn binary_name() -> String {
-    format!("{BINARY}{}", std::env::consts::EXE_SUFFIX)
+    let suffix = crate::platform::exe_extension();
+    if suffix.is_empty() { BINARY.to_string() } else { format!("{BINARY}.{suffix}") }
 }
 
 /// Runs a one-file target from a content-addressed cache when eligible (`spec/scripts.md`, SC5; `spec/target.md`,
@@ -125,6 +126,9 @@ fn content_key(
     if automatic_cranelift {
         "automatic-cranelift-v1".hash(&mut hasher);
     }
+    if crate::platform::wasi() {
+        carrot_tir::target::current().triple().hash(&mut hasher);
+    }
     env!("CARROT_VERSION").hash(&mut hasher);
     env!("CARROT_GIT_COMMIT").hash(&mut hasher);
     carrot_codegen::llvm_version().hash(&mut hasher);
@@ -196,7 +200,14 @@ fn build_and_run(
 }
 
 fn run_exe(exe: &Path, args: &Args) -> ExitCode {
-    match Command::new(exe).args(&args.program_args).status() {
+    let mut command = match crate::program_command(exe) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    match command.args(&args.program_args).status() {
         Ok(status) => ExitCode::from(crate::exit_code_of(status)),
         Err(e) => {
             eprintln!("error: cannot run {}: {e}", exe.display());

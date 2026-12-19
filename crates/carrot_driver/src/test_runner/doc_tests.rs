@@ -666,7 +666,7 @@ fn build_one(
         }));
     }
     let checked = checked.expect("no errors means checking produced a program");
-    let exe = dir.join("program").with_extension(std::env::consts::EXE_EXTENSION);
+    let exe = dir.join("program").with_extension(crate::platform::exe_extension());
     // The example links what the documented package and its dependencies link (`spec/packages.md`, PKG34).
     // Wrapping moves the test target into a path dependency. Preserve the target's existing native-bridge
     // permission by its canonical directory, not by accepting every dependency with an official name (#1729).

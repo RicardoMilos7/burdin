@@ -1,0 +1,140 @@
+//! WASI Preview 1 executable linking and the host runner (spec/wasm.md).
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::LinkOptions;
+
+/// Select a single executable, not a shell command. A wrapper may add its own configuration.
+fn runner() -> Result<PathBuf, String> {
+    let path = match std::env::var_os("CARROT_WASI_RUNNER").filter(|p| !p.is_empty()) {
+        Some(configured) => {
+            let path = PathBuf::from(&configured);
+            if path.components().count() > 1 || path.is_absolute() {
+                path
+            } else {
+                let name = configured.to_str().ok_or("CARROT_WASI_RUNNER is not a valid executable name")?;
+                crate::linker::find_on_path(name).ok_or_else(|| format!("cannot find runner `{name}` on PATH"))?
+            }
+        }
+        None => crate::linker::find_on_path("wasmtime")
+            .ok_or("no WASI runner found; install wasmtime or set CARROT_WASI_RUNNER to its executable")?,
+    };
+    path.canonicalize().map_err(|error| format!("cannot find WASI runner `{}`: {error}", path.display()))
+}
+
+/// Build the command before appending guest args. A separator *before* the absolute module path terminates
+/// Wasmtime's option parsing; inserting it after the module would instead pass `--` to the guest.
+fn command(
+    executable: &Path,
+    work: &Path,
+    mounts: &[&Path],
+    guest_env: &[(&OsStr, &OsStr)],
+) -> Result<Command, String> {
+    let mut command = Command::new(runner()?);
+    command.arg("run");
+    let mut cwd_mount = OsString::from("--dir=");
+    cwd_mount.push(work);
+    cwd_mount.push("::.");
+    command.arg(cwd_mount);
+    for mount in mounts {
+        let mut arg = OsString::from("--dir=");
+        arg.push(mount);
+        command.arg(arg);
+    }
+    for (name, value) in guest_env {
+        // Put only the name in argv. Explicitly inherited values stay in the process environment.
+        let mut arg = OsString::from("--env=");
+        arg.push(name);
+        command.arg(arg).env(name, value);
+    }
+    command.arg("--").arg(executable).current_dir(work);
+    Ok(command)
+}
+
+/// Run a normal program with an explicit current-directory preopen and no inherited guest environment.
+pub(crate) fn program(executable: &Path) -> Result<Command, String> {
+    let work = std::env::current_dir().map_err(|error| format!("cannot determine the working directory: {error}"))?;
+    command(executable, &work, &[], &[])
+}
+
+/// Only the test's own directories and explicit test configuration are visible to the guest.
+pub(crate) fn test(
+    executable: &Path,
+    work: &Path,
+    mounts: &[&Path],
+    test_environment: &Command,
+) -> Result<Command, String> {
+    let guest_env: Vec<_> = test_environment
+        .get_envs()
+        .filter_map(|(name, value)| {
+            // PATH and (on Windows) system environment variables exist only for the native loader.
+            if matches!(
+                name.to_str(),
+                Some(
+                    "PATH"
+                        | "SystemRoot"
+                        | "SystemDrive"
+                        | "windir"
+                        | "ComSpec"
+                        | "PATHEXT"
+                        | "NUMBER_OF_PROCESSORS"
+                        | "PROCESSOR_ARCHITECTURE"
+                        | "OS"
+                )
+            ) {
+                None
+            } else {
+                value.map(|value| (name, value))
+            }
+        })
+        .collect();
+    let mut command = command(executable, work, mounts, &guest_env)?;
+    command.env_clear();
+    // Keep the host-only Wasmtime code cache writable even if HOME is read-only. Prefer a configured
+    // external cache so repeated test processes can reuse the compiled module.
+    command.env("XDG_CACHE_HOME", std::env::var_os("XDG_CACHE_HOME").unwrap_or_else(|| work.join(".cache").into()));
+    // Keep host loader setup (not guest data) available under test-runner isolation.
+    for (key, value) in test_environment.get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    Ok(command)
+}
+
+/// Make a command module using wasi-libc's `_start`, not the host's linker arguments or CRT.
+pub(crate) fn link(objects: &[PathBuf], output: &Path, opts: &LinkOptions) -> Result<(), String> {
+    let cc = crate::cross_compiler()?;
+    if crate::is_msvc_style(&cc) {
+        return Err(format!("cannot link WASI with `{cc}`; set CARROT_CC_WASM32_WASI to a WASI SDK clang driver"));
+    }
+    let sysroot = crate::cross_sysroot();
+    let mut args = crate::cross_target_args(&cc, sysroot.as_deref());
+    // On WASI libc supplies the math functions and there is no pthread, system loader, or export-dynamic link.
+    args.extend(
+        ["-fuse-ld=lld", "-mexec-model=command", "-Wl,--stack-first", "-Wl,--fatal-warnings", "-o"].map(OsString::from),
+    );
+    args.push(output.into());
+    args.extend(objects.iter().map(OsString::from));
+    if opts.lto {
+        args.push("-flto".into());
+    }
+    if opts.debug {
+        args.push("-g".into());
+    }
+    if opts.strip {
+        args.push("-s".into());
+    }
+    let out = Command::new(&cc).args(&args).output().map_err(|error| crate::linker_error(&cc, error))?;
+    if !out.status.success() {
+        return Err(format!(
+            "linking for `wasm32-wasi` failed ({cc}):\n{}{}\nnote: set CARROT_CC_WASM32_WASI and \
+             CARROT_SYSROOT_WASM32_WASI to the clang driver and sysroot from a WASI SDK",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        ));
+    }
+    Ok(())
+}

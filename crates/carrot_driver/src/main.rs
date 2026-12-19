@@ -53,10 +53,11 @@ mod targets;
 mod test_runner;
 mod timings;
 mod vendor;
+mod wasm;
 mod watch;
 mod workspace;
 
-use carrot_diag::{DiagnosticFormat, Diagnostics, RenderOptions, Rule, SourceMap, Span, Tool};
+use carrot_diag::{Code, DiagnosticFormat, Diagnostics, RenderOptions, Rule, SourceMap, Span, Tool};
 pub(crate) use carrot_query::EntryMode;
 pub(crate) use carrot_query::package;
 pub(crate) use carrot_query::package::source_path_text;
@@ -626,11 +627,25 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if args.pgo_generate && args.pgo_use.is_some() {
         return Err("`--pgo-generate` and `--pgo-use` are different builds; choose one".to_string());
     }
-    if args.cross.is_some() {
-        if args.command != "build" {
+    if let Some(target) = args.cross {
+        if args.command != "build" && !(target.is_wasm() && matches!(args.command.as_str(), "run" | "test")) {
             return Err("`--target` is only valid for `carrot build` and `carrot check`: a program built for another \
                         platform cannot run, test, or benchmark here"
                 .to_string());
+        }
+        if target.is_wasm() {
+            let prohibited = [
+                (args.jit, "--jit"),
+                (args.backend == Some(dev_backend::Backend::Cranelift), "--backend cranelift"),
+                (!args.link_libs.is_empty(), "--link-lib"),
+                (args.profile_alloc, "--profile-alloc"),
+                (args.interpret, "--interpret"),
+                (args.mutate, "--mutate"),
+                (args.fuzz_replay, "--fuzz-replay"),
+            ];
+            if let Some((_, flag)) = prohibited.into_iter().find(|(requested, _)| *requested) {
+                return Err(format!("`{flag}` is not supported with `--target {}`", target.triple()));
+            }
         }
         if args.sanitize != carrot_codegen::Sanitizers::default() || args.pgo_generate || args.pgo_use.is_some() {
             return Err(
@@ -1517,7 +1532,7 @@ fn build_all_targets_in(options: &CompileOptions, pkg_dir: &Path, bins_out: &Pat
             failed.push(label);
             continue;
         }
-        let out_path = examples_out.join(&example.name).with_extension(std::env::consts::EXE_EXTENSION);
+        let out_path = examples_out.join(&example.name).with_extension(platform::exe_extension());
         if compile(&staged, &examples_out, Some(&out_path), options).is_err() {
             failed.push(label);
         }
@@ -1593,7 +1608,13 @@ fn run(args: &Args, options: &CompileOptions) -> ExitCode {
         Err(code) => return code,
     };
     let trace_path = args.profile_alloc.then(|| dir.path.join("alloc_profile.bin"));
-    let mut cmd = Command::new(&exe);
+    let mut cmd = match program_command(&exe) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(2);
+        }
+    };
     cmd.args(&args.program_args);
     if let Some(ref trace) = trace_path {
         cmd.env("CARROT_ALLOC_PROFILE_OUT", trace);
@@ -1649,10 +1670,8 @@ fn build_examples(args: &Args, options: &CompileOptions) -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        let out_path = args
-            .output
-            .clone()
-            .unwrap_or_else(|| out_dir.join(&ex.name).with_extension(std::env::consts::EXE_EXTENSION));
+        let out_path =
+            args.output.clone().unwrap_or_else(|| out_dir.join(&ex.name).with_extension(platform::exe_extension()));
         if let Err(code) = compile(&staged, &out_dir, Some(&out_path), options) {
             return code;
         }
@@ -1691,7 +1710,13 @@ fn run_example(args: &Args, options: &CompileOptions, name: &str) -> ExitCode {
         Ok(compiled) => compiled.exe,
         Err(code) => return code,
     };
-    let mut cmd = Command::new(&exe);
+    let mut cmd = match program_command(&exe) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(2);
+        }
+    };
     cmd.args(&args.program_args);
     match cmd.status() {
         Ok(s) => ExitCode::from(exit_code_of(s)),
@@ -1700,6 +1725,10 @@ fn run_example(args: &Args, options: &CompileOptions, name: &str) -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+pub(crate) fn program_command(exe: &Path) -> Result<Command, String> {
+    if platform::wasi() { wasm::program(exe) } else { Ok(Command::new(exe)) }
 }
 
 pub(crate) fn exit_code_of(status: std::process::ExitStatus) -> u8 {
@@ -2084,6 +2113,26 @@ fn open_front_end_impl(
         }
     };
     phases.mark("load");
+    if platform::wasi() {
+        for package in &loaded.packages {
+            if !package.link_libs.is_empty() || rust_build::has_crates(package) {
+                let (feature, sections): (_, &[_]) = if !package.link_libs.is_empty() {
+                    ("native libraries", &["[link]", ".link]"])
+                } else {
+                    ("Rust shims", &["[rust.crates]"])
+                };
+                let mut failure = build::Failure::new(
+                    Code::WASM_NATIVE_FFI,
+                    format!("WASI cannot link {feature} (required by package `{}`)", package.name),
+                );
+                if let Some((path, line)) = package.dir.as_deref().and_then(|dir| build::manifest_line(dir, sections)) {
+                    failure = failure.with_manifest(path, line, "native link requested here");
+                }
+                report_build_failure(&loaded, failure, options);
+                return Err(ExitCode::from(1));
+            }
+        }
+    }
     // Build scripts run first: a generated module must exist before the modules are read (`spec/build-scripts.md`,
     // BS3-BS4). A script's own compilation sets this flag to false, so there is no recursion.
     let mut script_inputs: Vec<String> = Vec::new();
@@ -2390,6 +2439,14 @@ fn compile_bin_with_policy(
             return Err(ExitCode::from(1));
         }
     };
+    if platform::wasi() && library.is_some() {
+        report_build_failure(
+            &loaded,
+            build::Failure::new(Code::WASM_NATIVE_FFI, "WASI builds command modules, not native library artifacts"),
+            options,
+        );
+        return Err(ExitCode::from(1));
+    }
     let output = match (output, &library) {
         (Some(path), _) => path.to_path_buf(),
         (None, Some(library)) => output_dir.join(library::file_name(library.kind, &loaded.stem)),
@@ -3376,6 +3433,12 @@ fn write_version_script(
 
 /// Links the object files (which define `main` and the runtime) with libc into the executable `output`.
 fn link(objects: &[PathBuf], output: &Path, libs: &[String], opts: &LinkOptions) -> Result<(), String> {
+    if platform::wasi() {
+        if !libs.is_empty() || opts.shared {
+            return Err("WASI cannot link native libraries or produce a shared library".to_string());
+        }
+        return wasm::link(objects, output, opts);
+    }
     // `CARROT_LD` names the linker, or forces the compiler driver's own (`linker.rs`, issue #335).
     let carrot_ld = std::env::var("CARROT_LD").ok();
     if opts.sanitize.needs_runtime() {
@@ -3555,7 +3618,9 @@ fn cross_sysroot() -> Option<String> {
 /// The target and system root for both compilation and linking. An MSVC-style driver (`clang-cl`) takes the
 /// Windows SDK root as `/winsysroot`.
 fn cross_target_args(cc: &str, sysroot: Option<&str>) -> Vec<OsString> {
-    let mut args: Vec<OsString> = vec![format!("--target={}", carrot_tir::target::current().triple()).into()];
+    // Modern clang names Preview 1 explicitly and warns on the public legacy spelling.
+    let triple = if platform::wasi() { "wasm32-wasip1" } else { carrot_tir::target::current().triple() };
+    let mut args: Vec<OsString> = vec![format!("--target={triple}").into()];
     if is_msvc_style(cc) {
         if let Some(root) = sysroot {
             args.push("/winsysroot".into());

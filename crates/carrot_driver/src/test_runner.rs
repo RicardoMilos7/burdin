@@ -336,7 +336,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
         for &index in &selected {
             let package = &workspace.packages[index];
             let target = package_target(&workspace, args, index);
-            let exe = binaries.path.join(&package.name).with_extension(std::env::consts::EXE_EXTENSION);
+            let exe = binaries.path.join(&package.name).with_extension(crate::platform::exe_extension());
             match compile(&target, &binaries.path, Some(&exe), &options) {
                 Ok(built) => {
                     let replays = if args.fuzz_replay {
@@ -381,7 +381,7 @@ pub(crate) fn run(args: &Args) -> ExitCode {
                     let int_exe = binaries
                         .path
                         .join(format!("{}_test_{}", package.name, int_test.name))
-                        .with_extension(std::env::consts::EXE_EXTENSION);
+                        .with_extension(crate::platform::exe_extension());
                     match compile(&staged, &binaries.path, Some(&int_exe), &options) {
                         Ok(built) => compiled.push(CompiledPackage {
                             name: format!("{}::tests::{}", package.name, int_test.name),
@@ -1351,17 +1351,6 @@ fn run_one(
     let stderr_file =
         std::fs::File::create(&stderr_path).map_err(|e| format!("cannot create {}: {e}", stderr_path.display()))?;
     let mut command = Command::new(exe);
-    command
-        .current_dir(&work.path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(stdout_file))
-        .stderr(Stdio::from(stderr_file));
-    if let Some(argument) = argument {
-        command.arg(argument);
-    }
-    if let Run::Replay { input, .. } = run {
-        command.arg(input);
-    }
     isolate(&mut command, &work.path, display);
     if matches!(run, Run::Block { .. }) {
         command.env("CARROT_SNAPSHOTS", snapshots::record_path(capture_dir, slot));
@@ -1381,6 +1370,20 @@ fn run_one(
                 command.env(var, val);
             }
         }
+    }
+    if crate::platform::wasi() {
+        command = crate::wasm::test(exe, &work.path, &[&work.path, capture_dir, shared_dir], &command)?;
+    }
+    command
+        .current_dir(&work.path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file));
+    if let Some(argument) = argument {
+        command.arg(argument);
+    }
+    if let Run::Replay { input, .. } = run {
+        command.arg(input);
     }
     let start = Instant::now();
     let mut child = command.spawn().map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
@@ -1590,10 +1593,18 @@ fn update_doc_output_in_file(path: &str, start_line: u32, unordered: bool, actua
 /// Runs a `#[before_all]` or `#[after_all]` hook in its own process via negative dispatcher index `-(idx + 1)` (#1231).
 fn run_hook_process(exe: &Path, hook_idx: usize, name: &str, shared_dir: &Path) -> Result<(), String> {
     let mut cmd = Command::new(exe);
-    cmd.arg((-(hook_idx as i32 + 1)).to_string());
     cmd.env("CARROT_TEST_SHARED", shared_dir);
+    let work = if crate::platform::wasi() {
+        let work = TempDir::new().map_err(|error| format!("cannot create hook working directory: {error}"))?;
+        cmd = crate::wasm::test(exe, &work.path, &[shared_dir], &cmd)?;
+        Some(work)
+    } else {
+        None
+    };
+    cmd.arg((-(hook_idx as i32 + 1)).to_string());
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let output = cmd.output().map_err(|e| format!("cannot run hook `{name}`: {e}"))?;
+    drop(work);
     if output.status.success() {
         Ok(())
     } else {

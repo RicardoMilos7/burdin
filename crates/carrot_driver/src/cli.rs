@@ -262,6 +262,9 @@ const ROOT_AFTER_HELP: &str = "See `carrot help <command>` for more information 
 pub(crate) const ENVIRONMENT: &str = "\
 Environment:
   CARROT_CC             The C compiler driver used to link against libc (default: cc; none on Windows)
+  CARROT_CC_WASM32_WASI      WASI SDK's clang executable (falls back to CARROT_CC or clang)
+  CARROT_SYSROOT_WASM32_WASI WASI SDK's sysroot (falls back to CARROT_SYSROOT or the driver's default)
+  CARROT_WASI_RUNNER        Wasmtime-compatible executable for WASI run/test (default: wasmtime)
   CARROT_LD             The linker: mold, wild, lld, a path, or platform (default: mold or lld if installed on
                         Linux, lld-link if installed on Windows; sanitizer builds keep the compiler's linker)
   CARROT_INCREMENTAL    0 does not keep what a build checked under target/ for the next build
@@ -539,9 +542,16 @@ fn link_lib() -> Arg {
 /// `--target`: the platform to build for (`spec/cross-compilation.md`, XC1).
 fn target_triple() -> Arg {
     Arg::new("triple").long("target").value_name("triple").help(
-        "Build for another platform: x86_64 or aarch64 with unknown-linux-gnu, apple-darwin, or pc-windows-msvc \
-         (spec/cross-compilation.md)",
+        "Build for another platform: wasm32-wasi or x86_64/aarch64 with unknown-linux-gnu, apple-darwin, or \
+         pc-windows-msvc (spec/cross-compilation.md)",
     )
+}
+
+fn wasi_execution_target() -> Arg {
+    Arg::new("triple")
+        .long("target")
+        .value_name("wasm32-wasi")
+        .help("Build and execute a WASI command module using Wasmtime (spec/wasm.md)")
 }
 
 fn sanitize() -> Arg {
@@ -680,6 +690,7 @@ fn run() -> Command {
                 all_features(),
                 offline(),
                 link_lib(),
+                wasi_execution_target(),
                 sanitize(),
                 flag("profile-alloc", "Profile heap allocations and print a report at exit (implies -g)"),
                 option(
@@ -804,6 +815,7 @@ fn test() -> Command {
                     all_features(),
                     offline(),
                     sanitize(),
+                    wasi_execution_target(),
                     jobs("Run at most n tests at once, and compile on at most n threads (default: the number of CPUs)"),
                     const_steps(),
                 ]
