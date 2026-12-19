@@ -24,7 +24,15 @@ not a shared JS heap or a sandbox. Each call is capped at 1 MiB in each
 direction and cleans up its temporary directory. Missing exports, wrong result
 types, oversized data, and module/function failures are distinct errors.
 The bridge does not install dependencies or invoke a shell. Trusted modules
-still run with normal process permissions, so they can perform I/O or block.
+still run with normal process permissions and inherited environment, so they
+can perform I/O. Calls allow up to 30 seconds for the spawned runtime by
+default. Use `call_timeout(input, Duration.from_millis(...))` to change it.
+The deadline includes module loading, promise settlement, and process shutdown.
+It starts after spawning, and does not limit the time for local file I/O.
+On timeout the subprocess library terminates the owned process group/job and
+reaps the child; this is not a sandbox or a guarantee about detached processes.
+Close timers and other open handles before returning. Standard streams are
+discarded, not included in returned bytes or errors.
 
 To run the example from the repository root, set `JS_RUNTIME` to the absolute
 path from `command -v node` or `command -v bun`:
