@@ -1,9 +1,13 @@
 // Fixed browser capability transport. Applications normally import the official browser package.
+priv use anyerror.Error
+priv use fmt.{Debug, Display, Formatter}
+priv use int
+priv use list
 priv use target
 
 priv const BROWSER_ABI: bool = target.triple == "wasm32-unknown-unknown"
 priv const MESSAGE_LIMIT: usize = 1048576
-priv const NAME_LIMIT: usize = 128
+priv const NAME_LIMIT: usize = 256
 
 /// A browser host call did not produce the requested result.
 error enum JsError : Copy, Clone, Eq, Debug {
@@ -55,7 +59,9 @@ fn request_bytes(name: str, data: [u8]): Result<Pending, JsError> {
         }
         let name_data = name.as_bytes()
         for b in name_data.iter() {
-            if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 45) {
+            if !(
+                (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 45
+            ) {
                 return Result.Err(JsError.InvalidName)
             }
         }
@@ -173,12 +179,14 @@ Pending {
 
     /// Poll without blocking. Consumes the terminal result.
     fn poll_bytes(&mut self): Result<Option<List<u8>>, JsError> {
-        let result = self.ticket.poll_bytes()
-        match &result {
-            Result.Ok(Option.None) | Result.Err(JsError.Allocation) => {},
-            _ => self.ticket = Ticket { handle: 0 },
+        match self.ticket.poll_bytes() {
+            Result.Ok(Option.None) => Result.Ok(Option.None),
+            Result.Err(JsError.Allocation) => Result.Err(JsError.Allocation),
+            terminal => {
+                self.ticket = Ticket { handle: 0 }
+                terminal
+            }
         }
-        result
     }
 
     /// Poll a UTF-8 string result without blocking.
@@ -209,7 +217,7 @@ priv fn decode_text(result: Result<Option<List<u8>>, JsError>): Result<Option<St
         Option.Some(data) => match String.from_utf8(data) {
             Result.Ok(text) => Result.Ok(Option.Some(text)),
             Result.Err(_) => Result.Err(JsError.InvalidUtf8),
-        },
+        }
         Option.None => Result.Ok(Option.None),
     }
 }
@@ -222,10 +230,10 @@ priv fn decode_number(result: Result<Option<List<u8>>, JsError>): Result<Option<
             }
             let mut bits: u64 = 0
             for i in 0..8 {
-                bits = bits | ((data[i] as u64) << ((i * 8) as u64))
+                bits = bits | ((data[i as usize] as u64) << ((i * 8) as u64))
             }
             Result.Ok(Option.Some(f64.from_bits(bits)))
-        },
+        }
         Option.None => Result.Ok(Option.None),
     }
 }
