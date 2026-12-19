@@ -23,7 +23,11 @@ fn tool(variable: &str, names: &[&str]) -> Result<PathBuf, String> {
             .find_map(|name| crate::linker::find_on_path(name))
             .ok_or_else(|| format!("cannot find {} on PATH; set {variable} to its executable", names.join(" or ")))?,
     };
-    path.canonicalize().map_err(|error| format!("cannot find executable `{}`: {error}", path.display()))
+    if !path.is_file() {
+        return Err(format!("cannot find executable `{}`", path.display()));
+    }
+    // wasm-ld is often a symlink to the generic lld driver. Preserve its file name so lld selects WebAssembly.
+    std::path::absolute(&path).map_err(|error| format!("cannot resolve executable `{}`: {error}", path.display()))
 }
 
 /// Normal `foo.wasm` gets `foo.mjs`. For a custom extension, append `.mjs` so it cannot collide with the
