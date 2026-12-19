@@ -1,0 +1,30 @@
+priv const MAX_PAYLOAD: usize = 1024 * 1024
+
+extern "C" fn kotlin_validate_length(length: usize): i32 {
+    if length <= MAX_PAYLOAD {
+        0
+    } else {
+        1
+    }
+}
+
+// data must point to a writable region of length bytes if length is not zero.
+// No native pointer is stored after this call.
+extern "C" unsafe fn kotlin_transform_in_place(data: CPtr<u8>, length: usize, key: u8): i32 {
+    if kotlin_validate_length(length) != 0 {
+        return 1
+    }
+    if data == CPtr.null() && length != 0 {
+        return 2
+    }
+    for i in 0..length {
+        unsafe { *(data + i) = *(data + i) ^ key }
+    }
+    0
+}
+
+test "the bulk export rejects invalid spans and permits empty spans" {
+    assert_eq(unsafe { kotlin_transform_in_place(CPtr.null(), 0, 7) }, 0)?
+    assert_eq(unsafe { kotlin_transform_in_place(CPtr.null(), 1, 7) }, 2)?
+    assert_eq(unsafe { kotlin_transform_in_place(CPtr.null(), MAX_PAYLOAD + 1, 7) }, 1)?
+}

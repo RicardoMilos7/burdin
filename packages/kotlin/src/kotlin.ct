@@ -1,0 +1,236 @@
+//! Call a trusted local Kotlin/JVM JAR through an explicit, bounded byte adapter.
+use std.fs.{File, metadata, write}
+use std.io.IoErrorKind
+use std.path.Path
+use std.time.Duration
+
+use json
+use subprocess.{Command, Stdio}
+use tempfile.TempDir
+
+const MAX_PAYLOAD: usize = 1024 * 1024
+
+error enum CallError {
+    Configuration "expected an absolute Java executable and absolute JAR path",
+    TooLarge "Kotlin call exceeded the request or reply byte limit",
+    Protocol "Kotlin adapter returned an invalid response",
+    Remote { code: i32 } "Kotlin adapter exited with status {code}",
+    Interrupted "Kotlin adapter did not exit normally",
+    TimedOut "Kotlin adapter exceeded the execution deadline",
+    InvalidMethod "expected a method identifier with 1–128 ASCII letters, digits or underscores, not starting with a digit",
+}
+
+/// A one-call-per-process adapter. The caller must trust both paths.
+struct Module {
+    priv java: String,
+    priv jar: String,
+}
+
+Module {
+    fn new(java: str, jar: str): Result<Module, CallError> {
+        if java.contains("\0") || jar.contains("\0") || !Path.new(java).is_absolute() || !Path.new(jar).is_absolute() {
+            return Result.Err(CallError.Configuration)
+        }
+        Result.Ok(Module { java: java.to_string(), jar: jar.to_string() })
+    }
+
+    /// The JAR receives request and response file paths, in that order.
+    /// This API is for trusted adapters, not for sandboxing JVM code.
+    fn call(&self, bytes: [u8]): Result<List<u8>> {
+        self.call_impl(Option.None, bytes, Option.None)
+    }
+
+    /// Like call, but terminates the owned child group or job if the specified wait expires.
+    /// The deadline starts after spawn; preparation and reading the response are not timed.
+    fn call_with_timeout(&self, bytes: [u8], timeout: Duration): Result<List<u8>> {
+        self.call_impl(Option.None, bytes, Option.Some(timeout))
+    }
+
+    /// Invoke a named operation with a typed JSON request and decode its typed result.
+    /// The JAR receives the validated operation name before the two file paths.
+    fn invoke<Request: Serialize, Response: Deserialize>(&self, method: str, request: &Request): Result<Response> {
+        self.invoke_impl<Request, Response>(method, request, Option.None)
+    }
+
+    /// Like invoke, with a bound on the subprocess wait.
+    fn invoke_with_timeout<Request: Serialize, Response: Deserialize>(
+        &self,
+        method: str,
+        request: &Request,
+        timeout: Duration,
+    ): Result<Response> {
+        self.invoke_impl<Request, Response>(method, request, Option.Some(timeout))
+    }
+
+    priv fn invoke_impl<Request: Serialize, Response: Deserialize>(
+        &self,
+        method: str,
+        request: &Request,
+        timeout: Option<Duration>,
+    ): Result<Response> {
+        if !valid_method(method) {
+            return Result.Err(CallError.InvalidMethod)
+        }
+        let text = json.to_string(request)?
+        let reply = self.call_impl(Option.Some(method), text.as_bytes(), timeout)?
+        decode_reply<Response>(reply.as_slice())
+    }
+
+    priv fn call_impl(&self, method: Option<str>, bytes: [u8], timeout: Option<Duration>): Result<List<u8>> {
+        if bytes.len() > MAX_PAYLOAD {
+            return Result.Err(CallError.TooLarge)
+        }
+        let scratch = TempDir.new()?
+        let request = scratch.join("request.bin")
+        let reply = scratch.join("reply.bin")
+        write(request.as_str(), bytes)?
+        let mut command = Command.new(self.java.as_str())
+        command.arg("-jar")
+        command.arg(self.jar.as_str())
+        if let Option.Some(name) = method {
+            command.arg(name)
+        }
+        command.arg(request.as_str())
+        command.arg(reply.as_str())
+        command.env_remove("JAVA_TOOL_OPTIONS")
+        command.env_remove("_JAVA_OPTIONS")
+        command.env_remove("JDK_JAVA_OPTIONS")
+        command.stdin(Stdio.Null)
+        command.stdout(Stdio.Null)
+        command.stderr(Stdio.Null)
+        let mut child = command.spawn()?
+        let outcome = match timeout {
+            Option.Some(limit) => child.wait_timeout(limit),
+            Option.None => child.wait(),
+        }
+        let status = match outcome {
+            Result.Ok(value) => value,
+            Result.Err(err) if err.kind() == IoErrorKind.TimedOut => return Result.Err(CallError.TimedOut),
+            Result.Err(err) => return Result.Err(err),
+        }
+        if !status.success() {
+            return match status.code {
+                Option.Some(code) => Result.Err(CallError.Remote { code }),
+                Option.None => Result.Err(CallError.Interrupted),
+            }
+        }
+        read_reply(reply.as_str())
+    }
+}
+
+priv fn valid_method(name: str): bool {
+    let chars = name.as_bytes()
+    if chars.len() == 0 || chars.len() > 128 {
+        return false
+    }
+    for i in 0..chars.len() {
+        let c = chars[i]
+        if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || i > 0 && c >= 48 && c <= 57) {
+            return false
+        }
+    }
+    true
+}
+
+// Refuse deep replies before recursive JSON decoding, including nested unknown fields.
+priv fn safe_json_depth(bytes: [u8]): bool {
+    let mut depth = 0
+    let mut quoted = false
+    let mut escaped = false
+    for b in bytes {
+        if quoted {
+            if escaped {
+                escaped = false
+            } else if b == 92 {
+                escaped = true
+            } else if b == 34 {
+                quoted = false
+            }
+        } else if b == 34 {
+            quoted = true
+        } else if b == 123 || b == 91 {
+            depth = depth + 1
+            if depth > 64 {
+                return false
+            }
+        } else if b == 125 || b == 93 {
+            depth = depth - 1
+            if depth < 0 {
+                return false
+            }
+        }
+    }
+    depth == 0 && !quoted
+}
+
+priv fn decode_reply<Response: Deserialize>(bytes: [u8]): Result<Response> {
+    if !safe_json_depth(bytes) {
+        return Result.Err(CallError.Protocol)
+    }
+    let text = String.from_utf8_lossy(bytes)
+    let encoded = text.as_bytes()
+    if encoded.len() != bytes.len() {
+        return Result.Err(CallError.Protocol)
+    }
+    for i in 0..bytes.len() {
+        if encoded[i] != bytes[i] {
+            return Result.Err(CallError.Protocol)
+        }
+    }
+    match json.from_str<Response>(text.as_str()) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(_) => Result.Err(CallError.Protocol),
+    }
+}
+
+priv fn read_reply(path: str): Result<List<u8>> {
+    let info = match metadata(path) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(CallError.Protocol),
+    }
+    if !info.is_file() {
+        return Result.Err(CallError.Protocol)
+    }
+    if info.size > MAX_PAYLOAD as u64 {
+        return Result.Err(CallError.TooLarge)
+    }
+    let mut file = File.open(path)?
+    let mut reply = List<u8>.new()
+    loop {
+        let remaining = MAX_PAYLOAD + 1 - reply.len()
+        if file.read(&mut reply, remaining)? == 0 {
+            break
+        }
+        if reply.len() > MAX_PAYLOAD {
+            return Result.Err(CallError.TooLarge)
+        }
+    }
+    Result.Ok(reply)
+}
+
+test "reply must be a regular file and may be empty" {
+    let scratch = TempDir.new()?
+    let path = scratch.join("reply.bin")
+    assert(!read_reply(path.as_str()).is_ok())?
+    write(path.as_str(), List<u8>.new().as_slice())?
+    assert_eq(read_reply(path.as_str())?.len(), 0)?
+}
+
+test "relative executables and JARs are rejected" {
+    assert(!Module.new("java", "worker.jar").is_ok())?
+}
+
+test "named replies reject invalid UTF-8, future fields too deep, and wrong response types" {
+    let bad: [u8; 3] = [34, 255, 34]
+    assert(!decode_reply<String>(bad[0..3]).is_ok())?
+    assert(!decode_reply<i32>("\"wrong\"".as_bytes()).is_ok())?
+    assert_eq(decode_reply<String>("\"[{{}}]\"".as_bytes())?, String.from("[{{}}]"))?
+    let mut nested = List<u8>.new()
+    for _ in 0..65 {
+        nested.push(91)
+    }
+    for _ in 0..65 {
+        nested.push(93)
+    }
+    assert(!safe_json_depth(nested.as_slice()))?
+}
