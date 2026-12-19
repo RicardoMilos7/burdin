@@ -173,6 +173,7 @@ function browserMath(op, a, b, c) {
         case 19: return Math.tanh(a);
         case 20: return Math.hypot(a, b);
         case 21: case 22: return fusedMultiplyAdd(a, b, c, op === 22);
+        case 23: return a % b;
         default: return NaN;
     }
 }
@@ -188,7 +189,7 @@ function callbacks(functions) {
             .map(([name, descriptor]) => [name, descriptor.value]);
     const registry = new Map();
     for (const [name, fn] of pairs) {
-        if (typeof name !== "string" || !name || name.includes("\0")
+        if (typeof name !== "string" || !name || name.length > MAX_NAME || name.includes("\0")
             || encoder.encode(name).length > MAX_NAME || typeof fn !== "function") {
             throw new TypeError("Carrot host functions must have valid names and callable own values");
         }

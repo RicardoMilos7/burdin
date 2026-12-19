@@ -153,6 +153,10 @@ export async function testLoader(sdk, source, page = null) {
     same(math(22, 1 + 2 ** -13, 1 - 2 ** -13, -1), -(2 ** -26), "fused binary32 cancellation");
     same(math(21, Number.MAX_VALUE, 2, -Number.MAX_VALUE), Number.MAX_VALUE, "fused result avoids intermediate overflow");
     if (!Object.is(math(21, -0, 1, -0), -0)) throw new Error("fused signed zero lost");
+    same(math(23, -5.5, 2), -1.5, "float remainder");
+    if (!Object.is(math(23, -2, 1), -0) || !Number.isNaN(math(23, Infinity, 1))) {
+        throw new Error("float remainder lost signed zero or NaN");
+    }
     same(app.callExport("entropy_fill"), 0, "entropy up to 128 KiB via secure chunks");
     const scratch = app.callExport("large_scratch");
     if (!app.readBytes(scratch, 131072).some(byte => byte !== 0)) throw new Error("entropy produced only zero bytes");
