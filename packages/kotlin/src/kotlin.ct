@@ -1,8 +1,10 @@
 //! Call a trusted local Kotlin/JVM JAR through an explicit, bounded byte adapter.
 use std.fs.{File, metadata, write}
+use std.io.IoErrorKind
 use std.path.Path
-use std.process.{Command, Stdio}
+use std.time.Duration
 
+use subprocess.{Command, Stdio}
 use tempfile.TempDir
 
 const MAX_PAYLOAD: usize = 1024 * 1024
@@ -13,6 +15,7 @@ error enum CallError {
     Protocol "Kotlin adapter returned an invalid response",
     Remote { code: i32 } "Kotlin adapter exited with status {code}",
     Interrupted "Kotlin adapter did not exit normally",
+    TimedOut "Kotlin adapter exceeded the execution deadline",
 }
 
 /// A one-call-per-process adapter. The caller must trust both paths.
@@ -23,7 +26,7 @@ struct Module {
 
 Module {
     fn new(java: str, jar: str): Result<Module, CallError> {
-        if !Path.new(java).is_absolute() || !Path.new(jar).is_absolute() {
+        if java.contains("\0") || jar.contains("\0") || !Path.new(java).is_absolute() || !Path.new(jar).is_absolute() {
             return Result.Err(CallError.Configuration)
         }
         Result.Ok(Module { java: java.to_string(), jar: jar.to_string() })
@@ -32,6 +35,16 @@ Module {
     /// The JAR receives request and response file paths, in that order.
     /// This API is for trusted adapters, not for sandboxing JVM code.
     fn call(&self, bytes: [u8]): Result<List<u8>> {
+        self.call_impl(bytes, Option.None)
+    }
+
+    /// Like call, but terminates the owned child group or job if the specified wait expires.
+    /// The deadline starts after spawn; preparation and reading the response are not timed.
+    fn call_with_timeout(&self, bytes: [u8], timeout: Duration): Result<List<u8>> {
+        self.call_impl(bytes, Option.Some(timeout))
+    }
+
+    priv fn call_impl(&self, bytes: [u8], timeout: Option<Duration>): Result<List<u8>> {
         if bytes.len() > MAX_PAYLOAD {
             return Result.Err(CallError.TooLarge)
         }
@@ -51,9 +64,17 @@ Module {
         command.stdout(Stdio.Null)
         command.stderr(Stdio.Null)
         let mut child = command.spawn()?
-        let status = child.wait()?
+        let outcome = match timeout {
+            Option.Some(limit) => child.wait_timeout(limit),
+            Option.None => child.wait(),
+        }
+        let status = match outcome {
+            Result.Ok(value) => value,
+            Result.Err(err) if err.kind() == IoErrorKind.TimedOut => return Result.Err(CallError.TimedOut),
+            Result.Err(err) => return Result.Err(err),
+        }
         if !status.success() {
-            return match status.code() {
+            return match status.code {
                 Option.Some(code) => Result.Err(CallError.Remote { code }),
                 Option.None => Result.Err(CallError.Interrupted),
             }

@@ -1,6 +1,8 @@
 use std.env
+use std.path.Path
+use std.time.Duration
 
-use kotlin.Module
+use kotlin.{CallError, Module}
 
 fn main(): Result<()> {
     let args = env.args()
@@ -21,6 +23,45 @@ fn main(): Result<()> {
     limit.push(0)
     assert(!worker.call(limit.as_slice()).is_ok())
     assert_eq(worker.call(List<u8>.new().as_slice())?.len(), 0)
+    let worker_path = Path.new(args[2].as_str())
+    let directory = worker_path.parent().unwrap()
+    for name in ["empty success.jar", "directory.jar", "symlink.jar"] {
+        let adapter = Module.new(args[1].as_str(), directory.join(name).as_str())?
+        let failure = adapter.call(input[0..3]).err().unwrap().downcast<CallError>().unwrap()
+        assert(
+            match failure {
+                CallError.Protocol => true,
+                _ => false,
+            },
+        )
+    }
+    let failure = Module.new(args[1].as_str(), directory.join("failure.jar").as_str())?.call(input[0..3]).err().unwrap()
+    assert(
+        match failure.downcast<CallError>().unwrap() {
+            CallError.Remote { code } => code == 37,
+            _ => false,
+        },
+    )
+    let overflow = Module
+        .new(args[1].as_str(), directory.join("oversized.jar").as_str())?
+        .call(input[0..3])
+        .err()
+        .unwrap()
+    assert(
+        match overflow.downcast<CallError>().unwrap() {
+            CallError.TooLarge => true,
+            _ => false,
+        },
+    )
+    let slow = Module.new(args[1].as_str(), directory.join("slow.jar").as_str())?
+    let timeout = slow.call_with_timeout(input[0..3], Duration.from_millis(100)).err().unwrap()
+    assert(
+        match timeout.downcast<CallError>().unwrap() {
+            CallError.TimedOut => true,
+            _ => false,
+        },
+    )
+    assert_eq(worker.call_with_timeout(input[0..3], Duration.from_secs(10))?, output)
     println("Carrot → Kotlin JVM checks passed")
     Result.Ok(())
 }
