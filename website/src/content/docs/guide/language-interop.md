@@ -29,6 +29,37 @@ runtime for you.
    other language's local fixture against that artifact. Rebuild the adapter
    when a native signature changes.
 
+## Generate named, typed bindings
+
+With a compiler that includes `carrot interop`, you can export ordinary Carrot
+functions without writing a C shim. In `src/api.ct`, declare the marker once:
+
+```carrot
+annotation python on fn
+
+#[python]
+fn add(left: i32, right: i32): i32 {
+    left + right
+}
+```
+
+```sh
+carrot interop --lang python --module api --source src/api.ct --out src/interop_python
+```
+
+Add the generated `src/interop_python/main.ct` as a binary target and build
+it. Python's `carrot_exports.load` takes the executable and the generated
+`bindings.json`, then gives you `client.add(20, right=22)`. The other markers
+are `#[javascript]` (Node.js and Bun), `#[csharp]`, `#[swift]`, and
+`#[kotlin]`. C#, Swift, and Kotlin get generated typed source; the JavaScript
+helper emits an ES module and TypeScript declarations.
+
+Calls can take several named arguments and pass lists, optional values, and
+records. Errors from a fallible Carrot function are reported as failed calls.
+Large exact integers should cross the JavaScript boundary as strings.
+Generated bindings use a local process, not the native ABI in the table
+above. Keep the native adapters when you need in-process calls.
+
 ## Know which side owns the boundary
 
 A process-backed adapter starts trusted code with normal user permissions;
@@ -57,6 +88,6 @@ combinations. These are tested starting points, not a platform support matrix.
 For a process-backed call, use the package's timeout option if the foreign
 code can block. A deadline is not a sandbox or permission boundary. For
 Swift, the synchronous native call runs in the caller's address space;
-use a trusted provider with a bounded lifetime. Native Windows and macOS
+use a trusted provider with a bounded lifetime. Generated-client round trips also passed on each listed Linux runtime. Native Windows and macOS
 coverage is not established by the Linux tests, and XCFramework assembly
 still needs Xcode verification.
