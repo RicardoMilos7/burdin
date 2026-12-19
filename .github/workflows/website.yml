@@ -99,11 +99,13 @@ jobs:
       - name: Install Rust (pinned in rust-toolchain.toml)
         run: rustup toolchain install
 
+      # Radish examples build and run real packages. Use the same optimized compiler profile as CI
+      # without dropping debug assertions, and leave the separate stable-tag build unchanged.
       - name: Build the compiler
-        run: cargo build
+        run: cargo build --profile ci
 
       - name: Build the test driver
-        run: target/debug/carrot build tests/driver -o target/carrot_test_driver
+        run: target/ci/carrot build tests/driver -o target/carrot_test_driver
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -119,7 +121,7 @@ jobs:
       - name: Generate the API reference
         working-directory: website
         env:
-          CARROT: ${{ github.workspace }}/target/debug/carrot
+          CARROT: ${{ github.workspace }}/target/ci/carrot
           CARROT_PACKAGES: ${{ github.workspace }}/packages
         run: bun run api-docs
 
@@ -127,7 +129,7 @@ jobs:
       - name: Check the examples and doc blocks
         working-directory: website
         env:
-          CARROT: ${{ github.workspace }}/target/debug/carrot
+          CARROT: ${{ github.workspace }}/target/ci/carrot
         run: bun run check:examples
 
       # On main, build nightly docs from main at /<repo>/nightly/ and keep stable docs at /<repo>/ built from the

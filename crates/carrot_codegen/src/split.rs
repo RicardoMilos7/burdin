@@ -365,7 +365,7 @@ pub(crate) fn isolate_unit(
         }
     }
     if let LibraryCode::Build { layer, .. } = library_code {
-        separate_functions(&module, layer);
+        separate_functions(module, layer);
     }
     if crate::verify_ir() {
         module

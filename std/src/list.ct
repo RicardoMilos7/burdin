@@ -896,10 +896,7 @@ where
     }
 }
 
-List<T>
-where
-    T: Clone,
-{
+List<T> where T: Clone {
     /// Clones the elements into an independently owned list with no spare capacity.
     /// The source keeps its reservation. Use `clone()` if the new list needs the
     /// existing reservation for subsequent appends.
