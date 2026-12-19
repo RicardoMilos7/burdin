@@ -28,3 +28,21 @@ export function subview(bytes) {
   dst.set(bytes, 1);
   return dst.subarray(1, -1);
 }
+export async function combine(config, scores, active) {
+  return {
+    message: `${config.greeting}, ${config.name}`,
+    total: scores.reduce((a, b) => a + b, 0),
+    active,
+    original: config,
+    scores,
+  };
+}
+export function ready() { return true; }
+export function missingValue() {}
+export function infinite() { return { v: Infinity }; }
+export function circular() { const value = {}; value.self = value; return value; }
+export function exotic() { return new Date(); }
+export function unsafe() { return 9007199254740992; }
+export function bigText() { return 'a'.repeat(1048577); }
+export function optionalValue() { return null; }
+export function plainRecord() { return { ['__proto__']: 'is data' }; }

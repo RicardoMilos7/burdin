@@ -5,7 +5,14 @@ version = 1
 [[package]]
 name = "javascript"
 version = "0.1.0"
-dependencies = ["tempfile"]
+dependencies = ["json", "subprocess", "tempfile"]
+
+[[package]]
+name = "json"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:da4dd166e2628abc55e385a6939594801f1b10e9d947c7c28053e11dde29bf8b"
+dependencies = []
 
 [[package]]
 name = "linux"
@@ -19,6 +26,13 @@ name = "macos"
 version = "0.1.0"
 source = "official"
 checksum = "sha256:fd41885aaeb3067e2df652b09577a044378d4a59ad52a633ec8cf4ecbb365b31"
+dependencies = []
+
+[[package]]
+name = "subprocess"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:b9e5a7a1942fc1df19e37ccaac580338a33849e5bcd1f1a9a546223cdab267da"
 dependencies = []
 
 [[package]]

@@ -6,13 +6,20 @@ version = 1
 name = "javascript"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:9d271a85d818eb833e9aae762470bd8540443f9bc7b01ea40c66435a0cf5fe32"
-dependencies = ["subprocess", "tempfile"]
+checksum = "sha256:11f689e0dfdce2bac9a5a30f037dbf23e4924a6b62a47afbfa942ef6cf7eb3fc"
+dependencies = ["json", "subprocess", "tempfile"]
 
 [[package]]
 name = "javascript_inbound_example"
 version = "0.1.0"
 dependencies = ["javascript"]
+
+[[package]]
+name = "json"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:da4dd166e2628abc55e385a6939594801f1b10e9d947c7c28053e11dde29bf8b"
+dependencies = []
 
 [[package]]
 name = "linux"

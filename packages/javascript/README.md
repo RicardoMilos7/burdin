@@ -1,11 +1,42 @@
 # JavaScript interop: Node.js and Bun
 
-Use `javascript.LocalModule` to call a local JavaScript module from Carrot.
+Use `javascript.Module` for typed calls into local JavaScript, or
+`javascript.LocalModule` for the binary transport.
 To go in the other direction, build a Carrot shared library and load the
 included [Node-API](https://nodejs.org/api/n-api.html) adapter from either
 Node.js or Bun. The two paths are independent.
 
 ## Call JavaScript from Carrot
+
+Use regular Carrot values as positional arguments and deserialize the return
+value into a Carrot type. For example, a module exporting
+`async function greet(name, loud) { return loud ? name.toUpperCase() : name; }`
+can be called this way:
+
+```carrot
+use javascript.{Arguments, Module}
+
+fn greet(runtime: str, module_path: str, name: String): Result<String> {
+    let javascript = Module.new(runtime, module_path)?
+    let mut args = Arguments.new()
+    args.push(&name)?
+    args.push(&true)?
+    javascript.call<String>("greet", &args)
+}
+```
+
+Arguments can have different types. Carrot structs and maps correspond to
+JavaScript objects, lists to arrays, and optional values use JSON null.
+The bridge awaits promises. It uses JSON internally, but callers never need
+to serialize by hand. Numbers use JavaScript's finite double precision; integer
+values must be safe JavaScript integers. Use strings for exact larger integers
+or see the byte API below. Unsupported return values such as class instances,
+cycles, getters, and `undefined` are rejected rather than silently converted.
+The bridge accepts at most 64 positional arguments, 64 levels of nesting, and
+1 MiB per direction. The caller can distinguish argument, result, type
+decoding, missing export, and timeout errors.
+
+### Access raw bytes
 
 ```carrot
 use javascript.LocalModule

@@ -8,6 +8,7 @@ use subprocess.{Command, Stdio}
 use std.rw.Read
 
 use tempfile.TempDir
+use json
 
 const LIMIT: usize = 1048576
 
@@ -19,6 +20,10 @@ error enum JavascriptError {
     OutputLimit "JavaScript output is larger than 1 MiB",
     Execution "the JavaScript module could not be loaded or the call failed",
     Timeout "the JavaScript subprocess exceeded the call deadline",
+    Arguments "JavaScript arguments must serialize to supported JSON values",
+    ArgumentCount "a JavaScript call accepts at most 64 arguments",
+    JsonResult "the JavaScript result is not supported JSON",
+    ResultDecode "the JavaScript result does not match the requested Carrot type",
 }
 
 /// A runtime executable, trusted local module, and a single named export.
@@ -51,6 +56,10 @@ LocalModule {
     /// As call(), with an explicit execution deadline. On timeout, the
     /// subprocess library terminates the owned process group/job and reaps it.
     fn call_timeout(&self, input: [u8], timeout: Duration): Result<List<u8>> {
+        self.run(input, timeout, "bytes")
+    }
+
+    priv fn run(&self, input: [u8], timeout: Duration, mode: str): Result<List<u8>> {
         if input.len() > LIMIT {
             return Result.Err(JavascriptError.InputLimit)
         }
@@ -67,6 +76,7 @@ LocalModule {
         command.arg(self.function.as_str())
         command.arg(source.as_str())
         command.arg(dest.as_str())
+        command.arg(mode)
         command.stdin(Stdio.Null)
         command.stdout(Stdio.Null)
         command.stderr(Stdio.Null)
@@ -86,6 +96,8 @@ LocalModule {
                     20 => JavascriptError.Export,
                     21 => JavascriptError.ResultType,
                     22 => JavascriptError.OutputLimit,
+                    24 => JavascriptError.Arguments,
+                    25 => JavascriptError.JsonResult,
                     _ => JavascriptError.Execution,
                 },
             )
@@ -112,5 +124,71 @@ LocalModule {
         }
         file.close()?
         Result.Ok(bytes)
+    }
+}
+
+/// A list of positional JavaScript arguments. Individual values can have
+/// different Carrot types; each must implement Serialize.
+struct Arguments {
+    priv text: String,
+    priv count: usize,
+}
+
+Arguments {
+    fn new(): Arguments {
+        Arguments { text: "[".to_string(), count: 0 }
+    }
+
+    /// Appends a value atomically, staying within the argument and byte caps.
+    fn push<T: Serialize>(&mut self, value: &T): Result<(), JavascriptError> {
+        if self.count >= 64 {
+            return Result.Err(JavascriptError.ArgumentCount)
+        }
+        let encoded = match json.to_string(value) {
+            Result.Ok(text) => text,
+            Result.Err(_) => return Result.Err(JavascriptError.Arguments),
+        }
+        let separator: usize = if self.count == 0 { 0 } else { 1 }
+        if self.text.len() + separator + 1 > LIMIT || encoded.len() > LIMIT - self.text.len() - separator - 1 {
+            return Result.Err(JavascriptError.InputLimit)
+        }
+        if separator != 0 {
+            self.text.push(',')
+        }
+        self.text.push_str(encoded.as_str())
+        self.count += 1
+        Result.Ok(())
+    }
+}
+
+/// Named, typed JSON calls into a trusted local ES module.
+struct Module {
+    priv executable: String,
+    priv path: String,
+}
+
+Module {
+    fn new(executable: str, module_path: str): Result<Module, JavascriptError> {
+        let local = LocalModule.new(executable, module_path, "_")?
+        Result.Ok(Module { executable: local.executable, path: local.module_path })
+    }
+
+    fn call<T: Deserialize>(&self, name: str, arguments: &Arguments): Result<T> {
+        self.call_timeout<T>(name, arguments, Duration.from_secs(30))
+    }
+
+    fn call_timeout<T: Deserialize>(&self, name: str, arguments: &Arguments, timeout: Duration): Result<T> {
+        let local = LocalModule.new(self.executable.as_str(), self.path.as_str(), name)?
+        let mut encoded = arguments.text.clone()
+        encoded.push(']')
+        let output = local.run(encoded.as_str().as_bytes(), timeout, "json")?
+        let text = match String.from_utf8(output) {
+            Result.Ok(valid) => valid,
+            Result.Err(_) => return Result.Err(JavascriptError.ResultDecode),
+        }
+        match json.from_str<T>(text.as_str()) {
+            Result.Ok(decoded) => Result.Ok(decoded),
+            Result.Err(_) => Result.Err(JavascriptError.ResultDecode),
+        }
     }
 }
