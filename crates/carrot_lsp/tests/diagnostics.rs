@@ -28,6 +28,29 @@ fn every_error_of_a_file_is_published_with_its_code_and_span() {
     assert_eq!(client.shutdown(), 0);
 }
 
+#[test]
+fn diagnostic_links_use_the_carrot_reference_and_omit_e9000() {
+    let dir = fresh_dir("e9000-links");
+    let src = dir.join("links.ct");
+    std::fs::write(
+        &src,
+        "struct Thing { id: i32 }\nfn main() {\n    let xs = [Thing { id: 1 }, Thing { id: 2 }]\n    let i = 1\n    let t = xs[i]\n    let n: i32 = \"x\"\n}\n",
+    )
+    .unwrap();
+    let mut client = Client::new(&[]);
+    let (uri, _) = client.open(&src);
+    let diagnostics = client
+        .diagnostics(&uri, |p| p.get("diagnostics").as_array().iter().any(|d| d.get("code").as_str() == Some("E9000")));
+    let internal = diagnostics.iter().find(|d| d.get("code").as_str() == Some("E9000")).expect("an E9000 error");
+    assert!(internal.get("codeDescription").is_null(), "{}", internal.to_text());
+    let mismatch = diagnostics.iter().find(|d| d.get("code").as_str() == Some("E0003")).expect("an E0003 error");
+    assert_eq!(
+        mismatch.at(&["codeDescription", "href"]).as_str(),
+        Some("https://ricardomilos7.github.io/carrot/errors/E0003")
+    );
+    assert_eq!(client.shutdown(), 0);
+}
+
 /// Adding a test in the editor should never turn an ordinary assertion into a discarded Result (#1585).
 #[test]
 fn only_test_assertions_need_propagation_in_mixed_files() {

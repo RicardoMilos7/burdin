@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ricardomilos7.github.io/burdin/schema/diagnostic-v1.json",
+  "$id": "https://ricardomilos7.github.io/carrot/schema/diagnostic-v1.json",
   "title": "Carrot diagnostic, JSON format version 1",
   "description": "One line of `--diagnostic-format json` output. Every line is a diagnostic, or the summary that closes the run. The schema is closed (`additionalProperties: false`) so that any change to the output has to change this file and docs/diagnostics.md too; adding a field is compatible and keeps version 1, removing or renaming one or changing what it means raises the version. Checked by tests/check_diagnostics.py.",
   "oneOf": [

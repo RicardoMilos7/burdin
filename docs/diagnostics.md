@@ -103,9 +103,9 @@ for line in sys.stdin:
 
 ## Links to the error reference
 
-Every code has a page in the hosted error reference, at the root `https://ricardomilos7.github.io/burdin`, then
-`/errors/` and the code: `https://ricardomilos7.github.io/burdin/errors/E0003`. A lint's page is under `/lints/`:
-`https://ricardomilos7.github.io/burdin/lints/L0007`. The address ends in the code, and the scheme does not change
+Every code has a page in the hosted error reference, at the root `https://ricardomilos7.github.io/carrot`, then
+`/errors/` and the code: `https://ricardomilos7.github.io/carrot/errors/E0003`. A lint's page is under `/lints/`:
+`https://ricardomilos7.github.io/carrot/lints/L0007`. The address ends in the code, and the scheme does not change
 between versions. The pages are the entries of [`error-codes.md`](error-codes.md) and [`lints.md`](lints.md); `E9000`
 has none.
 
