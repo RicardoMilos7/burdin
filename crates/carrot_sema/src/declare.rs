@@ -569,11 +569,8 @@ impl<'t> Sema<'t> {
                         }
                         // This internal symbol is not expressible as a source identifier. Native C linkage
                         // never acquires the WebAssembly export attribute, including in dependencies.
-                        let symbol = if e.abi == "js" {
-                            format!("{}{name}", tir::BROWSER_EXPORT_PREFIX)
-                        } else {
-                            name.clone()
-                        };
+                        let symbol =
+                            if e.abi == "js" { format!("{}{name}", tir::BROWSER_EXPORT_PREFIX) } else { name.clone() };
                         let id = self.push_fn(FnItem::plain(&e.decl, symbol, module, None));
                         // A `priv` one has no C symbol: `priv` hides it from C as from other packages (`spec/library.md`, LB5).
                         self.fn_items[id.0].is_exported = !e.decl.is_priv;

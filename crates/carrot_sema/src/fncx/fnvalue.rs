@@ -135,7 +135,11 @@ impl FnCx<'_> {
     /// A built-in function used as a value (`println`, `panic`, the runtime helpers). Its signature is fixed.
     pub(super) fn builtin_value(&mut self, b: Builtin, span: Span) -> tir::Expr {
         if matches!(b, Builtin::Browser(_)) {
-            self.diags.error(Code::UNSAFE_REQUIRED, span, "browser host primitives require direct standard-library calls");
+            self.diags.error(
+                Code::UNSAFE_REQUIRED,
+                span,
+                "browser host primitives require direct standard-library calls",
+            );
             return error_expr(span);
         }
         if matches!(b, Builtin::ProcessPipe | Builtin::ProcessFork) {

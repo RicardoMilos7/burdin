@@ -909,8 +909,12 @@ impl<'t> Sema<'t> {
             if e.abi == "js" {
                 let module = self.fn_items[func.0].module;
                 let package = self.globals.modules[module].package;
-                if tir::target::current().triple() != "wasm32-unknown-unknown" {
-                    diags.error(Code::C_ABI, e.abi_span, "`extern \"js\"` requires the wasm32-unknown-unknown browser target");
+                if !tir::target::current().is_browser() {
+                    diags.error(
+                        Code::C_ABI,
+                        e.abi_span,
+                        "`extern \"js\"` requires the wasm32-unknown-unknown browser target",
+                    );
                     continue;
                 }
                 if !self.globals.packages[package].is_root {
@@ -920,21 +924,42 @@ impl<'t> Sema<'t> {
                 if matches!(name, "main" | "memory" | "carrot_start" | "carrot_alloc" | "carrot_free")
                     || name.starts_with("__")
                 {
-                    diags.error(Code::C_ABI, decl.name.span, "this JavaScript export name is reserved by the browser runtime");
+                    diags.error(
+                        Code::C_ABI,
+                        decl.name.span,
+                        "this JavaScript export name is reserved by the browser runtime",
+                    );
                 }
                 if let Some(first) = js_exports.insert(name, decl.name.span) {
-                    diags.error(Code::DUPLICATE_NAME, decl.name.span, format!("JavaScript export `{name}` is defined more than once"))
+                    diags
+                        .error(
+                            Code::DUPLICATE_NAME,
+                            decl.name.span,
+                            format!("JavaScript export `{name}` is defined more than once"),
+                        )
                         .label(first, "first export");
                 }
-                if decl.is_priv || decl.is_unsafe || decl.is_vararg || !decl.generics.is_empty()
-                    || !decl.where_clause.is_empty() || !decl.preds.is_empty() || !decl.annotations.is_empty()
+                if decl.is_priv
+                    || decl.is_unsafe
+                    || decl.is_vararg
+                    || !decl.generics.is_empty()
+                    || !decl.where_clause.is_empty()
+                    || !decl.preds.is_empty()
+                    || !decl.annotations.is_empty()
                 {
-                    diags.error(Code::C_ABI, decl.name.span, "a JavaScript export must be a public, safe, concrete function without annotations or varargs");
+                    diags.error(
+                        Code::C_ABI,
+                        decl.name.span,
+                        "a JavaScript export must be a public, safe, concrete function without annotations or varargs",
+                    );
                 }
-                let scalar = |ty: &Ty| matches!(ty,
-                    Ty::Int(tir::IntTy::I32 | tir::IntTy::U32 | tir::IntTy::I64 | tir::IntTy::U64)
-                    | Ty::Float(tir::FloatTy::F32 | tir::FloatTy::F64)
-                );
+                let scalar = |ty: &Ty| {
+                    matches!(
+                        ty,
+                        Ty::Int(tir::IntTy::I32 | tir::IntTy::U32 | tir::IntTy::I64 | tir::IntTy::U64)
+                            | Ty::Float(tir::FloatTy::F32 | tir::FloatTy::F64)
+                    )
+                };
                 if let Some(sig) = self.globals.sigs.get(func.0) {
                     if sig.params.iter().any(|p| !scalar(&p.ty) || p.by_ref || p.mut_param)
                         || (!scalar(&sig.ret) && sig.ret != Ty::Unit)

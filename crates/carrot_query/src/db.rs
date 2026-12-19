@@ -908,8 +908,7 @@ impl Db {
                         for item in &parsed[module.file.0 as usize].ast.items {
                             let span = match item {
                                 ast::Item::Extern(block) => block.abi_span,
-                                ast::Item::ExternFn(func)
-                                    if func.abi == "js" && target.triple() == "wasm32-unknown-unknown" => continue,
+                                ast::Item::ExternFn(func) if func.abi == "js" && target.is_browser() => continue,
                                 ast::Item::ExternFn(func) => func.abi_span,
                                 _ => continue,
                             };
