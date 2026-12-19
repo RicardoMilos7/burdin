@@ -211,10 +211,10 @@ fn gen_int_type(t: str, bits: i64, signed: bool): String {
     g.w("")
     if t == "isize" {
         g.w("priv const isize_MIN: isize = -isize_MAX - 1")
-        g.w("priv const isize_MAX: isize = ((u64.MAX >> (65 - pointer_width)) as isize)")
+        g.w("priv const isize_MAX: isize = ((u64.MAX >> (65 - (pointer_width as u64))) as isize)")
     } else if t == "usize" {
         g.w("priv const usize_MIN: usize = 0")
-        g.w("priv const usize_MAX: usize = ((u64.MAX >> (64 - pointer_width)) as usize)")
+        g.w("priv const usize_MAX: usize = ((u64.MAX >> (64 - (pointer_width as u64))) as usize)")
     } else if signed {
         g.w(format("priv const {}_MIN: {} = -{} - 1", t, t, signed_mag(bits)).as_str())
         g.w(format("priv const {}_MAX: {} = {}", t, t, signed_mag(bits)).as_str())
