@@ -1,10 +1,11 @@
 //! Call a trusted local Kotlin/JVM JAR through an explicit, bounded byte adapter.
-use std.encoding.{hex_decode, hex_encode}
+use std.fs.{File, metadata, write}
 use std.path.Path
-use std.process.{ChildStdout, Command, Stdio}
+use std.process.{Command, Stdio}
 
-const MAX_REQUEST: usize = 4096
-const MAX_REPLY: usize = 8192
+use tempfile.TempDir
+
+const MAX_PAYLOAD: usize = 1024 * 1024
 
 error enum CallError {
     Configuration "expected an absolute Java executable and absolute JAR path",
@@ -28,61 +29,70 @@ Module {
         Result.Ok(Module { java: java.to_string(), jar: jar.to_string() })
     }
 
-    /// The JAR accepts one hex argument and responds with one lowercase hex line.
+    /// The JAR receives request and response file paths, in that order.
     /// This API is for trusted adapters, not for sandboxing JVM code.
     fn call(&self, bytes: [u8]): Result<List<u8>> {
-        if bytes.len() > MAX_REQUEST {
+        if bytes.len() > MAX_PAYLOAD {
             return Result.Err(CallError.TooLarge)
         }
+        let scratch = TempDir.new()?
+        let request = scratch.join("request.bin")
+        let reply = scratch.join("reply.bin")
+        write(request.as_str(), bytes)?
         let mut command = Command.new(self.java.as_str())
         command.arg("-jar")
         command.arg(self.jar.as_str())
-        command.arg(hex_encode(bytes).as_str())
+        command.arg(request.as_str())
+        command.arg(reply.as_str())
         command.env_remove("JAVA_TOOL_OPTIONS")
         command.env_remove("_JAVA_OPTIONS")
         command.env_remove("JDK_JAVA_OPTIONS")
         command.stdin(Stdio.Null)
-        command.stdout(Stdio.Piped)
+        command.stdout(Stdio.Null)
         command.stderr(Stdio.Null)
         let mut child = command.spawn()?
-        let reply = read_reply(child.stdout().unwrap())
         let status = child.wait()?
-        let reply = reply?
         if !status.success() {
             return match status.code() {
                 Option.Some(code) => Result.Err(CallError.Remote { code }),
                 Option.None => Result.Err(CallError.Interrupted),
             }
         }
-        if reply.len() == 0 || reply[reply.len() - 1] != 10 {
-            return Result.Err(CallError.Protocol)
-        }
-        let digits = reply.as_slice()[0..reply.len() - 1]
-        for b in digits {
-            if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) {
-                return Result.Err(CallError.Protocol)
-            }
-        }
-        let text = String.from_utf8_lossy(digits)
-        match hex_decode(text.as_str()) {
-            Result.Ok(data) => Result.Ok(data),
-            Result.Err(_) => Result.Err(CallError.Protocol),
-        }
+        read_reply(reply.as_str())
     }
 }
 
-priv fn read_reply(out: ChildStdout): Result<List<u8>> {
+priv fn read_reply(path: str): Result<List<u8>> {
+    let info = match metadata(path) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(CallError.Protocol),
+    }
+    if !info.is_file() {
+        return Result.Err(CallError.Protocol)
+    }
+    if info.size > MAX_PAYLOAD as u64 {
+        return Result.Err(CallError.TooLarge)
+    }
+    let mut file = File.open(path)?
     let mut reply = List<u8>.new()
     loop {
-        let remaining = 2 * MAX_REPLY + 2 - reply.len()
-        if out.read(&mut reply, remaining)? == 0 {
+        let remaining = MAX_PAYLOAD + 1 - reply.len()
+        if file.read(&mut reply, remaining)? == 0 {
             break
         }
-        if reply.len() >= 2 * MAX_REPLY + 2 {
+        if reply.len() > MAX_PAYLOAD {
             return Result.Err(CallError.TooLarge)
         }
     }
     Result.Ok(reply)
+}
+
+test "reply must be a regular file and may be empty" {
+    let scratch = TempDir.new()?
+    let path = scratch.join("reply.bin")
+    assert(!read_reply(path.as_str()).is_ok())?
+    write(path.as_str(), List<u8>.new().as_slice())?
+    assert_eq(read_reply(path.as_str())?.len(), 0)?
 }
 
 test "relative executables and JARs are rejected" {

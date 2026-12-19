@@ -20,11 +20,15 @@ fn reverse(java: str, jar: str): Result<List<u8>> {
 
 Pass absolute paths to a locally installed Java executable and a trusted
 executable JAR. The call launches Java directly, without a shell or installer.
-The JAR receives one lowercase hex argument (maximum 4096 decoded bytes) and
-writes one lowercase hex line followed by LF (maximum 8192 decoded bytes).
-Reserve stdout for the reply; nonzero exit is a typed remote failure. This API
-is synchronous and not a sandbox or timeout mechanism. Bytes are passed in
-argv, so use it for non-secret data only. Don't point it at untrusted JARs.
+The JAR receives two filesystem paths as arguments: an existing request file
+and the location to create a response file before returning success. Both hold
+raw binary bytes, with a 1 MiB limit in each direction and no base encoding.
+Payload bytes do not appear in argv. Each call creates a fresh scratch
+directory (mode `0700` on Linux/macOS, inherited access controls on Windows).
+Choose a trusted, access-restricted temp location; payloads are written to disk
+and normal cleanup is best-effort, not secure erasure. A nonzero exit is a typed
+remote failure. This API is synchronous and not a sandbox or timeout
+mechanism. Don't point it at untrusted JARs.
 
 ## Kotlin → Carrot
 
