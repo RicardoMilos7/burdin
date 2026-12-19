@@ -249,6 +249,54 @@ def tests_summary(carrot, path, selection, count, profile, target, cwd, env):
     require(summary and tuple(map(int, summary.groups())) == (count, 0), describe(result))
 
 
+
+def cli_refusals(carrot, cwd, env):
+    hello = ROOT / "tests/m01_hello/hello.ct"
+    tests = ROOT / "tests/m10_test_runner/all_pass.ct"
+    cases = (
+        ("build", hello, ("--sanitize", "address"), b"`--target` cannot be combined"),
+        ("build", hello, ("--pgo-generate",), b"profile-guided optimization"),
+        ("build", hello, ("--link-lib", "not-a-wasi-library"), b"`--link-lib` is not supported"),
+        ("build", hello, ("--backend", "cranelift"), b"`--backend cranelift` is not supported"),
+        ("run", hello, ("--jit",), b"`--jit` is not supported"),
+        ("run", hello, ("--profile-alloc",), b"`--profile-alloc` is not supported"),
+        ("test", tests, ("--interpret",), b"`--interpret` is not supported"),
+        ("test", tests, ("--mutate",), b"`--mutate` is not supported"),
+        ("test", tests, ("--fuzz-replay",), b"`--fuzz-replay` is not supported"),
+        ("debug", hello, (), b"unknown argument `--target`"),
+        ("fuzz", hello, (), b"`--target`"),
+    )
+    for command, path, extra_args, diagnostic in cases:
+        result = run([carrot, command, path, *WASI_TARGET, *extra_args], cwd=cwd, env=env)
+        require(result.returncode == 2 and diagnostic in result.stderr, f"expected usage diagnostic\n{describe(result)}")
+    output = cwd / "never-created"
+    invalid_env = dict(env, CARROT_WASI_RUNNER=os.fspath(output))
+    result = run([carrot, "run", "--offline", *WASI_TARGET, hello], cwd=cwd, env=invalid_env)
+    require(result.returncode != 0 and not result.stdout and os.fsencode(output) in result.stderr,
+            f"missing runner must not fall back to executing a host artifact\n{describe(result)}")
+    return len(cases) + 1
+
+
+def traps(carrot, wasmtime, label, profile, native_dir, guest_dir, env):
+    for relative, expected_stdout, diagnostic in (
+        ("m02_basics/panic_flushes_stdout.ct", b"flushed line\n", b"boom"),
+        ("m16_errors/main_result_err.ct", b"before\n", b"loading settings: cannot read cfg.toml: not found"),
+    ):
+        source = ROOT / "tests" / relative
+        case = Case(source, source)
+        native = native_dir / source.stem
+        build(carrot, case, profile, native, (), native_dir, env)
+        native_result = run([native], cwd=native_dir, env=env)
+        require(native_result.returncode != 0 and native_result.stdout == expected_stdout and
+                diagnostic in native_result.stderr, f"native/{label} failure path\n{describe(native_result)}")
+        if wasmtime:
+            artifact = guest_dir / f"{source.stem}.wasm"
+            build(carrot, case, profile, artifact, WASI_TARGET, guest_dir, env)
+            result = run_wasm(wasmtime, artifact, case, guest_dir, env)
+            require(result.returncode > 0 and result.stdout == expected_stdout and diagnostic in result.stderr,
+                    f"wasi/{label} failure path\n{describe(result)}")
+
+
 def profile_matrix(carrot, wasmtime, label, profile, cwd, env):
     build_seconds, sizes = [], []
     cases = [parity_case(relative) for relative in PROGRAMS]
@@ -274,6 +322,8 @@ def profile_matrix(carrot, wasmtime, label, profile, cwd, env):
     if wasmtime:
         require((guest_dir / "nested/final.bin").read_bytes() == expected_bytes, "WASI file round trip changed its bytes")
 
+    traps(carrot, wasmtime, label, profile, native_dir, guest_dir, env)
+
     for relative, selection, count in UNIT_TESTS:
         path = ROOT / "tests" / relative
         tests_summary(carrot, path, selection, count, profile, (), native_dir, env)
@@ -294,14 +344,22 @@ def profile_matrix(carrot, wasmtime, label, profile, cwd, env):
             result = run([carrot, "run", "--offline", *profile, *WASI_TARGET, case.target, "--", *case.args],
                          cwd=guest_dir, env=env, stdin=case.stdin)
             compare(f"carrot run/{label} {case.source.name}", result, case.expected)
+        env_case = wasi_case("env.ct", b"environment\n")
+        env_result = run([carrot, "run", "--offline", *profile, *WASI_TARGET, env_case.target], cwd=guest_dir,
+                         env=dict(env, CARROT_WASI_ENV="CARROT_WASM_TEST_VALUE"))
+        compare(f"carrot run/{label} explicit environment forwarding", env_result, env_case.expected)
         print(f"{label}: {len(cases)} native/WASI program pairs, {len(UNIT_TESTS)} unit selections, "
-              f"3 WASI capability/target cases, 3 CLI runs; median WASI build "
+              f"3 WASI capability/target cases, 2 error paths, 4 CLI runs; median WASI build "
               f"{statistics.median(build_seconds):.2f}s, median module {statistics.median(sizes):.0f} bytes")
     else:
         print(f"{label}: {len(cases)} native reference programs and {len(UNIT_TESTS)} unit selections passed")
 
 
 def main():
+    if os.name == "posix":
+        import resource
+        _, hard_limit = resource.getrlimit(resource.RLIMIT_CORE)
+        resource.setrlimit(resource.RLIMIT_CORE, (0, hard_limit))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--carrot", default=os.environ.get("CARROT", ROOT / "target/ci/carrot"))
     parser.add_argument("--wasmtime", default=os.environ.get("CARROT_WASI_RUNNER", "wasmtime"))
@@ -311,6 +369,7 @@ def main():
     carrot = executable(args.carrot)
     wasmtime = None if args.native_only else executable(args.wasmtime)
     env = dict(os.environ, CARROT_JOBS=os.environ.get("CARROT_JOBS", "2"), NO_COLOR="1",
+               CARROT_PACKAGES=os.environ.get("CARROT_PACKAGES", os.fspath(ROOT / "packages")),
                CARROT_WASM_TEST_VALUE="two words 🌱")
     env.pop("CARROT_WASM_TEST_MISSING", None)
     if wasmtime:
@@ -324,6 +383,8 @@ def main():
             work.mkdir()
             profile_matrix(carrot, wasmtime, label, ("--release",) if label == "release" else (), work, env)
         if wasmtime:
+            n = cli_refusals(carrot, cwd, env)
+            print(f"{n} unsupported CLI combinations and runner configuration errors checked")
             for name in REFUSALS:
                 assert_marked_refusal(carrot, FIXTURES / "refusals" / f"{name}.ct", cwd, env)
             assert_marked_refusal(carrot, ROOT / "tests/m03_typecheck/assign_immutable.ct", cwd, env)
