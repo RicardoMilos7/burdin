@@ -14,7 +14,10 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             // them, but a panic in scheduler code can stop inside one.
             let before: std::collections::HashSet<_> =
                 self.module.get_functions().map(|f| f.get_name().to_string_lossy().to_string()).collect();
-            crate::taskrt::link(self.cx, self.module, &self.triple, self.partition.is_some())?;
+            // The archive's first member is the sole owner of the context-switch assembly. Other
+            // partitioned jobs intentionally allow weak copies in each unit that uses the runtime.
+            let weak = self.partition.is_some() && !matches!(self.library_code, crate::LibraryCode::Build { .. });
+            crate::taskrt::link(self.cx, self.module, &self.triple, weak)?;
             for f in self.module.get_functions() {
                 if !before.contains(&f.get_name().to_string_lossy().to_string()) {
                     self.taskrt_fns.push(f);

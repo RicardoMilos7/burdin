@@ -18,7 +18,7 @@
 //!    that has it. The task runtime's context switch, which is assembly, is weak for the same reason.
 //!
 //! A build that reads the whole module (`-g` and its frame table, sanitizers and instrumentation, `--emit` of IR or
-//! bitcode, a library and the libraries' archives) keeps the one module and `split.rs`.
+//! bitcode, a library and the libraries' archives by default) keeps the one module and `split.rs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -30,7 +30,7 @@ use carrot_tir::{self as tir, Program};
 use inkwell::context::Context;
 
 use crate::emit::library_code::{Selection, library_flags};
-use crate::emit::reach::Reach;
+use crate::emit::reach::{Reach, uses_among};
 use crate::split::{UnitResult, assign, unit_count, unit_path};
 use crate::{Emitted, LibraryCode, Options};
 
@@ -88,7 +88,7 @@ fn eligible(opts: &Options) -> bool {
         || opts.emit_bitcode.is_some()
         || opts.emit_asm.is_some()
         || std::env::var_os("CARROT_WHOLE_MODULE").is_some();
-    !whole && !matches!(opts.library_code, LibraryCode::Build { .. })
+    !whole && (!matches!(opts.library_code, LibraryCode::Build { .. }) || crate::direct_archives_requested())
 }
 
 /// The number of expressions in `body`, counting no further than `limit`. An array of literals counts as one: it is
@@ -118,6 +118,24 @@ fn expressions(body: &tir::Block, limit: usize) -> usize {
     count.0
 }
 
+/// C ABI wrappers generated on demand need a body in the callback's owning unit. Until the archive planner
+/// explicitly assigns those wrapper roots, keep the already tested whole-module ABI for any such archive.
+fn contains_callback(body: &tir::Block) -> bool {
+    use tir::visit::{Visit, walk_expr};
+    struct Find(bool);
+    impl Visit for Find {
+        fn expr(&mut self, e: &tir::Expr) {
+            self.0 |= matches!(e.kind, tir::ExprKind::CFunction { external: false, .. });
+            if !self.0 {
+                walk_expr(self, e);
+            }
+        }
+    }
+    let mut find = Find(false);
+    find.block(body);
+    find.0
+}
+
 /// The plan for `program`, or `None` when it is compiled as one module: the build reads the whole module, or the
 /// program is one unit's size.
 pub(crate) fn plan(program: &Program, opts: &Options) -> Option<Plan> {
@@ -134,6 +152,7 @@ pub(crate) fn plan(program: &Program, opts: &Options) -> Option<Plan> {
         owned: &owned,
         imported: &imported,
     };
+    let archive = matches!(opts.library_code, LibraryCode::Build { .. });
     let reach = selection.reachable();
     let count = program.functions.len();
     let mut small = vec![false; count];
@@ -141,23 +160,40 @@ pub(crate) fn plan(program: &Program, opts: &Options) -> Option<Plan> {
     let mut defined = Vec::new();
     let mut size = 0;
     for (i, f) in program.functions.made() {
+        if archive && (f.exported || reach.functions[i] && !selection.is_library_leaf(i) && contains_callback(&f.body))
+        {
+            return None;
+        }
         if !reach.functions[i] || selection.is_library_leaf(i) || imported.get(i).copied().unwrap_or(false) {
             continue;
         }
         let exprs = expressions(&f.body, usize::MAX);
         size += exprs;
         small[i] = exprs <= IMPORT_EXPRESSIONS;
-        local[i] = opts.library_code == LibraryCode::Link
-            && !f.exported
-            && program.precompiled.as_ref().is_some_and(|p| p.owner(i).is_some());
+        local[i] = !f.exported
+            && match opts.library_code {
+                LibraryCode::Link => program.precompiled.as_ref().is_some_and(|p| p.owner(i).is_some()),
+                LibraryCode::Build { .. } => !selection.is_own_library_function(i),
+                LibraryCode::Inline => false,
+            };
         defined.push(i);
     }
     for (c, clos) in program.closures.iter().enumerate() {
         if reach.closures[c] {
+            if archive && contains_callback(&clos.func.body) {
+                return None;
+            }
             size += expressions(&clos.func.body, usize::MAX);
         }
     }
-    let units = unit_count(size * TENTH_INSTRUCTIONS_PER_EXPRESSION / 10, defined.len(), opts.units);
+    let instructions = size * TENTH_INSTRUCTIONS_PER_EXPRESSION / 10;
+    let units = if archive {
+        // Unlike the legacy path, no full LLVM module exists to measure. Estimate from TIR as for executables.
+        // Cap at 16 here because each unit emits declarations for the whole archive and we must bound that work.
+        unit_count(instructions.saturating_mul(2), defined.len(), opts.units)
+    } else {
+        unit_count(instructions, defined.len(), opts.units)
+    };
     if units < 2 {
         return None;
     }
@@ -175,6 +211,7 @@ pub(crate) fn plan(program: &Program, opts: &Options) -> Option<Plan> {
 #[derive(Default)]
 pub(crate) struct UnitInfo {
     pub(crate) compiled: Vec<usize>,
+    pub(crate) library_functions: Vec<String>,
     pub(crate) library_needs: Vec<String>,
     pub(crate) runs_tasks: bool,
     pub(crate) library_copies: usize,
@@ -242,6 +279,7 @@ pub(crate) fn finalize(
     let mut emitted = Emitted { objects: paths, ..Default::default() };
     let mut keys = std::collections::HashSet::new();
     let mut compiled = std::collections::BTreeSet::new();
+    let mut defines = std::collections::BTreeSet::new();
     let mut needs = std::collections::BTreeSet::new();
     for entry in results {
         let ((result, took), info) = entry
@@ -249,6 +287,7 @@ pub(crate) fn finalize(
         keys.extend(result?);
         emitted.unit_times.push(took);
         compiled.extend(info.compiled);
+        defines.extend(info.library_functions);
         needs.extend(info.library_needs);
         emitted.runs_tasks |= info.runs_tasks;
         emitted.library_copies += info.library_copies;
@@ -264,6 +303,20 @@ pub(crate) fn finalize(
         let mut needs: Vec<String> = needs.into_iter().collect();
         needs.sort_by_key(|name| order.get(name.as_str()).copied().unwrap_or(usize::MAX));
         emitted.library_needs = needs;
+        if matches!(opts.library_code, LibraryCode::Build { .. }) {
+            let mut defines: Vec<String> = defines.into_iter().collect();
+            defines.sort_by_key(|name| order.get(name.as_str()).copied().unwrap_or(usize::MAX));
+            emitted.library_functions = defines;
+            emitted.direct_archive_units = emitted.objects.len();
+            debug_assert_eq!(
+                crate::library_defines(program, opts),
+                emitted.library_functions,
+                "pure-TIR library_defines diverged from direct archive members"
+            );
+            let names: Vec<_> = emitted.library_functions.iter().chain(&emitted.library_needs).cloned().collect();
+            emitted.library_uses = uses_among(program, &names);
+            emitted.library_uses.truncate(emitted.library_functions.len());
+        }
     }
     Ok(emitted)
 }
@@ -311,6 +364,9 @@ pub(crate) fn emit_unit(
         info.compiled = cg.compiled_functions().to_vec();
         info.library_copies = cg.library_copies();
         info.library_needs = cg.needed_library_functions();
+        if matches!(opts.library_code, LibraryCode::Build { .. }) {
+            info.library_functions = cg.compiled_library_functions();
+        }
         if index == 0 {
             info.runs_tasks = cg.reaches_task_worker();
         }
@@ -329,6 +385,9 @@ pub(crate) fn emit_unit(
             inkwell::passes::PassBuilderOptions::create(),
         )
         .map_err(|e| e.to_string_lossy().to_string())?;
+    if let LibraryCode::Build { layer, .. } = opts.library_code {
+        crate::split::separate_functions(&module, layer);
+    }
     if crate::verify_ir() {
         module
             .verify()
@@ -353,6 +412,14 @@ mod tests {
 
     fn block(tail: Expr) -> tir::Block {
         tir::Block { stmts: Vec::new(), tail: Some(Box::new(tail)), close: span() }
+    }
+
+    #[test]
+    fn archive_guard_distinguishes_internal_callbacks_from_extern_addresses() {
+        let external = expr(ExprKind::CFunction { id: 0, external: true });
+        let internal = expr(ExprKind::CFunction { id: 1, external: false });
+        assert!(!contains_callback(&block(external.clone())));
+        assert!(contains_callback(&block(expr(ExprKind::Array(vec![external, internal])))));
     }
 
     #[test]

@@ -56,6 +56,15 @@ use std::path::{Path, PathBuf};
 
 pub use split::{MAX_UNITS, UNIT_INSTRUCTIONS};
 
+/// Opt-in while direct lowering of library archive members is being benchmarked and verified. Separate archive
+/// cache entries keep it possible to measure and fall back without reusing the other implementation's objects.
+pub fn direct_archives_requested() -> bool {
+    cfg!(target_os = "linux")
+        && !carrot_tir::target::is_cross()
+        && std::env::var_os("CARROT_WHOLE_MODULE").is_none()
+        && std::env::var_os("CARROT_EXPERIMENTAL_DIRECT_ARCHIVES").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 /// About this many instructions make one member of the library archive, and the most members it has.
 const LIBRARY_UNIT_INSTRUCTIONS: usize = 4_000;
 const MAX_LIBRARY_UNITS: usize = 64;
@@ -372,6 +381,8 @@ pub fn resolve_jobs(jobs: usize) -> usize {
 pub struct Emitted {
     pub objects: Vec<PathBuf>,
     pub unit_times: Vec<std::time::Duration>,
+    /// Archive members generated directly from TIR (zero for the legacy whole-module route).
+    pub direct_archive_units: usize,
     /// With [`LibraryCode::Build`], the functions the objects define for a program, by name.
     pub library_functions: Vec<String>,
     /// The functions of other archives the objects use, by name.
@@ -544,7 +555,7 @@ pub(crate) fn prepare_module(
         && carrot_tir::target::current().os == carrot_tir::target::Os::Linux
     {
         let names: Vec<String> = emitted.library_functions.iter().chain(&emitted.library_needs).cloned().collect();
-        emitted.library_uses = cg.uses_among(&names);
+        emitted.library_uses = emit::reach::uses_among(program, &names);
         emitted.library_uses.truncate(emitted.library_functions.len());
     }
     // Large arrays and structs move into memory before anything reads the module (issue #1156). Exported functions

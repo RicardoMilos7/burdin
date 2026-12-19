@@ -58,6 +58,21 @@ The JIT runs in a child process and skips system linking. This is a limited dev-
 not the default backend: packages, general runtime and FFI features, and `carrot test --jit` are
 not supported. LLVM remains the default and the release backend.
 
+### Experimental direct library archives
+
+On native Linux, `CARROT_EXPERIMENTAL_DIRECT_ARCHIVES=1` opts eligible multi-member libraries into
+direct code generation. Each member is lowered from the checked program instead of reading the
+whole archive's LLVM bitcode. This targets fresh archive builds, not executable cache hits.
+
+```console
+$ CARROT_EXPERIMENTAL_DIRECT_ARCHIVES=1 carrot build --release -v app.ct
+```
+
+The legacy path remains the default; cross builds, unsupported archives, and builds forced through
+the whole-module route keep it. The experiment uses separate archive cache keys. Verbose output
+names archives actually lowered directly.
+It can change how code is optimized, so benchmark runtime-sensitive applications before shipping them.
+
 ### Profiling allocations
 
 `carrot run --profile-alloc` installs the tracking allocation profiler as the default allocator (implying `-g` for

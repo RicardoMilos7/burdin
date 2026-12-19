@@ -317,7 +317,8 @@ impl Libraries<'_> {
             let key = hash_parts(
                 [fingerprint.as_str(), &flags, &layer.package, &layer.content]
                     .into_iter()
-                    .chain(before.iter().flat_map(|l| [l.package.as_str(), &l.interface])),
+                    .chain(before.iter().flat_map(|l| [l.package.as_str(), &l.interface]))
+                    .chain(carrot_codegen::direct_archives_requested().then_some("direct-archive-experimental-v1")),
             );
             let stem = library::file_stem(&layer.package, &key);
             let stale = match lookup(&stem) {
@@ -495,8 +496,16 @@ impl Libraries<'_> {
             let (layer_index, stem, started) = meta[idx];
             let before = &layers[..layer_index];
             let saved = match res {
-                Ok(emitted) => store_archive(self.checked, self.parsed, before, stem, program, emitted)
-                    .map(|s| (s, started.elapsed())),
+                Ok(emitted) => {
+                    if verbose && emitted.direct_archive_units > 0 {
+                        eprintln!(
+                            "  direct archive `{}`: {} unit(s)",
+                            layers[layer_index].package, emitted.direct_archive_units
+                        );
+                    }
+                    store_archive(self.checked, self.parsed, before, stem, program, emitted)
+                        .map(|s| (s, started.elapsed()))
+                }
                 Err(e) => Err(e.clone()),
             };
             stored.lock().expect("a codegen thread panicked")[idx] = Some(saved);
@@ -604,8 +613,16 @@ impl Libraries<'_> {
             let (layer_index, stem, started) = meta[idx];
             let before = &layers[..layer_index];
             let saved = match res {
-                Ok(emitted) => store_archive(self.checked, self.parsed, before, stem, program, emitted)
-                    .map(|s| (s, started.elapsed())),
+                Ok(emitted) => {
+                    if verbose && emitted.direct_archive_units > 0 {
+                        eprintln!(
+                            "  direct archive `{}`: {} unit(s)",
+                            layers[layer_index].package, emitted.direct_archive_units
+                        );
+                    }
+                    store_archive(self.checked, self.parsed, before, stem, program, emitted)
+                        .map(|s| (s, started.elapsed()))
+                }
                 Err(e) => Err(e.clone()),
             };
             stored.lock().expect("a codegen thread panicked")[idx] = Some(saved);

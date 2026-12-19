@@ -226,7 +226,8 @@ impl<'ctx> Codegen<'ctx, '_> {
             return Ok(());
         }
         let build = self.library_code != LibraryCode::Link;
-        let has_runtime = matches!(self.library_code, LibraryCode::Build { layer: 0, .. });
+        let has_runtime = matches!(self.library_code, LibraryCode::Build { layer: 0, .. })
+            && self.partition.is_none_or(|(_, unit)| unit == 0);
         if has_runtime {
             // The archive has the task runtime whether or not a library body uses it: a program's may.
             self.rt_function("carrot_rt_thread_start")?;
