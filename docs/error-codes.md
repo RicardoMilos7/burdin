@@ -965,6 +965,11 @@ Declarations have no generics, receiver, or `mut`/`own` convention markers. Expo
 follow the same type rules and reject `...`. This code also reports non-Copy union fields,
 union destructors, invalid union literals, and references into packed records or union members.
 
+On `wasm32-unknown-unknown`, the same ABI diagnostic also covers
+invalid `extern "js"` definitions. These must be ordinary scalar functions
+with non-reserved export names and no C, unsafe or variadic convention.
+They are only available on the browser target (WB4).
+
 <!-- error-example: E0162 -->
 ```carrot
 extern "C" {
