@@ -178,6 +178,7 @@ fn empty_manifest(name: &str) -> Manifest {
         lib: Vec::new(),
         rust: Default::default(),
         edition: Default::default(),
+        carrot_version: None,
         profiles: Vec::new(),
         include: None,
         exclude: Vec::new(),
@@ -490,6 +491,7 @@ fn load_impl(
             lib: Vec::new(),
             rust: Default::default(),
             edition: Default::default(),
+            carrot_version: None,
             license: None,
             authors: Vec::new(),
             profiles: Vec::new(),
@@ -936,6 +938,7 @@ impl Loader {
     fn add_root(&mut self, dir: &Path) -> Result<usize, String> {
         let manifest_path = dir.join("carrot.toml");
         let mut manifest = parse_manifest(&manifest_path)?;
+        manifest.check_compiler_version(&manifest_path)?;
         add_implicit_official_deps(&mut manifest, dir, &self.texts);
         let own_patches = manifest.patches.clone();
         let id = self.add_node(dir.to_path_buf(), manifest_path, manifest)?;
@@ -999,6 +1002,7 @@ impl Loader {
         }
         let manifest_path = dir.join("carrot.toml");
         let mut manifest = parse_manifest(&manifest_path)?;
+        manifest.check_compiler_version(&manifest_path)?;
         add_implicit_official_deps(&mut manifest, &dir, &self.texts);
         self.add_node(dir, manifest_path, manifest)
     }
@@ -1378,6 +1382,8 @@ pub struct Manifest {
     pub rust: RustConfig,
     /// `[package] edition`; the default edition when the manifest names none.
     pub edition: carrot_sema::Edition,
+    /// The minimum compiler version and the manifest line that declared it.
+    pub carrot_version: Option<(crate::semver::Version, usize)>,
     /// The `[profile...]` entries, in file order (`spec/profiles.md`). The parser records them without checking
     /// them: only the entry package's tables are read, and the driver validates the selected profile, so a
     /// dependency's table (which is ignored) cannot fail a build.
@@ -1411,6 +1417,22 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    fn check_compiler_version(&self, path: &Path) -> Result<(), String> {
+        if let Some((minimum, line)) = &self.carrot_version {
+            let current = env!("CARROT_QUERY_COMPILER_VERSION");
+            let actual = crate::semver::Version::parse(current)
+                .map_err(|why| format!("invalid compiler version `{current}`: {why}"))?;
+            if actual < *minimum {
+                return Err(format!(
+                    "{}:{line}: package `{}` requires Carrot {minimum} or newer ([package] carrot-version), but this compiler is {current}",
+                    path.display(),
+                    self.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The libraries this manifest links on `host`, in file order and without duplicates (PKG34).
     pub fn link_libs_for(&self, host: Host) -> Vec<String> {
         let mut libs: Vec<String> = Vec::new();
@@ -1469,6 +1491,7 @@ pub(crate) enum Slot<T> {
 pub(crate) struct Fields {
     pub(crate) version: Option<Slot<String>>,
     pub(crate) edition: Option<Slot<String>>,
+    pub(crate) carrot_version: Option<Slot<crate::semver::Version>>,
     pub(crate) license: Option<Slot<String>>,
     pub(crate) authors: Option<Slot<Vec<String>>>,
 }
@@ -1949,6 +1972,7 @@ pub(crate) const PACKAGE_KEYS: &[&str] = &[
     "name",
     "version",
     "edition",
+    "carrot-version",
     "license",
     "authors",
     "description",
@@ -1995,6 +2019,12 @@ fn set_package_field_in(
                 return Err(format!("{at}: {}", unknown_edition(text)));
             }
             put(&mut fields.edition, key, slot, at)?;
+        }
+        "carrot-version" if !inherits && !workspace => {
+            let text = parse_string(value).map_err(|e| format!("{at}: {e}"))?;
+            let version =
+                crate::semver::Version::parse(&text).map_err(|e| format!("{at}: invalid carrot-version: {e}"))?;
+            put(&mut fields.carrot_version, key, Slot::Set(version, line), at)?;
         }
         "authors" => {
             let slot = if inherits {
@@ -2338,7 +2368,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
             // ones a member inherits from its workspace (WS15), including the dotted `key.workspace = true` spelling:
             // the base key is what the schema checks (PKG51).
             "package" => match key.strip_suffix(".workspace").map(str::trim).unwrap_or(key) {
-                "name" | "version" | "edition" | "license" | "authors" => {}
+                "name" | "version" | "edition" | "carrot-version" | "license" | "authors" => {}
                 "include" | "exclude" => {
                     let patterns = parse_relative_patterns(value, key, &where_())?;
                     if key.strip_suffix(".workspace").unwrap_or(key) == "include" {
@@ -2593,6 +2623,10 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
         lib,
         rust,
         edition,
+        carrot_version: match doc.fields.carrot_version {
+            Some(Slot::Set(version, line)) => Some((version, line)),
+            _ => None,
+        },
         profiles,
         include,
         exclude,
