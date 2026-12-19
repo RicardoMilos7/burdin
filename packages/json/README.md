@@ -58,12 +58,47 @@ servers[0].port`). Duplicate names are rejected: a struct field and a map key ma
 Reading never panics on malformed text: truncated input, bad escapes, a lone surrogate, and a control character
 inside a string are all reports. Writing reports a value JSON has no form for instead of producing invalid text.
 
+## Document values and JSON Pointer
+
+For unknown-shape JSON, `json.Document` parses a bounded owned tree of `json.Value`s; the typed helpers above are
+unchanged. `json.parse_document(text)` (or `Document.parse(text)`) reads one complete JSON document, and
+`Document.pointer(pointer)` resolves a read-only RFC 6901 pointer.
+
+```carrot
+use json
+
+let doc = json.Document.parse(r#"{"servers": [{"port": 8080}]}"#)?
+let port = doc.pointer("/servers/0/port")?.unwrap().as_number()?.as_i64()
+let missing = doc.pointer("/servers/1")?
+let present_null = doc.pointer("/note")?
+```
+
+- **Values.** `Value` is `Null`, `Bool`, `Number`, `String`, `Array(List<Value>)`, or `Object(List<(String, Value)>)`.
+  `kind`, `is_null`, `as_bool`, `as_str`, `as_number`, `as_array`, `as_object`, `get`, and `pointer` inspect it.
+- **Limits.** `Document.parse` defaults to `Limits.default()`: 4 MiB of input bytes, nesting depth 100 (the root
+  container is depth 1), and 100000 value nodes (scalars and containers, root included). `Limits.new` or
+  `parse_with_limits` sets custom bounds. Exceeding a bound is a `DeError`, and the depth bound also bounds recursion.
+- **Duplicate keys.** Object names must be unique; a duplicate is `duplicate key '<name>'` at the second name's line
+  and column (like the typed reader). Members keep source order.
+- **Numbers.** `Value.Number` keeps the exact JSON lexeme in `Number.text`, so parsing never coerces every number to
+  `f64`: `1`, `1.0`, `1e0`, `-0`, `1e999`, and integers wider than 64 bits are preserved. `as_i64`/`as_u64` accept
+  only a plain integer token that fits (an unsigned value rejects a leading `-`); `as_f64` returns a finite double or
+  `None`.
+- **Pointers.** `""` is the root. A non-empty pointer must start with `/`; `/` names the empty key and `//` names two
+  empty keys. `~1` decodes to `/`, `~0` to `~` in one pass (`~01` is `~1`); any other `~` escape is
+  `PointerError.InvalidEscape`. Array tokens are `0` or a non-zero digit followed by digits: leading zeros (`01`),
+  signs, and non-digits are `PointerError.InvalidIndex`; `-` and out-of-range indices are missing. Missing paths are
+  `Ok(None)` while a path to JSON `null` is `Ok(Some(Value.Null))`.
+
+Document mutation and RFC 6902 JSON Patch are not part of this API.
+
 ## Tests
 
 `carrot_test_driver check_json` drives this package through fixture files: `tests/json/roundtrip` (parse and re-emit),
 `tests/json/pretty`, and `tests/json/bad` (one malformed document per file, with its exact message in an
 `.expected` file). The `test` items in
-`src/json.ct` run the same mapping inside the package (`carrot_test_driver check_source_tests`).
+`src/json.ct` run the same mapping inside the package, and `src/document.ct` tests document values, limits, number
+preservation, and JSON Pointer (`carrot_test_driver check_source_tests`).
 
 
 ## Parallel batch and NDJSON encoding and decoding

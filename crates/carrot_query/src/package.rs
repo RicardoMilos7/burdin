@@ -178,6 +178,7 @@ fn empty_manifest(name: &str) -> Manifest {
         lib: Vec::new(),
         rust: Default::default(),
         edition: Default::default(),
+        carrot_version: None,
         profiles: Vec::new(),
         include: None,
         exclude: Vec::new(),
@@ -490,6 +491,7 @@ fn load_impl(
             lib: Vec::new(),
             rust: Default::default(),
             edition: Default::default(),
+            carrot_version: None,
             license: None,
             authors: Vec::new(),
             profiles: Vec::new(),
@@ -936,6 +938,7 @@ impl Loader {
     fn add_root(&mut self, dir: &Path) -> Result<usize, String> {
         let manifest_path = dir.join("carrot.toml");
         let mut manifest = parse_manifest(&manifest_path)?;
+        manifest.check_compiler_version(&manifest_path)?;
         add_implicit_official_deps(&mut manifest, dir, &self.texts);
         let own_patches = manifest.patches.clone();
         let id = self.add_node(dir.to_path_buf(), manifest_path, manifest)?;
@@ -999,6 +1002,7 @@ impl Loader {
         }
         let manifest_path = dir.join("carrot.toml");
         let mut manifest = parse_manifest(&manifest_path)?;
+        manifest.check_compiler_version(&manifest_path)?;
         add_implicit_official_deps(&mut manifest, &dir, &self.texts);
         self.add_node(dir, manifest_path, manifest)
     }
@@ -1262,14 +1266,17 @@ impl Loader {
             DepSource::Official => official_dir(name)
                 .and_then(|dir| dir.canonicalize().map_err(|e| format!("cannot open {}: {e}", dir.display())))
                 .map_err(|e| format!("`{}`: dependency `{name}` (official): {e}", manifest_path.display())),
-            DepSource::Git { url, reference } => {
-                let locked = self.lock.as_ref().and_then(|lock| lock.git_package(url, reference));
+            DepSource::Git { url, reference, subdir } => {
+                let locked = self.lock.as_ref().and_then(|lock| lock.git_package(url, reference, subdir.as_deref()));
                 let Some(git) = locked.and_then(|p| p.git.as_ref()) else {
+                    let place = match subdir {
+                        Some(sub) => format!("{}, subdir {sub}", reference.describe()),
+                        None => reference.describe(),
+                    };
                     return Err(format!(
-                        "`{}`: git dependency `{name}` ({url}, {}) is not in carrot.lock; run `carrot build` to \
+                        "`{}`: git dependency `{name}` ({url}, {place}) is not in carrot.lock; run `carrot build` to \
                          resolve it",
-                        manifest_path.display(),
-                        reference.describe()
+                        manifest_path.display()
                     ));
                 };
                 let checkout = lockfile::git_checkout_dir(url, &git.commit)?;
@@ -1280,7 +1287,8 @@ impl Loader {
                         git.commit
                     ));
                 }
-                checkout.canonicalize().map_err(|e| format!("`{}`: dependency `{name}`: {e}", manifest_path.display()))
+                lockfile::git_package_dir(&checkout, subdir.as_deref())
+                    .map_err(|e| format!("`{}`: dependency `{name}`: {e}", manifest_path.display()))
             }
         }
     }
@@ -1291,8 +1299,9 @@ impl Loader {
 pub enum DepSource {
     /// A directory, relative to the manifest that names it.
     Path(String),
-    /// A git repository and the reference to build; `carrot.lock` pins it to a commit.
-    Git { url: String, reference: GitRef },
+    /// A git repository, the reference to build, and an optional repository-relative subdirectory; `carrot.lock`
+    /// pins it to a commit.
+    Git { url: String, reference: GitRef, subdir: Option<String> },
     /// The official package of the dependency's own name, bundled with the compiler (`use <name>`).
     Official,
 }
@@ -1378,6 +1387,8 @@ pub struct Manifest {
     pub rust: RustConfig,
     /// `[package] edition`; the default edition when the manifest names none.
     pub edition: carrot_sema::Edition,
+    /// The minimum compiler version and the manifest line that declared it.
+    pub carrot_version: Option<(crate::semver::Version, usize)>,
     /// The `[profile...]` entries, in file order (`spec/profiles.md`). The parser records them without checking
     /// them: only the entry package's tables are read, and the driver validates the selected profile, so a
     /// dependency's table (which is ignored) cannot fail a build.
@@ -1411,6 +1422,22 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    fn check_compiler_version(&self, path: &Path) -> Result<(), String> {
+        if let Some((minimum, line)) = &self.carrot_version {
+            let current = env!("CARROT_QUERY_COMPILER_VERSION");
+            let actual = crate::semver::Version::parse(current)
+                .map_err(|why| format!("invalid compiler version `{current}`: {why}"))?;
+            if actual < *minimum {
+                return Err(format!(
+                    "{}:{line}: package `{}` requires Carrot {minimum} or newer ([package] carrot-version), but this compiler is {current}",
+                    path.display(),
+                    self.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The libraries this manifest links on `host`, in file order and without duplicates (PKG34).
     pub fn link_libs_for(&self, host: Host) -> Vec<String> {
         let mut libs: Vec<String> = Vec::new();
@@ -1469,6 +1496,7 @@ pub(crate) enum Slot<T> {
 pub(crate) struct Fields {
     pub(crate) version: Option<Slot<String>>,
     pub(crate) edition: Option<Slot<String>>,
+    pub(crate) carrot_version: Option<Slot<crate::semver::Version>>,
     pub(crate) license: Option<Slot<String>>,
     pub(crate) authors: Option<Slot<Vec<String>>>,
 }
@@ -1949,6 +1977,7 @@ pub(crate) const PACKAGE_KEYS: &[&str] = &[
     "name",
     "version",
     "edition",
+    "carrot-version",
     "license",
     "authors",
     "description",
@@ -1995,6 +2024,12 @@ fn set_package_field_in(
                 return Err(format!("{at}: {}", unknown_edition(text)));
             }
             put(&mut fields.edition, key, slot, at)?;
+        }
+        "carrot-version" if !inherits && !workspace => {
+            let text = parse_string(value).map_err(|e| format!("{at}: {e}"))?;
+            let version =
+                crate::semver::Version::parse(&text).map_err(|e| format!("{at}: invalid carrot-version: {e}"))?;
+            put(&mut fields.carrot_version, key, Slot::Set(version, line), at)?;
         }
         "authors" => {
             let slot = if inherits {
@@ -2338,7 +2373,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
             // ones a member inherits from its workspace (WS15), including the dotted `key.workspace = true` spelling:
             // the base key is what the schema checks (PKG51).
             "package" => match key.strip_suffix(".workspace").map(str::trim).unwrap_or(key) {
-                "name" | "version" | "edition" | "license" | "authors" => {}
+                "name" | "version" | "edition" | "carrot-version" | "license" | "authors" => {}
                 "include" | "exclude" => {
                     let patterns = parse_relative_patterns(value, key, &where_())?;
                     if key.strip_suffix(".workspace").unwrap_or(key) == "include" {
@@ -2593,6 +2628,10 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
         lib,
         rust,
         edition,
+        carrot_version: match doc.fields.carrot_version {
+            Some(Slot::Set(version, line)) => Some((version, line)),
+            _ => None,
+        },
         profiles,
         include,
         exclude,
@@ -2870,9 +2909,10 @@ pub(crate) struct DependencySpec {
 }
 
 /// `{ path = "../lib" }` (or a bare `"../lib"` as a shorthand), or `{ git = "<url>" }` with at most one of `branch`,
-/// `tag`, and `rev` (`spec/packages.md`, PKG1-PKG2), with the keys of PKG25: `optional`, `default-features`, and
-/// `features`, and optional SemVer `version` requirement (PKG38). An unknown key is an error naming it, with the
-/// closest known key as a suggestion (PKG51). An official package is not declared here: `use <name>` loads it (PKG15).
+/// `tag`, and `rev` and an optional repository-relative `subdir` (`spec/packages.md`, PKG1-PKG2), with the keys of
+/// PKG25: `optional`, `default-features`, and `features`, and optional SemVer `version` requirement (PKG38). An unknown
+/// key is an error naming it, with the closest known key as a suggestion (PKG51). An official package is not declared
+/// here: `use <name>` loads it (PKG15).
 fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
     let plain = |source: DepSource| DependencySpec {
         source,
@@ -2893,6 +2933,7 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
     let inner = &value[1..value.len() - 1];
     let mut path = None;
     let mut git = None;
+    let mut subdir = None;
     let mut references: Vec<GitRef> = Vec::new();
     let mut version: Option<crate::semver::VersionReq> = None;
     let mut optional = false;
@@ -2911,6 +2952,7 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
         match key {
             "path" => path = Some(parse_string(value)?),
             "git" => git = Some(parse_string(value)?),
+            "subdir" => subdir = Some(parse_string(value)?),
             "branch" => references.push(GitRef::Branch(parse_string(value)?)),
             "tag" => references.push(GitRef::Tag(parse_string(value)?)),
             "rev" => references.push(GitRef::Rev(parse_string(value)?)),
@@ -2928,6 +2970,7 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
                 const KNOWN: &[&str] = &[
                     "path",
                     "git",
+                    "subdir",
                     "branch",
                     "tag",
                     "rev",
@@ -2954,15 +2997,25 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
         (Some(_), None) if !references.is_empty() => {
             return Err("`branch`, `tag`, and `rev` apply only to a `git` dependency".to_string());
         }
+        (Some(_), None) if subdir.is_some() => {
+            return Err("`subdir` applies only to a `git` dependency".to_string());
+        }
         (Some(path), None) => DepSource::Path(path),
         (None, Some(url)) => {
             if url.trim().is_empty() {
                 return Err("a `git` dependency needs a repository URL".to_string());
             }
-            DepSource::Git { url, reference: references.pop().unwrap_or(GitRef::DefaultBranch) }
+            let subdir = match subdir {
+                Some(raw) => Some(lockfile::normalize_git_subdir(&raw)?),
+                None => None,
+            };
+            DepSource::Git { url, reference: references.pop().unwrap_or(GitRef::DefaultBranch), subdir }
         }
         (None, None) if !references.is_empty() => {
             return Err("`branch`, `tag`, and `rev` apply only to a `git` dependency".to_string());
+        }
+        (None, None) if subdir.is_some() => {
+            return Err("`subdir` applies only to a `git` dependency".to_string());
         }
         (None, None) if version.is_some() => {
             return Err("a dependency needs a `path` or a `git` repository: there is no package registry yet, so a \
@@ -3425,6 +3478,19 @@ license = "local/WGPU.txt"
     }
 
     #[test]
+    fn compiler_minimum_manifest_requires_a_full_uninherited_version() {
+        let read = |value: &str| manifest(&format!("[package]\nname = \"app\"\ncarrot-version = {value}\n"));
+        let m = read("\"0.10.1-nightly.20261219+local\"").unwrap();
+        let (floor, line) = m.carrot_version.unwrap();
+        assert_eq!(line, 3);
+        assert!(floor < crate::semver::Version::parse("0.10.1").unwrap());
+        for malformed in ["\"0.10\"", "\">=0.10.1\"", "0.10", "{ workspace = true }"] {
+            let error = read(malformed).unwrap_err();
+            assert!(error.contains("carrot.toml:3"), "{error}");
+        }
+    }
+
+    #[test]
     fn comments_are_ignored_but_unknown_sections_are_errors() {
         // Comments still never reach the parser (PKG51); an unknown section is now a schema error at its line.
         let m = manifest("# a comment\n[package]\nname = \"app\" # trailing\nauthors = [\"x\"]\n").unwrap();
@@ -3457,17 +3523,23 @@ a = { git = \"https://example.com/a.git\" }
 b = { git = \"https://example.com/b.git\", branch = \"main\" }
 c = { git = \"https://example.com/c.git\", tag = \"v1\" }
 d = { git = \"https://example.com/d.git\", rev = \"1a2b3c\" }
+e = { git = \"https://example.com/mono.git\", tag = \"v2\", subdir = \"packages/e/\" }
 ";
         let m = manifest(text).unwrap();
         assert_eq!(m.version.as_deref(), Some("0.3.1"));
-        let git = |url: &str, reference: GitRef| DepSource::Git { url: url.to_string(), reference };
+        let git = |url: &str, reference: GitRef, subdir: Option<&str>| DepSource::Git {
+            url: url.to_string(),
+            reference,
+            subdir: subdir.map(str::to_string),
+        };
         assert_eq!(
             sources(&m.deps),
             vec![
-                ("a".to_string(), git("https://example.com/a.git", GitRef::DefaultBranch)),
-                ("b".to_string(), git("https://example.com/b.git", GitRef::Branch("main".into()))),
-                ("c".to_string(), git("https://example.com/c.git", GitRef::Tag("v1".into()))),
-                ("d".to_string(), git("https://example.com/d.git", GitRef::Rev("1a2b3c".into()))),
+                ("a".to_string(), git("https://example.com/a.git", GitRef::DefaultBranch, None)),
+                ("b".to_string(), git("https://example.com/b.git", GitRef::Branch("main".into()), None)),
+                ("c".to_string(), git("https://example.com/c.git", GitRef::Tag("v1".into()), None)),
+                ("d".to_string(), git("https://example.com/d.git", GitRef::Rev("1a2b3c".into()), None)),
+                ("e".to_string(), git("https://example.com/mono.git", GitRef::Tag("v2".into()), Some("packages/e"))),
             ]
         );
     }
@@ -3563,6 +3635,12 @@ d = { git = \"https://example.com/d.git\", rev = \"1a2b3c\" }
         assert!(dep("{ git = \"x\", tag = \"a\", branch = \"b\" }").unwrap_err().contains("at most one"));
         assert!(dep("{ path = \"../lib\", git = \"x\" }").unwrap_err().contains("not both"));
         assert!(dep("{ path = \"../lib\", tag = \"v1\" }").unwrap_err().contains("only to a `git`"));
+        assert!(dep("{ path = \"../lib\", subdir = \"sub\" }").unwrap_err().contains("only to a `git`"));
+        assert!(dep("{ subdir = \"sub\" }").unwrap_err().contains("only to a `git`"));
+        assert!(dep("{ git = \"x\", subdir = \"\" }").unwrap_err().contains("non-empty"));
+        assert!(dep("{ git = \"x\", subdir = \".\" }").unwrap_err().contains("omit `subdir`"));
+        assert!(dep("{ git = \"x\", subdir = \"../escape\" }").unwrap_err().contains("`..`"));
+        assert!(dep("{ git = \"x\", subdir = \"/abs\" }").unwrap_err().contains("relative path"));
         assert!(dep("{ version = \"1.0\" }").unwrap_err().contains("no package registry"));
         assert!(dep("{ git = \"\" }").unwrap_err().contains("repository URL"));
         assert!(dep("{ }").unwrap_err().contains("needs a `path` or a `git`"));

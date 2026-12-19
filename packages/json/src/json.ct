@@ -17,6 +17,18 @@ use std.sort.sort_by
 use std.sync.Mutex
 use std.task
 
+use document.{
+    Document,
+    Limits,
+    Number,
+    PointerError,
+    Value,
+    ValueKind,
+    parse_document,
+    parse_document_with_limits,
+    pointer_tokens,
+}
+
 // ----- the writer ----------------------------------------------------------------------------------------------
 
 /// One open container in the writer.

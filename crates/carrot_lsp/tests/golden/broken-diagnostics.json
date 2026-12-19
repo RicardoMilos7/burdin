@@ -15,7 +15,7 @@
     "source": "carrot",
     "message": "this implementation of `main.Named` is missing the method `id`",
     "codeDescription": {
-      "href": "https://ricardomilos7.github.io/burdin/errors/E0140"
+      "href": "https://ricardomilos7.github.io/carrot/errors/E0140"
     },
     "relatedInformation": [
       {
@@ -52,7 +52,7 @@
     "source": "carrot",
     "message": "cannot assign to `count`: it is not mutable",
     "codeDescription": {
-      "href": "https://ricardomilos7.github.io/burdin/errors/E0005"
+      "href": "https://ricardomilos7.github.io/carrot/errors/E0005"
     },
     "relatedInformation": [
       {
@@ -105,7 +105,7 @@
     "source": "carrot",
     "message": "expected `i32`, found `str`",
     "codeDescription": {
-      "href": "https://ricardomilos7.github.io/burdin/errors/E0003"
+      "href": "https://ricardomilos7.github.io/carrot/errors/E0003"
     },
     "relatedInformation": [
       {
@@ -142,7 +142,7 @@
     "source": "carrot",
     "message": "unknown function `triple`",
     "codeDescription": {
-      "href": "https://ricardomilos7.github.io/burdin/errors/E0002"
+      "href": "https://ricardomilos7.github.io/carrot/errors/E0002"
     }
   },
   {
@@ -161,7 +161,7 @@
     "source": "carrot",
     "message": "this parameter of `bump` is `mut`; pass the argument as `mut ...`",
     "codeDescription": {
-      "href": "https://ricardomilos7.github.io/burdin/errors/E0114"
+      "href": "https://ricardomilos7.github.io/carrot/errors/E0114"
     }
   }
 ]

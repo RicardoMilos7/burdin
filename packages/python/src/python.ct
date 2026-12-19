@@ -1,0 +1,234 @@
+use std.encoding
+use std.fs
+use std.io.IoErrorKind
+use std.path.Path
+use std.rw.Read
+use std.time.Duration
+
+use json
+use subprocess.{Command, Stdio}
+use tempfile.TempDir
+
+const MAX_BYTES: usize = 1048576
+
+error enum PythonError : Eq, Debug {
+    Configuration "use absolute interpreter and .py paths and one public callable name",
+    Unavailable "could not run the configured Python interpreter",
+    MissingCallable "the Python module or callable is not available",
+    Raised "the local Python module raised an exception",
+    Oversize "Python request or response exceeds 1 MiB",
+    WrongType "the Python callable must return bytes",
+    InvalidUtf8 "the Python callable returned non-UTF-8 bytes",
+    InvalidImportRoot "use an absolute, existing directory for Python imports",
+    TimedOut "the Python call exceeded its timeout",
+    InvalidArguments "pass a record for Python keyword arguments or a list for positional arguments",
+    ArgumentEncoding "the Carrot arguments could not be encoded as JSON",
+    ResultEncoding "the Python result could not be encoded as JSON",
+    ResultType "the Python result does not match the requested Carrot type",
+    Protocol "the Python call did not produce a valid response",
+}
+
+/// A configured trusted local Python module. Opening it does not execute its code.
+struct Module : Clone {
+    priv interpreter: String,
+    priv path: String,
+    priv import_root: Option<String>,
+}
+
+Module {
+    fn open(interpreter: str, path: str): Result<Module> {
+        if !Path.new(interpreter).is_absolute()
+            || !Path.new(path).is_absolute()
+            || !path.ends_with(".py")
+            || interpreter.contains("\0")
+            || path.contains("\0") {
+            return Result.Err(PythonError.Configuration)
+        }
+        Result.Ok(Module { interpreter: interpreter.to_string(), path: path.to_string(), import_root: Option.None })
+    }
+
+    /// Binds a typed Python callable without starting CPython. Each call uses a fresh process.
+    /// Input records and maps become keyword arguments; lists become positional arguments.
+    fn function<I: Serialize, O: Deserialize>(&self, name: str): Result<TypedFunction<I, O>> {
+        Result.Ok(TypedFunction<I, O> { function: self.bytes_function(name)? })
+    }
+
+    /// Binds a callable using the original bytes-in, bytes-out contract.
+    fn bytes_function(&self, name: str): Result<Function> {
+        if name.contains("\0") || name.is_empty() || name.len() > 128 {
+            return Result.Err(PythonError.Configuration)
+        }
+        Result.Ok(Function { module: (*self).clone(), name: name.to_string() })
+    }
+
+    /// Permit imports from one explicitly selected trusted dependency directory.
+    /// This does not re-enable Python site startup, and replaces any prior import root.
+    fn set_import_root(&mut self, root: str): Result<()> {
+        if root.contains("\0") || !Path.new(root).is_absolute() {
+            return Result.Err(PythonError.InvalidImportRoot)
+        }
+        match fs.metadata(root) {
+            Result.Ok(metadata) if metadata.is_dir() => {
+                self.import_root = Option.Some(root.to_string())
+                Result.Ok(())
+            }
+            _ => Result.Err(PythonError.InvalidImportRoot),
+        }
+    }
+
+    /// Restore the default stdlib-only import search.
+    fn clear_import_root(&mut self) {
+        self.import_root = Option.None
+    }
+}
+
+/// Explicit byte transport for one callable; prefer Module.function for structured values.
+struct Function {
+    priv module: Module,
+    priv name: String,
+}
+
+Function {
+    fn open(interpreter: str, module: str, name: str): Result<Function> {
+        Module.open(interpreter, module)?.bytes_function(name)
+    }
+
+    fn set_import_root(&mut self, root: str): Result<()> {
+        self.module.set_import_root(root)
+    }
+
+    fn clear_import_root(&mut self) {
+        self.module.clear_import_root()
+    }
+
+    fn call(&self, bytes: [u8]): Result<List<u8>> {
+        self.call_impl(bytes, Option.None, "bytes")
+    }
+
+    /// Calls with an explicit timeout. The owned process group or job is terminated on expiration.
+    fn call_with_timeout(&self, bytes: [u8], timeout: Duration): Result<List<u8>> {
+        self.call_impl(bytes, Option.Some(timeout), "bytes")
+    }
+
+    priv fn call_impl(&self, bytes: [u8], timeout: Option<Duration>, mode: str): Result<List<u8>> {
+        if bytes.len() > MAX_BYTES {
+            return Result.Err(PythonError.Oversize)
+        }
+        let dir = TempDir.new()?
+        let worker = dir.join("worker.py")
+        let request = dir.join("request.bin")
+        let response = dir.join("response.bin")
+        fs.write(worker.as_str(), embed("worker.py"))?
+        fs.write(request.as_str(), bytes)?
+        let mut command = Command.new(self.module.interpreter.as_str())
+        command.arg("-I")
+        command.arg("-B")
+        command.arg("-S")
+        command.arg(worker.as_str())
+        command.arg(mode)
+        command.arg(self.module.path.as_str())
+        command.arg(self.name.as_str())
+        command.arg(request.as_str())
+        command.arg(response.as_str())
+        if let Option.Some(root) = self.module.import_root.clone() {
+            command.arg(root.as_str())
+        }
+        command.stdin(Stdio.Null)
+        command.stdout(Stdio.Null)
+        command.stderr(Stdio.Null)
+        let mut child = match command.spawn() {
+            Result.Ok(child) => child,
+            Result.Err(_) => return Result.Err(PythonError.Unavailable),
+        }
+        let status = match timeout {
+            Option.Some(limit) => child.wait_timeout(limit),
+            Option.None => child.wait(),
+        }
+        let code = match status {
+            Result.Ok(status) => status.code.unwrap_or(-1),
+            Result.Err(err) if err.kind() == IoErrorKind.TimedOut => return Result.Err(PythonError.TimedOut),
+            Result.Err(_) => return Result.Err(PythonError.Protocol),
+        }
+        match code {
+            0 => {}
+            21 => return Result.Err(PythonError.MissingCallable),
+            22 => return Result.Err(PythonError.Raised),
+            23 => return Result.Err(PythonError.Oversize),
+            24 => return Result.Err(PythonError.WrongType),
+            25 => return Result.Err(PythonError.InvalidArguments),
+            26 => return Result.Err(PythonError.ResultEncoding),
+            _ => return Result.Err(PythonError.Protocol),
+        }
+        let mut file = match fs.File.open(response.as_str()) {
+            Result.Ok(file) => file,
+            Result.Err(_) => return Result.Err(PythonError.Protocol),
+        }
+        let mut out = List<u8>.new()
+        loop {
+            let remaining = MAX_BYTES + 1 - out.len()
+            if remaining == 0 {
+                return Result.Err(PythonError.Oversize)
+            }
+            if file.read(&mut out, remaining)? == 0 {
+                break
+            }
+        }
+        file.close()?
+        Result.Ok(out)
+    }
+
+    fn call_text(&self, text: str): Result<String> {
+        let bytes = self.call(text.as_bytes())?
+        decode_text(bytes.as_slice())
+    }
+
+    /// Like `call_text`, with the same worker timeout as `call_with_timeout`.
+    fn call_text_with_timeout(&self, text: str, timeout: Duration): Result<String> {
+        let bytes = self.call_with_timeout(text.as_bytes(), timeout)?
+        decode_text(bytes.as_slice())
+    }
+}
+
+/// A Python function with a Carrot input and output type, transported as structured JSON.
+struct TypedFunction<I: Serialize, O: Deserialize> {
+    priv function: Function,
+}
+
+TypedFunction<I, O> {
+    fn call(&self, input: &I): Result<O> {
+        self.invoke(input, Option.None)
+    }
+
+    fn call_with_timeout(&self, input: &I, timeout: Duration): Result<O> {
+        self.invoke(input, Option.Some(timeout))
+    }
+
+    priv fn invoke(&self, input: &I, timeout: Option<Duration>): Result<O> {
+        let request = match json.to_string(input) {
+            Result.Ok(text) => text,
+            Result.Err(_) => return Result.Err(PythonError.ArgumentEncoding),
+        }
+        let bytes = self.function.call_impl(request.as_bytes(), timeout, "json")?
+        let text = decode_text(bytes.as_slice())?
+        match json.from_str<O>(text.as_str()) {
+            Result.Ok(value) => Result.Ok(value),
+            Result.Err(_) => Result.Err(PythonError.ResultType),
+        }
+    }
+}
+
+priv fn decode_text(bytes: [u8]): Result<String> {
+    match encoding.from_utf8(bytes) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(_) => Result.Err(PythonError.InvalidUtf8),
+    }
+}
+
+test "invalid invocation is rejected without launching Python" {
+    let dir = TempDir.new()?
+    let missing = dir.join("does not exist")
+    let config = Function.open("python3", "module.py", "echo").unwrap_err()
+    assert_eq(config.downcast<PythonError>().unwrap(), PythonError.Configuration)?
+    let f = Function.open(missing.as_str(), dir.join("local module.py").as_str(), "echo")?
+    assert_eq(f.call("".as_bytes()).unwrap_err().downcast<PythonError>().unwrap(), PythonError.Unavailable)?
+}

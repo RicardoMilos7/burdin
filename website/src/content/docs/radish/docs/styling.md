@@ -546,9 +546,18 @@ Assistive scroll actions use the same viewport. This also applies to
 `MenuBar.view` in the client area. The system handles native menu bars.
 
 You can open a menu or dialog over a scrollable document. When an inner
-list reaches its end, the wheel can still scroll an enclosing pane inside
-the dialog. It won't move the document behind the dialog or menu, even if
-all the commands already fit.
+list reaches its end, the same wheel event passes its remaining movement to
+an enclosing pane inside the dialog. For example, if the inner list has 4 px
+left and receives 30 px, it moves 4 px and the enclosing pane receives 26 px.
+Each axis is independent: a horizontal strip can consume a fractional
+horizontal delta while the vertical delta scrolls its enclosing pane.
+
+The remainder stops at a dialog, menu, portal or `.stop_bubbling()` boundary;
+it won't move the covered document. Disabled controls are skipped in favor
+of eligible enclosing panes. A handler that returns a message owns the event,
+and an editor that scrolls its rows keeps its existing wheel behavior.
+After nested panes move, hover and tooltips follow the content now under the
+stationary pointer without changing keyboard focus.
 
 ## Install a native menu and route commands
 

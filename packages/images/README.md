@@ -1,6 +1,6 @@
 # `images`
 
-Image decoding, encoding, format detection, and processing in pure Carrot (issues #267, #325, #326, #327, #617).
+Image decoding, encoding, format detection, and processing in pure Carrot (issues #267, #325, #326, #327, #617, #1788).
 
 ```carrot
 use images
@@ -22,6 +22,7 @@ fn main() {
 | Format | Decode | Encode | Notes |
 | --- | --- | --- | --- |
 | PNG | Yes | Yes | Gray8, GrayAlpha8, Rgb8, Rgba8, indexed palette + tRNS, 8/16-bit, all 5 filters, Adam7 interlacing |
+| APNG | Yes (`decode_apng`) | No | Frame rectangles, blend/dispose ops, delays, loop count, bounded frame count and bytes; see below |
 | JPEG | Yes | Yes | Baseline DCT (SOF0), 4:4:4/4:2:2/4:2:0 decode, grayscale, quality 1–100; clear `Unsupported` error on progressive/arithmetic |
 | GIF | Yes | Yes | GIF87a/GIF89a, global/local palettes, transparency, interlacing, multi-frame `GifAnimation` |
 | WebP | Yes (VP8L) | Yes (VP8L) | RIFF/WEBP container, lossless VP8L decode & encode; clear `Unsupported` error on lossy VP8 |
@@ -30,6 +31,26 @@ fn main() {
 | QOI | Yes | Yes | Full QOI specification (RGB & RGBA) |
 | PNM | Yes | Yes | P1–P6 (PBM, PGM, PPM) and P7 PAM |
 | TIFF | Yes | Yes | Baseline TIFF (`II` and `MM`), uncompressed, PackBits, and Deflate; Gray, RGB, RGBA, Palette |
+
+## Decode APNG frames
+
+APNG goes through an explicitly named decoder, not the GIF facade: an APNG has a default image that may sit
+outside the animation, and frames are sub-rectangles with their own blend and disposal. `decode`, `decode_png`,
+and `open` are unchanged and return the default image of any PNG, animated or not.
+
+- `images.decode_apng(bytes, Limits.default(), max_frames)` returns an `ApngAnimation` with the canvas size,
+  `loop_count` (`0` is forever), `default_image`, `default_is_frame`, and `frames`.
+- Each `ApngFrame` has an RGBA8 `image` of its rectangle, `x_offset`/`y_offset`, `delay_num`/`delay_den`
+  (`delay_ms()` reads a zero denominator as 100), `dispose` (`None`, `Background`, `Previous`), and `blend`
+  (`Source`, `Over`).
+- When an `fcTL` precedes the `IDAT`, the default image is also frame 0 (`default_is_frame`). Otherwise the
+  default image is shown only by non-APNG decoders and is not played.
+- `anim.compose()` renders every frame onto a transparent canvas, applying blend and the previous frame's
+  disposal (a first-frame `Previous` acts as `Background`).
+- `max_frames` is checked against `acTL` before decoding, and the canvas, each frame, and the sum of the default
+  image and frames as RGBA8 are checked against `Limits`: `ImageError.LimitExceeded`. A broken sequence (wrong
+  `fcTL`/`fdAT` numbers, a frame outside the canvas, a count that disagrees with `acTL`, a PNG with no `acTL`) is
+  `ImageError.InvalidData`. There is no APNG encoder.
 
 ## Inspect and import a DDS DXT1 texture
 
