@@ -749,7 +749,8 @@ fn error_docs_example(
             ],
         )
     } else {
-        let verb = if mode.as_str() == "test" { "test" } else { "build" }
+        let wasm = mode.as_str() == "wasm-wasi"
+        let verb = if wasm { "check" } else if mode.as_str() == "test" { "test" } else { "build" }
         command = List<String>.from(
             [
                 carrot.to_string(),
@@ -768,6 +769,10 @@ fn error_docs_example(
                 "--diagnostic-format=json".to_string(),
             ],
         )
+        if wasm {
+            command.push("--target=wasm32-wasi".to_string())
+            json_command.push("--target=wasm32-wasi".to_string())
+        }
     }
     let result = run_command(
         carrot,
@@ -1057,7 +1062,8 @@ fn check_error_docs(_args: &List<String>): i32 {
                         let attribute = attr_parts[ai].clone()
                         if attribute.starts_with("target=") {
                             current_target = attribute.get("target=".len(), attribute.len()).unwrap().to_string()
-                        } else if attribute.as_str() == "mode=test" || attribute.as_str() == "mode=export" {
+                        } else if attribute.as_str() == "mode=test" || attribute.as_str() == "mode=export"
+                            || attribute.as_str() == "mode=wasm-wasi" {
                             current_mode = attribute.get("mode=".len(), attribute.len()).unwrap().to_string()
                         } else {
                             checker.problems.push(

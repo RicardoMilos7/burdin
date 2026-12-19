@@ -2461,3 +2461,86 @@ test "mid body" {
 **How to fix:** add `?` to propagate the failure to the test runner (`assert(1 == 2)?`), handle it with `match` or
 `.unwrap()`, or bind `let _ = assert(...)` to ignore the result explicitly. `carrot fix` adds `?` automatically when
 the enclosing body can propagate `AssertError`.
+
+## E0310: native concurrency on WebAssembly
+
+The WASI target runs on one thread without Carrot's native scheduler. Native tasks, threads, channels, parallel
+iteration, and operations that need the scheduler's waits are not available (WA6).
+
+<!-- error-example: E0310 mode=wasm-wasi -->
+```carrot
+use std.thread
+
+fn main() {
+    let _ = thread.spawn(|| 42) //~ E0310
+}
+```
+<!-- /error-example -->
+
+**How to fix:** use a sequential implementation on this target, or put the native operation in a
+compile-time branch that is not selected on WebAssembly.
+
+## E0311: socket networking on WebAssembly
+
+Carrot's WASI Preview 1 target does not provide the native socket or name lookup APIs used by `std.net` (WA6).
+
+<!-- error-example: E0311 mode=wasm-wasi -->
+```carrot
+use std.net
+
+fn main() {
+    let _ = net.lookup_host("example.invalid", 80) //~ E0311
+}
+```
+<!-- /error-example -->
+
+**How to fix:** do networking in the host and pass the program data through its supported inputs, or
+keep the networking code in a native-target branch.
+
+## E0312: child processes and pipes on WebAssembly
+
+The WASI target can exit the current program but cannot launch a shell, spawn a child process, or use its pipes (WA6).
+
+<!-- error-example: E0312 mode=wasm-wasi -->
+```carrot
+use std.process
+
+fn main() {
+    let _ = process.run("echo hello") //~ E0312
+}
+```
+<!-- /error-example -->
+
+**How to fix:** call the operation as an ordinary library function instead of spawning a child, or move
+process management into the host.
+
+## E0313: native services on WebAssembly
+
+The WASI target does not load native dynamic libraries, control a native terminal, or map files into memory (WA6).
+
+<!-- error-example: E0313 mode=wasm-wasi -->
+```carrot
+use std.dylib.Library
+
+fn main() {
+    let _ = Library.open("libdemo.so") //~ E0313
+}
+```
+<!-- /error-example -->
+
+**How to fix:** use ordinary WASI file reads where appropriate, or move the native operation into the host.
+
+## E0314: native C interop on WebAssembly
+
+A native C ABI declaration or call, or a request to link a native library, cannot be used with the WASI target.
+The compiler's own WASI runtime uses its WASI libc, not native libraries from the host (WA6).
+
+<!-- error-example: E0314 mode=wasm-wasi -->
+```carrot
+extern "C" { fn example_native(): i32 } //~ E0314
+
+fn main() {}
+```
+<!-- /error-example -->
+
+**How to fix:** replace the native binding with Carrot code or use a package selected only for a native target.

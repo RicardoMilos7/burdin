@@ -491,6 +491,11 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0304 | A borrow of a `static mut`, shared, mutable, or a method's `self`: no reference may alias it (`spec/globals.md`, GL4) |
 | E0305 | A bare `Some`, `None`, `Ok`, or `Err`, as an expression, a call, a function value, or a pattern: `Option` and `Result` are enums whose variants are written `Option.Some(x)` or `.Some(x)` (`spec/target-typing.md`, TT15) |
 | E0306 | A test-mode assertion (or a call returning `Result<(), AssertError>`) whose `Result` is discarded without `?`, `match`, `.unwrap()`, or `let _ = ...` (`spec/errors.md`, ERR9) |
+| E0310 | A reachable native task, thread, channel or scheduler operation on WebAssembly (WA6) |
+| E0311 | A reachable native socket or networking operation on WebAssembly (WA6) |
+| E0312 | A reachable child-process or pipe operation on WebAssembly, where only exiting the current program is supported (WA6) |
+| E0313 | A reachable native dynamic-library, terminal or memory-map operation on WebAssembly (WA6) |
+| E0314 | A native C ABI declaration, call, or library linkage on WebAssembly (WA6) |
 
 Target-typed initializers (`spec/target-typing.md`, TT12) add no code: their errors are E0001, E0002, and E0003, which
 are registered above.

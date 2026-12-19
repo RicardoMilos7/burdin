@@ -425,6 +425,16 @@ impl Code {
     /// A test-mode assertion (or a call returning `Result<(), AssertError>`) whose `Result` is discarded
     /// (`spec/errors.md`, ERR9).
     pub const DISCARDED_ASSERT_RESULT: Code = Code("E0306");
+    /// Native concurrency and its scheduler are not available on a single-threaded WebAssembly target (WA6).
+    pub const WASM_CONCURRENCY: Code = Code("E0310");
+    /// Socket networking is not available on this WebAssembly target (WA6).
+    pub const WASM_NETWORK: Code = Code("E0311");
+    /// The WebAssembly target cannot launch OS processes or create their pipes (WA6).
+    pub const WASM_PROCESS: Code = Code("E0312");
+    /// Native library loading, terminals and memory mappings are unavailable on WebAssembly (WA6).
+    pub const WASM_NATIVE_SERVICE: Code = Code("E0313");
+    /// Native C ABI calls, declarations and linking are not available on WebAssembly (WA6).
+    pub const WASM_NATIVE_FFI: Code = Code("E0314");
     /// Not in the registry: a construct the language has but this compiler does not implement yet.
     /// Every remaining site is assigned to a milestone in `spec/e9000-audit.md`, and `carrot_test_driver check_e9000`
     /// fails when a site is unassigned, stale, or belongs to a milestone that has shipped.
