@@ -45,10 +45,13 @@ WA5. `carrot run --target wasm32-wasi` and
 `carrot test --target wasm32-wasi` use a local WASI runner, set explicitly
 by `CARROT_WASI_RUNNER` or discovered as Wasmtime. The driver invokes
 an executable without a shell. It forwards program arguments, standard
-streams, and the runner's exit status. File access is restricted to the
-directories passed to the WASI runner; the test runner uses an isolated
-directory for each test executable. No unrelated host directories are
-granted by default.
+streams, and the runner's exit status. A normal run preopens its current directory as the guest's `.`. Guest
+environment variables are absent by default; `CARROT_WASI_ENV` is a
+comma-separated allowlist of host variable names to forward. The test
+runner preopens its isolated working directory and the directories needed
+for the test protocol and forwards explicit test settings. Programs that
+need stricter or different capabilities can run the built module directly
+under Wasmtime with their own preopens.
 
 ## Refusals and verification
 
