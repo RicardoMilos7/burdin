@@ -223,7 +223,7 @@ define hidden ptr @malloc(i32 noundef %0) local_unnamed_addr #0 {
   br label %123
 
 123:                                              ; preds = %118, %120
-  tail call fastcc void @use_span(ptr noundef %108, i32 noundef %6) #17
+  tail call fastcc void @use_span(ptr noundef %108, i32 noundef %6) #16
   %124 = ptrtoint ptr %108 to i32
   %125 = add i32 %124, 16
   %126 = inttoptr i32 %125 to ptr
@@ -629,282 +629,50 @@ define internal fastcc noundef ptr @merge_next(ptr noundef returned %0) unnamed_
   ret ptr %0
 }
 
-; Function Attrs: nofree norecurse nosync nounwind memory(argmem: readwrite)
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
 define hidden noundef ptr @memcpy(ptr nofree noundef returned writeonly captures(ret: address, provenance) %0, ptr nofree noundef readonly captures(none) %1, i32 noundef %2) local_unnamed_addr #3 {
-  %4 = icmp eq i32 %2, 0
-  br i1 %4, label %24, label %5
-
-5:                                                ; preds = %3
-  %6 = and i32 %2, 3
-  %7 = icmp ult i32 %2, 4
-  br i1 %7, label %12, label %8
-
-8:                                                ; preds = %5
-  %9 = and i32 %2, -4
-  br label %25
-
-10:                                               ; preds = %25
-  %11 = icmp eq i32 %6, 0
-  br i1 %11, label %24, label %12
-
-12:                                               ; preds = %10, %5
-  %13 = phi i32 [ 0, %5 ], [ %43, %10 ]
-  %14 = icmp ne i32 %6, 0
-  tail call void @llvm.assume(i1 %14)
-  br label %15
-
-15:                                               ; preds = %15, %12
-  %16 = phi i32 [ %21, %15 ], [ %13, %12 ]
-  %17 = phi i32 [ %22, %15 ], [ 0, %12 ]
-  %18 = getelementptr inbounds nuw i8, ptr %1, i32 %16
-  %19 = load i8, ptr %18, align 1, !tbaa !13
-  %20 = getelementptr inbounds nuw i8, ptr %0, i32 %16
-  store i8 %19, ptr %20, align 1, !tbaa !13
-  %21 = add nuw i32 %16, 1
-  %22 = add i32 %17, 1
-  %23 = icmp eq i32 %22, %6
-  br i1 %23, label %24, label %15, !llvm.loop !14
-
-24:                                               ; preds = %10, %15, %3
-  ret ptr %0
-
-25:                                               ; preds = %25, %8
-  %26 = phi i32 [ 0, %8 ], [ %43, %25 ]
-  %27 = phi i32 [ 0, %8 ], [ %44, %25 ]
-  %28 = getelementptr inbounds nuw i8, ptr %1, i32 %26
-  %29 = load i8, ptr %28, align 1, !tbaa !13
-  %30 = getelementptr inbounds nuw i8, ptr %0, i32 %26
-  store i8 %29, ptr %30, align 1, !tbaa !13
-  %31 = or disjoint i32 %26, 1
-  %32 = getelementptr inbounds nuw i8, ptr %1, i32 %31
-  %33 = load i8, ptr %32, align 1, !tbaa !13
-  %34 = getelementptr inbounds nuw i8, ptr %0, i32 %31
-  store i8 %33, ptr %34, align 1, !tbaa !13
-  %35 = or disjoint i32 %26, 2
-  %36 = getelementptr inbounds nuw i8, ptr %1, i32 %35
-  %37 = load i8, ptr %36, align 1, !tbaa !13
-  %38 = getelementptr inbounds nuw i8, ptr %0, i32 %35
-  store i8 %37, ptr %38, align 1, !tbaa !13
-  %39 = or disjoint i32 %26, 3
-  %40 = getelementptr inbounds nuw i8, ptr %1, i32 %39
-  %41 = load i8, ptr %40, align 1, !tbaa !13
-  %42 = getelementptr inbounds nuw i8, ptr %0, i32 %39
-  store i8 %41, ptr %42, align 1, !tbaa !13
-  %43 = add nuw i32 %26, 4
-  %44 = add i32 %27, 4
-  %45 = icmp eq i32 %44, %9
-  br i1 %45, label %10, label %25, !llvm.loop !16
-}
-
-; Function Attrs: nofree norecurse nosync nounwind memory(argmem: readwrite)
-define hidden noundef ptr @memmove(ptr noundef returned %0, ptr noundef %1, i32 noundef %2) local_unnamed_addr #3 {
-  %4 = ptrtoint ptr %0 to i32
-  %5 = ptrtoint ptr %1 to i32
-  %6 = icmp ugt ptr %0, %1
-  %7 = sub i32 %4, %5
-  %8 = icmp ult i32 %7, %2
-  %9 = and i1 %6, %8
-  br i1 %9, label %10, label %25
-
-10:                                               ; preds = %3
-  %11 = and i32 %2, 3
-  %12 = icmp eq i32 %11, 0
-  br i1 %12, label %22, label %13
-
-13:                                               ; preds = %10, %13
-  %14 = phi i32 [ %16, %13 ], [ %2, %10 ]
-  %15 = phi i32 [ %20, %13 ], [ 0, %10 ]
-  %16 = add i32 %14, -1
-  %17 = getelementptr inbounds nuw i8, ptr %1, i32 %16
-  %18 = load i8, ptr %17, align 1, !tbaa !13
-  %19 = getelementptr inbounds nuw i8, ptr %0, i32 %16
-  store i8 %18, ptr %19, align 1, !tbaa !13
-  %20 = add i32 %15, 1
-  %21 = icmp eq i32 %20, %11
-  br i1 %21, label %22, label %13, !llvm.loop !17
-
-22:                                               ; preds = %13, %10
-  %23 = phi i32 [ %2, %10 ], [ %16, %13 ]
-  %24 = icmp ult i32 %2, 4
-  br i1 %24, label %86, label %53
-
-25:                                               ; preds = %3
-  %26 = icmp eq i32 %2, 0
-  br i1 %26, label %86, label %27
-
-27:                                               ; preds = %25
-  %28 = and i32 %2, 3
-  %29 = icmp ult i32 %2, 4
-  br i1 %29, label %74, label %30
-
-30:                                               ; preds = %27
-  %31 = and i32 %2, -4
-  br label %32
-
-32:                                               ; preds = %32, %30
-  %33 = phi i32 [ 0, %30 ], [ %50, %32 ]
-  %34 = phi i32 [ 0, %30 ], [ %51, %32 ]
-  %35 = getelementptr inbounds nuw i8, ptr %1, i32 %33
-  %36 = load i8, ptr %35, align 1, !tbaa !13
-  %37 = getelementptr inbounds nuw i8, ptr %0, i32 %33
-  store i8 %36, ptr %37, align 1, !tbaa !13
-  %38 = or disjoint i32 %33, 1
-  %39 = getelementptr inbounds nuw i8, ptr %1, i32 %38
-  %40 = load i8, ptr %39, align 1, !tbaa !13
-  %41 = getelementptr inbounds nuw i8, ptr %0, i32 %38
-  store i8 %40, ptr %41, align 1, !tbaa !13
-  %42 = or disjoint i32 %33, 2
-  %43 = getelementptr inbounds nuw i8, ptr %1, i32 %42
-  %44 = load i8, ptr %43, align 1, !tbaa !13
-  %45 = getelementptr inbounds nuw i8, ptr %0, i32 %42
-  store i8 %44, ptr %45, align 1, !tbaa !13
-  %46 = or disjoint i32 %33, 3
-  %47 = getelementptr inbounds nuw i8, ptr %1, i32 %46
-  %48 = load i8, ptr %47, align 1, !tbaa !13
-  %49 = getelementptr inbounds nuw i8, ptr %0, i32 %46
-  store i8 %48, ptr %49, align 1, !tbaa !13
-  %50 = add nuw i32 %33, 4
-  %51 = add i32 %34, 4
-  %52 = icmp eq i32 %51, %31
-  br i1 %52, label %72, label %32, !llvm.loop !18
-
-53:                                               ; preds = %22, %53
-  %54 = phi i32 [ %67, %53 ], [ %23, %22 ]
-  %55 = add i32 %54, -1
-  %56 = getelementptr inbounds nuw i8, ptr %1, i32 %55
-  %57 = load i8, ptr %56, align 1, !tbaa !13
-  %58 = getelementptr inbounds nuw i8, ptr %0, i32 %55
-  store i8 %57, ptr %58, align 1, !tbaa !13
-  %59 = add i32 %54, -2
-  %60 = getelementptr inbounds nuw i8, ptr %1, i32 %59
-  %61 = load i8, ptr %60, align 1, !tbaa !13
-  %62 = getelementptr inbounds nuw i8, ptr %0, i32 %59
-  store i8 %61, ptr %62, align 1, !tbaa !13
-  %63 = add i32 %54, -3
-  %64 = getelementptr inbounds nuw i8, ptr %1, i32 %63
-  %65 = load i8, ptr %64, align 1, !tbaa !13
-  %66 = getelementptr inbounds nuw i8, ptr %0, i32 %63
-  store i8 %65, ptr %66, align 1, !tbaa !13
-  %67 = add i32 %54, -4
-  %68 = getelementptr inbounds nuw i8, ptr %1, i32 %67
-  %69 = load i8, ptr %68, align 1, !tbaa !13
-  %70 = getelementptr inbounds nuw i8, ptr %0, i32 %67
-  store i8 %69, ptr %70, align 1, !tbaa !13
-  %71 = icmp eq i32 %67, 0
-  br i1 %71, label %86, label %53, !llvm.loop !19
-
-72:                                               ; preds = %32
-  %73 = icmp eq i32 %28, 0
-  br i1 %73, label %86, label %74
-
-74:                                               ; preds = %72, %27
-  %75 = phi i32 [ 0, %27 ], [ %50, %72 ]
-  %76 = icmp ne i32 %28, 0
-  tail call void @llvm.assume(i1 %76)
-  br label %77
-
-77:                                               ; preds = %77, %74
-  %78 = phi i32 [ %83, %77 ], [ %75, %74 ]
-  %79 = phi i32 [ %84, %77 ], [ 0, %74 ]
-  %80 = getelementptr inbounds nuw i8, ptr %1, i32 %78
-  %81 = load i8, ptr %80, align 1, !tbaa !13
-  %82 = getelementptr inbounds nuw i8, ptr %0, i32 %78
-  store i8 %81, ptr %82, align 1, !tbaa !13
-  %83 = add nuw i32 %78, 1
-  %84 = add i32 %79, 1
-  %85 = icmp eq i32 %84, %28
-  br i1 %85, label %86, label %77, !llvm.loop !20
-
-86:                                               ; preds = %72, %77, %22, %53, %25
+  tail call void @llvm.memcpy.p0.p0.i32(ptr align 1 %0, ptr align 1 %1, i32 %2, i1 false)
   ret ptr %0
 }
 
-; Function Attrs: nofree norecurse nosync nounwind memory(argmem: write)
+; Function Attrs: mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
+declare void @llvm.memcpy.p0.p0.i32(ptr noalias writeonly captures(none), ptr noalias readonly captures(none), i32, i1 immarg) #1
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
+define hidden noundef ptr @memmove(ptr nofree noundef returned writeonly captures(ret: address, provenance) %0, ptr nofree noundef readonly captures(none) %1, i32 noundef %2) local_unnamed_addr #3 {
+  tail call void @llvm.memmove.p0.p0.i32(ptr align 1 %0, ptr align 1 %1, i32 %2, i1 false)
+  ret ptr %0
+}
+
+; Function Attrs: mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
+declare void @llvm.memmove.p0.p0.i32(ptr writeonly captures(none), ptr readonly captures(none), i32, i1 immarg) #1
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: write)
 define hidden noundef ptr @memset(ptr nofree noundef returned writeonly captures(ret: address, provenance) %0, i32 noundef %1, i32 noundef %2) local_unnamed_addr #4 {
-  %4 = icmp eq i32 %2, 0
-  br i1 %4, label %23, label %5
-
-5:                                                ; preds = %3
-  %6 = trunc i32 %1 to i8
-  %7 = and i32 %2, 7
-  %8 = icmp ult i32 %2, 8
-  br i1 %8, label %13, label %9
-
-9:                                                ; preds = %5
-  %10 = and i32 %2, -8
-  br label %24
-
-11:                                               ; preds = %24
-  %12 = icmp eq i32 %7, 0
-  br i1 %12, label %23, label %13
-
-13:                                               ; preds = %11, %5
-  %14 = phi i32 [ 0, %5 ], [ %42, %11 ]
-  %15 = icmp ne i32 %7, 0
-  tail call void @llvm.assume(i1 %15)
-  br label %16
-
-16:                                               ; preds = %16, %13
-  %17 = phi i32 [ %14, %13 ], [ %20, %16 ]
-  %18 = phi i32 [ 0, %13 ], [ %21, %16 ]
-  %19 = getelementptr inbounds nuw i8, ptr %0, i32 %17
-  store i8 %6, ptr %19, align 1, !tbaa !13
-  %20 = add nuw i32 %17, 1
-  %21 = add i32 %18, 1
-  %22 = icmp eq i32 %21, %7
-  br i1 %22, label %23, label %16, !llvm.loop !21
-
-23:                                               ; preds = %11, %16, %3
+  %4 = trunc i32 %1 to i8
+  tail call void @llvm.memset.p0.i32(ptr align 1 %0, i8 %4, i32 %2, i1 false)
   ret ptr %0
-
-24:                                               ; preds = %24, %9
-  %25 = phi i32 [ 0, %9 ], [ %42, %24 ]
-  %26 = phi i32 [ 0, %9 ], [ %43, %24 ]
-  %27 = getelementptr inbounds nuw i8, ptr %0, i32 %25
-  store i8 %6, ptr %27, align 1, !tbaa !13
-  %28 = getelementptr inbounds nuw i8, ptr %0, i32 %25
-  %29 = getelementptr inbounds nuw i8, ptr %28, i32 1
-  store i8 %6, ptr %29, align 1, !tbaa !13
-  %30 = getelementptr inbounds nuw i8, ptr %0, i32 %25
-  %31 = getelementptr inbounds nuw i8, ptr %30, i32 2
-  store i8 %6, ptr %31, align 1, !tbaa !13
-  %32 = getelementptr inbounds nuw i8, ptr %0, i32 %25
-  %33 = getelementptr inbounds nuw i8, ptr %32, i32 3
-  store i8 %6, ptr %33, align 1, !tbaa !13
-  %34 = getelementptr inbounds nuw i8, ptr %0, i32 %25
-  %35 = getelementptr inbounds nuw i8, ptr %34, i32 4
-  store i8 %6, ptr %35, align 1, !tbaa !13
-  %36 = getelementptr inbounds nuw i8, ptr %0, i32 %25
-  %37 = getelementptr inbounds nuw i8, ptr %36, i32 5
-  store i8 %6, ptr %37, align 1, !tbaa !13
-  %38 = getelementptr inbounds nuw i8, ptr %0, i32 %25
-  %39 = getelementptr inbounds nuw i8, ptr %38, i32 6
-  store i8 %6, ptr %39, align 1, !tbaa !13
-  %40 = getelementptr inbounds nuw i8, ptr %0, i32 %25
-  %41 = getelementptr inbounds nuw i8, ptr %40, i32 7
-  store i8 %6, ptr %41, align 1, !tbaa !13
-  %42 = add nuw i32 %25, 8
-  %43 = add i32 %26, 8
-  %44 = icmp eq i32 %43, %10
-  br i1 %44, label %11, label %24, !llvm.loop !22
 }
+
+; Function Attrs: mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: write)
+declare void @llvm.memset.p0.i32(ptr writeonly captures(none), i8, i32, i1 immarg) #5
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: read)
-define hidden range(i32 -255, 256) i32 @memcmp(ptr nofree noundef readonly captures(none) %0, ptr nofree noundef readonly captures(none) %1, i32 noundef %2) local_unnamed_addr #5 {
+define hidden range(i32 -255, 256) i32 @memcmp(ptr nofree noundef readonly captures(none) %0, ptr nofree noundef readonly captures(none) %1, i32 noundef %2) local_unnamed_addr #6 {
   %4 = icmp eq i32 %2, 0
   br i1 %4, label %19, label %8
 
 5:                                                ; preds = %8
   %6 = add nuw i32 %9, 1
   %7 = icmp eq i32 %6, %2
-  br i1 %7, label %19, label %8, !llvm.loop !23
+  br i1 %7, label %19, label %8, !llvm.loop !13
 
 8:                                                ; preds = %3, %5
   %9 = phi i32 [ %6, %5 ], [ 0, %3 ]
   %10 = getelementptr inbounds nuw i8, ptr %0, i32 %9
-  %11 = load i8, ptr %10, align 1, !tbaa !13
+  %11 = load i8, ptr %10, align 1, !tbaa !14
   %12 = getelementptr inbounds nuw i8, ptr %1, i32 %9
-  %13 = load i8, ptr %12, align 1, !tbaa !13
+  %13 = load i8, ptr %12, align 1, !tbaa !14
   %14 = icmp eq i8 %11, %13
   br i1 %14, label %5, label %15
 
@@ -920,7 +688,7 @@ define hidden range(i32 -255, 256) i32 @memcmp(ptr nofree noundef readonly captu
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: read)
-define hidden noundef ptr @memchr(ptr nofree noundef readonly captures(ret: address, provenance) %0, i32 noundef %1, i32 noundef %2) local_unnamed_addr #5 {
+define hidden noundef ptr @memchr(ptr nofree noundef readonly captures(ret: address, provenance) %0, i32 noundef %1, i32 noundef %2) local_unnamed_addr #6 {
   %4 = icmp eq i32 %2, 0
   br i1 %4, label %15, label %5
 
@@ -931,12 +699,12 @@ define hidden noundef ptr @memchr(ptr nofree noundef readonly captures(ret: addr
 7:                                                ; preds = %10
   %8 = add nuw i32 %11, 1
   %9 = icmp eq i32 %8, %2
-  br i1 %9, label %15, label %10, !llvm.loop !24
+  br i1 %9, label %15, label %10, !llvm.loop !15
 
 10:                                               ; preds = %5, %7
   %11 = phi i32 [ 0, %5 ], [ %8, %7 ]
   %12 = getelementptr inbounds nuw i8, ptr %0, i32 %11
-  %13 = load i8, ptr %12, align 1, !tbaa !13
+  %13 = load i8, ptr %12, align 1, !tbaa !14
   %14 = icmp eq i8 %13, %6
   br i1 %14, label %15, label %7
 
@@ -946,16 +714,16 @@ define hidden noundef ptr @memchr(ptr nofree noundef readonly captures(ret: addr
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: read)
-define hidden i32 @strlen(ptr nofree noundef readonly captures(none) %0) local_unnamed_addr #5 {
+define hidden i32 @strlen(ptr nofree noundef readonly captures(none) %0) local_unnamed_addr #6 {
   br label %2
 
 2:                                                ; preds = %2, %1
   %3 = phi i32 [ 0, %1 ], [ %7, %2 ]
   %4 = getelementptr inbounds nuw i8, ptr %0, i32 %3
-  %5 = load i8, ptr %4, align 1, !tbaa !13
+  %5 = load i8, ptr %4, align 1, !tbaa !14
   %6 = icmp eq i8 %5, 0
   %7 = add i32 %3, 1
-  br i1 %6, label %8, label %2, !llvm.loop !25
+  br i1 %6, label %8, label %2, !llvm.loop !16
 
 8:                                                ; preds = %2
   ret i32 %3
@@ -967,8 +735,8 @@ define hidden ptr @realloc(ptr noundef %0, i32 noundef %1) local_unnamed_addr #0
   br i1 %3, label %4, label %6
 
 4:                                                ; preds = %2
-  %5 = tail call ptr @malloc(i32 noundef %1) #17
-  br label %86
+  %5 = tail call ptr @malloc(i32 noundef %1) #16
+  br label %65
 
 6:                                                ; preds = %2
   %7 = ptrtoint ptr %0 to i32
@@ -1010,7 +778,7 @@ define hidden ptr @realloc(ptr noundef %0, i32 noundef %1) local_unnamed_addr #0
   %37 = tail call i32 @llvm.umax.i32(i32 %36, i32 32)
   %38 = icmp eq ptr %33, null
   %39 = or i1 %34, %38
-  br i1 %39, label %86, label %40
+  br i1 %39, label %65, label %40
 
 40:                                               ; preds = %32
   %41 = load i32, ptr %33, align 4, !tbaa !8
@@ -1019,8 +787,8 @@ define hidden ptr @realloc(ptr noundef %0, i32 noundef %1) local_unnamed_addr #0
   br i1 %43, label %45, label %44
 
 44:                                               ; preds = %40
-  tail call fastcc void @use_span(ptr noundef %33, i32 noundef %37) #17
-  br label %86
+  tail call fastcc void @use_span(ptr noundef %33, i32 noundef %37) #16
+  br label %65
 
 45:                                               ; preds = %40
   %46 = ptrtoint ptr %33 to i32
@@ -1042,63 +810,35 @@ define hidden ptr @realloc(ptr noundef %0, i32 noundef %1) local_unnamed_addr #0
   br i1 %57, label %60, label %58
 
 58:                                               ; preds = %54
-  %59 = tail call fastcc ptr @merge_next(ptr noundef nonnull %33) #17
-  tail call fastcc void @use_span(ptr noundef %33, i32 noundef %37) #17
-  br label %86
+  %59 = tail call fastcc ptr @merge_next(ptr noundef nonnull %33) #16
+  tail call fastcc void @use_span(ptr noundef %33, i32 noundef %37) #16
+  br label %65
 
 60:                                               ; preds = %54, %49, %45
-  %61 = tail call ptr @malloc(i32 noundef %1) #17
+  %61 = tail call ptr @malloc(i32 noundef %1) #16
   %62 = icmp eq ptr %61, null
-  br i1 %62, label %86, label %63
+  br i1 %62, label %65, label %63
 
 63:                                               ; preds = %60
   %64 = add nsw i32 %42, -16
-  %65 = icmp eq i32 %64, 0
-  br i1 %65, label %85, label %66
+  tail call void @llvm.memcpy.p0.p0.i32(ptr nonnull align 1 %61, ptr nonnull readonly align 1 %0, i32 %64, i1 false)
+  tail call void @free(ptr noundef nonnull %0) #16
+  br label %65
 
-66:                                               ; preds = %63, %66
-  %67 = phi i32 [ %83, %66 ], [ 0, %63 ]
-  %68 = getelementptr inbounds nuw i8, ptr %0, i32 %67
-  %69 = load i8, ptr %68, align 1, !tbaa !13
-  %70 = getelementptr inbounds nuw i8, ptr %61, i32 %67
-  store i8 %69, ptr %70, align 1, !tbaa !13
-  %71 = or disjoint i32 %67, 1
-  %72 = getelementptr inbounds nuw i8, ptr %0, i32 %71
-  %73 = load i8, ptr %72, align 1, !tbaa !13
-  %74 = getelementptr inbounds nuw i8, ptr %61, i32 %71
-  store i8 %73, ptr %74, align 1, !tbaa !13
-  %75 = or disjoint i32 %67, 2
-  %76 = getelementptr inbounds nuw i8, ptr %0, i32 %75
-  %77 = load i8, ptr %76, align 1, !tbaa !13
-  %78 = getelementptr inbounds nuw i8, ptr %61, i32 %75
-  store i8 %77, ptr %78, align 1, !tbaa !13
-  %79 = or disjoint i32 %67, 3
-  %80 = getelementptr inbounds nuw i8, ptr %0, i32 %79
-  %81 = load i8, ptr %80, align 1, !tbaa !13
-  %82 = getelementptr inbounds nuw i8, ptr %61, i32 %79
-  store i8 %81, ptr %82, align 1, !tbaa !13
-  %83 = add nuw i32 %67, 4
-  %84 = icmp eq i32 %83, %64
-  br i1 %84, label %85, label %66, !llvm.loop !16
-
-85:                                               ; preds = %66, %63
-  tail call void @free(ptr noundef nonnull %0) #17
-  br label %86
-
-86:                                               ; preds = %32, %58, %60, %85, %44, %4
-  %87 = phi ptr [ %5, %4 ], [ null, %32 ], [ %0, %44 ], [ %0, %58 ], [ %61, %85 ], [ null, %60 ]
-  ret ptr %87
+65:                                               ; preds = %32, %58, %60, %63, %44, %4
+  %66 = phi ptr [ %5, %4 ], [ null, %32 ], [ %0, %44 ], [ %0, %58 ], [ %61, %63 ], [ null, %60 ]
+  ret ptr %66
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: read)
-define hidden i32 @atoi(ptr nofree noundef readonly captures(none) %0) local_unnamed_addr #5 {
-  %2 = load i8, ptr %0, align 1, !tbaa !13
+define hidden i32 @atoi(ptr nofree noundef readonly captures(none) %0) local_unnamed_addr #6 {
+  %2 = load i8, ptr %0, align 1, !tbaa !14
   %3 = icmp eq i8 %2, 45
   %4 = icmp eq i8 %2, 43
   %5 = or i1 %3, %4
   %6 = zext i1 %5 to i32
   %7 = getelementptr inbounds nuw i8, ptr %0, i32 %6
-  %8 = load i8, ptr %7, align 1, !tbaa !13
+  %8 = load i8, ptr %7, align 1, !tbaa !14
   %9 = add i8 %8, -48
   %10 = icmp ult i8 %9, 10
   br i1 %10, label %11, label %23
@@ -1112,10 +852,10 @@ define hidden i32 @atoi(ptr nofree noundef readonly captures(none) %0) local_unn
   %17 = getelementptr inbounds nuw i8, ptr %13, i32 1
   %18 = add i32 %16, -48
   %19 = add i32 %18, %15
-  %20 = load i8, ptr %17, align 1, !tbaa !13
+  %20 = load i8, ptr %17, align 1, !tbaa !14
   %21 = add i8 %20, -48
   %22 = icmp ult i8 %21, 10
-  br i1 %22, label %11, label %23, !llvm.loop !26
+  br i1 %22, label %11, label %23, !llvm.loop !17
 
 23:                                               ; preds = %11, %1
   %24 = phi i32 [ 0, %1 ], [ %19, %11 ]
@@ -1125,19 +865,19 @@ define hidden i32 @atoi(ptr nofree noundef readonly captures(none) %0) local_unn
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind
-define hidden ptr @carrot_alloc(i32 noundef %0) #6 {
-  %2 = tail call ptr @malloc(i32 noundef %0) #17
+define hidden ptr @carrot_alloc(i32 noundef %0) #7 {
+  %2 = tail call ptr @malloc(i32 noundef %0) #16
   ret ptr %2
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none)
-define hidden void @carrot_free(ptr noundef %0) #7 {
-  tail call void @free(ptr noundef %0) #17
+define hidden void @carrot_free(ptr noundef %0) #8 {
+  tail call void @free(ptr noundef %0) #16
   ret void
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden i128 @__ashlti3(i128 noundef %0, i32 noundef %1) local_unnamed_addr #8 {
+define hidden i128 @__ashlti3(i128 noundef %0, i32 noundef %1) local_unnamed_addr #9 {
   %3 = trunc i128 %0 to i64
   %4 = lshr i128 %0, 64
   %5 = trunc nuw i128 %4 to i64
@@ -1179,7 +919,7 @@ define hidden i128 @__ashlti3(i128 noundef %0, i32 noundef %1) local_unnamed_add
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden i128 @__ashrti3(i128 noundef %0, i32 noundef %1) local_unnamed_addr #8 {
+define hidden i128 @__ashrti3(i128 noundef %0, i32 noundef %1) local_unnamed_addr #9 {
   %3 = trunc i128 %0 to i64
   %4 = lshr i128 %0, 64
   %5 = trunc nuw i128 %4 to i64
@@ -1233,7 +973,7 @@ define hidden i128 @__ashrti3(i128 noundef %0, i32 noundef %1) local_unnamed_add
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden i128 @__lshrti3(i128 noundef %0, i32 noundef %1) local_unnamed_addr #8 {
+define hidden i128 @__lshrti3(i128 noundef %0, i32 noundef %1) local_unnamed_addr #9 {
   %3 = trunc i128 %0 to i64
   %4 = lshr i128 %0, 64
   %5 = trunc nuw i128 %4 to i64
@@ -1279,7 +1019,7 @@ define hidden i128 @__lshrti3(i128 noundef %0, i32 noundef %1) local_unnamed_add
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(inaccessiblemem: readwrite)
-define hidden i128 @__multi3(i128 noundef %0, i128 noundef %1) local_unnamed_addr #9 {
+define hidden i128 @__multi3(i128 noundef %0, i128 noundef %1) local_unnamed_addr #10 {
   %3 = alloca i64, align 8
   %4 = trunc i128 %0 to i64
   %5 = lshr i128 %0, 64
@@ -1299,10 +1039,10 @@ define hidden i128 @__multi3(i128 noundef %0, i128 noundef %1) local_unnamed_add
   %18 = lshr i64 %7, 32
   %19 = mul nuw i64 %18, %10
   %20 = add nuw i64 %17, %19
-  store volatile i64 %20, ptr %3, align 8, !tbaa !27
+  store volatile i64 %20, ptr %3, align 8, !tbaa !18
   %21 = lshr i64 %16, 32
   %22 = mul nuw i64 %18, %13
-  %23 = load volatile i64, ptr %3, align 8, !tbaa !27
+  %23 = load volatile i64, ptr %3, align 8, !tbaa !18
   %24 = lshr i64 %23, 32
   %25 = mul i64 %9, %4
   %26 = mul i64 %6, %7
@@ -1320,7 +1060,7 @@ define hidden i128 @__multi3(i128 noundef %0, i128 noundef %1) local_unnamed_add
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: write)
-define hidden i128 @__muloti4(i128 noundef %0, i128 noundef %1, ptr nofree noundef writeonly captures(none) initializes((0, 4)) %2) local_unnamed_addr #10 {
+define hidden i128 @__muloti4(i128 noundef %0, i128 noundef %1, ptr nofree noundef writeonly captures(none) initializes((0, 4)) %2) local_unnamed_addr #4 {
   %4 = trunc i128 %0 to i64
   %5 = lshr i128 %0, 64
   %6 = trunc nuw i128 %5 to i64
@@ -1486,10 +1226,10 @@ define hidden i128 @__muloti4(i128 noundef %0, i128 noundef %1, ptr nofree nound
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden double @__floatuntidf(i128 noundef %0) local_unnamed_addr #8 {
+define hidden double @__floatuntidf(i128 noundef %0) local_unnamed_addr #9 {
   %2 = alloca %union.Bits128, align 16
-  store i128 %0, ptr %2, align 16, !tbaa !13
-  %3 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef 0, i32 noundef 52, i32 noundef 11) #17
+  store i128 %0, ptr %2, align 16, !tbaa !14
+  %3 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef 0, i32 noundef 52, i32 noundef 11) #16
   %4 = bitcast i64 %3 to double
   ret double %4
 }
@@ -1497,12 +1237,12 @@ define hidden double @__floatuntidf(i128 noundef %0) local_unnamed_addr #8 {
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)
 define internal fastcc i64 @to_float_bits(ptr nofree noundef readonly byval(%struct.Limbs) align 8 captures(none) %0, i32 noundef range(i32 0, 2) %1, i32 noundef range(i32 23, 53) %2, i32 noundef range(i32 8, 12) %3) unnamed_addr #11 {
   %5 = getelementptr inbounds nuw i8, ptr %0, i32 8
-  %6 = load i64, ptr %5, align 8, !tbaa !29
+  %6 = load i64, ptr %5, align 8, !tbaa !20
   %7 = icmp eq i64 %6, 0
   br i1 %7, label %8, label %16
 
 8:                                                ; preds = %4
-  %9 = load i64, ptr %0, align 8, !tbaa !31
+  %9 = load i64, ptr %0, align 8, !tbaa !22
   %10 = icmp eq i64 %9, 0
   br i1 %10, label %11, label %16
 
@@ -1532,7 +1272,7 @@ define internal fastcc i64 @to_float_bits(ptr nofree noundef readonly byval(%str
   br i1 %31, label %37, label %32
 
 32:                                               ; preds = %16
-  %33 = load i64, ptr %0, align 8, !tbaa !31
+  %33 = load i64, ptr %0, align 8, !tbaa !22
   %34 = sub nuw nsw i32 %26, %21
   %35 = zext nneg i32 %34 to i64
   %36 = shl i64 %33, %35
@@ -1648,17 +1388,17 @@ define internal fastcc i64 @to_float_bits(ptr nofree noundef readonly byval(%str
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden float @__floatuntisf(i128 noundef %0) local_unnamed_addr #8 {
+define hidden float @__floatuntisf(i128 noundef %0) local_unnamed_addr #9 {
   %2 = alloca %union.Bits128, align 16
-  store i128 %0, ptr %2, align 16, !tbaa !13
-  %3 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef 0, i32 noundef 23, i32 noundef 8) #17
+  store i128 %0, ptr %2, align 16, !tbaa !14
+  %3 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef 0, i32 noundef 23, i32 noundef 8) #16
   %4 = trunc i64 %3 to i32
   %5 = bitcast i32 %4 to float
   ret float %5
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden double @__floattidf(i128 noundef %0) local_unnamed_addr #8 {
+define hidden double @__floattidf(i128 noundef %0) local_unnamed_addr #9 {
   %2 = alloca %struct.Limbs, align 8
   %3 = trunc i128 %0 to i64
   %4 = lshr i128 %0, 64
@@ -1677,18 +1417,18 @@ define hidden double @__floattidf(i128 noundef %0) local_unnamed_addr #8 {
 13:                                               ; preds = %1, %7
   %14 = phi i64 [ %8, %7 ], [ %3, %1 ]
   %15 = phi i64 [ %12, %7 ], [ %5, %1 ]
-  store i64 %14, ptr %2, align 8, !tbaa !27
+  store i64 %14, ptr %2, align 8, !tbaa !18
   %16 = getelementptr inbounds nuw i8, ptr %2, i32 8
-  store i64 %15, ptr %16, align 8, !tbaa !27
+  store i64 %15, ptr %16, align 8, !tbaa !18
   %17 = lshr i64 %5, 63
   %18 = trunc nuw nsw i64 %17 to i32
-  %19 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef %18, i32 noundef 52, i32 noundef 11) #17
+  %19 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef %18, i32 noundef 52, i32 noundef 11) #16
   %20 = bitcast i64 %19 to double
   ret double %20
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden float @__floattisf(i128 noundef %0) local_unnamed_addr #8 {
+define hidden float @__floattisf(i128 noundef %0) local_unnamed_addr #9 {
   %2 = alloca %struct.Limbs, align 8
   %3 = trunc i128 %0 to i64
   %4 = lshr i128 %0, 64
@@ -1707,19 +1447,19 @@ define hidden float @__floattisf(i128 noundef %0) local_unnamed_addr #8 {
 13:                                               ; preds = %1, %7
   %14 = phi i64 [ %8, %7 ], [ %3, %1 ]
   %15 = phi i64 [ %12, %7 ], [ %5, %1 ]
-  store i64 %14, ptr %2, align 8, !tbaa !27
+  store i64 %14, ptr %2, align 8, !tbaa !18
   %16 = getelementptr inbounds nuw i8, ptr %2, i32 8
-  store i64 %15, ptr %16, align 8, !tbaa !27
+  store i64 %15, ptr %16, align 8, !tbaa !18
   %17 = lshr i64 %5, 63
   %18 = trunc nuw nsw i64 %17 to i32
-  %19 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef %18, i32 noundef 23, i32 noundef 8) #17
+  %19 = tail call fastcc i64 @to_float_bits(ptr noundef nonnull byval(%struct.Limbs) align 8 %2, i32 noundef %18, i32 noundef 23, i32 noundef 8) #16
   %20 = trunc i64 %19 to i32
   %21 = bitcast i32 %20 to float
   ret float %21
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden i128 @__fixdfti(double noundef %0) local_unnamed_addr #8 {
+define hidden i128 @__fixdfti(double noundef %0) local_unnamed_addr #9 {
   %2 = bitcast double %0 to i64
   %3 = lshr i64 %2, 52
   %4 = trunc nuw nsw i64 %3 to i32
@@ -1788,7 +1528,7 @@ define hidden i128 @__fixdfti(double noundef %0) local_unnamed_addr #8 {
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden i128 @__fixsfti(float noundef %0) local_unnamed_addr #8 {
+define hidden i128 @__fixsfti(float noundef %0) local_unnamed_addr #9 {
   %2 = fpext float %0 to double
   %3 = bitcast double %2 to i64
   %4 = lshr i64 %3, 52
@@ -1858,7 +1598,7 @@ define hidden i128 @__fixsfti(float noundef %0) local_unnamed_addr #8 {
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden range(i128 0, -37760485118883452157952) i128 @__fixunsdfti(double noundef %0) local_unnamed_addr #8 {
+define hidden range(i128 0, -37760485118883452157952) i128 @__fixunsdfti(double noundef %0) local_unnamed_addr #9 {
   %2 = bitcast double %0 to i64
   %3 = lshr i64 %2, 52
   %4 = trunc nuw nsw i64 %3 to i32
@@ -1915,7 +1655,7 @@ define hidden range(i128 0, -37760485118883452157952) i128 @__fixunsdfti(double 
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define hidden i128 @__fixunssfti(float noundef %0) local_unnamed_addr #8 {
+define hidden i128 @__fixunssfti(float noundef %0) local_unnamed_addr #9 {
   %2 = fpext float %0 to double
   %3 = bitcast double %2 to i64
   %4 = lshr i64 %3, 52
@@ -1987,27 +1727,23 @@ declare i32 @llvm.umax.i32(i32, i32) #15
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
 declare i32 @llvm.umin.i32(i32, i32) #15
 
-; Function Attrs: nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write)
-declare void @llvm.assume(i1 noundef) #16
-
 attributes #0 = { nofree norecurse nosync nounwind "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
 attributes #1 = { mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
 attributes #2 = { mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #3 = { nofree norecurse nosync nounwind memory(argmem: readwrite) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #4 = { nofree norecurse nosync nounwind memory(argmem: write) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #5 = { nofree norecurse nosync nounwind memory(argmem: read) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #6 = { nofree norecurse nosync nounwind "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" "wasm-export-name"="carrot_alloc" }
-attributes #7 = { mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" "wasm-export-name"="carrot_free" }
-attributes #8 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #9 = { nofree norecurse nosync nounwind memory(inaccessiblemem: readwrite) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
-attributes #10 = { mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: write) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #3 = { mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #4 = { mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: write) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #5 = { mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: write) }
+attributes #6 = { nofree norecurse nosync nounwind memory(argmem: read) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #7 = { nofree norecurse nosync nounwind "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" "wasm-export-name"="carrot_alloc" }
+attributes #8 = { mustprogress nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none, target_mem: none) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" "wasm-export-name"="carrot_free" }
+attributes #9 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
+attributes #10 = { nofree norecurse nosync nounwind memory(inaccessiblemem: readwrite) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
 attributes #11 = { mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read) "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="generic" "target-features"="+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext" }
 attributes #12 = { mustprogress nocallback nofree nosync nounwind willreturn memory(read) }
 attributes #13 = { mustprogress nocallback nofree nosync nounwind willreturn }
 attributes #14 = { mustprogress nocallback nofree nosync nounwind speculatable willreturn memory(none) }
 attributes #15 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
-attributes #16 = { nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: write) }
-attributes #17 = { nobuiltin "no-builtins" }
+attributes #16 = { nobuiltin "no-builtins" }
 
 !llvm.errno.tbaa = !{!0}
 
@@ -2024,22 +1760,13 @@ attributes #17 = { nobuiltin "no-builtins" }
 !10 = !{!7, !2, i64 8}
 !11 = distinct !{!11, !12}
 !12 = !{!"llvm.loop.mustprogress"}
-!13 = !{!3, !3, i64 0}
-!14 = distinct !{!14, !15}
-!15 = !{!"llvm.loop.unroll.disable"}
+!13 = distinct !{!13, !12}
+!14 = !{!3, !3, i64 0}
+!15 = distinct !{!15, !12}
 !16 = distinct !{!16, !12}
-!17 = distinct !{!17, !15}
-!18 = distinct !{!18, !12}
-!19 = distinct !{!19, !12}
-!20 = distinct !{!20, !15}
-!21 = distinct !{!21, !15}
-!22 = distinct !{!22, !12}
-!23 = distinct !{!23, !12}
-!24 = distinct !{!24, !12}
-!25 = distinct !{!25, !12}
-!26 = distinct !{!26, !12}
-!27 = !{!28, !28, i64 0}
-!28 = !{!"long long", !3, i64 0}
-!29 = !{!30, !28, i64 8}
-!30 = !{!"", !28, i64 0, !28, i64 8}
-!31 = !{!30, !28, i64 0}
+!17 = distinct !{!17, !12}
+!18 = !{!19, !19, i64 0}
+!19 = !{!"long long", !3, i64 0}
+!20 = !{!21, !19, i64 8}
+!21 = !{!"", !19, i64 0, !19, i64 8}
+!22 = !{!21, !19, i64 0}

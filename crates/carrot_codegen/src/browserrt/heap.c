@@ -177,28 +177,19 @@ void free(void *ptr) {
     insert_free(merge_next(b));
 }
 
+/* Keep these definitions in the module so LLVM's ordinary libcalls resolve,
+ * but lower their bodies to WebAssembly bulk memory instructions. The
+ * generator always enables the target feature: no recursive libcalls. */
 void *memcpy(void *dst, const void *src, Size count) {
-    Byte *d = dst;
-    const Byte *s = src;
-    for (Size i = 0; i < count; ++i) d[i] = s[i];
+    __builtin_memcpy(dst, src, count);
     return dst;
 }
 void *memmove(void *dst, const void *src, Size count) {
-    Byte *d = dst;
-    const Byte *s = src;
-    if (address(dst) <= address(src) || address(dst) - address(src) >= count) {
-        for (Size i = 0; i < count; ++i) d[i] = s[i];
-    } else {
-        while (count != 0) {
-            --count;
-            d[count] = s[count];
-        }
-    }
+    __builtin_memmove(dst, src, count);
     return dst;
 }
 void *memset(void *dst, int value, Size count) {
-    Byte *d = dst;
-    for (Size i = 0; i < count; ++i) d[i] = (Byte)value;
+    __builtin_memset(dst, value, count);
     return dst;
 }
 int memcmp(const void *lhs, const void *rhs, Size count) {
