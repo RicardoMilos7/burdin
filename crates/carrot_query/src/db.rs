@@ -930,7 +930,7 @@ impl Db {
                     };
                 }
             }
-            carrot_check::wasm::check(&program, &modules, target.triple(), &mut diags);
+            carrot_check::wasm::check(&program, &modules, &self.sources, target.triple(), &mut diags);
         }
         drop(packages);
         self.check_cache.evict(self.budget.bodies);

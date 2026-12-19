@@ -4,7 +4,7 @@
 //! spelling: aliases, generic instances, and function values are checked the same way as direct calls. Ordinary
 //! native builds never run this walk. WASI's own libc calls in the embedded standard library are not native FFI.
 
-use carrot_diag::{Code, Diagnostics, FileId, Span};
+use carrot_diag::{Code, Diagnostics, FileId, SourceMap, Span};
 use carrot_tir::visit::{self, Visit};
 use carrot_tir::{self as tir, Builtin, ExprKind, Ty};
 use std::collections::HashSet;
@@ -58,10 +58,11 @@ enum Body {
 }
 
 /// Reports unsupported operations reachable in a complete, evaluated program.
-pub fn check(program: &tir::Program, modules: &[Module], target: &str, diags: &mut Diagnostics) {
+pub fn check(program: &tir::Program, modules: &[Module], sources: &SourceMap, target: &str, diags: &mut Diagnostics) {
     let mut walk = Walk {
         program,
         modules,
+        sources,
         target,
         diags,
         pending: Vec::new(),
@@ -94,23 +95,25 @@ pub fn check(program: &tir::Program, modules: &[Module], target: &str, diags: &m
             Body::Closure(i) => &program.closures[i].func,
         };
         walk.origin = origin;
+        // Visit explicit calls first: if the result type needs an unsupported drop too, keep the actionable call span.
+        walk.block(&f.body);
         for local in &f.locals {
             walk.ty(&local.ty, local.span);
         }
-        walk.block(&f.body);
     }
 }
 
 struct Walk<'a> {
     program: &'a tir::Program,
     modules: &'a [Module],
+    sources: &'a SourceMap,
     target: &'a str,
     diags: &'a mut Diagnostics,
     pending: Vec<(Body, Option<Span>)>,
     functions: Vec<bool>,
     closures: Vec<bool>,
     types: HashSet<(bool, usize)>,
-    emitted: HashSet<(Feature, FileId, u32, u32)>,
+    emitted: HashSet<(Feature, FileId, u32)>,
     /// For operations reached through the standard library, prefer its nearest user-side call site.
     origin: Option<Span>,
 }
@@ -122,7 +125,14 @@ impl Walk<'_> {
 
     fn report(&mut self, feature: Feature, span: Span) {
         let span = self.origin.unwrap_or(span);
-        if self.emitted.insert((feature, span.file, span.lo, span.hi)) {
+        // A constructor and the implicit drop of its result can reach the same unavailable service. Report one
+        // capability error per source line instead of multiple diagnostics for the same operation.
+        let line = if (span.file.0 as usize) < self.sources.len() {
+            self.sources.get(span.file).line_col(span.lo).0
+        } else {
+            span.lo
+        };
+        if self.emitted.insert((feature, span.file, line)) {
             let (code, unavailable) = feature.diagnostic();
             self.diags.error(code, span, format!("{unavailable} are not supported on target `{}`", self.target));
         }
