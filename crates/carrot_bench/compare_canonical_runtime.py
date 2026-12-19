@@ -92,6 +92,11 @@ def main():
             b"construct ok\nzero\nnegative\n",
             runtime_modes,
         ),
+        "local_small_option": (
+            (fixtures / "local_small_option.ct").read_text(encoding="utf-8"),
+            b"none\nzero\nnegative\n",
+            runtime_modes,
+        ),
     }
     for case, (program, expected, modes) in cases.items():
         reports[case] = compare(driver, program, expected, modes)

@@ -491,3 +491,29 @@ fn canonical_runtime_small_result_rejects_other_payloads_and_borrows() {
         assert_result(name, "canonical Cranelift AOT", &canonical, 1, b"");
     }
 }
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+fn canonical_runtime_small_option_layout_matches_llvm() {
+    let source = include_str!("dev_backend_cases/local_small_option.ct");
+    let tmp = fixture(source);
+    let name = "small standard Option";
+    let expected = b"none\nzero\nnegative\n";
+    let llvm = verbose_run(&tmp, LLVM.1);
+    assert_result(name, LLVM.0, &llvm, 0, expected);
+    let canonical = output(tmp.driver().env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1").args([
+        "run",
+        "--backend",
+        "cranelift",
+        "--offline",
+        "-v",
+        "main.ct",
+    ]));
+    assert_result(name, "canonical Cranelift AOT", &canonical, 0, expected);
+    assert!(String::from_utf8_lossy(&canonical.stderr).contains("private canonical-runtime AOT probe"));
+    for (mode, flag, _) in [AOT, JIT] {
+        let rejected = verbose_run(&tmp, flag);
+        assert_result(name, mode, &rejected, 1, b"");
+        assert_backend(name, mode, &rejected, None);
+    }
+}

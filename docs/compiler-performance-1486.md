@@ -226,3 +226,13 @@ Nine alternating warm edit-and-run pairs on a pinned Linux x64 CPU gave medians
 Peak RSS was 87.8 vs. 88.2 MiB. This is coverage of a new source fixture, not a
 general aggregate-memory or runtime speedup. The benchmark command above now
 includes the small Result case.
+
+The identical private encoding also supports standard Copy `Option<i32>`. The
+zero-field `None` and `Some(0)` stay distinct, and the Some payload preserves every
+bit of the signed integer. The same ownership and ABI restrictions as for the
+small Result apply. Linux checks compare exact LLVM output and verify that bare
+AOT and JIT reject the fixture; the Mac and Windows CI harnesses reuse it.
+
+Across nine alternating warm edit-and-run trials on one pinned Linux x64 CPU,
+the Option fixture measured **82.51 ms LLVM vs. 48.80 ms canonical Cranelift AOT**
+(−39.9% median paired), with similar peak process RSS (88.1 vs. 88.3 MiB).

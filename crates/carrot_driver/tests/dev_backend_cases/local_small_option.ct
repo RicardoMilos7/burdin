@@ -1,0 +1,26 @@
+fn choose(yes: bool, value: i32): Option<i32> {
+    if yes { Option.Some(value) } else { Option.None }
+}
+
+fn main() {
+    let absent = choose(false, -37)
+    let view = absent
+    let none = match view {
+        Option.Some(value) => value,
+        Option.None => 1,
+    }
+    if none != 1 { panic("wrong none") }
+    println("none")
+    let zero = match choose(true, 0) {
+        Option.None => 1,
+        Option.Some(value) => value,
+    }
+    if zero != 0 { panic("wrong zero") }
+    println("zero")
+    let negative = match choose(true, -37) {
+        Option.Some(value) => value,
+        Option.None => 1,
+    }
+    if negative != -37 { panic("wrong negative") }
+    println("negative")
+}

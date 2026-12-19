@@ -181,6 +181,16 @@ fn canonical_windows_x64_small_result_matches_llvm() {
 }
 
 #[test]
+fn canonical_windows_x64_small_option_matches_llvm() {
+    let (llvm, canonical) = run_native_runtime_pair(include_str!("dev_backend_cases/local_small_option.ct"));
+    assert!(llvm.status.success() && canonical.status.success());
+    assert_eq!(llvm.stdout, b"none\nzero\nnegative\n");
+    assert!(llvm.stderr.is_empty());
+    assert_eq!(canonical.stdout, llvm.stdout);
+    assert_eq!(canonical.stderr, llvm.stderr);
+}
+
+#[test]
 fn canonical_windows_x64_panic_keeps_header_and_flush_without_frame_walk() {
     for (source, message) in [
         (r#"fn main() { print("before\0"); panic("explicit native panic") }"#, "explicit native panic"),

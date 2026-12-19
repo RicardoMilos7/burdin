@@ -110,8 +110,8 @@ fn validate_for_runtime(
                     return Err("Cranelift local arrays exceed 16 KiB in one function; use LLVM".into());
                 }
             } else {
-                if canonical_runtime && is_small_result(program, &local.ty) && !is_small_result_slot(local) {
-                    return Err("Cranelift Result storage must be owned and immutable".into());
+                if canonical_runtime && small_sum(program, &local.ty).is_some() && !is_small_sum_slot(local) {
+                    return Err("Cranelift sum storage must be owned and immutable".into());
                 }
                 value_type(program, &local.ty, canonical_runtime)?;
             }
@@ -185,24 +185,36 @@ fn scalar(ty: &Ty) -> Result<Option<ir::Type>, String> {
     })
 }
 
-/// The canonical AOT preview supports this one Copy sum by private representation, not the
-/// platform ABI or LLVM aggregate layout. Validate the language item and its materialized fields.
-fn is_small_result(program: &Program, ty: &Ty) -> bool {
-    let Ty::Enum(reference) = ty else { return false };
-    let def = &program.enums[reference.id];
-    let [ok, err] = def.variants.as_slice() else { return false };
-    let [ok_payload] = ok.fields.as_slice() else { return false };
-    let [err_payload] = err.fields.as_slice() else { return false };
-    def.lang == Some(tir::LangItem::Result)
-        && def.derives.copy
-        && def.drop_method.is_none()
-        && ok.shape == tir::VariantShape::Tuple
-        && err.shape == tir::VariantShape::Tuple
-        && ok_payload.ty == Ty::Unit
-        && err_payload.ty == Ty::Int(tir::IntTy::I32)
+/// The canonical AOT preview supports two narrowly checked Copy sums by private representation,
+/// not the platform ABI or LLVM aggregate layout. The language item and fields identify the shape.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SmallSum {
+    Result,
+    Option,
 }
 
-fn is_small_result_slot(local: &tir::Local) -> bool {
+fn small_sum(program: &Program, ty: &Ty) -> Option<SmallSum> {
+    let Ty::Enum(reference) = ty else { return None };
+    let def = &program.enums[reference.id];
+    let [first, second] = def.variants.as_slice() else { return None };
+    let [payload] = second.fields.as_slice() else { return None };
+    if !def.derives.copy
+        || def.drop_method.is_some()
+        || second.shape != tir::VariantShape::Tuple
+        || payload.ty != Ty::Int(tir::IntTy::I32)
+    {
+        return None;
+    }
+    match (def.lang, first.shape, first.fields.as_slice()) {
+        (Some(tir::LangItem::Result), tir::VariantShape::Tuple, [unit]) if unit.ty == Ty::Unit => {
+            Some(SmallSum::Result)
+        }
+        (Some(tir::LangItem::Option), tir::VariantShape::Unit, []) => Some(SmallSum::Option),
+        _ => None,
+    }
+}
+
+fn is_small_sum_slot(local: &tir::Local) -> bool {
     !local.by_ref
         && !local.ref_param
         && !local.mutable
@@ -210,7 +222,7 @@ fn is_small_result_slot(local: &tir::Local) -> bool {
 }
 
 fn value_type(program: &Program, ty: &Ty, canonical: bool) -> Result<Option<ir::Type>, String> {
-    if canonical && is_small_result(program, ty) { Ok(Some(types::I64)) } else { scalar(ty) }
+    if canonical && small_sum(program, ty).is_some() { Ok(Some(types::I64)) } else { scalar(ty) }
 }
 
 /// Local arrays share the scalar's natural alignment and stride. No aggregate convention crosses an ABI;
@@ -282,11 +294,11 @@ struct Validation<'a> {
 }
 
 impl Validation<'_> {
-    fn small_result(&self, ty: &Ty) -> bool {
-        self.canonical_runtime && is_small_result(self.program, ty)
+    fn has_small_sum(&self, ty: &Ty) -> bool {
+        self.canonical_runtime && small_sum(self.program, ty).is_some()
     }
 
-    fn result_match(&mut self, value: &Expr, arms: &[tir::Arm]) -> bool {
+    fn small_sum_match(&mut self, value: &Expr, arms: &[tir::Arm]) -> bool {
         let [first, second] = arms else { return false };
         if first.guard.is_some() || second.guard.is_some() {
             return false;
@@ -298,7 +310,9 @@ impl Validation<'_> {
         for arm in arms {
             let Pat::Variant(index, fields) = &arm.pat else { unreachable!() };
             match (*index, fields.as_slice()) {
-                (0 | 1, [Pat::Wild]) => {}
+                (0, []) if small_sum(self.program, &value.ty) == Some(SmallSum::Option) => {}
+                (0, [Pat::Wild]) if small_sum(self.program, &value.ty) == Some(SmallSum::Result) => {}
+                (1, [Pat::Wild]) => {}
                 (1, [Pat::Binding(id, tir::BindMode::Move | tir::BindMode::Copy)])
                     if self.locals.get(id.0).is_some_and(|local| {
                         local.ty == Ty::Int(tir::IntTy::I32)
@@ -335,12 +349,12 @@ impl tir::visit::Visit for Validation<'_> {
                         {
                             self.error = Some("Cranelift str views must be immutable locals initialized from a literal or another such local".into());
                         }
-                    } else if self.small_result(&init.ty) {
+                    } else if self.has_small_sum(&init.ty) {
                         if !matches!(pattern, Pat::Binding(id, tir::BindMode::Move | tir::BindMode::Copy)
-                            if self.locals.get(id.0).is_some_and(|local| local.ty == init.ty && is_small_result_slot(local)))
+                            if self.locals.get(id.0).is_some_and(|local| local.ty == init.ty && is_small_sum_slot(local)))
                             || otherwise.is_some()
                         {
-                            self.error = Some("Cranelift Result requires a simple owned immutable binding".into());
+                            self.error = Some("Cranelift sum requires a simple owned immutable binding".into());
                             return;
                         }
                         self.expr(init);
@@ -446,36 +460,27 @@ impl tir::visit::Visit for Validation<'_> {
             return;
         }
         if let K::Match(value, arms) = &e.kind
-            && self.small_result(&value.ty)
+            && self.has_small_sum(&value.ty)
         {
-            if scalar(&e.ty).is_err() || !self.result_match(value, arms) {
-                self.error = Some("Cranelift Result match requires unguarded Ok/Err arms with simple owned bindings and a scalar result".into());
+            if scalar(&e.ty).is_err() || !self.small_sum_match(value, arms) {
+                self.error = Some("Cranelift sum match requires unguarded variant arms with simple owned bindings and a scalar result".into());
             }
             return;
         }
-        if self.small_result(&e.ty) {
+        if self.has_small_sum(&e.ty) {
             match &e.kind {
                 K::Variant(index, items) => {
-                    let expected = match index {
-                        0 => Ty::Unit,
-                        1 => Ty::Int(tir::IntTy::I32),
-                        _ => {
-                            self.error = Some("unsupported Result variant".into());
-                            return;
-                        }
-                    };
-                    if let [(0, payload)] = items.as_slice()
-                        && payload.ty == expected
-                    {
-                        self.expr(payload);
-                    } else {
-                        self.error = Some("unsupported Result payload shape".into());
+                    match (small_sum(self.program, &e.ty), *index, items.as_slice()) {
+                        (Some(SmallSum::Option), 0, []) => {}
+                        (Some(SmallSum::Result), 0, [(0, payload)]) if payload.ty == Ty::Unit => self.expr(payload),
+                        (Some(_), 1, [(0, payload)]) if payload.ty == Ty::Int(tir::IntTy::I32) => self.expr(payload),
+                        _ => self.error = Some("unsupported Cranelift sum payload shape".into()),
                     }
                     return;
                 }
                 K::Local(_) | K::Call(..) | K::Block(_) | K::If(..) => {}
                 _ => {
-                    self.error = Some("unsupported Cranelift Result value operation".into());
+                    self.error = Some("unsupported Cranelift sum value operation".into());
                     return;
                 }
             }
@@ -485,13 +490,13 @@ impl tir::visit::Visit for Validation<'_> {
         }
         if match &e.kind {
             K::Assign(a, b) | K::CompoundAssign(_, a, b) | K::Binary(_, a, b) => {
-                self.small_result(&a.ty) || self.small_result(&b.ty)
+                self.has_small_sum(&a.ty) || self.has_small_sum(&b.ty)
             }
-            K::Unary(_, a) => self.small_result(&a.ty),
-            K::Builtin(Builtin::Assertion(_), args) => args.iter().any(|arg| self.small_result(&arg.ty)),
+            K::Unary(_, a) => self.has_small_sum(&a.ty),
+            K::Builtin(Builtin::Assertion(_), args) => args.iter().any(|arg| self.has_small_sum(&arg.ty)),
             _ => false,
         } {
-            self.error = Some("Cranelift Result is not a scalar operator operand or mutable place".into());
+            self.error = Some("Cranelift sum is not a scalar operator operand or mutable place".into());
             return;
         }
         match &e.kind {
@@ -1238,12 +1243,12 @@ impl<M: Module> Emitter<'_, '_, M> {
         }
     }
 
-    fn result_match(&mut self, value: &Expr, arms: &[tir::Arm], result: &Ty) -> Result<Option<Value>, String> {
+    fn small_sum_match(&mut self, value: &Expr, arms: &[tir::Arm], result: &Ty) -> Result<Option<Value>, String> {
         let packed = self.expr(value)?;
         if self.ended {
             return Ok(None);
         }
-        let packed = packed.ok_or("Cranelift Result scrutinee has no value")?;
+        let packed = packed.ok_or("Cranelift sum scrutinee has no value")?;
         let tag = self.builder.ins().ushr_imm(packed, 32);
         let is_error = self.builder.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, tag, 0);
         let cases = [self.builder.create_block(), self.builder.create_block()];
@@ -1255,13 +1260,13 @@ impl<M: Module> Emitter<'_, '_, M> {
         let mut joins = false;
         for arm in arms {
             let Pat::Variant(index @ 0..=1, ref fields) = arm.pat else {
-                return Err("invalid Cranelift Result arm after validation".into());
+                return Err("invalid Cranelift sum arm after validation".into());
             };
             self.builder.switch_to_block(cases[index]);
             self.ended = false;
             if let [Pat::Binding(id, _)] = fields.as_slice() {
                 let payload = self.builder.ins().ireduce(types::I32, packed);
-                let storage = self.locals[id.0].ok_or("Cranelift Result payload has no storage")?;
+                let storage = self.locals[id.0].ok_or("Cranelift sum payload has no storage")?;
                 self.builder.ins().store(MemFlags::trusted(), payload, storage, 0);
             }
             let value = self.expr(&arm.body)?;
@@ -1298,21 +1303,25 @@ impl<M: Module> Emitter<'_, '_, M> {
                     .map(|ty| self.builder.ins().load(ty, MemFlags::trusted(), self.locals[id.0].unwrap(), 0))
             }
             K::Variant(index, items) => {
-                let [(0, payload)] = items.as_slice() else { return Err("invalid Cranelift Result payload".into()) };
-                let value = self.expr(payload)?;
+                let value = match items.as_slice() {
+                    [] if *index == 0 && small_sum(self.program, &e.ty) == Some(SmallSum::Option) => None,
+                    [(0, payload)] => self.expr(payload)?,
+                    _ => return Err("invalid Cranelift sum payload".into()),
+                };
                 if self.ended {
                     return Ok(None);
                 }
                 Some(match index {
                     0 => self.builder.ins().iconst(types::I64, 0),
                     1 => {
-                        let bits = self.builder.ins().uextend(types::I64, value.ok_or("Result.Err needs i32")?);
+                        let bits =
+                            self.builder.ins().uextend(types::I64, value.ok_or("Cranelift sum payload needs i32")?);
                         self.builder.ins().bor_imm(bits, 1_i64 << 32)
                     }
-                    _ => return Err("invalid Cranelift Result tag".into()),
+                    _ => return Err("invalid Cranelift sum tag".into()),
                 })
             }
-            K::Match(value, arms) => self.result_match(value, arms, &e.ty)?,
+            K::Match(value, arms) => self.small_sum_match(value, arms, &e.ty)?,
             K::Index(..) => {
                 let address = self.address(e)?;
                 let ty = scalar(&e.ty)?.ok_or("Cranelift expected a scalar array element")?;
