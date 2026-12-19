@@ -114,7 +114,7 @@ pub fn check(program: &tir::Program, modules: &[Module], sources: &SourceMap, ta
     // A native process helper may also touch the host environment or current directory. At the same
     // originating call span, the process error already identifies the unsupported operation.
     for span in std::mem::take(&mut walk.browser_os) {
-        if !walk.process_spans.contains(&span) {
+        if !walk.process_spans.contains(&(span.file, span.lo, span.hi)) {
             walk.emit(Feature::BrowserOsService, span);
         }
     }
@@ -132,7 +132,7 @@ struct Walk<'a> {
     types: HashSet<(bool, usize)>,
     emitted: HashSet<(Feature, FileId, u32)>,
     browser_os: Vec<Span>,
-    process_spans: HashSet<Span>,
+    process_spans: HashSet<(FileId, u32, u32)>,
     locals: &'a [tir::Local],
     bindings: Vec<tir::LocalId>,
     /// For operations reached through the standard library, prefer its nearest user-side call site.
@@ -151,7 +151,7 @@ impl Walk<'_> {
             return;
         }
         if feature == Feature::Process && self.target == "wasm32-unknown-unknown" {
-            self.process_spans.insert(span);
+            self.process_spans.insert((span.file, span.lo, span.hi));
         }
         self.emit(feature, span);
     }
