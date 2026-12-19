@@ -1,7 +1,7 @@
 # Radish sprite editor
 A local, single-layer pixel editor example. The document is always 32×32 RGBA pixels.
-Its state, undo history, and PNG handling live in `src/sprite.ct`; the app and
-custom canvas live in `src/main.ct`. It doesn't add a dependency to Radish.
+Its state, undo history, PNG handling, app, and custom canvas all live in `src/main.ct`.
+It doesn't add a dependency to Radish.
 
 From the repo root, with the checkout's official packages available:
 
