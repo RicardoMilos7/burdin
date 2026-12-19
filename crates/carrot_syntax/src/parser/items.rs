@@ -97,7 +97,7 @@ impl Parser<'_> {
                 | TokenKind::Type
                 | TokenKind::Const
                 | TokenKind::Extern => true,
-                TokenKind::Ident(word) => word == "static",
+                TokenKind::Ident(word) => word == "static" || word == "c",
                 _ => false,
             }
     }
@@ -310,14 +310,14 @@ impl Parser<'_> {
 
     fn item_after_annotations(&mut self, start: Span) -> PResult<Option<Item>> {
         let is_priv = self.eat(&TokenKind::Priv);
-        // `blocking fn` is contextual: it is only a marker inside an `extern "C" { ... }` block, so at item level
+        // `blocking fn` is contextual: it is only a marker on a C declaration, so at item level
         // it is reported and then read as the function it precedes (`spec/io.md`, IO4).
         if self.at_blocking() {
             let span = self.span();
             self.diags.error(
                 Code::INVALID_BLOCKING,
                 span,
-                "`blocking` is allowed only on an `extern \"C\"` function declaration (`spec/io.md`, IO4)",
+                "`blocking` is allowed only on a `c` function declaration (`spec/io.md`, IO4)",
             );
             self.bump();
         }
@@ -346,7 +346,13 @@ impl Parser<'_> {
             TokenKind::Type => Ok(Some(Item::TypeAlias(self.type_alias(is_priv, start)?))),
             TokenKind::Const if !is_priv && self.at_const_assert() => Ok(Some(Item::ConstAssert(self.const_assert()?))),
             TokenKind::Const => Ok(Some(Item::Const(self.const_decl(is_priv, start)?))),
-            TokenKind::Extern => Ok(Some(self.extern_item(is_priv, start)?)),
+            TokenKind::Ident(word) if word == "c" && self.c_item_ahead() => {
+                Ok(Some(self.c_item(is_priv, start)?))
+            }
+            TokenKind::Extern => {
+                self.diags.error(Code::SYNTAX, self.span(), "`extern` ABI syntax has been replaced by `c`; write `c { ... }` or `c fn ...` instead");
+                Err(Reported)
+            }
             TokenKind::Ident(_) if self.at_annotation_decl() => {
                 Ok(Some(Item::Annotation(self.annotation_decl(is_priv, start)?)))
             }
@@ -399,18 +405,18 @@ impl Parser<'_> {
         Ok(UseDecl { is_priv, path, alias, items, span: start.to(self.prev_span()) })
     }
 
-    /// `extern "C" { [priv] fn ... }` declares C functions; `extern "C" fn ... { ... }` exports a Carrot
-    /// function with the C ABI (issue #489).
-    pub(super) fn extern_item(&mut self, is_priv: bool, start: Span) -> PResult<Item> {
-        self.expect(&TokenKind::Extern)?;
-        let abi_span = self.span();
-        let abi = match self.kind().clone() {
-            TokenKind::Str(s) => {
-                self.bump();
-                s
-            }
-            _ => return Err(self.unexpected("an ABI string, such as \"C\"")),
-        };
+    /// `c` is contextual only before a C block or function declaration. A type or ordinary identifier named
+    /// `c` therefore remains valid in every other position.
+    fn c_item_ahead(&self) -> bool {
+        matches!(self.nth_kind(1), TokenKind::LBrace | TokenKind::Fn | TokenKind::Priv | TokenKind::Unsafe)
+            || matches!(self.nth_kind(1), TokenKind::Ident(word) if word == "blocking")
+    }
+
+    /// `c { [priv] [blocking] [unsafe] fn ... }` declares C functions. A single `c fn` may have a body,
+    /// in which case it exports a Carrot implementation with the C ABI.
+    fn c_item(&mut self, is_priv: bool, start: Span) -> PResult<Item> {
+        let abi_span = self.bump().span;
+        let abi = "C".to_owned();
         if self.at(&TokenKind::LBrace) {
             self.open(&TokenKind::LBrace, true)?;
             let mut decls = Vec::new();
@@ -424,11 +430,10 @@ impl Parser<'_> {
                 if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
                     return Err(self.unexpected("a function signature"));
                 }
-                let (mut decl, has_body) = self.fn_decl_opt(fn_priv, fn_start, true, blocking, false)?;
+                let (decl, has_body) = self.fn_decl_opt(fn_priv, fn_start, true, blocking, false)?;
                 if has_body {
-                    self.diags.error(Code::SYNTAX, decl.body.span, "an `extern` function has no body");
+                    self.diags.error(Code::SYNTAX, decl.body.span, "a declaration in a `c` block has no body; write a top-level `c fn` to export an implementation");
                 }
-                decl.is_blocking = blocking;
                 decls.push(decl);
             }
             self.close(&TokenKind::RBrace)?;
@@ -436,25 +441,22 @@ impl Parser<'_> {
         }
         let fn_start = self.span();
         let fn_priv = self.eat(&TokenKind::Priv);
-        // `extern "C" blocking fn ...` declares a Carrot function exported with the C ABI; `blocking` has no
-        // meaning on an exported function, so it is rejected where it is written.
         let blocking_span = self.blocking_span();
-        if let Some(span) = blocking_span {
-            self.diags.error(
-                Code::INVALID_BLOCKING,
-                span,
-                "`blocking` is allowed only on a declaration inside an `extern \"C\" { ... }` block; an exported \
-                 function is an implementation, not a declaration (`spec/io.md`, IO4)",
-            );
-            self.bump();
-        }
+        let blocking = self.eat_blocking();
         if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
             return Err(self.unexpected("`{` or a function signature"));
         }
-        let (mut decl, _) = self.fn_decl_opt(fn_priv, fn_start, false, false, false)?;
-        // `priv extern "C" fn` and `extern "C" priv fn` both mark the function package-private.
-        decl.is_priv |= is_priv;
-        Ok(Item::ExternFn(ExternFnDecl { abi, abi_span, decl }))
+        let (mut decl, has_body) = self.fn_decl_opt(fn_priv, fn_start, true, blocking, false)?;
+        if has_body {
+            if let Some(span) = blocking_span {
+                self.diags.error(Code::INVALID_BLOCKING, span,
+                    "`blocking` is allowed only on a C function declaration, not an exported implementation (`spec/io.md`, IO4)");
+            }
+            decl.is_priv |= is_priv;
+            Ok(Item::ExternFn(ExternFnDecl { abi, abi_span, decl }))
+        } else {
+            Ok(Item::Extern(ExternBlock { abi, abi_span, is_priv, decls: vec![decl], span: start.to(self.prev_span()) }))
+        }
     }
 
     /// The span of the contextual `blocking` marker when one is written here.

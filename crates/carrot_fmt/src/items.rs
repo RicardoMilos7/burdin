@@ -216,7 +216,7 @@ impl Fmt<'_> {
                 | TokenKind::Type
                 | TokenKind::Const
                 | TokenKind::Extern
-        ) || matches!(self.kind(), TokenKind::Ident(w) if w == "static" || w == "union")
+        ) || matches!(self.kind(), TokenKind::Ident(w) if w == "static" || w == "union" || w == "c")
     }
 
     fn at_test_item(&self) -> bool {
@@ -295,7 +295,7 @@ impl Fmt<'_> {
             {
                 self.static_decl()?
             }
-            TokenKind::Extern => self.extern_item()?,
+            TokenKind::Ident(word) if word == "c" && matches!(self.nth(1), TokenKind::LBrace | TokenKind::Fn | TokenKind::Priv | TokenKind::Unsafe | TokenKind::Ident(_)) => self.c_item()?,
             TokenKind::Ident(word) if word == "annotation" && matches!(self.nth(1), TokenKind::Ident(_)) => {
                 self.annotation_decl()?
             }
@@ -780,14 +780,9 @@ impl Fmt<'_> {
         Ok(concat(parts))
     }
 
-    /// `extern "C" { fn ... }` and `extern "C" fn ... { }`.
-    fn extern_item(&mut self) -> R<D> {
-        let kw = self.tok_doc();
-        if !matches!(self.kind(), TokenKind::Str(_)) {
-            return Err(self.error("expected an ABI string"));
-        }
-        let abi = self.tok_doc();
-        let mut parts = vec![kw, space(), abi, space()];
+    /// `c { fn ... }`, `c fn ...`, and `c fn ... { }`.
+    fn c_item(&mut self) -> R<D> {
+        let mut parts = vec![self.tok_doc(), space()];
         if self.at(&TokenKind::LBrace) {
             parts.push(self.method_list(true, true, false)?);
         } else {
@@ -795,7 +790,11 @@ impl Fmt<'_> {
                 parts.push(self.tok_doc());
                 parts.push(space());
             }
-            parts.push(self.fn_decl(false, false)?);
+            if self.at_word("blocking") {
+                parts.push(self.tok_doc());
+                parts.push(space());
+            }
+            parts.push(self.fn_decl(true, false)?);
         }
         Ok(concat(parts))
     }

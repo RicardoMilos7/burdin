@@ -309,7 +309,9 @@ impl Parser<'_> {
                     && self.toks.get(self.pos + 1).is_some_and(|next| matches!(next.kind, TokenKind::Ident(_)))
                     && self.toks.get(self.pos + 2).is_some_and(|next| next.kind == TokenKind::LParen));
             let item_start =
-                Self::starts_item_only(&t.kind) || (depth == 0 && t.kind == TokenKind::Unsafe) || contextual_item;
+                Self::starts_item_only(&t.kind) || (depth == 0 && t.kind == TokenKind::Unsafe) || contextual_item
+                    || (matches!(&t.kind, TokenKind::Ident(name) if name == "c")
+                        && self.toks.get(self.pos + 1).is_some_and(|next| matches!(next.kind, TokenKind::LBrace | TokenKind::Fn | TokenKind::Priv | TokenKind::Unsafe)));
             if self.pos > start && t.nl_before && item_start {
                 break;
             }
@@ -844,8 +846,8 @@ struct Point { x: i32 }
             "use",
             "use a.",
             "impl",
-            "extern",
-            "extern \"C\" {",
+            "c fn",
+            "c {",
             "fn f() { g(] }",
             "fn f() { a.b. }",
             "fn f() { let (a, = 1 }",
