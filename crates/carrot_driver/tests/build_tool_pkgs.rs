@@ -1,7 +1,8 @@
-//! Black-box CLI tests for issues #345, #346, and #347:
+//! Black-box CLI tests for issues #345, #346, #347, and #1783:
 //! - #345: content-addressed package cache, source replacement, and offline mode
 //! - #346: `carrot update`, `carrot tree`, and `carrot metadata`
 //! - #347: `carrot login`, `carrot publish`, `carrot yank`, and `carrot search`
+//! - #1783: doc tests reuse the package's pinned git dependency and honor `--offline`/`--locked`/`--frozen`
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -291,6 +292,82 @@ fn issue_347_login_publish_yank_and_search() {
     let srch3 = carrot(&["search", "mylib", "--registry", &reg_str], &pkg, &home, &[]);
     assert!(srch3.status.success());
     assert!(String::from_utf8_lossy(&srch3.stdout).contains("mylib = \"0.1.0\""));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn issue_1783_doc_tests_reuse_pinned_dependencies() {
+    let root = temp_dir("1783");
+    let home = root.join("home");
+    let repo = root.join("colors-repo");
+    write_file(&repo.join("carrot.toml"), "[package]\nname = \"colors\"\nversion = \"0.1.0\"\n");
+    write_file(&repo.join("src/lib.ct"), "fn code(): i32 { 1 }\n");
+    git(&["init", "-b", "main"], &repo);
+    git(&["add", "."], &repo);
+    git(&["commit", "-m", "v1"], &repo);
+    let commit1 = git(&["rev-parse", "HEAD"], &repo);
+    let url = repo.to_string_lossy().replace('\\', "/");
+
+    let app = root.join("app");
+    write_file(
+        &app.join("carrot.toml"),
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ncolors = {{ git = \"{url}\", branch = \"main\" }}\n"
+        ),
+    );
+    write_file(
+        &app.join("src/lib.ct"),
+        "/// Uses the pinned dependency.\n///\n/// ```\n/// # use app.{pinned}\n/// assert_eq(pinned(), 1)\n/// ```\nfn pinned(): i32 {\n    colors.code()\n}\n\n/// A compile-fail example.\n///\n/// ```carrot,compile_fail\n/// let n: i32 = \"nope\"\n/// ```\nfn compile_fails() {}\n\ntest \"ordinary test uses pinned dependency\" {\n    assert_eq(colors.code(), 1)?\n}\n",
+    );
+
+    // Pin the dependency and verify both ordinary and doc tests pass on the first commit.
+    let first = carrot(&["test", "."], &app, &home, &[]);
+    assert!(
+        first.status.success() && String::from_utf8_lossy(&first.stdout).contains("test result: 3 passed, 0 failed"),
+        "initial test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let pinned_lock = std::fs::read_to_string(app.join("carrot.lock")).unwrap();
+    assert!(pinned_lock.contains(&commit1), "lock did not pin the first commit:\n{pinned_lock}");
+
+    // Move the branch; the pinned commit must still win for ordinary tests and doc tests, without touching the
+    // project's lockfile.
+    write_file(&repo.join("src/lib.ct"), "fn code(): i32 { 2 }\n");
+    git(&["commit", "-am", "v2"], &repo);
+    let commit2 = git(&["rev-parse", "HEAD"], &repo);
+    assert_ne!(commit1, commit2);
+    let moved = carrot(&["test", "."], &app, &home, &[]);
+    assert!(
+        moved.status.success() && String::from_utf8_lossy(&moved.stdout).contains("test result: 3 passed, 0 failed"),
+        "tests after moving the branch failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&moved.stdout),
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(app.join("carrot.lock")).unwrap(), pinned_lock);
+
+    // With the cached checkout, `--doc --frozen` works without the repository at all and without rewriting the lock.
+    let _ = std::fs::remove_dir_all(&repo);
+    let frozen = carrot(&["test", ".", "--doc", "--frozen"], &app, &home, &[]);
+    assert!(
+        frozen.status.success() && String::from_utf8_lossy(&frozen.stdout).contains("test result: 2 passed, 0 failed"),
+        "`test --doc --frozen` with a cached checkout failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&frozen.stdout),
+        String::from_utf8_lossy(&frozen.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(app.join("carrot.lock")).unwrap(), pinned_lock);
+
+    // Without the cached checkout, `--frozen` is a setup failure, never a passing compile_fail doc test.
+    let _ = std::fs::remove_dir_all(home.join("git"));
+    let missing = carrot(&["test", ".", "--doc", "--frozen"], &app, &home, &[]);
+    assert!(!missing.status.success(), "`test --doc --frozen` passed without the cached dependency");
+    let missing_out = String::from_utf8_lossy(&missing.stdout);
+    let missing_err = String::from_utf8_lossy(&missing.stderr);
+    assert!(!missing_out.contains("passed"), "missing cache reported as passing tests:\n{missing_out}");
+    assert!(missing_err.contains("is not in the git cache"), "missing cache error was:\n{missing_err}");
+    assert!(missing_err.contains("--offline fetches nothing"), "missing cache error was:\n{missing_err}");
+    assert_eq!(std::fs::read_to_string(app.join("carrot.lock")).unwrap(), pinned_lock);
 
     let _ = std::fs::remove_dir_all(&root);
 }

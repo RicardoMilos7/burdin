@@ -467,6 +467,13 @@ example is an ordinary program with no dispatcher to return an error.
   imported by its examples; the runner says so once on standard error and the examples still run, standing alone. A
   one-file target is a package of one module: it is copied into a package of the build directory (when its stem is
   an identifier), so an example imports it by its own stem.
+- The generated package of an example that depends on the documented package is seeded from that package's pinned
+  resolution: the project lockfile (at the package's workspace root, or its own) supplies the git commits, and the
+  example's graph is resolved against it into a temporary `carrot.lock` inside the build directory, without
+  rewriting the project's lockfile (#1783). The command's `--locked` and `--offline` settings apply to this
+  resolution, so a doc test builds the same pinned revisions as the package's ordinary tests and `--frozen`/`--offline`
+  use the cache without fetching. A missing cached dependency or another resolution failure is a setup failure (exit
+  1, no test result), not a compile failure a `compile_fail` example could pass.
 - A selected package test target retains its permission to link a compiler-bundled native bridge when the
   doc-test wrapper makes it a path dependency (#1729). This includes relocated copies of `fonts`, `gpu`, and
   `radish`, without setting `CARROT_PACKAGES` to the copy. The exception matches the original target's canonical
@@ -541,6 +548,7 @@ example is an ordinary program with no dispatcher to return an error.
 | Doc-test attributes: `ignore`, `no_run`, `should_panic`, `compile_fail`, `compile_fail E0003`, unknown warns (#651) | `tests/runner/doctests/`, unit tests in `doc_tests.rs` |
 | Hidden `# ` setup lines are compiled and hidden (#652) | `crates/carrot_doc/src/markdown.rs` (unit tests), `tests/doc/geometry`, `carrot_test_driver check_doc`, `carrot_test_driver check_test_runner` |
 | Doc tests: `--doc`, one-file targets, a package without an importable root | `tests/runner/doctest_one.ct`, `tests/runner/doctests-bin/`, `carrot_test_driver check_test_runner` |
+| Doc tests reuse the project's pinned git dependency and honor `--locked`/`--offline`/`--frozen` (#1783) | `crates/carrot_driver/tests/build_tool_pkgs.rs` (`issue_1783_doc_tests_reuse_pinned_dependencies`) |
 | Native doc-test linkage: installed-style lookup, selected/copy targets, no name-only dependency exception (#1729) | `crates/carrot_driver/tests/library_code.rs` (`native_doc_tests_keep_the_tested_entry_identity`, `native_objects_belong_to_resolved_official_packages`) |
 | The `carrot doc` fixture's example runs green | `carrot_test_driver check_test_runner` (the `tests/doc/geometry` doc test) |
 | Snapshots: file and inline matches, a changed and a missing snapshot with a diff and a `.snap.new`, `--review`, `--bless` rewriting a file and an inline literal, and a stale snapshot (SN1-SN8, #616) | `tests/runner/snapshots/`, `carrot_test_driver check_test_runner`, unit tests in `crates/carrot_driver/src/test_runner/snapshots.rs` |

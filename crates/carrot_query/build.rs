@@ -8,6 +8,13 @@
 include!("std_modules.rs");
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=CARROT_VERSION");
+    let version = std::env::var("CARROT_VERSION")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION"));
+    println!("cargo:rustc-env=CARROT_QUERY_COMPILER_VERSION={version}");
+
     let manifest_dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let std_src = manifest_dir.join("../../std/src");
     println!("cargo:rerun-if-changed=std_modules.rs");

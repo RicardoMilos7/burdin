@@ -13,7 +13,9 @@
 
 use super::Outcome;
 use crate::package::{self, Workspace};
-use crate::{CompileOptions, EntryMode, FrontEnd, SourceOverrides, emit_doc_test, front_end, render_options};
+use crate::{
+    CompileOptions, EntryMode, FrontEnd, SourceOverrides, emit_doc_test, front_end, front_end_seeded, render_options,
+};
 use carrot_diag::{Diagnostic, Diagnostics, FileId, Severity, SourceMap, Span};
 use carrot_doc::markdown::{self, Block, BlockLine};
 use carrot_syntax::docs::{self, DocComment};
@@ -616,16 +618,18 @@ fn build_one(
         emit_deps: None,
         report_clean: false,
         run_build_scripts: true,
-        locked: false,
+        locked: options.locked,
         features: options.features.clone(),
-        offline: false,
+        offline: options.offline,
         jobs: per_compile,
         sanitize: options.sanitize,
         fuzz_target: None,
         verbose: false,
     };
-    let FrontEnd { loaded, files, sources, program: checked, diags, rust_libs, .. } =
-        front_end(&dir, &doc_options, &SourceOverrides::new())?;
+    let FrontEnd { loaded, files, sources, program: checked, diags, rust_libs, .. } = match &example.dep {
+        Dep::Package(project_dir) => front_end_seeded(&dir, &doc_options, &SourceOverrides::new(), project_dir)?,
+        Dep::File | Dep::None => front_end(&dir, &doc_options, &SourceOverrides::new())?,
+    };
     // The compiler lists canonical paths (`\\?\` on Windows, `/private/var` on macOS), so compare canonical forms.
     let entry_file = dir.join("src").join("main.ct");
     let entry_file = entry_file.canonicalize().unwrap_or(entry_file);

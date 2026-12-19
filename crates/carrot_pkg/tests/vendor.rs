@@ -59,8 +59,11 @@ fn vendored_git_packages_build_offline_without_the_repository() {
 
     let app = work.join("app");
     package(&app, "app", "fn main() {}\n");
-    let request =
-        Request::plain(app.clone(), None, Source::Git { url: url.clone(), reference: GitRef::Tag("v1".into()) });
+    let request = Request::plain(
+        app.clone(),
+        None,
+        Source::Git { url: url.clone(), reference: GitRef::Tag("v1".into()), subdir: None },
+    );
     add(&request).unwrap();
     let lock = lockfile::read(&app).unwrap().expect("a lockfile");
     let pinned = lock.package("colors").unwrap().checksum.clone().expect("a checksum");
@@ -125,4 +128,57 @@ fn vendored_git_packages_build_offline_without_the_repository() {
     let none = vendor(&plain).unwrap();
     assert!(none.names.is_empty());
     assert!(!plain.join("vendor").exists());
+
+    // Vendoring and offline builds preserve monorepo subdirectories after repo and cache are deleted.
+    let mono = work.join("mono");
+    package(&mono.join("packages/alpha"), "alpha", "fn one(): i32 {\n    1\n}\n");
+    package(&mono.join("packages/beta"), "beta", "fn two(): i32 {\n    2\n}\n");
+    git(&mono, &["init", "--quiet"]);
+    git(&mono, &["add", "."]);
+    git(&mono, &["commit", "--quiet", "-m", "one"]);
+    git(&mono, &["tag", "v1"]);
+    let mono_commit = git(&mono, &["rev-parse", "HEAD"]);
+    let mono_url = file_url(&mono);
+
+    let mono_app = work.join("mono_app");
+    package(&mono_app, "mono_app", "fn main() {}\n");
+    fs::rename(mono_app.join("src/mono_app.ct"), mono_app.join("src/main.ct")).unwrap();
+    add(&Request::plain(
+        mono_app.clone(),
+        None,
+        Source::Git {
+            url: mono_url.clone(),
+            reference: GitRef::Tag("v1".into()),
+            subdir: Some("packages/alpha".into()),
+        },
+    ))
+    .unwrap();
+    add(&Request::plain(
+        mono_app.clone(),
+        None,
+        Source::Git {
+            url: mono_url.clone(),
+            reference: GitRef::Tag("v1".into()),
+            subdir: Some("packages/beta".into()),
+        },
+    ))
+    .unwrap();
+
+    let vendored_mono = vendor(&mono_app).unwrap();
+    assert_eq!(vendored_mono.names, ["alpha", "beta"]);
+    fs::remove_dir_all(&mono).unwrap();
+    fs::remove_dir_all(&cache).unwrap();
+
+    let frozen = Mode { locked: true, offline: true, quiet: false };
+    sync_with(&mono_app, frozen).unwrap();
+    let loaded = carrot_query::package::load(&mono_app).unwrap();
+    let mono_checkout = lockfile::git_checkout_dir(&mono_url, &mono_commit).unwrap().canonicalize().unwrap();
+    let alpha_dir =
+        loaded.packages.iter().find(|p| p.name == "alpha").unwrap().dir.as_deref().unwrap().canonicalize().unwrap();
+    let beta_dir =
+        loaded.packages.iter().find(|p| p.name == "beta").unwrap().dir.as_deref().unwrap().canonicalize().unwrap();
+    assert_eq!(alpha_dir, mono_checkout.join("packages/alpha"));
+    assert_eq!(beta_dir, mono_checkout.join("packages/beta"));
+
+    let _ = fs::remove_dir_all(&work);
 }

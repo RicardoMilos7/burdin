@@ -1,0 +1,556 @@
+use color.Rgba
+use errors.ImageError
+use image.{Image, Limits}
+use png.decode_png
+use zlib.crc32
+
+// APNG (Animated PNG) decoding (issue #1788). The decoder is an explicitly named one, `decode_apng`, beside the GIF
+// facade rather than behind it: an APNG has two things a GIF does not (a default image that may sit outside the
+// animation, and per-frame blend and disposal on a sub-rectangle), and `decode_png` / `decode` keep returning the
+// default image of any PNG, animated or not.
+
+/// What happens to a frame's rectangle of the canvas before the next frame is drawn.
+enum ApngDispose : Copy, Clone, Eq, Debug {
+    /// Leave the canvas as the frame drew it.
+    None,
+    /// Clear the frame's rectangle to transparent black.
+    Background,
+    /// Restore the frame's rectangle to what it held before the frame was drawn.
+    Previous,
+}
+
+/// How a frame's pixels combine with the canvas under its rectangle.
+enum ApngBlend : Copy, Clone, Eq, Debug {
+    /// Replace the canvas pixels, alpha included.
+    Source,
+    /// Composite over the canvas pixels (source-over).
+    Over,
+}
+
+/// One frame of an APNG: a sub-rectangle of the canvas and how it is drawn.
+struct ApngFrame : Clone, Eq, Debug {
+    /// Decoded RGBA8 pixels of the frame's rectangle (not the whole canvas).
+    image: Image,
+    /// Left edge of the rectangle on the canvas.
+    x_offset: u32,
+    /// Top edge of the rectangle on the canvas.
+    y_offset: u32,
+    /// Delay numerator, in seconds over `delay_den`.
+    delay_num: u16,
+    /// Delay denominator as stored; `0` means 100 (see `delay_ms`).
+    delay_den: u16,
+    dispose: ApngDispose,
+    blend: ApngBlend,
+}
+
+ApngFrame {
+    /// The frame's delay in milliseconds (`delay_num / delay_den` seconds, with a zero denominator read as 100).
+    fn delay_ms(&self): u64 {
+        let den: u64 = if self.delay_den == 0 { 100 } else { self.delay_den as u64 }
+        (self.delay_num as u64) * 1000 / den
+    }
+}
+
+/// A decoded APNG.
+struct ApngAnimation : Clone, Eq, Debug {
+    /// Canvas width (the IHDR width).
+    width: u32,
+    /// Canvas height (the IHDR height).
+    height: u32,
+    /// Number of plays (`acTL`'s `num_plays`); `0` means loop forever.
+    loop_count: u32,
+    /// The default image, the one a PNG decoder without APNG support shows.
+    default_image: Image,
+    /// `true` when the default image is also the first frame of the animation; `false` when it is shown only by
+    /// non-APNG decoders and the animation starts with a later frame.
+    default_is_frame: bool,
+    frames: List<ApngFrame>,
+}
+
+ApngAnimation {
+    /// Render every frame onto a transparent canvas, applying each frame's blend and the previous frame's disposal,
+    /// and return the full-canvas image shown while that frame is current.
+    ///
+    /// A `Previous` disposal on the first frame acts as `Background`, as the APNG specification requires.
+    fn compose(&self): Result<List<Image>, ImageError> {
+        let mut canvas = Image.filled(self.width, self.height, Rgba.transparent())?
+        let mut out = List<Image>.new()
+        let mut saved = canvas.clone()
+        let mut prev_dispose = ApngDispose.None
+        let mut prev_x: u32 = 0
+        let mut prev_y: u32 = 0
+        let mut prev_w: u32 = 0
+        let mut prev_h: u32 = 0
+        let mut i: usize = 0
+        while i < self.frames.len() {
+            let f = &self.frames[i]
+            // Dispose of the previous frame.
+            if prev_dispose == ApngDispose.Background {
+                clear_rect(&mut canvas, prev_x, prev_y, prev_w, prev_h)
+            } else if prev_dispose == ApngDispose.Previous {
+                restore_rect(&mut canvas, &saved, prev_x, prev_y, prev_w, prev_h)
+            }
+            saved = canvas.clone()
+            // Draw this frame.
+            let mut y: u32 = 0
+            while y < f.image.height {
+                let mut x: u32 = 0
+                while x < f.image.width {
+                    let src = f.image.get_pixel(x, y).unwrap()
+                    let cx = f.x_offset + x
+                    let cy = f.y_offset + y
+                    if f.blend == ApngBlend.Source {
+                        canvas.set_pixel(cx, cy, src)
+                    } else {
+                        let dst = canvas.get_pixel(cx, cy).unwrap()
+                        canvas.set_pixel(cx, cy, src.over(dst))
+                    }
+                    x = x + 1
+                }
+                y = y + 1
+            }
+            out.push(canvas.clone())
+            // The first frame's `Previous` has nothing earlier to restore: it clears instead.
+            prev_dispose = if i == 0 && f.dispose == ApngDispose.Previous { ApngDispose.Background } else { f.dispose }
+            prev_x = f.x_offset
+            prev_y = f.y_offset
+            prev_w = f.image.width
+            prev_h = f.image.height
+            i = i + 1
+        }
+        Result.Ok(out)
+    }
+}
+
+priv fn clear_rect(canvas: &mut Image, x0: u32, y0: u32, w: u32, h: u32) {
+    let mut y: u32 = 0
+    while y < h {
+        let mut x: u32 = 0
+        while x < w {
+            canvas.set_pixel(x0 + x, y0 + y, Rgba.transparent())
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+priv fn restore_rect(canvas: &mut Image, saved: &Image, x0: u32, y0: u32, w: u32, h: u32) {
+    let mut y: u32 = 0
+    while y < h {
+        let mut x: u32 = 0
+        while x < w {
+            canvas.set_pixel(x0 + x, y0 + y, saved.get_pixel(x0 + x, y0 + y).unwrap())
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+priv fn read_u32_be(data: [u8], pos: usize): u32 {
+    ((data[pos] as u32) << 24) | ((data[pos + 1] as u32) << 16) | ((data[pos + 2] as u32) << 8) | (data[pos + 3] as u32)
+}
+
+priv fn read_u16_be(data: [u8], pos: usize): u16 {
+    ((data[pos] as u16) << 8) | (data[pos + 1] as u16)
+}
+
+priv fn push_u32_be(out: &mut List<u8>, v: u32) {
+    out.push(((v >> 24) & 0xFF) as u8)
+    out.push(((v >> 16) & 0xFF) as u8)
+    out.push(((v >> 8) & 0xFF) as u8)
+    out.push((v & 0xFF) as u8)
+}
+
+priv fn push_chunk(out: &mut List<u8>, tag: [u8; 4], payload: [u8]) {
+    push_u32_be(out, payload.len() as u32)
+    let start = out.len()
+    let mut i: usize = 0
+    while i < 4 {
+        out.push(tag[i])
+        i = i + 1
+    }
+    i = 0
+    while i < payload.len() {
+        out.push(payload[i])
+        i = i + 1
+    }
+    let check = crc32(out.as_slice()[start..out.len()])
+    push_u32_be(out, check)
+}
+
+/// A frame's control data and its still-compressed pixel data.
+priv struct RawFrame {
+    width: u32,
+    height: u32,
+    x_offset: u32,
+    y_offset: u32,
+    delay_num: u16,
+    delay_den: u16,
+    dispose: u8,
+    blend: u8,
+    data: List<u8>,
+}
+
+priv fn is_tag(data: [u8], pos: usize, a: u8, b: u8, c: u8, d: u8): bool {
+    data[pos] == a && data[pos + 1] == b && data[pos + 2] == c && data[pos + 3] == d
+}
+
+/// Build a standalone PNG holding one frame's pixel data, so `decode_png` does the unfiltering, de-interlacing, and
+/// color conversion.
+priv fn standalone_png(
+    width: u32,
+    height: u32,
+    header_tail: [u8],
+    palette: [u8],
+    trns: [u8],
+    pixel_data: [u8],
+): List<u8> {
+    let mut out = List<u8>.with_capacity(pixel_data.len() + 128)
+    let signature: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    let mut i: usize = 0
+    while i < 8 {
+        out.push(signature[i])
+        i = i + 1
+    }
+    let mut ihdr = List<u8>.with_capacity(13)
+    push_u32_be(&mut ihdr, width)
+    push_u32_be(&mut ihdr, height)
+    i = 0
+    while i < header_tail.len() {
+        ihdr.push(header_tail[i])
+        i = i + 1
+    }
+    push_chunk(&mut out, [73, 72, 68, 82], ihdr.as_slice())
+    if palette.len() > 0 {
+        push_chunk(&mut out, [80, 76, 84, 69], palette)
+    }
+    if trns.len() > 0 {
+        push_chunk(&mut out, [116, 82, 78, 83], trns)
+    }
+    push_chunk(&mut out, [73, 68, 65, 84], pixel_data)
+    let empty: [u8; 0] = []
+    push_chunk(&mut out, [73, 69, 78, 68], empty[0..0])
+    out
+}
+
+priv fn charge(used: &mut u64, width: u32, height: u32, limits: Limits): Result<(), ImageError> {
+    *used = *used + (width as u64) * (height as u64) * 4
+    if *used > (limits.max_decoded_bytes as u64) {
+        return Result.Err(
+            ImageError.LimitExceeded(
+                format(
+                    "decoded APNG size {} bytes exceeds limit {} bytes",
+                    *used,
+                    limits.max_decoded_bytes,
+                ),
+            ),
+        )
+    }
+    Result.Ok(())
+}
+
+/// Decode an APNG with `limits`, refusing more than `max_frames` frames.
+///
+/// The canvas, every frame rectangle, and the sum of the default image and all frames (as RGBA8) are checked against
+/// `limits`; `max_frames` is checked against `acTL` before any frame is decoded. A budget overrun is
+/// `ImageError.LimitExceeded`; a broken sequence (out-of-order `fcTL`/`fdAT` numbers, a frame outside the canvas, a
+/// frame count that disagrees with `acTL`, a missing `acTL`) is `ImageError.InvalidData`.
+///
+/// The default image (the `IDAT` data) is returned as `default_image`. It is also the first frame when an `fcTL`
+/// precedes the `IDAT`; otherwise `default_is_frame` is `false` and the animation starts at the first `fdAT` frame.
+/// Frames are RGBA8 whatever the PNG's color type. A PNG without `acTL` is not an APNG: use `decode_png`.
+///
+/// ```carrot
+/// use images.{Limits, decode_apng}
+///
+/// fn main() {
+///     let not_apng: [u8; 3] = [1, 2, 3]
+///     assert(decode_apng(not_apng[0..3], Limits.default(), 64).is_err())
+/// }
+/// ```
+fn decode_apng(data: [u8], limits: Limits, max_frames: usize): Result<ApngAnimation, ImageError> {
+    if data.len() < 8 {
+        return Result.Err(ImageError.UnexpectedEof(String.from("PNG too short")))
+    }
+    let signature: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    let mut s: usize = 0
+    while s < 8 {
+        if data[s] != signature[s] {
+            return Result.Err(ImageError.InvalidData(String.from("invalid PNG signature")))
+        }
+        s = s + 1
+    }
+
+    let mut pos: usize = 8
+    let mut width: u32 = 0
+    let mut height: u32 = 0
+    let mut header_tail = List<u8>.new()
+    let mut seen_ihdr = false
+    let mut seen_iend = false
+    let mut seen_actl = false
+    let mut declared_frames: u32 = 0
+    let mut loop_count: u32 = 0
+    let mut palette = List<u8>.new()
+    let mut trns = List<u8>.new()
+    let mut idat = List<u8>.new()
+    let mut seen_idat = false
+    let mut default_is_frame = false
+    let mut next_seq: u32 = 0
+    let mut raws = List<RawFrame>.new()
+
+    while pos + 12 <= data.len() {
+        let chunk_len = read_u32_be(data, pos) as usize
+        let data_start = pos + 8
+        let data_end = data_start + chunk_len
+        if data_end + 4 > data.len() {
+            return Result.Err(ImageError.UnexpectedEof(String.from("truncated PNG chunk")))
+        }
+        let body = data[data_start..data_end]
+
+        if is_tag(data, pos + 4, 73, 72, 68, 82) {
+            if chunk_len != 13 {
+                return Result.Err(ImageError.InvalidData(String.from("invalid IHDR chunk length")))
+            }
+            width = read_u32_be(body, 0)
+            height = read_u32_be(body, 4)
+            let mut i: usize = 8
+            while i < 13 {
+                header_tail.push(body[i])
+                i = i + 1
+            }
+            seen_ihdr = true
+            limits.check(width, height, 4)?
+        } else if is_tag(data, pos + 4, 97, 99, 84, 76) {
+            // acTL
+            if !seen_ihdr {
+                return Result.Err(ImageError.InvalidData(String.from("acTL before IHDR")))
+            }
+            if seen_actl {
+                return Result.Err(ImageError.InvalidData(String.from("duplicate acTL chunk")))
+            }
+            if seen_idat {
+                return Result.Err(ImageError.InvalidData(String.from("acTL after IDAT")))
+            }
+            if chunk_len != 8 {
+                return Result.Err(ImageError.InvalidData(String.from("invalid acTL chunk length")))
+            }
+            declared_frames = read_u32_be(body, 0)
+            loop_count = read_u32_be(body, 4)
+            if declared_frames == 0 {
+                return Result.Err(ImageError.InvalidData(String.from("acTL declares zero frames")))
+            }
+            if (declared_frames as u64) > (max_frames as u64) {
+                return Result.Err(
+                    ImageError.LimitExceeded(
+                        format("APNG declares {} frames, limit is {}", declared_frames, max_frames),
+                    ),
+                )
+            }
+            seen_actl = true
+        } else if is_tag(data, pos + 4, 102, 99, 84, 76) {
+            // fcTL
+            if !seen_actl {
+                return Result.Err(ImageError.InvalidData(String.from("fcTL before acTL")))
+            }
+            if chunk_len != 26 {
+                return Result.Err(ImageError.InvalidData(String.from("invalid fcTL chunk length")))
+            }
+            if read_u32_be(body, 0) != next_seq {
+                return Result.Err(
+                    ImageError.InvalidData(
+                        format("fcTL sequence number {} out of order, expected {}", read_u32_be(body, 0), next_seq),
+                    ),
+                )
+            }
+            next_seq = next_seq + 1
+            if (raws.len() as u64) >= (declared_frames as u64) {
+                return Result.Err(ImageError.InvalidData(String.from("more fcTL chunks than acTL declares")))
+            }
+            let fw = read_u32_be(body, 4)
+            let fh = read_u32_be(body, 8)
+            let fx = read_u32_be(body, 12)
+            let fy = read_u32_be(body, 16)
+            if fw == 0 || fh == 0 {
+                return Result.Err(ImageError.InvalidData(String.from("APNG frame has zero width or height")))
+            }
+            if (fx as u64) + (fw as u64) > (width as u64) || (fy as u64) + (fh as u64) > (height as u64) {
+                return Result.Err(
+                    ImageError.InvalidData(
+                        format(
+                            "APNG frame {}x{} at ({}, {}) lies outside the {}x{} canvas",
+                            fw,
+                            fh,
+                            fx,
+                            fy,
+                            width,
+                            height,
+                        ),
+                    ),
+                )
+            }
+            let dispose = body[24]
+            let blend = body[25]
+            if dispose > 2 {
+                return Result.Err(ImageError.InvalidData(format("invalid APNG dispose_op {}", dispose)))
+            }
+            if blend > 1 {
+                return Result.Err(ImageError.InvalidData(format("invalid APNG blend_op {}", blend)))
+            }
+            if !seen_idat && raws.len() == 0 {
+                // An fcTL ahead of the IDAT makes the default image the first frame, which covers the canvas.
+                if fw != width || fh != height || fx != 0 || fy != 0 {
+                    return Result.Err(
+                        ImageError.InvalidData(
+                            String.from("the first APNG frame uses the default image and must cover the whole canvas"),
+                        ),
+                    )
+                }
+                default_is_frame = true
+            }
+            raws.push(
+                RawFrame {
+                    width: fw,
+                    height: fh,
+                    x_offset: fx,
+                    y_offset: fy,
+                    delay_num: read_u16_be(body, 20),
+                    delay_den: read_u16_be(body, 22),
+                    dispose: dispose,
+                    blend: blend,
+                    data: List<u8>.new(),
+                },
+            )
+        } else if is_tag(data, pos + 4, 80, 76, 84, 69) {
+            let mut i: usize = 0
+            while i < chunk_len {
+                palette.push(body[i])
+                i = i + 1
+            }
+        } else if is_tag(data, pos + 4, 116, 82, 78, 83) {
+            let mut i: usize = 0
+            while i < chunk_len {
+                trns.push(body[i])
+                i = i + 1
+            }
+        } else if is_tag(data, pos + 4, 73, 68, 65, 84) {
+            seen_idat = true
+            let mut i: usize = 0
+            while i < chunk_len {
+                idat.push(body[i])
+                i = i + 1
+            }
+        } else if is_tag(data, pos + 4, 102, 100, 65, 84) {
+            // fdAT
+            if raws.len() == 0 || (default_is_frame && raws.len() == 1) {
+                return Result.Err(ImageError.InvalidData(String.from("fdAT chunk without a frame to belong to")))
+            }
+            if chunk_len < 4 {
+                return Result.Err(ImageError.InvalidData(String.from("fdAT chunk too short")))
+            }
+            if read_u32_be(body, 0) != next_seq {
+                return Result.Err(
+                    ImageError.InvalidData(
+                        format("fdAT sequence number {} out of order, expected {}", read_u32_be(body, 0), next_seq),
+                    ),
+                )
+            }
+            next_seq = next_seq + 1
+            let last = raws.len() - 1
+            let mut i: usize = 4
+            while i < chunk_len {
+                raws[last].data.push(body[i])
+                i = i + 1
+            }
+        } else if is_tag(data, pos + 4, 73, 69, 78, 68) {
+            seen_iend = true
+            break
+        }
+        pos = data_end + 4
+    }
+
+    if !seen_ihdr {
+        return Result.Err(ImageError.InvalidData(String.from("missing IHDR chunk in PNG")))
+    }
+    if !seen_iend {
+        return Result.Err(ImageError.UnexpectedEof(String.from("missing IEND chunk in PNG")))
+    }
+    if !seen_actl {
+        return Result.Err(ImageError.InvalidData(String.from("PNG has no acTL chunk, so it is not an APNG")))
+    }
+    if !seen_idat {
+        return Result.Err(ImageError.InvalidData(String.from("missing IDAT chunk in APNG")))
+    }
+    if (raws.len() as u64) != (declared_frames as u64) {
+        return Result.Err(
+            ImageError.InvalidData(
+                format("acTL declares {} frames but {} fcTL chunks were found", declared_frames, raws.len()),
+            ),
+        )
+    }
+
+    let mut used: u64 = 0
+    charge(&mut used, width, height, limits)?
+    let default_png = standalone_png(
+        width,
+        height,
+        header_tail.as_slice(),
+        palette.as_slice(),
+        trns.as_slice(),
+        idat.as_slice(),
+    )
+    let default_rgba = decode_png(default_png.as_slice(), limits)?.to_rgba8()
+
+    let mut frames = List<ApngFrame>.new()
+    let mut index: usize = 0
+    while index < raws.len() {
+        let raw = &raws[index]
+        let image = if default_is_frame && index == 0 {
+            default_rgba.clone()
+        } else {
+            if raw.data.len() == 0 {
+                return Result.Err(ImageError.InvalidData(format("APNG frame {} has no fdAT data", index)))
+            }
+            charge(&mut used, raw.width, raw.height, limits)?
+            let png = standalone_png(
+                raw.width,
+                raw.height,
+                header_tail.as_slice(),
+                palette.as_slice(),
+                trns.as_slice(),
+                raw.data.as_slice(),
+            )
+            decode_png(png.as_slice(), limits)?.to_rgba8()
+        }
+        let dispose = if raw.dispose == 0 {
+            ApngDispose.None
+        } else if raw.dispose == 1 {
+            ApngDispose.Background
+        } else {
+            ApngDispose.Previous
+        }
+        let blend = if raw.blend == 0 { ApngBlend.Source } else { ApngBlend.Over }
+        frames.push(
+            ApngFrame {
+                image: image,
+                x_offset: raw.x_offset,
+                y_offset: raw.y_offset,
+                delay_num: raw.delay_num,
+                delay_den: raw.delay_den,
+                dispose: dispose,
+                blend: blend,
+            },
+        )
+        index = index + 1
+    }
+
+    Result.Ok(
+        ApngAnimation {
+            width: width,
+            height: height,
+            loop_count: loop_count,
+            default_image: default_rgba,
+            default_is_frame: default_is_frame,
+            frames: frames,
+        },
+    )
+}

@@ -518,3 +518,49 @@ fn main() {
     assert!(!out_src.join("a.ct").exists(), "a generated module the script stopped writing must not survive");
     assert!(out_src.join("b.ct").is_file(), "the module the script still writes is present");
 }
+
+#[test]
+fn compiler_minimum_is_checked_offline_before_build_scripts_or_sources() {
+    let temp = TempDir::new("compiler-minimum");
+    let app = temp.path();
+    let direct = app.join("direct");
+    let nested = app.join("nested");
+    let app_toml = app.join("carrot.toml");
+    let direct_toml = direct.join("carrot.toml");
+    let nested_toml = nested.join("carrot.toml");
+    let required = "9999.0.0";
+    let app_manifest = format!("{}[dependencies]\ndirect = {{ path = \"direct\" }}\n", manifest("app"));
+    let direct_manifest = manifest("direct");
+    let nested_manifest = manifest("nested");
+    write(&app_toml, &app_manifest);
+    write(&app.join("src/main.ct"), "fn main() {}\n");
+    write(&app.join("build.ct"), "this should not be parsed\n");
+    write(&direct.join("src/direct.ct"), "this should not be parsed\n");
+    write(&nested.join("src/nested.ct"), "this should not be parsed\n");
+
+    let verify_failure = |package: &str| {
+        let out = carrot(app, &["check", "--offline", "."]);
+        assert!(!out.status.success());
+        let err = stderr(&out);
+        assert!(err.contains(&format!("package `{package}` requires Carrot {required} or newer")), "{err}");
+        assert!(err.contains(env!("CARROT_VERSION")), "{err}");
+        assert!(err.contains("carrot.toml:"), "{err}");
+        assert!(!err.contains("this should not be parsed"), "{err}");
+    };
+    write(&app_toml, &format!("{}carrot-version = \"{required}\"\n", manifest("app")));
+    verify_failure("app");
+
+    write(&app_toml, &app_manifest);
+    write(&direct_toml, &format!("{direct_manifest}carrot-version = \"{required}\"\n"));
+    verify_failure("direct");
+
+    write(&direct_toml, &format!("{direct_manifest}[dependencies]\nnested = {{ path = \"../nested\" }}\n"));
+    write(&nested_toml, &format!("{nested_manifest}carrot-version = \"{required}\"\n"));
+    verify_failure("nested");
+
+    std::fs::remove_file(app.join("build.ct")).unwrap();
+    write(&direct.join("src/direct.ct"), "fn first(): i32 { 1 }\n");
+    write(&nested.join("src/nested.ct"), "fn second(): i32 { 2 }\n");
+    write(&nested_toml, &format!("{nested_manifest}carrot-version = \"0.0.1\"\n"));
+    succeed(&carrot(app, &["check", "--offline", "."]), "checking a compatible compiler floor");
+}

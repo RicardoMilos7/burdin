@@ -1,0 +1,169 @@
+use std.encoding
+use std.env
+use std.fs
+use std.time.Duration
+
+use tempfile.TempDir
+
+use python.{Function, Module, PythonError}
+
+const MAX_BYTES: usize = 1048576
+
+error enum SmokeError {
+    Usage "pass the absolute path to the CPython executable as the only argument",
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 2 {
+        return Result.Err(SmokeError.Usage)
+    }
+    let interpreter = args[1].as_str()
+    roundtrip(interpreter)?
+    cleanup(interpreter)?
+    imports(interpreter)?
+    typed(interpreter)?
+    println("Python inbound roundtrip, typed failure, timeout, cleanup, import and typed call checks passed")
+    Result.Ok(())
+}
+
+priv fn fixture(dir: &TempDir): String {
+    dir.join("local module.py")
+}
+
+priv fn roundtrip(interpreter: str): Result<()> {
+    let dir = TempDir.new()?
+    let path = fixture(&dir)
+    fs.write(path.as_str(), embed("inbound_fixture.py"))?
+    let f = Function.open(interpreter, path.as_str(), "echo")?
+    assert_eq(f.call([1 as u8, 0, 255][0..3])?, List<u8>.from([1 as u8, 0, 255]))
+    for _ in 0..10 {
+        assert_eq(f.call_text("raíces 🌱\0")?, "raíces 🌱\0".to_string())
+        assert_eq(f.call_text("")?, "".to_string())
+    }
+    let invalid = Function.open(interpreter, path.as_str(), "invalid_utf8")?
+    let err = invalid.call_text("").unwrap_err()
+    assert_eq(err.downcast<PythonError>().unwrap(), PythonError.InvalidUtf8)
+    let mut limit = List<u8>.new()
+    for i in 0..MAX_BYTES {
+        limit.push((i % 256) as u8)
+    }
+    assert_eq(f.call(limit.as_slice())?, limit)
+    limit.push(1)
+    assert_eq(f.call(limit.as_slice()).unwrap_err().downcast<PythonError>().unwrap(), PythonError.Oversize)
+    for (name, expected) in [
+        ("absent", PythonError.MissingCallable),
+        ("raises", PythonError.Raised),
+        ("wrong", PythonError.WrongType),
+        ("__dict__", PythonError.MissingCallable),
+        ("expands", PythonError.Oversize),
+        ("protocol_error", PythonError.Protocol),
+    ] {
+        let result = Function.open(interpreter, path.as_str(), name)?.call("".as_bytes())
+        assert_eq(result.unwrap_err().downcast<PythonError>().unwrap(), expected)
+    }
+    Result.Ok(())
+}
+
+priv fn marker_path(marker: str): Result<String> {
+    let bytes = fs.read(marker)?
+    Result.Ok(encoding.from_utf8(bytes.as_slice())?)
+}
+
+priv fn cleanup(interpreter: str): Result<()> {
+    let dir = TempDir.new()?
+    let path = fixture(&dir)
+    fs.write(path.as_str(), embed("inbound_fixture.py"))?
+    let marker = dir.join("worker-path.txt")
+    let record = Function.open(interpreter, path.as_str(), "record")?
+    assert_eq(record.call_text_with_timeout("ok", Duration.from_secs(10))?, "ok".to_string())
+    assert(!fs.exists(marker_path(marker.as_str())?.as_str()))
+    fs.remove_file(marker.as_str())?
+    let raised = record.call_text("raise").unwrap_err().downcast<PythonError>().unwrap()
+    assert_eq(raised, PythonError.Raised)
+    assert(!fs.exists(marker_path(marker.as_str())?.as_str()))
+    fs.remove_file(marker.as_str())?
+    let expired = record.call_text_with_timeout("timeout", Duration.from_secs(2)).unwrap_err()
+    assert_eq(expired.downcast<PythonError>().unwrap(), PythonError.TimedOut)
+    assert(!fs.exists(marker_path(marker.as_str())?.as_str()))
+    assert_eq(record.call_text("again")?, "again".to_string())
+    Result.Ok(())
+}
+
+priv fn imports(interpreter: str): Result<()> {
+    let dir = TempDir.new()?
+    let path = fixture(&dir)
+    let helper = dir.join("carrot_fixture_helper.py")
+    fs.write(path.as_str(), "from carrot_fixture_helper import convert\n".as_bytes())?
+    fs.write(helper.as_str(), "def convert(data): return b'local:' + data\n".as_bytes())?
+    let mut convert = Function.open(interpreter, path.as_str(), "convert")?
+    assert_eq(convert.call_text("ok").unwrap_err().downcast<PythonError>().unwrap(), PythonError.Raised)
+    assert_eq(convert.set_import_root(".").unwrap_err().downcast<PythonError>().unwrap(), PythonError.InvalidImportRoot)
+    convert.set_import_root(dir.path())?
+    assert_eq(convert.call_text("ok")?, "local:ok".to_string())
+    convert.clear_import_root()
+    assert_eq(convert.call_text("ok").unwrap_err().downcast<PythonError>().unwrap(), PythonError.Raised)
+    fs.remove_file(path.as_str())?
+    assert_eq(convert.call_text("ok").unwrap_err().downcast<PythonError>().unwrap(), PythonError.MissingCallable)
+    Result.Ok(())
+}
+
+priv struct Detail : Serialize {
+    note: Option<String>,
+}
+
+priv struct ReportInput : Serialize {
+    title: String,
+    values: List<i32>,
+    twice: bool,
+    factor: f64,
+    detail: Detail,
+}
+
+priv struct Report : Deserialize {
+    title: String,
+    values: List<f64>,
+    note: Option<String>,
+    ok: bool,
+}
+
+priv fn typed(interpreter: str): Result<()> {
+    let dir = TempDir.new()?
+    let path = fixture(&dir)
+    fs.write(path.as_str(), embed("inbound_fixture.py"))?
+    let module = Module.open(interpreter, path.as_str())?
+    let report = module.function<ReportInput, Report>("format_report")?
+    let data = report.call_with_timeout(
+        &ReportInput {
+            title: "raíces 🌱\0".to_string(),
+            values: List<i32>.from([1, 3]),
+            twice: true,
+            factor: 1.25,
+            detail: Detail { note: Option.Some("embedded \" and \n".to_string()) },
+        },
+        Duration.from_secs(10),
+    )?
+    assert_eq(data.title, "RAÍCES 🌱\0".to_string())
+    assert_eq(data.values, List<f64>.from([2.5, 7.5]))
+    assert_eq(data.note, Option.Some("embedded \" and \n".to_string()))
+    assert(data.ok)
+    let add = module.function<List<i32>, i32>("add")?
+    assert_eq(add.call(&List<i32>.from([123, -3, 10]))?, 130)
+    let null = module.function<List<i32>, Option<String>>("returns_null")?
+    assert_eq(null.call(&List<i32>.new())?, Option.None)
+    let wrong = module.function<List<i32>, bool>("add")?
+    assert_eq(wrong.call(&List<i32>.from([1])).unwrap_err().downcast<PythonError>().unwrap(), PythonError.ResultType)
+    let scalar = module.function<i32, i32>("add")?
+    assert_eq(scalar.call(&3).unwrap_err().downcast<PythonError>().unwrap(), PythonError.InvalidArguments)
+    for (name, expected) in [
+        ("unsupported_json", PythonError.ResultEncoding),
+        ("nonfinite_json", PythonError.ResultEncoding),
+        ("cyclic_json", PythonError.ResultEncoding),
+        ("huge_json", PythonError.Oversize),
+        ("absent", PythonError.MissingCallable),
+    ] {
+        let fun = module.function<List<i32>, String>(name)?
+        assert_eq(fun.call(&List<i32>.new()).unwrap_err().downcast<PythonError>().unwrap(), expected)
+    }
+    Result.Ok(())
+}

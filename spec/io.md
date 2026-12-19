@@ -219,7 +219,8 @@ fn lookup_host(host: str, port: u16): Result<List<SocketAddr>, IoError>
 
 Limits: **IPv4 only**. `SocketAddr` holds four bytes, `lookup_host` returns IPv4 addresses, and a name with only IPv6
 answers is `NotFound`. IPv6 is a later item; the address type and the primitives are shaped so it can be added
-without changing the socket surface.
+without changing the socket surface. The additive `Ipv4Addr`, `Ipv6Addr`, `IpAddr`, and CIDR prefix value types in
+`std.net` (`spec/stdlib.md`, issue #1787) are pure address/prefix values and do not change these socket APIs.
 
 Tests: `std/src/net.ct` (`tcp echo`, issue #225: a server task, a client task, one echo; `tcp messages`: 200 messages
 each way; `tcp read timeout`, `tcp refused`, `scope borrows listener`, `connect timeout`, `udp exchange`),
