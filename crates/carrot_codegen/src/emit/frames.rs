@@ -62,6 +62,11 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// stub that answers `null`, which is what keeps the panic trace's non-`-g` format unchanged. Runs after every
     /// body exists, so the sweep sees the whole module.
     pub(super) fn emit_frame_table(&mut self, reach: &Reach) -> GenResult<()> {
+        // The WebAssembly host reports traps. Its runtime never walks native frames,
+        // so no lookup is declared and no table may retain otherwise dead functions.
+        if self.triple.starts_with("wasm32-") {
+            return Ok(());
+        }
         let Some(lookup) = self.module.get_function("carrot_rt_frame_info") else {
             return Err("the runtime did not declare the frame lookup".into());
         };

@@ -582,7 +582,9 @@ pub(crate) fn prepare_module(
     // Panic backtraces unwind through the generated frames: every definition needs an unwind table, in both
     // profiles, or `backtrace` stops at the first optimized function. `carrot profile` also forces frame pointers
     // on every function so the sampling profiler can walk stacks cheaply and signal-safely.
-    add_unwind_tables(&module, opts.profile_cpu);
+    if !carrot_tir::target::current().is_wasm() {
+        add_unwind_tables(&module, opts.profile_cpu);
+    }
 
     if let Some(path) = &opts.emit_ir {
         module.print_to_file(path).map_err(|e| e.to_string())?;
