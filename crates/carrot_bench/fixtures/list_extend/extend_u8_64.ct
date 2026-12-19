@@ -1,0 +1,15 @@
+fn main() {
+    let mut source = List<u8>.with_capacity(64)
+    for i in 0..64 {
+        source.push((5 + (i % 79) * 3) as u8)
+    }
+    let mut target = List<u8>.with_capacity(64)
+    let mut sum: u64 = 0
+    for round in 0..32768 {
+        source[0] = (5 + (round & 7)) as u8
+        target.clear()
+        target.extend_from_slice(source.as_slice())
+        sum += target[0] as u64 + target[63] as u64
+    }
+    println("{} {}", target.capacity(), sum)
+}
