@@ -211,6 +211,28 @@ def cli_refusals(carrot, cwd, env):
         require(result.returncode == 2 and diagnostic in result.stderr, describe(result))
 
 
+
+def toolchain_boundaries(carrot, node, cwd, env):
+    case = parity_case("m01_hello/hello.ct")
+    missing = os.fspath(cwd / "missing-wasi-tool")
+    no_wasi = dict(env, CARROT_CC=missing, CARROT_CC_WASM32_WASI=missing, CARROT_SYSROOT=missing,
+                   CARROT_SYSROOT_WASM32_WASI=missing, CARROT_WASI_RUNNER=missing)
+    artifact = cwd / "custom module.browser-wasm"
+    loader = Path(str(artifact) + ".mjs")
+    build(carrot, case, (), artifact, TARGET, cwd, no_wasi)
+    require(loader.is_file(), "compiler did not preserve the custom filename when emitting the loader")
+    compare("freestanding module without a WASI SDK/sysroot/runner configuration",
+            run([node, "--", loader, artifact], cwd=cwd, env=env), case.expected)
+
+    artifact = cwd / "preserve.wasm"
+    loader = artifact.with_suffix(".mjs")
+    original = b"// Application-owned JavaScript file.\n"
+    loader.write_bytes(original)
+    result = run([carrot, "build", "--offline", *TARGET, case.target, "-o", artifact], cwd=cwd, env=env)
+    require(result.returncode != 0 and b"cannot overwrite" in result.stderr and
+            loader.read_bytes() == original and not artifact.exists(), describe(result))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--carrot", default=os.environ.get("CARROT", ROOT / "target/ci/carrot"))
@@ -238,6 +260,7 @@ def main():
             typed_interop(carrot, node, chromium, profile, work, env)
             print(f"{label}: {len(PROGRAMS)} native/Node pairs, numeric/clock/entropy, target facts, module validation and failure reporting, "
                   f"{len(UNIT_TESTS)} unit selections, CLI run, real Chromium, typed Promise/DOM interop")
+        toolchain_boundaries(carrot, node, cwd, env)
         cli_refusals(carrot, cwd, env)
         paths = sorted((WASI_FIXTURES / "refusals").glob("*.ct")) + sorted((FIXTURES / "refusals").glob("*.ct"))
         for fixture in paths:
