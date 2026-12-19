@@ -1,0 +1,44 @@
+use std.alloc.{Allocator, Global}
+
+struct Pair repr(C) {
+    left: i32,
+    right: i32,
+}
+
+extern "C" fn carrot_demo_swap(pair: Pair): Pair {
+    Pair { left: pair.right, right: pair.left }
+}
+
+extern "C" fn carrot_demo_create(value: i32): CPtr<i32> {
+    let mut allocator = Global {}
+    let p = unsafe { allocator.allocate(4, 4) as CPtr<i32> }
+    if unsafe { !p.is_null() } {
+        unsafe { *p = value }
+    }
+    unsafe { p }
+}
+
+extern "C" fn carrot_demo_get(handle: CPtr<i32>): i32 {
+    if unsafe { handle.is_null() } {
+        return 0
+    }
+    unsafe { *handle }
+}
+
+extern "C" fn carrot_demo_free(handle: CPtr<i32>) {
+    if unsafe { !handle.is_null() } {
+        let mut allocator = Global {}
+        unsafe { allocator.deallocate(handle as CPtr<u8>, 4, 4) }
+    }
+}
+
+// The caller owns two separate, non-overlapping buffers of at least len bytes.
+extern "C" fn carrot_demo_reverse(src: CPtr<u8>, dst: CPtr<u8>, len: usize): i32 {
+    if len > 1048576 || (len > 0 && unsafe { src.is_null() || dst.is_null() }) {
+        return 1
+    }
+    for i in 0..len {
+        unsafe { *(dst + i as isize) = *(src + (len - i - 1) as isize) }
+    }
+    0
+}
