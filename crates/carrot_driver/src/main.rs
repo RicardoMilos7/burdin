@@ -1917,6 +1917,32 @@ pub(crate) fn sync_dependencies(target: &Path, locked: bool, offline: bool, quie
     }
 }
 
+/// Seeds a doc test's generated package `dir` from the documented package's pinned resolution and writes its own
+/// `carrot.lock`, without touching the project's lockfile (#1783). Resolution uses the project lockfile as its
+/// pins, so git dependencies stay on the documented package's commits and `--locked`/`--offline` still apply.
+fn seed_doc_lock(dir: &Path, project_dir: &Path, options: &CompileOptions) -> Result<(), ExitCode> {
+    let project_lock_dir = report_error(carrot_query::workspace::lock_dir(project_dir))?;
+    let seed = report_error(carrot_query::lockfile::read(&project_lock_dir))?;
+    let offline = effective_offline(options.offline, project_dir);
+    let mode = carrot_pkg::resolve::Mode { locked: options.locked, offline, quiet: options.diagnostics.quiet };
+    let resolution = report_error(carrot_pkg::resolve::resolve_with(dir, None, seed.as_ref(), mode))?;
+    if !mode.quiet {
+        for warning in &resolution.warnings {
+            eprintln!("warning: {warning}");
+        }
+    }
+    let lock_dir = report_error(carrot_query::workspace::lock_dir(dir))?;
+    report_error(carrot_pkg::resolve::write(&lock_dir, &resolution.lock))
+}
+
+/// Prints a dependency-resolution error and turns it into the command's exit status.
+fn report_error<T>(result: Result<T, String>) -> Result<T, ExitCode> {
+    result.map_err(|message| {
+        eprintln!("error: {message}");
+        ExitCode::from(1)
+    })
+}
+
 /// Replacement texts for source files, by path: `carrot lint --fix` checks the program it is about to write.
 pub(crate) type SourceOverrides = std::collections::HashMap<PathBuf, String>;
 
@@ -1931,6 +1957,18 @@ pub(crate) fn front_end(
     overrides: &SourceOverrides,
 ) -> Result<FrontEnd, ExitCode> {
     front_end_bin(target, options, overrides, None)
+}
+
+/// Like [`front_end`], for a doc test package whose lockfile is seeded from `project_dir`'s pinned resolution
+/// (`spec/test-runner.md`, "Building one doc test"; #1783).
+pub(crate) fn front_end_seeded(
+    target: &Path,
+    options: &CompileOptions,
+    overrides: &SourceOverrides,
+    project_dir: &Path,
+) -> Result<FrontEnd, ExitCode> {
+    seed_doc_lock(target, project_dir, options)?;
+    open_front_end_impl(target, options, overrides, None, true)?.check(options)
 }
 
 /// Checks `target` through the compiler front end without printing to stderr, returning `Ok(())` when it compiles
@@ -2013,6 +2051,16 @@ pub(crate) fn open_front_end(
     overrides: &SourceOverrides,
     bin: Option<&str>,
 ) -> Result<Opened, ExitCode> {
+    open_front_end_impl(target, options, overrides, bin, false)
+}
+
+fn open_front_end_impl(
+    target: &Path,
+    options: &CompileOptions,
+    overrides: &SourceOverrides,
+    bin: Option<&str>,
+    dependencies_synced: bool,
+) -> Result<Opened, ExitCode> {
     // A library is checked the way `carrot check --tests` checks one: its `main` is not required, and its tests are
     // checked (`spec/library.md`, LB3). Only a build or a check asks for that; `test`, `bench`, and `fuzz` already do.
     let mode = if bin.is_none() && options.mode == EntryMode::Build && library::dir_is_library(target) {
@@ -2024,8 +2072,10 @@ pub(crate) fn open_front_end(
         eprintln!("compiling {}", target.display());
     }
     let mut phases = Phases::start(options.verbose);
-    sync_dependencies(target, options.locked, options.offline, options.diagnostics.quiet)?;
-    phases.mark("dependencies");
+    if !dependencies_synced {
+        sync_dependencies(target, options.locked, options.offline, options.diagnostics.quiet)?;
+        phases.mark("dependencies");
+    }
     let mut loaded = match package::load_selected_bin(target, mode, &options.features, bin) {
         Ok(loaded) => loaded,
         Err(message) => {

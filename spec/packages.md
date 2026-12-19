@@ -345,6 +345,13 @@ and says to run `carrot vendor` with network access. A git dependency the lockfi
 Tests: `crates/carrot_pkg/tests/vendor.rs`, `carrot_test_driver check_package_tools` (the build succeeds after the cache and the
 source repository are deleted, and fails without a vendored copy).
 
+Doc tests inherit these lockfile and network settings (#1783): each generated doc-test package is seeded from the
+documented package's pinned lockfile (its workspace root's, or its own), resolved into a temporary lockfile without
+rewriting the project's `carrot.lock`. Its examples therefore build from the same pinned git commits as the package's
+ordinary tests, `--locked`/`--offline`/`--frozen` apply to their resolution, and a missing cached checkout is a setup
+failure (exit 1, before any test is reported) rather than a compile error a `compile_fail` example could accept.
+Tests: `crates/carrot_driver/tests/build_tool_pkgs.rs` (`issue_1783_doc_tests_reuse_pinned_dependencies`).
+
 ## Dependency tables, features, and targets
 
 A build selects a part of the graph the manifests describe: the dependencies its features enable, the dev-dependencies
@@ -735,5 +742,3 @@ one with no non-yanked versions is an error. Tests: `crates/carrot_driver/tests/
 - Weak features (`dep?/feature`), and a resolver that does not unify features across the graph.
 - A git dependency whose package is in a subdirectory of the repository.
 - Compressed archives, and `--offline` for `carrot add`. Vendoring copies no path packages.
-- Doc tests build each example as its own package, so an example of a package with git dependencies resolves them
-  for that example instead of reading the documented package's lockfile.
