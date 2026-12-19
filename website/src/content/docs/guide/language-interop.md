@@ -18,8 +18,8 @@ runtime for you.
 
 ## Start with one function
 
-1. From your Carrot project, add the package you need, for example
-   `carrot add --official python`. Follow that package's guide for the
+1. With the package available in your compiler’s package directory, import the
+   API you need, for example `use python.Function`. Follow its guide for the
    required runtime, build command, and exact function signature.
 2. Exchange a small value first. The examples use byte buffers so embedded
    NULs survive, and typed errors so a failed call isn't mistaken for a
