@@ -252,6 +252,17 @@ def tests_summary(carrot, path, selection, count, profile, target, cwd, env):
 
 
 
+
+def allocator_leak(carrot, profile, target, cwd, env):
+    path = ROOT / "tests/runner/leaks"
+    result = run([carrot, "test", "--offline", "-j", "1", *profile, *target, path], cwd=cwd, env=env)
+    summary = TEST_SUMMARY.search(result.stdout)
+    require(result.returncode == 1 and summary and tuple(map(int, summary.groups())) == (1, 1) and
+            b"1 allocation(s) leaked, 16 byte(s)" in result.stdout + result.stderr,
+            f"checking allocator did not report the expected leak\n{describe(result)}")
+
+
+
 def cli_refusals(carrot, cwd, env):
     hello = ROOT / "tests/m01_hello/hello.ct"
     tests = ROOT / "tests/m10_test_runner/all_pass.ct"
@@ -354,7 +365,9 @@ def profile_matrix(carrot, wasmtime, label, profile, cwd, env):
         tests_summary(carrot, path, selection, count, profile, (), native_dir, env)
         if wasmtime:
             tests_summary(carrot, path, selection, count, profile, WASI_TARGET, guest_dir, env)
+    allocator_leak(carrot, profile, (), native_dir, env)
     if wasmtime:
+        allocator_leak(carrot, profile, WASI_TARGET, guest_dir, env)
         for i, case in enumerate((wasi_case("target_facts.ct", b"32-bit WASI\n"),
                                   wasi_case("no_preopen.ct", b"no implicit preopen\n"),
                                   wasi_case("dead_native_branch.ct", b"native branch omitted\n"))):
@@ -375,7 +388,7 @@ def profile_matrix(carrot, wasmtime, label, profile, cwd, env):
                                   CARROT_WASM_TEST_AMBIENT="only on the host"))
         compare(f"carrot run/{label} explicit environment forwarding", env_result, env_case.expected)
         print(f"{label}: {len(cases)} native/WASI program pairs, {len(UNIT_TESTS)} unit selections, "
-              f"3 WASI capability/target cases, 2 error paths, 4 CLI runs; median WASI build "
+              f"3 WASI capability/target cases, 2 error paths, 1 allocator leak, 4 CLI runs; median WASI build "
               f"{statistics.median(build_seconds):.2f}s, median module {statistics.median(sizes):.0f} bytes")
     else:
         print(f"{label}: {len(cases)} native reference programs and {len(UNIT_TESTS)} unit selections passed")
