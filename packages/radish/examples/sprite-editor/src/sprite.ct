@@ -1,0 +1,241 @@
+use images.{ColorType, Format, Image, ImageError, Limits, decode_format, encode}
+
+const SIDE: i32 = 32
+priv const PIXELS: usize = 1024
+priv const UNDO_LIMIT: usize = 32
+/// File bytes are capped in addition to the decoder's dimensions and output limits.
+const MAX_PNG_BYTES: usize = 1024 * 1024
+
+/// The document stores straight-alpha RGBA, including RGB under zero alpha.
+struct Pixel : Copy, Clone, Eq, Debug {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+Pixel {
+    fn clear(): Pixel {
+        Pixel { r: 0, g: 0, b: 0, a: 0 }
+    }
+}
+
+struct Sprite {
+    priv pixels: List<Pixel>,
+    priv history: List<List<Pixel>>,
+    priv snapshot: Option<List<Pixel>>,
+    priv previous: Option<(i32, i32)>,
+    priv ink: Pixel,
+}
+
+priv fn inside(x: i32, y: i32): bool {
+    x >= 0 && x < SIDE && y >= 0 && y < SIDE
+}
+
+priv fn index(x: i32, y: i32): usize {
+    (y * SIDE + x) as usize
+}
+
+Sprite {
+    fn new(): Sprite {
+        let mut pixels = List<Pixel>.with_capacity(PIXELS)
+        for _ in 0..PIXELS {
+            pixels.push(Pixel.clear())
+        }
+        Sprite {
+            pixels,
+            history: List<List<Pixel>>.new(),
+            snapshot: Option.None,
+            previous: Option.None,
+            ink: Pixel.clear(),
+        }
+    }
+
+    fn pixel(&self, x: i32, y: i32): Pixel {
+        if inside(x, y) {
+            self.pixels[index(x, y)]
+        } else {
+            Pixel.clear()
+        }
+    }
+
+    fn begin_stroke(&mut self, x: i32, y: i32, ink: Pixel) {
+        self.end_stroke()
+        if inside(x, y) {
+            self.snapshot = Option.Some(self.pixels.clone())
+            self.ink = ink
+            self.continue_stroke(x, y)
+        }
+    }
+
+    /// Interpolate between sampled cells. Leaving the canvas breaks interpolation.
+    fn continue_stroke(&mut self, x: i32, y: i32) {
+        if self.snapshot.is_none() {
+            return
+        }
+        if !inside(x, y) {
+            self.previous = Option.None
+            return
+        }
+        let (mut sx, mut sy) = self.previous.unwrap_or((x, y))
+        let dx = if x > sx { x - sx } else { sx - x }
+        let dy = if y > sy { sy - y } else { y - sy }
+        let step_x = if sx < x { 1 } else { -1 }
+        let step_y = if sy < y { 1 } else { -1 }
+        let mut err = dx + dy
+        loop {
+            self.pixels[index(sx, sy)] = self.ink
+            if sx == x && sy == y {
+                break
+            }
+            let twice = 2 * err
+            if twice >= dy {
+                err = err + dy
+                sx = sx + step_x
+            }
+            if twice <= dx {
+                err = err + dx
+                sy = sy + step_y
+            }
+        }
+        self.previous = Option.Some((x, y))
+    }
+
+    fn end_stroke(&mut self) {
+        let snapshot = self.snapshot.take()
+        self.previous = Option.None
+        if let Option.Some(before) = snapshot {
+            if before != self.pixels {
+                self.remember(before)
+            }
+        }
+    }
+
+    fn undo(&mut self): bool {
+        self.end_stroke()
+        match self.history.pop() {
+            Option.Some(before) => {
+                self.pixels = before
+                true
+            }
+            Option.None => false,
+        }
+    }
+
+    priv fn remember(&mut self, before: List<Pixel>) {
+        if self.history.len() >= UNDO_LIMIT {
+            let _ = self.history.remove(0)
+        }
+        self.history.push(before)
+    }
+
+    fn encode_png(&self): Result<List<u8>, ImageError> {
+        let mut bytes = List<u8>.with_capacity(PIXELS * 4)
+        for pixel in self.pixels.iter() {
+            bytes.push(pixel.r)
+            bytes.push(pixel.g)
+            bytes.push(pixel.b)
+            bytes.push(pixel.a)
+        }
+        let image = Image.from_raw(SIDE as u32, SIDE as u32, ColorType.Rgba8, bytes)?
+        encode(&image, Format.Png)
+    }
+
+    /// A failed import changes neither the document nor its undo history.
+    fn load_png(&mut self, data: [u8]): Result<(), ImageError> {
+        if data.len() > MAX_PNG_BYTES {
+            return Result.Err(ImageError.LimitExceeded(String.from("sprite PNG exceeds 1 MiB")))
+        }
+        let image = decode_format(
+            data,
+            Format.Png,
+            Limits { max_width: SIDE as u32, max_height: SIDE as u32, max_decoded_bytes: PIXELS * 4 },
+        )?
+        if image.width() != SIDE as u32 || image.height() != SIDE as u32 {
+            return Result.Err(ImageError.InvalidData(String.from("sprite PNG must be exactly 32 × 32")))
+        }
+        let rgba = image.to_rgba8()
+        let bytes = rgba.as_bytes()
+        let mut imported = List<Pixel>.with_capacity(PIXELS)
+        for i in 0..PIXELS {
+            let n = 4 * i
+            imported.push(Pixel { r: bytes[n], g: bytes[n + 1], b: bytes[n + 2], a: bytes[n + 3] })
+        }
+        self.end_stroke()
+        if self.pixels != imported {
+            let before = self.pixels.clone()
+            self.remember(before)
+            self.pixels = imported
+        }
+        Result.Ok(())
+    }
+}
+
+test "fast strokes interpolate and undo exactly once; a no-op adds nothing" {
+    let mut sprite = Sprite.new()
+    let ink = Pixel { r: 23, g: 19, b: 164, a: 255 }
+    sprite.begin_stroke(1, 1, ink)
+    sprite.continue_stroke(18, 18)
+    sprite.end_stroke()
+    for i in 1..19 {
+        assert_eq(sprite.pixel(i, i), ink)?
+    }
+    sprite.begin_stroke(1, 1, ink)
+    sprite.end_stroke()
+    assert(sprite.undo())?
+    assert_eq(sprite.pixel(1, 1), Pixel.clear())?
+    assert_eq(sprite.pixel(18, 18), Pixel.clear())?
+    assert(!sprite.undo())?
+}
+
+test "eraser and out-of-bounds samples preserve transaction semantics" {
+    let mut sprite = Sprite.new()
+    let ink = Pixel { r: 16, g: 45, b: 91, a: 255 }
+    sprite.begin_stroke(3, 5, ink)
+    sprite.continue_stroke(-1, 5)
+    sprite.continue_stroke(17, 5)
+    sprite.end_stroke()
+    assert_eq(sprite.pixel(8, 5), Pixel.clear())?
+    sprite.begin_stroke(3, 5, Pixel.clear())
+    sprite.end_stroke()
+    assert_eq(sprite.pixel(3, 5), Pixel.clear())?
+    assert(sprite.undo())?
+    assert_eq(sprite.pixel(3, 5), ink)?
+    assert_eq(sprite.pixel(17, 5), ink)?
+}
+
+test "PNG round trip preserves exact RGBA including hidden colors and non-opaque alpha" {
+    let mut sprite = Sprite.new()
+    sprite.begin_stroke(1, 2, Pixel { r: 19, g: 37, b: 44, a: 0 })
+    sprite.end_stroke()
+    sprite.begin_stroke(31, 31, Pixel { r: 21, g: 141, b: 72, a: 127 })
+    sprite.end_stroke()
+    let encoded = sprite.encode_png()?
+    let mut loaded = Sprite.new()
+    loaded.load_png(encoded.as_slice())?
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            assert_eq(loaded.pixel(x, y), sprite.pixel(x, y))?
+        }
+    }
+    let small = Image.new(16, 16, ColorType.Rgba8)?
+    let wrong = encode(&small, Format.Png)?
+    assert(loaded.load_png(wrong.as_slice()).is_err())?
+    assert(loaded.load_png("not PNG".as_bytes()).is_err())?
+    assert_eq(loaded.pixel(31, 31), sprite.pixel(31, 31))?
+    assert(loaded.undo())?
+    assert(!loaded.undo())?
+}
+
+test "undo history stays bounded" {
+    let mut sprite = Sprite.new()
+    for i in 0..40 {
+        sprite.begin_stroke(0, 0, Pixel { r: i as u8, g: 0, b: 0, a: 255 })
+        sprite.end_stroke()
+    }
+    for _ in 0..UNDO_LIMIT {
+        assert(sprite.undo())?
+    }
+    assert_eq(sprite.pixel(0, 0).r, 7)?
+    assert(!sprite.undo())?
+}
