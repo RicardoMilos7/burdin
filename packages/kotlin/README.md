@@ -127,12 +127,21 @@ annotation kotlin on fn
 fn add(left: i64, right: i64): i64 { left + right }
 ```
 
-Generate `main.ct` and `bindings.json` with
+Generate `main.ct`, `bindings.json`, and `CarrotExports.kt` with
 `carrot interop --lang kotlin --module exports --source src/exports.ct --out generated`
 from a package with the annotated functions in `src/exports.ct`. Build the
 generated `main.ct` as the application entry point in that package. The
 argument object keys in Kotlin's DTO match the annotated Carrot parameter
-names. Use the types supported by `carrot interop` for generated exports; the
+names. Compile `CarrotExports.kt` together with `Runner.kt` and the Kotlin
+serialization plugin to call generated functions directly, with no handwritten
+Kotlin argument classes or operation names:
+
+```kotlin
+val exports = CarrotExports(carrot)
+val sum: Long = exports.add(20, 22)
+```
+
+Use the types supported by `carrot interop` for generated exports; the
 separate typed JAR entry point supports any matching Carrot/Kotlin JSON DTO.
 
 The JVM client maps nonzero statuses to `CallException.Remote`, rejects

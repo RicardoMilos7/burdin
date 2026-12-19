@@ -19,8 +19,16 @@ printf 'Class-Path: core.jar json.jar\n' > "$out/classpath.mf"
 "$CARROT" run --offline "$here/typed-caller" -- "$JAVA_HOME/bin/java" "$out/worker.jar"
 
 if [[ $# -gt 0 ]]; then
-    "$KOTLINC" -Xplugin="$plugin" -cp "$cp" -include-runtime \
-        "$here/../../jvm/src/main/kotlin/carrot/kotlin/Runner.kt" \
-        "$here/src/main/kotlin/demo/RunnerSmoke.kt" -d "$out/runner-client.jar"
+    sources=(
+        "$here/../../jvm/src/main/kotlin/carrot/kotlin/Runner.kt"
+        "$here/src/main/kotlin/demo/RunnerSmoke.kt"
+    )
+    if [[ $# -gt 1 ]]; then
+        sources+=("$2" "$here/src/main/kotlin/demo/GeneratedSmoke.kt")
+    fi
+    "$KOTLINC" -Xplugin="$plugin" -cp "$cp" -include-runtime "${sources[@]}" -d "$out/runner-client.jar"
     "$JAVA_HOME/bin/java" -cp "$out/runner-client.jar:$cp" demo.RunnerSmoke "$1"
+    if [[ $# -gt 1 ]]; then
+        "$JAVA_HOME/bin/java" -cp "$out/runner-client.jar:$cp" demo.GeneratedSmoke "$1"
+    fi
 fi
