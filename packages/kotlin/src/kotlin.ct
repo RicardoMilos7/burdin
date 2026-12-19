@@ -1,0 +1,86 @@
+//! Call a trusted local Kotlin/JVM JAR through an explicit, bounded byte adapter.
+use std.encoding.{hex_decode, hex_encode}
+use std.path.Path
+use std.process.{Command, Stdio}
+
+const MAX_REQUEST: usize = 4096
+const MAX_REPLY: usize = 8192
+
+error enum CallError {
+    Configuration "expected an absolute Java executable and absolute JAR path",
+    TooLarge "Kotlin call exceeded the request or reply byte limit",
+    Protocol "Kotlin adapter returned an invalid response",
+    Remote { code: i32 } "Kotlin adapter exited with status {code}",
+    Interrupted "Kotlin adapter did not exit normally",
+}
+
+/// A one-call-per-process adapter. The caller must trust both paths.
+struct Module {
+    priv java: String,
+    priv jar: String,
+}
+
+Module {
+    fn new(java: str, jar: str): Result<Module, CallError> {
+        if !Path.new(java).is_absolute() || !Path.new(jar).is_absolute() {
+            return Result.Err(CallError.Configuration)
+        }
+        Result.Ok(Module { java: java.to_string(), jar: jar.to_string() })
+    }
+
+    /// The JAR accepts one hex argument and responds with one lowercase hex line.
+    /// This API is for trusted adapters, not for sandboxing JVM code.
+    fn call(&self, bytes: [u8]): Result<List<u8>> {
+        if bytes.len() > MAX_REQUEST {
+            return Result.Err(CallError.TooLarge)
+        }
+        let mut command = Command.new(self.java.as_str())
+        command.arg("-jar")
+        command.arg(self.jar.as_str())
+        command.arg(hex_encode(bytes).as_str())
+        command.env_remove("JAVA_TOOL_OPTIONS")
+        command.env_remove("_JAVA_OPTIONS")
+        command.env_remove("JDK_JAVA_OPTIONS")
+        command.stdin(Stdio.Null)
+        command.stdout(Stdio.Piped)
+        command.stderr(Stdio.Null)
+        let mut child = command.spawn()?
+        let out = child.stdout().unwrap()
+        let mut reply = List<u8>.new()
+        loop {
+            let remaining = 2 * MAX_REPLY + 2 - reply.len()
+            let n = out.read(&mut reply, remaining)?
+            if n == 0 {
+                break
+            }
+            if reply.len() >= 2 * MAX_REPLY + 2 {
+                return Result.Err(CallError.TooLarge)
+            }
+        }
+        let status = child.wait()?
+        if !status.success() {
+            return match status.code() {
+                Option.Some(code) => Result.Err(CallError.Remote { code }),
+                Option.None => Result.Err(CallError.Interrupted),
+            }
+        }
+        if reply.len() == 0 || reply[reply.len() - 1] != 10 {
+            return Result.Err(CallError.Protocol)
+        }
+        let digits = reply.as_slice()[0..reply.len() - 1]
+        for b in digits {
+            if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) {
+                return Result.Err(CallError.Protocol)
+            }
+        }
+        let text = String.from_utf8_lossy(digits)
+        match hex_decode(text.as_str()) {
+            Result.Ok(data) => Result.Ok(data),
+            Result.Err(_) => Result.Err(CallError.Protocol),
+        }
+    }
+}
+
+test "relative executables and JARs are rejected" {
+    assert(!Module.new("java", "worker.jar").is_ok())?
+}
