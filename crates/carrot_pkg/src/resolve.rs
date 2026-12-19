@@ -176,15 +176,33 @@ pub fn differences(old: Option<&Lockfile>, new: &Lockfile) -> Vec<String> {
     reasons
 }
 
-/// What decides whether two lockfile entries come from the same place: the git repository and reference, and whether
-/// the package is official.
-fn source_of(package: &LockedPackage) -> (Option<(&str, &GitRef)>, bool, bool) {
-    (package.git.as_ref().map(|git| (git.url.as_str(), &git.reference)), package.official, package.patched)
+/// What decides whether two lockfile entries come from the same place: the git repository, reference, and optional
+/// subdirectory, and whether the package is official or patched.
+#[derive(PartialEq, Eq)]
+struct SourceIdentity<'a> {
+    git: Option<(&'a str, &'a GitRef, Option<&'a str>)>,
+    official: bool,
+    patched: bool,
+}
+
+fn source_of(package: &LockedPackage) -> SourceIdentity<'_> {
+    SourceIdentity {
+        git: package.git.as_ref().map(|git| (git.url.as_str(), &git.reference, git.subdir.as_deref())),
+        official: package.official,
+        patched: package.patched,
+    }
+}
+
+fn describe_git_place(url: &str, reference: &GitRef, subdir: Option<&str>) -> String {
+    match subdir {
+        Some(subdir) => format!("{url} ({}, subdir {subdir})", reference.describe()),
+        None => format!("{url} ({})", reference.describe()),
+    }
 }
 
 fn describe_source(package: &LockedPackage) -> String {
     let base = match &package.git {
-        Some(git) => format!("{} ({})", git.url, git.reference.describe()),
+        Some(git) => describe_git_place(&git.url, &git.reference, git.subdir.as_deref()),
         None if package.official => "the official packages".to_string(),
         None => "a path".to_string(),
     };
@@ -208,7 +226,9 @@ impl Origin {
             (Origin::Patched(a), Origin::Patched(b)) => a.same_source(b),
             (Origin::Patched(a), other) | (other, Origin::Patched(a)) => a.same_source(other),
             (Origin::Path, Origin::Path) | (Origin::Official(_), Origin::Official(_)) => true,
-            (Origin::Git(a, _), Origin::Git(b, _)) => a.url == b.url && a.reference == b.reference,
+            (Origin::Git(a, _), Origin::Git(b, _)) => {
+                a.url == b.url && a.reference == b.reference && a.subdir == b.subdir
+            }
             _ => false,
         }
     }
@@ -216,7 +236,7 @@ impl Origin {
     fn describe(&self) -> String {
         match self {
             Origin::Path => "a path".to_string(),
-            Origin::Git(git, _) => format!("{} ({})", git.url, git.reference.describe()),
+            Origin::Git(git, _) => describe_git_place(&git.url, &git.reference, git.subdir.as_deref()),
             Origin::Official(_) => "the official packages".to_string(),
             Origin::Patched(inner) => format!("{} (patched)", inner.describe()),
         }
@@ -345,6 +365,10 @@ fn register_patches(
     Ok(())
 }
 
+/// Key and cached result for a resolved git dependency `(url, ref, subdir)` -> `(commit, package_dir, checksum)`.
+type GitKey = (String, GitRef, Option<String>);
+type GitResolved = (String, PathBuf, String);
+
 struct Walker<'a> {
     existing: Option<&'a Lockfile>,
     locked: bool,
@@ -359,8 +383,9 @@ struct Walker<'a> {
     /// The directory each package name came from: names are unique in a graph.
     names: HashMap<String, PathBuf>,
     packages: BTreeMap<String, LockedPackage>,
-    /// Each repository and reference resolved so far: the commit, its checkout, and the checksum of its files.
-    git: HashMap<(String, GitRef), (String, PathBuf, String)>,
+    /// Each repository, reference, and optional subdirectory resolved so far: the commit, its package directory, and
+    /// the checksum of its checkout files.
+    git: HashMap<GitKey, GitResolved>,
     /// Each official package resolved so far: its directory and the checksum of its files.
     official: HashMap<String, (PathBuf, String)>,
     /// Version requirements placed on each resolved package name by its dependents (PKG38-PKG41).
@@ -530,9 +555,10 @@ impl Walker<'_> {
                 })?;
                 Ok((dep_dir, Origin::Path))
             }
-            DepSource::Git { url, reference } => {
-                let (commit, dep_dir, checksum) = self.git_dependency(key, url, reference)?;
-                let source = GitSource { url: url.clone(), reference: reference.clone(), commit };
+            DepSource::Git { url, reference, subdir } => {
+                let (commit, dep_dir, checksum) = self.git_dependency(key, url, reference, subdir.as_deref())?;
+                let source =
+                    GitSource { url: url.clone(), reference: reference.clone(), subdir: subdir.clone(), commit };
                 Ok((dep_dir, Origin::Git(source, checksum)))
             }
             DepSource::Official => {
@@ -599,20 +625,25 @@ impl Walker<'_> {
         ))
     }
 
-    /// The commit, checkout, and checksum of a git dependency: the lockfile's commit when it records this repository
-    /// and reference, otherwise a fresh resolution (refused under `--locked`).
+    /// The commit, package directory, and checksum of a git dependency: the lockfile's commit when it records this
+    /// repository, reference, and optional subdirectory, otherwise a fresh resolution (refused under `--locked`).
     fn git_dependency(
         &mut self,
         key: &str,
         url: &str,
         reference: &GitRef,
+        subdir: Option<&str>,
     ) -> Result<(String, PathBuf, String), String> {
-        let memo = (url.to_string(), reference.clone());
+        let memo = (url.to_string(), reference.clone(), subdir.map(str::to_string));
         if let Some(found) = self.git.get(&memo) {
             return Ok(found.clone());
         }
         let replacement = self.source_config.resolve(url)?;
-        let pinned = self.existing.and_then(|lock| lock.git_package(url, reference));
+        let pinned = self.existing.and_then(|lock| lock.git_package(url, reference, subdir));
+        let describe_missing = || match subdir {
+            Some(sub) => format!("{}, subdir {sub}", reference.describe()),
+            None => reference.describe(),
+        };
         let result = match replacement {
             Some(Replacement::Directory(vendor_root)) => {
                 let pkg_name = pinned.map(|p| p.name.as_str()).unwrap_or(key);
@@ -638,7 +669,8 @@ impl Walker<'_> {
                     ));
                 }
                 let _ = cache::put(&dir, &sum);
-                (commit, dir, sum)
+                let pkg_dir = lockfile::git_package_dir(&dir, subdir)?;
+                (commit, pkg_dir, sum)
             }
             Some(Replacement::Git(mirror_url)) => {
                 let (commit, mirror_dir) = match pinned {
@@ -654,14 +686,14 @@ impl Walker<'_> {
                     None if self.locked => {
                         return Err(stale_message(&[format!(
                             "git dependency `{key}` ({url}, {}) is not in carrot.lock",
-                            reference.describe()
+                            describe_missing()
                         )]));
                     }
                     None if self.offline => {
                         return Err(format!(
                             "git dependency `{key}` ({url}, {}) is not in carrot.lock, and --offline does not resolve a \
                              reference: run the command without --offline to record it",
-                            reference.describe()
+                            describe_missing()
                         ));
                     }
                     None => {
@@ -683,7 +715,8 @@ impl Walker<'_> {
                     ));
                 }
                 let _ = cache::put(&dir, &sum);
-                (commit, dir, sum)
+                let pkg_dir = lockfile::git_package_dir(&dir, subdir)?;
+                (commit, pkg_dir, sum)
             }
             _ => match pinned {
                 Some(package) => {
@@ -705,19 +738,20 @@ impl Walker<'_> {
                         ));
                     }
                     let _ = cache::put(&dir, &checksum);
-                    (commit, dir, checksum)
+                    let pkg_dir = lockfile::git_package_dir(&dir, subdir)?;
+                    (commit, pkg_dir, checksum)
                 }
                 None if self.locked => {
                     return Err(stale_message(&[format!(
                         "git dependency `{key}` ({url}, {}) is not in carrot.lock",
-                        reference.describe()
+                        describe_missing()
                     )]));
                 }
                 None if self.offline => {
                     return Err(format!(
                         "git dependency `{key}` ({url}, {}) is not in carrot.lock, and --offline does not resolve a \
                          reference: run the command without --offline to record it",
-                        reference.describe()
+                        describe_missing()
                     ));
                 }
                 None => {
@@ -725,7 +759,8 @@ impl Walker<'_> {
                     let dir = git::checkout(url, &commit)?;
                     let checksum = checksum(&dir)?;
                     let _ = cache::put(&dir, &checksum);
-                    (commit, dir, checksum)
+                    let pkg_dir = lockfile::git_package_dir(&dir, subdir)?;
+                    (commit, pkg_dir, checksum)
                 }
             },
         };

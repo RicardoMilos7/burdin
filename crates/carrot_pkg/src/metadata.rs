@@ -143,15 +143,18 @@ fn visit_package(
                     let child = visit_package(&dep_dir, None, lock, false, false, packages, resolve_nodes)?;
                     dep_ids.push(child);
                 }
-                DepSource::Git { url, reference } => {
-                    let pinned = lock.and_then(|l| l.git_package(url, reference));
+                DepSource::Git { url, reference, subdir } => {
+                    let pinned = lock.and_then(|l| l.git_package(url, reference, subdir.as_deref()));
                     if let Some(pkg) = pinned
                         && let Some(ref g) = pkg.git
                         && let Ok(checkout) = lockfile::git_checkout_dir(url, &g.commit)
-                        && checkout.is_dir()
+                        && let Ok(pkg_dir) = lockfile::git_package_dir(&checkout, subdir.as_deref())
                     {
-                        let src = format!("git+{url}#{}", g.commit);
-                        let child = visit_package(&checkout, Some(src), lock, false, false, packages, resolve_nodes)?;
+                        let src = match subdir {
+                            Some(sub) => format!("git+{url}#{}?subdir={sub}", g.commit),
+                            None => format!("git+{url}#{}", g.commit),
+                        };
+                        let child = visit_package(&pkg_dir, Some(src), lock, false, false, packages, resolve_nodes)?;
                         dep_ids.push(child);
                     }
                 }
@@ -184,7 +187,10 @@ fn visit_package(
 fn dep_to_json(dep: &package::Dependency, kind: &str) -> Json {
     let src = match &dep.source {
         DepSource::Path(p) => format!("path:{p}"),
-        DepSource::Git { url, .. } => format!("git+{url}"),
+        DepSource::Git { url, subdir, .. } => match subdir {
+            Some(sub) => format!("git+{url}?subdir={sub}"),
+            None => format!("git+{url}"),
+        },
         DepSource::Official => "official".to_string(),
     };
     Json::obj()

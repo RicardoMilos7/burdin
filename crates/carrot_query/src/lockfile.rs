@@ -48,11 +48,14 @@ impl GitRef {
     }
 }
 
-/// A git package's origin: the repository, the reference asked for, and the commit it resolved to.
+/// A git package's origin: the repository, the reference asked for, an optional repository-relative subdirectory,
+/// and the commit it resolved to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitSource {
     pub url: String,
     pub reference: GitRef,
+    /// Optional normalized repository-relative subdirectory containing the package's `carrot.toml`.
+    pub subdir: Option<String>,
     /// The full 40-digit commit id.
     pub commit: String,
 }
@@ -87,9 +90,11 @@ impl Lockfile {
         self.packages.iter().find(|p| p.name == name)
     }
 
-    /// The locked package that a git dependency on `url` at `reference` resolved to.
-    pub fn git_package(&self, url: &str, reference: &GitRef) -> Option<&LockedPackage> {
-        self.packages.iter().find(|p| p.git.as_ref().is_some_and(|g| g.url == url && &g.reference == reference))
+    /// The locked package that a git dependency on `url` at `reference` (and optional `subdir`) resolved to.
+    pub fn git_package(&self, url: &str, reference: &GitRef, subdir: Option<&str>) -> Option<&LockedPackage> {
+        self.packages.iter().find(|p| {
+            p.git.as_ref().is_some_and(|g| g.url == url && &g.reference == reference && g.subdir.as_deref() == subdir)
+        })
     }
 
     /// The text of the file: a header comment, the format version, and one `[[package]]` table per package.
@@ -114,6 +119,9 @@ impl Lockfile {
                 out.push_str(&format!("git = {}\n", quote(&git.url)));
                 if let Some((key, value)) = git.reference.key_value() {
                     out.push_str(&format!("{key} = {}\n", quote(value)));
+                }
+                if let Some(subdir) = &git.subdir {
+                    out.push_str(&format!("subdir = {}\n", quote(subdir)));
                 }
                 out.push_str(&format!("commit = {}\n", quote(&git.commit)));
             }
@@ -241,7 +249,11 @@ fn describe_record(package: &LockedPackage) -> String {
         parts.push("patched".to_string());
     }
     if let Some(git) = &package.git {
-        parts.push(format!("git {} at {}", git.url, &git.commit[..12.min(git.commit.len())]));
+        let place = match &git.subdir {
+            Some(subdir) => format!("{} (subdir {subdir})", git.url),
+            None => git.url.clone(),
+        };
+        parts.push(format!("git {place} at {}", &git.commit[..12.min(git.commit.len())]));
     }
     if let Some(checksum) = &package.checksum {
         parts.push(format!("checksum {}", &checksum[..19.min(checksum.len())]));
@@ -257,6 +269,7 @@ fn package_from(fields: Vec<(String, String, usize)>) -> Result<LockedPackage, S
     let mut version = None;
     let mut url = None;
     let mut reference = GitRef::DefaultBranch;
+    let mut subdir = None;
     let mut commit = None;
     let mut official = false;
     let mut patched = false;
@@ -273,6 +286,10 @@ fn package_from(fields: Vec<(String, String, usize)>) -> Result<LockedPackage, S
             "branch" => reference = GitRef::Branch(string()?),
             "tag" => reference = GitRef::Tag(string()?),
             "rev" => reference = GitRef::Rev(string()?),
+            "subdir" => {
+                let raw = string()?;
+                subdir = Some(normalize_git_subdir(&raw).map_err(|e| format!("{line}: {e}"))?);
+            }
             "commit" => commit = Some(string()?),
             "source" => match string()?.as_str() {
                 "official" => official = true,
@@ -292,7 +309,10 @@ fn package_from(fields: Vec<(String, String, usize)>) -> Result<LockedPackage, S
         return Err(format!("{first_line}: a `[[package]]` table needs a `name`"));
     };
     let git = match (url, commit) {
-        (Some(url), Some(commit)) => Some(GitSource { url, reference, commit }),
+        (Some(url), Some(commit)) => Some(GitSource { url, reference, subdir, commit }),
+        (None, None) if subdir.is_some() => {
+            return Err(format!("package `{name}`: `subdir` applies only to a git package"));
+        }
         (None, None) => None,
         _ => return Err(format!("package `{name}`: a git package needs both `git` and `commit`")),
     };
@@ -349,6 +369,72 @@ pub fn git_checkout_dir(url: &str, commit: &str) -> Result<PathBuf, String> {
     Ok(git_cache_dir()?.join("checkouts").join(git_cache_key(url)).join(commit))
 }
 
+/// Validates and normalizes a repository-relative `subdir` selector for a git dependency.
+///
+/// Backslashes are normalized to `/`, redundant `.` and empty segments are dropped, and empty, root-only, absolute,
+/// NUL-containing, or `..`-escaping paths are rejected with a clear message.
+pub fn normalize_git_subdir(raw: &str) -> Result<String, String> {
+    if raw.contains('\0') {
+        return Err(format!("git `subdir` `{raw}` cannot contain a NUL character"));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("git `subdir` must be a non-empty relative path inside the repository".to_string());
+    }
+    let bytes = trimmed.as_bytes();
+    let has_drive_prefix = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') || has_drive_prefix {
+        return Err(format!("git `subdir` `{raw}` must be a relative path inside the repository"));
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in normalized.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            return Err(format!("git `subdir` `{raw}` cannot contain `..` or escape the repository"));
+        }
+        parts.push(segment);
+    }
+    if parts.is_empty() {
+        return Err(format!("git `subdir` `{raw}` selects the repository root; omit `subdir` for a root package"));
+    }
+    Ok(parts.join("/"))
+}
+
+/// Resolves the canonical package directory inside a git `checkout`, checking that an optional `subdir` stays inside
+/// `checkout` and is a directory (defending against symlink escapes as well as missing paths).
+pub fn git_package_dir(checkout: &Path, subdir: Option<&str>) -> Result<PathBuf, String> {
+    let checkout_canon = checkout
+        .canonicalize()
+        .map_err(|e| format!("cannot open git checkout {}: {e}", crate::package::source_path_text(checkout)))?;
+    let Some(raw) = subdir else {
+        return Ok(checkout_canon);
+    };
+    let normalized = normalize_git_subdir(raw)?;
+    let candidate = checkout_canon.join(&normalized);
+    let resolved = candidate.canonicalize().map_err(|e| {
+        format!(
+            "git `subdir` `{normalized}` does not exist in checkout {}: {e}",
+            crate::package::source_path_text(&checkout_canon)
+        )
+    })?;
+    if !resolved.starts_with(&checkout_canon) {
+        return Err(format!(
+            "git `subdir` `{normalized}` escapes checkout {}",
+            crate::package::source_path_text(&checkout_canon)
+        ));
+    }
+    if !resolved.is_dir() {
+        return Err(format!(
+            "git `subdir` `{normalized}` in checkout {} is not a directory",
+            crate::package::source_path_text(&checkout_canon)
+        ));
+    }
+    Ok(resolved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +457,7 @@ mod tests {
                     git: Some(GitSource {
                         url: "https://example.com/json.git".into(),
                         reference: GitRef::Tag("v1.2.0".into()),
+                        subdir: None,
                         commit: "0123456789abcdef0123456789abcdef01234567".into(),
                     }),
                     official: false,
@@ -444,9 +531,10 @@ dependencies = []
     fn lookups_by_name_and_by_git_source() {
         let lock = sample();
         assert_eq!(lock.package("util").map(|p| p.dependencies.len()), Some(0));
-        let found = lock.git_package("https://example.com/json.git", &GitRef::Tag("v1.2.0".into()));
+        let found = lock.git_package("https://example.com/json.git", &GitRef::Tag("v1.2.0".into()), None);
         assert_eq!(found.map(|p| p.name.as_str()), Some("json"));
-        assert!(lock.git_package("https://example.com/json.git", &GitRef::DefaultBranch).is_none());
+        assert!(lock.git_package("https://example.com/json.git", &GitRef::DefaultBranch, None).is_none());
+        assert!(lock.git_package("https://example.com/json.git", &GitRef::Tag("v1.2.0".into()), Some("sub")).is_none());
     }
 
     #[test]
@@ -497,6 +585,144 @@ dependencies = []
     fn unknown_keys_are_ignored() {
         let lock = parse("version = 1\nfuture = true\n[[package]]\nname = \"a\"\nextra = 3\n").unwrap();
         assert_eq!(lock.packages.len(), 1);
+    }
+
+    #[test]
+    fn git_subdir_round_trips_and_distinguishes_packages() {
+        let lock = Lockfile {
+            packages: vec![
+                LockedPackage {
+                    name: "alpha".into(),
+                    version: Some("1.0.0".into()),
+                    git: Some(GitSource {
+                        url: "https://example.com/mono.git".into(),
+                        reference: GitRef::Tag("v1".into()),
+                        subdir: Some("packages/alpha".into()),
+                        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                    }),
+                    official: false,
+                    patched: false,
+                    checksum: Some("sha256:aa".into()),
+                    dependencies: vec![],
+                },
+                LockedPackage {
+                    name: "beta".into(),
+                    version: Some("1.0.0".into()),
+                    git: Some(GitSource {
+                        url: "https://example.com/mono.git".into(),
+                        reference: GitRef::Tag("v1".into()),
+                        subdir: Some("packages/beta".into()),
+                        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                    }),
+                    official: false,
+                    patched: false,
+                    checksum: Some("sha256:aa".into()),
+                    dependencies: vec![],
+                },
+                LockedPackage {
+                    name: "root".into(),
+                    version: Some("1.0.0".into()),
+                    git: Some(GitSource {
+                        url: "https://example.com/mono.git".into(),
+                        reference: GitRef::Tag("v1".into()),
+                        subdir: None,
+                        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                    }),
+                    official: false,
+                    patched: false,
+                    checksum: Some("sha256:aa".into()),
+                    dependencies: vec![],
+                },
+            ],
+        };
+        let rendered = lock.render();
+        assert!(rendered.contains("subdir = \"packages/alpha\""), "{rendered}");
+        assert!(rendered.contains("subdir = \"packages/beta\""), "{rendered}");
+        assert_eq!(rendered.matches("subdir = ").count(), 2, "{rendered}");
+        let parsed = parse(&rendered).unwrap();
+        assert_eq!(parsed, lock);
+        assert_eq!(
+            parsed
+                .git_package("https://example.com/mono.git", &GitRef::Tag("v1".into()), Some("packages/alpha"))
+                .map(|p| p.name.as_str()),
+            Some("alpha")
+        );
+        assert_eq!(
+            parsed
+                .git_package("https://example.com/mono.git", &GitRef::Tag("v1".into()), Some("packages/beta"))
+                .map(|p| p.name.as_str()),
+            Some("beta")
+        );
+        assert_eq!(
+            parsed
+                .git_package("https://example.com/mono.git", &GitRef::Tag("v1".into()), None)
+                .map(|p| p.name.as_str()),
+            Some("root")
+        );
+        assert!(
+            parsed
+                .git_package("https://example.com/mono.git", &GitRef::Tag("v1".into()), Some("packages/gamma"))
+                .is_none()
+        );
+        // `subdir` without `git` is rejected.
+        let orphan = "version = 1\n[[package]]\nname = \"a\"\nsubdir = \"packages/a\"\n";
+        assert!(parse(orphan).unwrap_err().contains("only to a git package"));
+        // Invalid subdir in lockfile is rejected with a line number.
+        let escaping = "version = 1\n[[package]]\nname = \"a\"\ngit = \"x\"\nsubdir = \"../a\"\ncommit = \"c\"\n";
+        assert!(parse(escaping).unwrap_err().starts_with("5:"));
+    }
+
+    #[test]
+    fn normalize_git_subdir_validates_and_normalizes() {
+        assert_eq!(normalize_git_subdir("packages/alpha").unwrap(), "packages/alpha");
+        assert_eq!(normalize_git_subdir("packages/alpha/").unwrap(), "packages/alpha");
+        assert_eq!(normalize_git_subdir("./packages/alpha").unwrap(), "packages/alpha");
+        assert_eq!(normalize_git_subdir("packages/./alpha").unwrap(), "packages/alpha");
+        assert_eq!(normalize_git_subdir("packages\\alpha\\sub").unwrap(), "packages/alpha/sub");
+
+        for bad in ["", "   "] {
+            assert!(normalize_git_subdir(bad).unwrap_err().contains("non-empty"), "{bad:?}");
+        }
+        for root in [".", "./", "././"] {
+            assert!(normalize_git_subdir(root).unwrap_err().contains("omit `subdir`"), "{root:?}");
+        }
+        for abs in ["/packages/a", "\\packages\\a", "C:/packages/a", "C:\\packages\\a", "C:packages/a"] {
+            assert!(normalize_git_subdir(abs).unwrap_err().contains("relative path"), "{abs:?}");
+        }
+        for esc in ["..", "../a", "packages/../a", "packages/../../a", "..\\a"] {
+            assert!(normalize_git_subdir(esc).unwrap_err().contains("`..`"), "{esc:?}");
+        }
+        assert!(normalize_git_subdir("a\0b").unwrap_err().contains("NUL"));
+    }
+
+    #[test]
+    fn git_package_dir_checks_existence_directory_and_escapes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "carrot-lockfile-subdir-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let checkout = root.join("checkout");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(checkout.join("packages/alpha")).unwrap();
+        std::fs::write(checkout.join("README.md"), "hi").unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        assert_eq!(git_package_dir(&checkout, None).unwrap(), checkout.canonicalize().unwrap());
+        assert_eq!(
+            git_package_dir(&checkout, Some("packages/alpha/")).unwrap(),
+            checkout.join("packages/alpha").canonicalize().unwrap()
+        );
+        assert!(git_package_dir(&checkout, Some("packages/missing")).unwrap_err().contains("does not exist"));
+        assert!(git_package_dir(&checkout, Some("README.md")).unwrap_err().contains("is not a directory"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, checkout.join("escape")).unwrap();
+            assert!(git_package_dir(&checkout, Some("escape")).unwrap_err().contains("escapes checkout"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
