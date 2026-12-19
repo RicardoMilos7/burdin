@@ -126,3 +126,22 @@ results, and repeated calls. The reverse bridge has four XCTest cases. The
 existing C stand-in is also usable for low-level ABI checks on hosts without
 Swift. Native macOS execution, Intel/Apple Silicon slices, and XCFramework
 assembly still require macOS/Xcode verification.
+
+### Calling annotated Carrot functions from Swift
+
+With a Carrot compiler that includes `carrot interop`, mark an ordinary public
+function with `#[swift]` and generate named, typed Swift methods and Codable
+records:
+
+```sh
+carrot interop --lang swift --module api --source src/api.ct --out src/generated
+```
+
+Add the generated `main.ct` as a Carrot binary target. Compile
+`src/generated/CarrotExports.swift` and `sdk/GeneratedCarrotModule.swift` into
+the Swift client. Create `CarrotExports(executable:)` with the trusted
+compiled runner's absolute file URL. The methods run synchronously in a
+separate process, so keep them off your UI thread. The adapter does not impose
+a wall-clock timeout. See [the working example](examples/annotated-client)
+and run `bash packages/swift/examples/annotated-client/smoke.sh` to test
+generation, compilation, and real Swift calls end-to-end.
