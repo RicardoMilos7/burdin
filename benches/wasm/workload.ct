@@ -1,0 +1,13 @@
+fn main() {
+    let mut values = List<i32>.new()
+    for i in 0..8192 {
+        values.push(i ^ 35)
+    }
+    let mut checksum: i64 = 0
+    for _ in 0..256 {
+        for value in values.iter() {
+            checksum += (value as i64) % 97
+        }
+    }
+    println(format("{checksum}"))
+}
