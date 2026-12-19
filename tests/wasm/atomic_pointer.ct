@@ -1,0 +1,54 @@
+// The same source exercises native 64-bit and WebAssembly 32-bit storage.
+use std.atomic.{AtomicIsize, AtomicUsize}
+use std.mem.drop
+use std.sync.Shared
+
+fn verify_pointer_atomics() {
+    let unsigned = AtomicUsize.new(usize.MAX)
+    assert_eq(unsigned.fetch_add(1), usize.MAX)
+    assert_eq(unsigned.compare_exchange(0, 7), Result.Ok(0))
+    assert_eq(unsigned.load(), 7)
+    assert_eq(unsigned.swap(0), 7)
+    assert_eq(unsigned.fetch_sub(1), 0)
+    assert_eq(unsigned.compare_exchange(usize.MAX, 11), Result.Ok(usize.MAX))
+    assert_eq(unsigned.fetch_or(4), 11)
+    assert_eq(unsigned.fetch_and(3), 15)
+    assert_eq(unsigned.fetch_xor(3), 3)
+    assert_eq(unsigned.load(), 0)
+
+    let signed = AtomicIsize.new(isize.MAX)
+    assert_eq(signed.fetch_add(1), isize.MAX)
+    assert_eq(signed.compare_exchange(isize.MIN, 5), Result.Ok(isize.MIN))
+    assert_eq(signed.load(), 5)
+    assert_eq(signed.swap(isize.MIN), 5)
+    assert_eq(signed.fetch_sub(1), isize.MIN)
+    assert_eq(signed.compare_exchange(isize.MAX, -1), Result.Ok(isize.MAX))
+    assert_eq(signed.fetch_and(7), -1)
+    assert_eq(signed.fetch_or(8), 7)
+    assert_eq(signed.fetch_xor(15), 15)
+    assert_eq(signed.load(), 0)
+}
+
+fn verify_shared() {
+    let original = Shared.new(0x1234abcd as u32)
+    let clone = original.clone()
+    assert_eq(original.strong_count(), 2)
+    assert_eq(*clone.get(), 0x1234abcd as u32)
+    drop(clone)
+    assert_eq(original.strong_count(), 1)
+    assert_eq(*original.get(), 0x1234abcd as u32)
+}
+
+fn main() {
+    verify_pointer_atomics()
+    verify_shared()
+    println("pointer atomics")
+}
+
+test "pointer-width arithmetic and compare-exchange" {
+    verify_pointer_atomics()
+}
+
+test "shared count does not overlap its value" {
+    verify_shared()
+}

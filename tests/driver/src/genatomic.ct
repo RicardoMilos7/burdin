@@ -201,6 +201,28 @@ fn with_examples(text: str, is_bool: bool, sub_name: str): String {
     out.join("\n")
 }
 
+/// A call to an existing fixed-width intrinsic. Cast the cell only for the pointer-sized forms.
+fn atomic_call(op: str, word: str, ty: str, cell: str, first: str, second: str, cast_cell: bool): String {
+    let mut args = if cast_cell { format("{} as CPtr<{}>", cell, word) } else { cell.to_string() }
+    if first.len() != 0 {
+        args.push_str(format(", {} as {}", first, word).as_str())
+    }
+    if second.len() != 0 {
+        args.push_str(format(", {} as {}", second, word).as_str())
+    }
+    let call = format("__atomic_{}_{}({})", op, word, args)
+    if op == "store" { call } else { format("{} as {}", call, ty) }
+}
+
+fn atomic_expression(op: str, word: str, ty: str, cell: str, first: str, second: str): String {
+    if word != "usize" {
+        return atomic_call(op, word, ty, cell, first, second, false)
+    }
+    let narrow = atomic_call(op, "u32", ty, cell, first, second, true)
+    let wide = atomic_call(op, "u64", ty, cell, first, second, true)
+    format("if pointer_width == 32 {} {} {} else {} {} {}", "{", narrow, "}", "{", wide, "}")
+}
+
 /// The generated text of std/src/atomic.ct.
 fn render_atomic(): String {
     let header: str = embed("templates/atomic/header.txt")
@@ -215,14 +237,30 @@ fn render_atomic(): String {
         ("AtomicU32", "u32", "u32", 32),
         ("AtomicI64", "i64", "u64", 64),
         ("AtomicU64", "u64", "u64", 64),
-        ("AtomicIsize", "isize", "u64", 64),
-        ("AtomicUsize", "usize", "u64", 64),
+        ("AtomicIsize", "isize", "usize", 0),
+        ("AtomicUsize", "usize", "usize", 0),
     ] {
         let mut text = int_text.to_string()
         text = text.replace(ph("name").as_str(), spec.0)
         text = text.replace(ph("ty").as_str(), spec.1)
         text = text.replace(ph("word").as_str(), spec.2)
-        text = text.replace(ph("bytes").as_str(), format("{}", spec.3 / 8).as_str())
+        let bytes = if spec.3 == 0 { "(pointer_width / 8) as usize".to_string() } else { format("{}", spec.3 / 8) }
+        text = text.replace(ph("bytes").as_str(), bytes.as_str())
+        for entry in [
+            ("new_store", "store", "cell", "value", ""),
+            ("load", "load", "self.cell", "", ""),
+            ("store", "store", "self.cell", "value", ""),
+            ("swap", "swap", "self.cell", "value", ""),
+            ("cas", "cas", "self.cell", "current", "new"),
+            ("add", "add", "self.cell", "value", ""),
+            ("sub", "sub", "self.cell", "value", ""),
+            ("and", "and", "self.cell", "value", ""),
+            ("or", "or", "self.cell", "value", ""),
+            ("xor", "xor", "self.cell", "value", ""),
+        ] {
+            let code = atomic_expression(entry.1, spec.2, spec.1, entry.2, entry.3, entry.4)
+            text = text.replace(ph(entry.0).as_str(), code.as_str())
+        }
         out.push_str(with_examples(text.as_str(), false, spec.0).as_str())
     }
     out.push_str(atomic_ptr)
@@ -245,7 +283,7 @@ fn gen_atomic_std(args: &List<String>): i32 {
     }
     if check_only {
         if read_text(out_path.as_str()).as_str() != rendered.as_str() {
-            eprintln("std/src/atomic.ct is out of date: run python3 tests/gen_atomic_std.py")
+            eprintln("std/src/atomic.ct is out of date: run carrot_test_driver gen_atomic_std")
             return 1
         }
         return 0

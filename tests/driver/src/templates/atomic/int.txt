@@ -9,31 +9,31 @@ struct {name} {
     fn new(value: {ty}): {name} {
         unsafe {
             let cell = __alloc({bytes}, {bytes}) as CPtr<{word}>
-            __atomic_store_{word}(cell, value as {word})
+            {new_store}
             {name} { cell: cell }
         }
     }
 
     /// The current value.
     fn load(&self): {ty} {
-        unsafe { __atomic_load_{word}(self.cell) as {ty} }
+        unsafe { {load} }
     }
 
     /// Writes `value`.
     fn store(&self, value: {ty}) {
-        unsafe { __atomic_store_{word}(self.cell, value as {word}) }
+        unsafe { {store} }
     }
 
     /// Writes `value` and returns the value that was there.
     fn swap(&self, value: {ty}): {ty} {
-        unsafe { __atomic_swap_{word}(self.cell, value as {word}) as {ty} }
+        unsafe { {swap} }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
     /// held something else and was left alone.
     fn compare_exchange(&self, current: {ty}, new: {ty}): Result<{ty}, {ty}> {
         unsafe {
-            let old = __atomic_cas_{word}(self.cell, current as {word}, new as {word}) as {ty}
+            let old = {cas}
             if old == current {
                 Result.Ok(old)
             } else {
@@ -44,27 +44,27 @@ struct {name} {
 
     /// Adds `value` (wrapping around on overflow) and returns the value that was there.
     fn fetch_add(&self, value: {ty}): {ty} {
-        unsafe { __atomic_add_{word}(self.cell, value as {word}) as {ty} }
+        unsafe { {add} }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
     fn fetch_sub(&self, value: {ty}): {ty} {
-        unsafe { __atomic_sub_{word}(self.cell, value as {word}) as {ty} }
+        unsafe { {sub} }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
     fn fetch_and(&self, value: {ty}): {ty} {
-        unsafe { __atomic_and_{word}(self.cell, value as {word}) as {ty} }
+        unsafe { {and} }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
     fn fetch_or(&self, value: {ty}): {ty} {
-        unsafe { __atomic_or_{word}(self.cell, value as {word}) as {ty} }
+        unsafe { {or} }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
     fn fetch_xor(&self, value: {ty}): {ty} {
-        unsafe { __atomic_xor_{word}(self.cell, value as {word}) as {ty} }
+        unsafe { {xor} }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.

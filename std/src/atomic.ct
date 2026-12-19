@@ -14,6 +14,7 @@
 use marker.{Send, Sync}
 use mem.drop
 use sync.Shared
+use target.pointer_width
 
 /// A flag that tasks and threads can read and write without a lock.
 ///
@@ -882,7 +883,7 @@ unsafe AtomicU64 : Sync {}
 /// assert_eq(counter.load(), 2)
 /// ```
 struct AtomicIsize {
-    cell: CPtr<u64>,
+    cell: CPtr<usize>,
 }
 
 AtomicIsize {
@@ -894,8 +895,8 @@ AtomicIsize {
     /// ```
     fn new(value: isize): AtomicIsize {
         unsafe {
-            let cell = __alloc(8, 8) as CPtr<u64>
-            __atomic_store_u64(cell, value as u64)
+            let cell = __alloc((pointer_width / 8) as usize, (pointer_width / 8) as usize) as CPtr<usize>
+            if pointer_width == 32 { __atomic_store_u32(cell as CPtr<u32>, value as u32) } else { __atomic_store_u64(cell as CPtr<u64>, value as u64) }
             AtomicIsize { cell: cell }
         }
     }
@@ -907,7 +908,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 3)
     /// ```
     fn load(&self): isize {
-        unsafe { __atomic_load_u64(self.cell) as isize }
+        unsafe { if pointer_width == 32 { __atomic_load_u32(self.cell as CPtr<u32>) as isize } else { __atomic_load_u64(self.cell as CPtr<u64>) as isize } }
     }
 
     /// Writes `value`.
@@ -918,7 +919,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 9)
     /// ```
     fn store(&self, value: isize) {
-        unsafe { __atomic_store_u64(self.cell, value as u64) }
+        unsafe { if pointer_width == 32 { __atomic_store_u32(self.cell as CPtr<u32>, value as u32) } else { __atomic_store_u64(self.cell as CPtr<u64>, value as u64) } }
     }
 
     /// Writes `value` and returns the value that was there.
@@ -929,7 +930,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 4)
     /// ```
     fn swap(&self, value: isize): isize {
-        unsafe { __atomic_swap_u64(self.cell, value as u64) as isize }
+        unsafe { if pointer_width == 32 { __atomic_swap_u32(self.cell as CPtr<u32>, value as u32) as isize } else { __atomic_swap_u64(self.cell as CPtr<u64>, value as u64) as isize } }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
@@ -942,7 +943,7 @@ AtomicIsize {
     /// ```
     fn compare_exchange(&self, current: isize, new: isize): Result<isize, isize> {
         unsafe {
-            let old = __atomic_cas_u64(self.cell, current as u64, new as u64) as isize
+            let old = if pointer_width == 32 { __atomic_cas_u32(self.cell as CPtr<u32>, current as u32, new as u32) as isize } else { __atomic_cas_u64(self.cell as CPtr<u64>, current as u64, new as u64) as isize }
             if old == current {
                 Result.Ok(old)
             } else {
@@ -959,7 +960,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 7)
     /// ```
     fn fetch_add(&self, value: isize): isize {
-        unsafe { __atomic_add_u64(self.cell, value as u64) as isize }
+        unsafe { if pointer_width == 32 { __atomic_add_u32(self.cell as CPtr<u32>, value as u32) as isize } else { __atomic_add_u64(self.cell as CPtr<u64>, value as u64) as isize } }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
@@ -970,7 +971,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 3)
     /// ```
     fn fetch_sub(&self, value: isize): isize {
-        unsafe { __atomic_sub_u64(self.cell, value as u64) as isize }
+        unsafe { if pointer_width == 32 { __atomic_sub_u32(self.cell as CPtr<u32>, value as u32) as isize } else { __atomic_sub_u64(self.cell as CPtr<u64>, value as u64) as isize } }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
@@ -981,7 +982,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 2)
     /// ```
     fn fetch_and(&self, value: isize): isize {
-        unsafe { __atomic_and_u64(self.cell, value as u64) as isize }
+        unsafe { if pointer_width == 32 { __atomic_and_u32(self.cell as CPtr<u32>, value as u32) as isize } else { __atomic_and_u64(self.cell as CPtr<u64>, value as u64) as isize } }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
@@ -992,7 +993,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_or(&self, value: isize): isize {
-        unsafe { __atomic_or_u64(self.cell, value as u64) as isize }
+        unsafe { if pointer_width == 32 { __atomic_or_u32(self.cell as CPtr<u32>, value as u32) as isize } else { __atomic_or_u64(self.cell as CPtr<u64>, value as u64) as isize } }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
@@ -1003,7 +1004,7 @@ AtomicIsize {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_xor(&self, value: isize): isize {
-        unsafe { __atomic_xor_u64(self.cell, value as u64) as isize }
+        unsafe { if pointer_width == 32 { __atomic_xor_u32(self.cell as CPtr<u32>, value as u32) as isize } else { __atomic_xor_u64(self.cell as CPtr<u64>, value as u64) as isize } }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.
@@ -1050,7 +1051,7 @@ AtomicIsize {
 
 AtomicIsize : Drop {
     fn drop(&mut self) {
-        unsafe { __dealloc(self.cell as CPtr<u8>, 8, 8) }
+        unsafe { __dealloc(self.cell as CPtr<u8>, (pointer_width / 8) as usize, (pointer_width / 8) as usize) }
     }
 }
 
@@ -1066,7 +1067,7 @@ unsafe AtomicIsize : Sync {}
 /// assert_eq(counter.load(), 2)
 /// ```
 struct AtomicUsize {
-    cell: CPtr<u64>,
+    cell: CPtr<usize>,
 }
 
 AtomicUsize {
@@ -1078,8 +1079,8 @@ AtomicUsize {
     /// ```
     fn new(value: usize): AtomicUsize {
         unsafe {
-            let cell = __alloc(8, 8) as CPtr<u64>
-            __atomic_store_u64(cell, value as u64)
+            let cell = __alloc((pointer_width / 8) as usize, (pointer_width / 8) as usize) as CPtr<usize>
+            if pointer_width == 32 { __atomic_store_u32(cell as CPtr<u32>, value as u32) } else { __atomic_store_u64(cell as CPtr<u64>, value as u64) }
             AtomicUsize { cell: cell }
         }
     }
@@ -1091,7 +1092,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 3)
     /// ```
     fn load(&self): usize {
-        unsafe { __atomic_load_u64(self.cell) as usize }
+        unsafe { if pointer_width == 32 { __atomic_load_u32(self.cell as CPtr<u32>) as usize } else { __atomic_load_u64(self.cell as CPtr<u64>) as usize } }
     }
 
     /// Writes `value`.
@@ -1102,7 +1103,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 9)
     /// ```
     fn store(&self, value: usize) {
-        unsafe { __atomic_store_u64(self.cell, value as u64) }
+        unsafe { if pointer_width == 32 { __atomic_store_u32(self.cell as CPtr<u32>, value as u32) } else { __atomic_store_u64(self.cell as CPtr<u64>, value as u64) } }
     }
 
     /// Writes `value` and returns the value that was there.
@@ -1113,7 +1114,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 4)
     /// ```
     fn swap(&self, value: usize): usize {
-        unsafe { __atomic_swap_u64(self.cell, value as u64) as usize }
+        unsafe { if pointer_width == 32 { __atomic_swap_u32(self.cell as CPtr<u32>, value as u32) as usize } else { __atomic_swap_u64(self.cell as CPtr<u64>, value as u64) as usize } }
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
@@ -1126,7 +1127,7 @@ AtomicUsize {
     /// ```
     fn compare_exchange(&self, current: usize, new: usize): Result<usize, usize> {
         unsafe {
-            let old = __atomic_cas_u64(self.cell, current as u64, new as u64) as usize
+            let old = if pointer_width == 32 { __atomic_cas_u32(self.cell as CPtr<u32>, current as u32, new as u32) as usize } else { __atomic_cas_u64(self.cell as CPtr<u64>, current as u64, new as u64) as usize }
             if old == current {
                 Result.Ok(old)
             } else {
@@ -1143,7 +1144,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 7)
     /// ```
     fn fetch_add(&self, value: usize): usize {
-        unsafe { __atomic_add_u64(self.cell, value as u64) as usize }
+        unsafe { if pointer_width == 32 { __atomic_add_u32(self.cell as CPtr<u32>, value as u32) as usize } else { __atomic_add_u64(self.cell as CPtr<u64>, value as u64) as usize } }
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
@@ -1154,7 +1155,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 3)
     /// ```
     fn fetch_sub(&self, value: usize): usize {
-        unsafe { __atomic_sub_u64(self.cell, value as u64) as usize }
+        unsafe { if pointer_width == 32 { __atomic_sub_u32(self.cell as CPtr<u32>, value as u32) as usize } else { __atomic_sub_u64(self.cell as CPtr<u64>, value as u64) as usize } }
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
@@ -1165,7 +1166,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 2)
     /// ```
     fn fetch_and(&self, value: usize): usize {
-        unsafe { __atomic_and_u64(self.cell, value as u64) as usize }
+        unsafe { if pointer_width == 32 { __atomic_and_u32(self.cell as CPtr<u32>, value as u32) as usize } else { __atomic_and_u64(self.cell as CPtr<u64>, value as u64) as usize } }
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
@@ -1176,7 +1177,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_or(&self, value: usize): usize {
-        unsafe { __atomic_or_u64(self.cell, value as u64) as usize }
+        unsafe { if pointer_width == 32 { __atomic_or_u32(self.cell as CPtr<u32>, value as u32) as usize } else { __atomic_or_u64(self.cell as CPtr<u64>, value as u64) as usize } }
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
@@ -1187,7 +1188,7 @@ AtomicUsize {
     /// assert_eq(x.load(), 5)
     /// ```
     fn fetch_xor(&self, value: usize): usize {
-        unsafe { __atomic_xor_u64(self.cell, value as u64) as usize }
+        unsafe { if pointer_width == 32 { __atomic_xor_u32(self.cell as CPtr<u32>, value as u32) as usize } else { __atomic_xor_u64(self.cell as CPtr<u64>, value as u64) as usize } }
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.
@@ -1234,7 +1235,7 @@ AtomicUsize {
 
 AtomicUsize : Drop {
     fn drop(&mut self) {
-        unsafe { __dealloc(self.cell as CPtr<u8>, 8, 8) }
+        unsafe { __dealloc(self.cell as CPtr<u8>, (pointer_width / 8) as usize, (pointer_width / 8) as usize) }
     }
 }
 

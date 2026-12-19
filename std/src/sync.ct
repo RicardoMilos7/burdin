@@ -20,6 +20,7 @@ use marker.{Send, Sync}
 use mem.drop
 use option.take
 use task.{Waiter, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_new, waiter_notify}
+use target.pointer_width
 use time.{Duration, Instant}
 
 /// The type-erased state of a lock. Guarded by the scheduler's lock.
@@ -706,7 +707,13 @@ Shared<T> {
     /// assert_eq(t.strong_count(), 2)
     /// ```
     fn strong_count(&self): usize {
-        unsafe { __atomic_load_u64(&(*self.cell).strong as CPtr<u64>) as usize }
+        unsafe {
+            if pointer_width == 32 {
+                __atomic_load_u32(&(*self.cell).strong as CPtr<u32>) as usize
+            } else {
+                __atomic_load_u64(&(*self.cell).strong as CPtr<u64>) as usize
+            }
+        }
     }
 
     /// Another handle to the same cell: the count goes up and no value is copied, so `T` need not be `Clone`.
@@ -718,7 +725,11 @@ Shared<T> {
     /// ```
     fn clone(&self): Shared<T> {
         unsafe {
-            __atomic_add_u64(&(*self.cell).strong as CPtr<u64>, 1)
+            if pointer_width == 32 {
+                __atomic_add_u32(&(*self.cell).strong as CPtr<u32>, 1)
+            } else {
+                __atomic_add_u64(&(*self.cell).strong as CPtr<u64>, 1)
+            }
             Shared { cell: self.cell }
         }
     }
@@ -740,7 +751,12 @@ Shared<T> {
 Shared<T> : Drop {
     fn drop(&mut self) {
         unsafe {
-            if __atomic_sub_u64(&(*self.cell).strong as CPtr<u64>, 1) == 1 {
+            let last = if pointer_width == 32 {
+                __atomic_sub_u32(&(*self.cell).strong as CPtr<u32>, 1) == 1
+            } else {
+                __atomic_sub_u64(&(*self.cell).strong as CPtr<u64>, 1) == 1
+            }
+            if last {
                 drop(__read(&(*self.cell).value as CPtr<T>))
                 __dealloc(self.cell as CPtr<u8>, SharedCell<T>.size(), 8)
             }
