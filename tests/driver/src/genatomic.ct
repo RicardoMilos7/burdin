@@ -220,7 +220,7 @@ fn atomic_expression(op: str, word: str, ty: str, cell: str, first: str, second:
     }
     let narrow = atomic_call(op, "u32", ty, cell, first, second, true)
     let wide = atomic_call(op, "u64", ty, cell, first, second, true)
-    format("if pointer_width == 32 {} {} {} else {} {} {}", "{", narrow, "}", "{", wide, "}")
+    format("if pointer_width == 32 {{ {} }} else {{ {} }}", narrow, wide)
 }
 
 /// The generated text of std/src/atomic.ct.

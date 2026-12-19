@@ -726,9 +726,9 @@ Shared<T> {
     fn clone(&self): Shared<T> {
         unsafe {
             if pointer_width == 32 {
-                __atomic_add_u32(&(*self.cell).strong as CPtr<u32>, 1)
+                let _ = __atomic_add_u32(&(*self.cell).strong as CPtr<u32>, 1)
             } else {
-                __atomic_add_u64(&(*self.cell).strong as CPtr<u64>, 1)
+                let _ = __atomic_add_u64(&(*self.cell).strong as CPtr<u64>, 1)
             }
             Shared { cell: self.cell }
         }
