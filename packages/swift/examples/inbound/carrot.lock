@@ -6,7 +6,7 @@ version = 1
 name = "swift"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:9ee8338d647739b27dd65fc145e0d43e4b62c7bed7830d0a62fbac1acc807d4f"
+checksum = "sha256:eac09c6e0267cb5d8c2f5400223357893979fc4b735c6c3b4a029aeb497607f8"
 dependencies = []
 
 [[package]]

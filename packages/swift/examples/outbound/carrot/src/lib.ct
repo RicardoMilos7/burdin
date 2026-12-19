@@ -1,6 +1,6 @@
 // Buffers belong to the Swift caller, must not overlap, and are not retained.
 extern "C" fn carrot_bytes_v1(input: CPtr<u8>, output: CPtr<u8>, count: usize): i32 {
-    if count > 1048576 || (count > 0 && (input.is_null() || output.is_null())) {
+    if count > 1048576 || (count > 0 && unsafe { input.is_null() || output.is_null() }) {
         return 1
     }
     if count == 0 {
