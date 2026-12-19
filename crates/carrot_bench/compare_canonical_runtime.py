@@ -28,18 +28,18 @@ def bitwise():
     )
 
 
-def compare(driver, program):
-    data = {mode: [] for mode, _, _, _ in MODES}
+def compare(driver, program, expected, modes):
+    data = {mode: [] for mode, _, _, _ in modes}
     with tempfile.TemporaryDirectory(prefix="carrot-canon-perf-") as directory:
         root = Path(directory)
         src = root / "main.ct"
         env = dict(os.environ, CARROT_HOME=str(root / "home"), CARROT_TARGET_DIR=str(root / "target"), CARROT_JOBS="1")
         for i in range(-1, 9):
             src.write_text(program + f"// round {i}\n", encoding="utf-8")
-            rotation = i % len(MODES)
-            for mode, flag, canonical, phase in MODES[rotation:] + MODES[:rotation]:
+            rotation = i % len(modes)
+            for mode, flag, canonical, phase in modes[rotation:] + modes[:rotation]:
                 item = measure(driver, dict(env, CARROT_CRANELIFT_RUNTIME_EXPERIMENT=canonical),
-                               [flag, str(src)], root, EXPECTED)
+                               [flag, str(src)], root, expected)
                 trace = item["trace"]
                 if not any(line.startswith(phase) for line in trace.splitlines()):
                     raise RuntimeError(f"{mode}: missing backend phase\n{trace}")
@@ -57,9 +57,10 @@ def compare(driver, program):
         mode: {k: statistics.median(sample[k] for sample in samples) for k in ("ms", "cpu_ms", "max_rss_kib")}
         for mode, samples in data.items()
     }
-    for mode in ("bare", "canonical"):
+    for mode in data.keys() - {"llvm"}:
         report[mode]["paired_ms_vs_llvm"] = paired("llvm", mode)
-    report["canonical"]["paired_ms_vs_bare"] = paired("bare", "canonical")
+    if "bare" in data:
+        report["canonical"]["paired_ms_vs_bare"] = paired("bare", "canonical")
     return {"summary": report, "raw": data}
 
 
@@ -72,8 +73,17 @@ def main():
         parser.error("output already exists")
     driver = args.driver.resolve(strict=True)
     reports = {}
-    for case, program in {"print": f"fn main() {{ {OUTPUT} }}\n", "bitwise_120": bitwise()}.items():
-        reports[case] = compare(driver, program)
+    dynamic = Path(__file__).resolve().parent.parent / "carrot_driver/tests/dev_backend_cases/dynamic_arrays.ct"
+    cases = {
+        "print": (f"fn main() {{ {OUTPUT} }}\n", EXPECTED, MODES),
+        "bitwise_120": (bitwise(), EXPECTED, MODES),
+        "dynamic_arrays": (
+            dynamic.read_text(encoding="utf-8"), b"dynamic array parity\n",
+            [mode for mode in MODES if mode[0] != "bare"],
+        ),
+    }
+    for case, (program, expected, modes) in cases.items():
+        reports[case] = compare(driver, program, expected, modes)
         print(case, json.dumps(reports[case]["summary"]), flush=True)
     with args.output.open("x") as out:
         json.dump(reports, out, indent=2)

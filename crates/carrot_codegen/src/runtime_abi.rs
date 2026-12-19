@@ -6,6 +6,8 @@
 #[derive(Clone, Copy)]
 pub(crate) enum Parameter {
     I32,
+    #[cfg(feature = "cranelift")]
+    I64,
     Ptr,
     #[cfg(feature = "cranelift")]
     Usize,
@@ -47,6 +49,14 @@ pub(crate) const PANIC_CONTEXT: Procedure<8> = Procedure {
     ],
 };
 
+/// Unsigned 64-bit index and length (even when the source operands originated in a narrower type),
+/// source filename pointer and byte count, then line and column. The bounds panic does not return.
+#[cfg(feature = "cranelift")]
+pub(crate) const PANIC_BOUNDS: Procedure<6> = Procedure {
+    name: "carrot_rt_panic_bounds",
+    params: [Parameter::I64, Parameter::I64, Parameter::Ptr, Parameter::Usize, Parameter::I32, Parameter::I32],
+};
+
 impl<const N: usize> Procedure<N> {
     pub(crate) fn llvm_params<'a>(
         &self,
@@ -57,6 +67,8 @@ impl<const N: usize> Procedure<N> {
         let _ = usize_ty;
         self.params.map(|p| match p {
             Parameter::I32 => cx.i32_type().into(),
+            #[cfg(feature = "cranelift")]
+            Parameter::I64 => cx.i64_type().into(),
             Parameter::Ptr => cx.ptr_type(inkwell::AddressSpace::default()).into(),
             #[cfg(feature = "cranelift")]
             Parameter::Usize => usize_ty.into(),

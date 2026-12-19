@@ -5,7 +5,7 @@
 //! child process: a Carrot panic aborts the process. LLVM remains the default and release backend.
 
 use crate::runtime_abi::{
-    INSTALL_STACK_GUARD, PANIC_CONTEXT, PREPARE_PROCESS_IO, PRINT, Parameter, Procedure, panic_snippet,
+    INSTALL_STACK_GUARD, PANIC_BOUNDS, PANIC_CONTEXT, PREPARE_PROCESS_IO, PRINT, Parameter, Procedure, panic_snippet,
 };
 use carrot_diag::{SourceMap, Span};
 use carrot_tir::{self as tir, BinOp, Block, Builtin, Expr, ExprKind as K, Function, Pat, Program, Stmt, Ty, UnOp};
@@ -35,6 +35,14 @@ impl Default for CraneliftOptions {
 /// Validates the reachable scalar subset without executing code or touching the requested output.
 /// Returns the exact source-function ids that will be compiled, in deterministic order.
 pub fn validate(program: &Program, options: &CraneliftOptions) -> Result<Vec<usize>, String> {
+    validate_for_runtime(program, options, false)
+}
+
+fn validate_for_runtime(
+    program: &Program,
+    options: &CraneliftOptions,
+    canonical_bounds: bool,
+) -> Result<Vec<usize>, String> {
     if tir::target::is_cross() || tir::target::current().os != tir::target::Os::Linux {
         return Err("the experimental Cranelift backend currently supports the native Linux host only".into());
     }
@@ -75,7 +83,7 @@ pub fn validate(program: &Program, options: &CraneliftOptions) -> Result<Vec<usi
                 scalar(&local.ty)?;
             }
         }
-        let mut v = Validation { locals: &f.locals, pending: &mut pending, options, error: None };
+        let mut v = Validation { locals: &f.locals, pending: &mut pending, options, canonical_bounds, error: None };
         tir::visit::Visit::block(&mut v, &f.body);
         if let Some(error) = v.error {
             return Err(format!("Cranelift in `{}`: {error}; use LLVM for this program", f.name));
@@ -158,16 +166,28 @@ fn array_layout(ty: &Ty) -> Result<(ir::Type, u32), String> {
     Ok((element, count))
 }
 
-/// The exact source subexpression has no effects and is proven in range. Reject all other indices before
-/// any executable output is opened; a later slice can implement dynamic checks with the canonical panic.
-fn array_index(base: &Expr, index: &Expr) -> Result<(tir::LocalId, i32), String> {
+struct ArrayPlace {
+    local: tir::LocalId,
+    element_bytes: u32,
+    count: u32,
+    /// A known in-range literal can use a constant offset without evaluating an index or emitting a branch.
+    offset: Option<i32>,
+}
+
+fn array_index(base: &Expr, index: &Expr, canonical_bounds: bool) -> Result<ArrayPlace, String> {
     let K::Local(local) = base.kind else { return Err("Cranelift can index only directly named local arrays".into()) };
     let (element, count) = array_layout(&base.ty)?;
-    let K::Int(index) = index.kind else { return Err("Cranelift array indices must be integer literals".into()) };
-    if !(0..i128::from(count)).contains(&index) {
-        return Err("Cranelift array index is out of bounds; use LLVM for the normal bounds panic".into());
+    if index.ty != Ty::Int(tir::IntTy::Usize) {
+        return Err("Cranelift array indexing requires a checked usize index".into());
     }
-    Ok((local, (index as u32 * element.bytes()) as i32))
+    let element_bytes = element.bytes();
+    let offset = match index.kind {
+        K::Int(index) if (0..i128::from(count)).contains(&index) => Some((index as u32 * element_bytes) as i32),
+        _ if canonical_bounds => None,
+        K::Int(_) => return Err("Cranelift array index is out of bounds; use LLVM for the normal bounds panic".into()),
+        _ => return Err("Cranelift array indices must be integer literals without the canonical bounds runtime".into()),
+    };
+    Ok(ArrayPlace { local, element_bytes, count, offset })
 }
 
 /// A named local whose allocated slot owns all bytes of an array. Distinct slots cannot overlap. Aggregate
@@ -182,6 +202,7 @@ struct Validation<'a> {
     locals: &'a [tir::Local],
     pending: &'a mut VecDeque<usize>,
     options: &'a CraneliftOptions,
+    canonical_bounds: bool,
     error: Option<String>,
 }
 impl tir::visit::Visit for Validation<'_> {
@@ -275,7 +296,11 @@ impl tir::visit::Visit for Validation<'_> {
             _ => {}
         }
         if let K::Index(base, index) = &e.kind {
-            self.error = array_index(base, index).err();
+            match array_index(base, index, self.canonical_bounds) {
+                Ok(place) if place.offset.is_none() => self.expr(index),
+                Ok(_) => {}
+                Err(error) => self.error = Some(error),
+            }
             return;
         }
         if let Err(error) = scalar(&e.ty) {
@@ -486,7 +511,7 @@ pub fn emit_canonical_process_objects(
             "the private Cranelift runtime probe requires native Linux GNU x86-64 and separate object paths".into()
         );
     }
-    let ids = validate(program, options)?;
+    let ids = validate_for_runtime(program, options, true)?;
     emit_validated_object(program, sources, object, options, &ids, true)?;
     emit_runtime_support(support)
 }
@@ -567,7 +592,7 @@ fn signature<M: Module>(module: &M, f: &Function) -> Result<ir::Signature, Strin
 #[derive(Clone, Copy)]
 enum RuntimeCalls {
     Scalar { write: FuncId, abort: FuncId },
-    Canonical { prepare: FuncId, install_stack_guard: FuncId, print: FuncId, panic: FuncId },
+    Canonical { prepare: FuncId, install_stack_guard: FuncId, print: FuncId, panic: FuncId, bounds: FuncId },
 }
 
 fn import_procedure<M: Module, const N: usize>(module: &mut M, procedure: &Procedure<N>) -> Result<FuncId, String> {
@@ -578,6 +603,7 @@ fn import_procedure<M: Module, const N: usize>(module: &mut M, procedure: &Proce
         .map(|p| {
             AbiParam::new(match p {
                 Parameter::I32 => types::I32,
+                Parameter::I64 => types::I64,
                 Parameter::Ptr | Parameter::Usize => word,
             })
         })
@@ -600,6 +626,7 @@ fn compile<M: Module>(
             install_stack_guard: import_procedure(module, &INSTALL_STACK_GUARD)?,
             print: import_procedure(module, &PRINT)?,
             panic: import_procedure(module, &PANIC_CONTEXT)?,
+            bounds: import_procedure(module, &PANIC_BOUNDS)?,
         }
     } else {
         let mut write_sig = module.make_signature();
@@ -861,14 +888,44 @@ impl<M: Module> Emitter<'_, '_, M> {
         match &e.kind {
             K::Local(id) => self.locals[id.0].ok_or_else(|| "unit local has no address".into()),
             K::DerefRef(inner) => self.value(inner),
-            K::Index(base, index) => {
-                let (local, offset) = array_index(base, index)?;
-                let address = self.locals[local.0].ok_or("Cranelift array has no local storage")?;
-                Ok(self.builder.ins().iadd_imm(address, i64::from(offset)))
-            }
+            K::Index(base, index) => self.array_address(base, index, e.span),
             _ => Err("Cranelift references need a scalar local place".into()),
         }
     }
+    /// Evaluate the checked usize expression once. Unsigned bounds checking happens before multiplication or
+    /// address arithmetic, so even `usize::MAX` cannot wrap into an apparently valid byte offset.
+    fn array_address(&mut self, base: &Expr, index: &Expr, span: Span) -> Result<Value, String> {
+        let canonical = matches!(self.runtime, RuntimeCalls::Canonical { .. });
+        let place = array_index(base, index, canonical)?;
+        let start = self.locals[place.local.0].ok_or("Cranelift array has no local storage")?;
+        if let Some(offset) = place.offset {
+            return Ok(self.builder.ins().iadd_imm(start, i64::from(offset)));
+        }
+        let RuntimeCalls::Canonical { bounds, .. } = self.runtime else {
+            return Err("Cranelift array index needs the canonical bounds runtime".into());
+        };
+        let index = self.value(index)?;
+        let length = self.builder.ins().iconst(types::I64, i64::from(place.count));
+        let in_range = self.builder.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, index, length);
+        let pass = self.builder.create_block();
+        let fail = self.builder.create_block();
+        self.builder.set_cold_block(fail);
+        self.builder.ins().brif(in_range, pass, &[], fail, &[]);
+        self.builder.switch_to_block(fail);
+        let source = self.sources.get(span.file);
+        let (line, col) = source.line_col(span.lo);
+        let path = carrot_diag::portable_path(&source.path);
+        let [file, file_len] = self.byte_slice(path.as_bytes())?;
+        let line = self.builder.ins().iconst(types::I32, i64::from(line));
+        let col = self.builder.ins().iconst(types::I32, i64::from(col));
+        let panic = self.module.declare_func_in_func(bounds, self.builder.func);
+        self.builder.ins().call(panic, &[index, length, file, file_len, line, col]);
+        self.builder.ins().trap(TrapCode::unwrap_user(1)); // The canonical handler does not return.
+        self.builder.switch_to_block(pass);
+        let offset = self.builder.ins().imul_imm(index, i64::from(place.element_bytes));
+        Ok(self.builder.ins().iadd(start, offset))
+    }
+
     /// As in LLVM `place_ptr`, read-only borrowed arguments may be scalar rvalues. Evaluate one into a
     /// temporary slot; for an actual place use its original address, including a computed dereference.
     fn borrow_address(&mut self, e: &Expr) -> Result<Option<Value>, String> {
@@ -906,7 +963,7 @@ impl<M: Module> Emitter<'_, '_, M> {
             K::Index(..) => {
                 let address = self.address(e)?;
                 let ty = scalar(&e.ty)?.ok_or("Cranelift expected a scalar array element")?;
-                Some(self.builder.ins().load(ty, MemFlags::trusted(), address, 0))
+                Some(self.builder.ins().load(ty, MemFlags::new(), address, 0))
             }
             K::Ref { place, .. } => self.borrow_address(place)?,
             K::DerefRef(inner) => {
@@ -953,7 +1010,8 @@ impl<M: Module> Emitter<'_, '_, M> {
             K::Assign(place, value) => {
                 let value = self.value(value)?;
                 let address = self.address(place)?;
-                self.builder.ins().store(MemFlags::trusted(), value, address, 0);
+                let flags = if matches!(place.kind, K::Index(..)) { MemFlags::new() } else { MemFlags::trusted() };
+                self.builder.ins().store(flags, value, address, 0);
                 None
             }
             K::CompoundAssign(op, place, value) => {
@@ -962,9 +1020,10 @@ impl<M: Module> Emitter<'_, '_, M> {
                 let rhs = self.value(value)?;
                 let address = self.address(place)?;
                 let ty = scalar(&place.ty)?.ok_or("Cranelift compound assignment needs a scalar place")?;
-                let lhs = self.builder.ins().load(ty, MemFlags::trusted(), address, 0);
+                let flags = if matches!(place.kind, K::Index(..)) { MemFlags::new() } else { MemFlags::trusted() };
+                let lhs = self.builder.ins().load(ty, flags, address, 0);
                 let result = self.binary(*op, lhs, rhs, &place.ty, e.span)?;
-                self.builder.ins().store(MemFlags::trusted(), result, address, 0);
+                self.builder.ins().store(flags, result, address, 0);
                 None
             }
             K::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {

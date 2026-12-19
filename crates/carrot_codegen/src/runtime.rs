@@ -425,14 +425,14 @@ pub(crate) fn define_empty_frame_info<'ctx>(
 }
 
 /// Define the exact canonical Linux process provider needed by the Cranelift AOT probe, not the language
-/// program or an independent buffering/panic implementation. Only its four typed ABI procedures are linked.
+/// program or an independent buffering/panic implementation. Only the typed ABI procedures it needs are linked.
 #[cfg(feature = "cranelift")]
 pub(crate) fn generate_aot_process_support<'ctx>(
     cx: &'ctx Context,
     module: &Module<'ctx>,
     usize_ty: IntType<'ctx>,
 ) -> GenResult<()> {
-    use crate::runtime_abi::{INSTALL_STACK_GUARD, PANIC_CONTEXT, PREPARE_PROCESS_IO, PRINT};
+    use crate::runtime_abi::{INSTALL_STACK_GUARD, PANIC_BOUNDS, PANIC_CONTEXT, PREPARE_PROCESS_IO, PRINT};
     use inkwell::GlobalVisibility;
 
     let ptr = cx.ptr_type(AddressSpace::default());
@@ -443,6 +443,7 @@ pub(crate) fn generate_aot_process_support<'ctx>(
     runtime.define_argument_state()?;
     runtime.print(&base)?;
     runtime.panic_ctx(&base)?;
+    runtime.panic_bounds(&base)?;
     let lookup = module.get_function("carrot_rt_frame_info").ok_or("runtime frame lookup declaration absent")?;
     define_empty_frame_info(cx, &runtime.b, lookup)?;
     lookup.set_linkage(Linkage::Internal);
@@ -461,6 +462,7 @@ pub(crate) fn generate_aot_process_support<'ctx>(
     export!(INSTALL_STACK_GUARD);
     export!(PRINT);
     export!(PANIC_CONTEXT);
+    export!(PANIC_BOUNDS);
     Ok(())
 }
 
@@ -1584,7 +1586,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             panic_with_str: self.panic_with_str(&h)?,
             panic_with_int: self.panic_with_int(&h)?,
             panic_overflow: self.panic_overflow(&h)?,
-            panic_bounds: self.panic_bounds(&h)?,
+            panic_bounds: self.panic_bounds(&h0)?,
             string_free: self.string_free()?,
             string_new: self.string_new()?,
             string_clone: self.string_clone(&h)?,
@@ -2717,10 +2719,10 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
     }
 
     /// Calls `panic_start` with parameters 2..6 of `f`.
-    fn start_panic(&self, h: &Helpers<'ctx>, f: FunctionValue<'ctx>) -> GenResult<()> {
+    fn start_panic(&self, panic_start: FunctionValue<'ctx>, f: FunctionValue<'ctx>) -> GenResult<()> {
         let args: Vec<BasicMetadataValueEnum<'ctx>> =
             (2..6).map(|i| f.get_nth_param(i).expect("panic functions have 6 parameters").into()).collect();
-        self.call(h.panic_start, &args)?;
+        self.call(panic_start, &args)?;
         Ok(())
     }
 
@@ -2730,7 +2732,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let f = self.function("carrot_rt_panic", self.cx.void_type().fn_type(&params, false));
         self.mark_noreturn(f);
         self.call(h.panic_begin, &[])?;
-        self.start_panic(h, f)?;
+        self.start_panic(h.panic_start, f)?;
         let stderr = self.i32().const_int(2, false);
         self.call(h.write_all, &[stderr.into(), Self::ptr_param(f, 0).into(), Self::int_param(f, 1).into()])?;
         self.write_const(h.write_all, 2, b"\n")?;
@@ -2891,12 +2893,12 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         self.b.build_unreachable().map_err(llvm_err)?;
         Ok(f)
     }
-    fn panic_bounds(&mut self, h: &Helpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
+    fn panic_bounds(&mut self, h: &BaseHelpers<'ctx>) -> GenResult<FunctionValue<'ctx>> {
         let params = [&[self.i64().into(), self.i64().into()][..], &self.location_params()[..]].concat();
         let f = self.function("carrot_rt_panic_bounds", self.cx.void_type().fn_type(&params, false));
         self.mark_noreturn(f);
         self.call(h.panic_begin, &[])?;
-        self.start_panic(h, f)?;
+        self.start_panic(h.panic_start, f)?;
         let stderr = self.i32().const_int(2, false);
         self.write_const(h.write_all, 2, b"index out of bounds: the index is ")?;
         self.call(h.write_u64, &[stderr.into(), Self::int_param(f, 0).into()])?;

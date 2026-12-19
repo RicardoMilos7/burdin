@@ -320,3 +320,73 @@ fn canonical_runtime_aot_declines_unmatched_dynamic_panic_without_writing_output
     assert!(diagnostics.contains("dynamic checked arithmetic or assertions"), "{diagnostics}");
     assert_eq!(std::fs::read(expected).unwrap(), b"do not replace");
 }
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+fn canonical_runtime_dynamic_array_place_matches_llvm() {
+    let tmp = Temp::new();
+    std::fs::write(tmp.0.join("main.ct"), include_str!("dev_backend_cases/dynamic_arrays.ct")).unwrap();
+    let llvm = output(tmp.driver().args(["run", "--backend", "llvm", "--offline", "main.ct"]));
+    let canonical = output(tmp.driver().env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1").args([
+        "run",
+        "--backend",
+        "cranelift",
+        "--offline",
+        "main.ct",
+    ]));
+    assert!(llvm.status.success(), "{}", String::from_utf8_lossy(&llvm.stderr));
+    assert!(canonical.status.success(), "{}", String::from_utf8_lossy(&canonical.stderr));
+    assert_eq!(canonical.stdout, b"dynamic array parity\n");
+    assert_eq!(canonical.stdout, llvm.stdout);
+    assert_eq!(canonical.stderr, llvm.stderr);
+    let unsupported = output(tmp.driver().args(["run", "--backend", "cranelift", "--offline", "main.ct"]));
+    assert!(!unsupported.status.success());
+    assert!(unsupported.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("canonical bounds runtime"));
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+fn canonical_runtime_array_bounds_preserves_full_width_panic_details() {
+    let tmp = Temp::new();
+    let native = |backend| {
+        let mut command = tmp.driver();
+        if backend == "cranelift" {
+            command.env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1");
+        }
+        output(command.args(["run", "--backend", backend, "--offline", "main.ct"]))
+    };
+    for (index_expr, index_text) in [("3", "3"), ("negative as usize", "18446744073709551615")] {
+        std::fs::write(
+            tmp.0.join("main.ct"),
+            format!(
+                r#"
+fn main() {{
+    let data: [u64; 3] = [7, 8, 9]
+    let negative: i64 = -1
+    let index: usize = {index_expr}
+    print("flush before bounds panic")
+    let item = data[index]
+    if item == 9 {{ println("unexpected in-range result") }}
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let llvm = native("llvm");
+        let canonical = native("cranelift");
+        assert_eq!(llvm.status.code(), Some(134));
+        assert_eq!(canonical.status.code(), llvm.status.code(), "{}", String::from_utf8_lossy(&canonical.stderr));
+        assert_eq!(canonical.stdout, b"flush before bounds panic");
+        assert_eq!(canonical.stdout, llvm.stdout);
+        let llvm = String::from_utf8_lossy(&llvm.stderr);
+        let canonical = String::from_utf8_lossy(&canonical.stderr);
+        let llvm = llvm.split("stack backtrace:").next().unwrap();
+        let canonical = canonical.split("stack backtrace:").next().unwrap();
+        assert!(
+            canonical.contains(&format!("index out of bounds: the index is {index_text} but the length is 3")),
+            "{canonical}"
+        );
+        assert_eq!(canonical, llvm);
+    }
+}
