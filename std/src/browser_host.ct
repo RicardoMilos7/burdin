@@ -21,6 +21,7 @@ error enum JsError : Copy, Clone, Eq, Debug {
     Allocation "could not allocate the JavaScript result buffer",
     InvalidUtf8 "JavaScript returned invalid UTF-8",
     InvalidNumber "JavaScript did not return eight little-endian f64 bytes",
+    InvalidObject "JavaScript did not return a valid object handle",
     Protocol "invalid response from the browser host",
 }
 
@@ -43,6 +44,12 @@ struct Pending {
 /// A browser-instance-local token for a JavaScript request. Unlike Pending, it does not
 /// release on drop; use it for requests that outlive one guest entry and cancel it when abandoned.
 struct Ticket : Copy, Clone, Eq {
+    priv handle: i32,
+}
+
+/// An opaque ID for an object kept by the host inside this browser instance.
+/// Release is an explicit capability call supplied by the host, not a dereference or a guest heap pointer.
+struct HostObject : Copy, Clone, Eq {
     priv handle: i32,
 }
 
@@ -92,6 +99,12 @@ fn request_text(name: str, value: str): Result<Pending, JsError> {
 fn request_f64(name: str, value: f64): Result<Pending, JsError> {
     let bytes = value.to_bits().to_le_bytes()
     request_bytes(name, bytes[0..8])
+}
+
+/// Call a registered method or release operation using the host's four-byte object ID.
+fn request_object(name: str, object: HostObject): Result<Pending, JsError> {
+    let bytes = object.handle.to_le_bytes()
+    request_bytes(name, bytes[0..4])
 }
 
 Ticket {
@@ -154,6 +167,11 @@ Ticket {
         decode_number(self.poll_bytes())
     }
 
+    /// Like poll_bytes, but requires a positive four-byte little-endian host object ID.
+    fn poll_object(self): Result<Option<HostObject>, JsError> {
+        decode_object(self.poll_bytes())
+    }
+
     /// Release the request; an already-consumed or canceled ID has no effect.
     fn cancel(self) {
         if BROWSER_ABI {
@@ -199,6 +217,11 @@ Pending {
         decode_number(self.poll_bytes())
     }
 
+    /// Poll a host object handle without blocking.
+    fn poll_object(&mut self): Result<Option<HostObject>, JsError> {
+        decode_object(self.poll_bytes())
+    }
+
     /// Stop waiting and release the request.
     fn cancel(&mut self) {
         self.ticket.cancel()
@@ -233,6 +256,23 @@ priv fn decode_number(result: Result<Option<List<u8>>, JsError>): Result<Option<
                 bits = bits | ((data[i as usize] as u64) << ((i * 8) as u64))
             }
             Result.Ok(Option.Some(f64.from_bits(bits)))
+        }
+        Option.None => Result.Ok(Option.None),
+    }
+}
+
+priv fn decode_object(result: Result<Option<List<u8>>, JsError>): Result<Option<HostObject>, JsError> {
+    match result? {
+        Option.Some(data) => {
+            if data.len() != 4 {
+                return Result.Err(JsError.InvalidObject)
+            }
+            let bits: u32 =
+                (data[0] as u32) | ((data[1] as u32) << 8) | ((data[2] as u32) << 16) | ((data[3] as u32) << 24)
+            if bits == 0 || bits > (i32.MAX as u32) {
+                return Result.Err(JsError.InvalidObject)
+            }
+            Result.Ok(Option.Some(HostObject { handle: bits as i32 }))
         }
         Option.None => Result.Ok(Option.None),
     }

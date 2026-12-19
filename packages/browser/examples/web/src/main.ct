@@ -1,0 +1,91 @@
+use browser
+
+// A Ticket has plain data and no destructor, so it can span separate Wasm entries.
+priv static mut WAITING: Option<browser.Ticket> = Option.None
+
+priv fn remember(pending: &mut browser.Pending): i32 {
+    let waiting = unsafe { WAITING }
+    if let Option.Some(old) = waiting {
+        old.cancel()
+    }
+    let ticket = pending.detach()
+    unsafe { WAITING = Option.Some(ticket) }
+    ticket.id()
+}
+
+priv fn saved(): browser.Ticket {
+    let waiting = unsafe { WAITING }
+    waiting.unwrap()
+}
+
+fn main() {
+    assert(browser.available())
+    println("browser API ready")
+}
+
+extern "js" fn add(left: i32, right: i32): i32 {
+    left + right
+}
+
+extern "js" fn begin_text(): i32 {
+    let mut pending = browser.request_text("app.greet", "Carrot 🥕\0").unwrap()
+    remember(&mut pending)
+}
+
+extern "js" fn finish_text(): i32 {
+    match saved().poll_text() {
+        Result.Ok(Option.Some(value)) => {
+            assert_eq(value, "hi Carrot 🥕\0!".to_string())
+            1
+        }
+        Result.Ok(Option.None) => 0,
+        Result.Err(_) => -1,
+    }
+}
+
+extern "js" fn begin_number(value: f64): i32 {
+    let mut pending = browser.request_f64("app.scale", value).unwrap()
+    remember(&mut pending)
+}
+
+extern "js" fn finish_number(): f64 {
+    saved().poll_f64().unwrap().unwrap()
+}
+
+extern "js" fn begin_rejection(): i32 {
+    let mut pending = browser.request_text("app.reject", "").unwrap()
+    remember(&mut pending)
+}
+
+extern "js" fn finish_rejection(): i32 {
+    match saved().poll_text() {
+        Result.Err(browser.JsError.Rejected) => 1,
+        _ => 0,
+    }
+}
+
+extern "js" fn check_bytes(): i32 {
+    let bytes: [u8; 4] = [0, 3, 241, 255]
+    let mut pending = browser.request_bytes("app.reverse", bytes[0..4]).unwrap()
+    let reply = pending.poll_bytes().unwrap().unwrap()
+    assert_eq(reply, List<u8>.from([255 as u8, 241, 3, 0]))
+    assert_eq(pending.poll_bytes().unwrap_err(), browser.JsError.InvalidTicket)
+    1
+}
+
+extern "js" fn check_object(): i32 {
+    let mut create = browser.request_text("app.make_object", "").unwrap()
+    let object = create.poll_object().unwrap().unwrap()
+    let mut read = browser.request_object("app.read_object", object).unwrap()
+    assert_eq(read.poll_f64().unwrap().unwrap(), 9.5)
+    let mut release = browser.request_object("app.release_object", object).unwrap()
+    assert_eq(release.poll_bytes().unwrap().unwrap().len(), 0)
+    let mut stale = browser.request_object("app.read_object", object).unwrap()
+    assert_eq(stale.poll_f64().unwrap_err(), browser.JsError.Rejected)
+    1
+}
+
+extern "js" fn check_dropped_request(): i32 {
+    let pending = browser.request_text("app.greet", "discarded").unwrap()
+    pending.id()
+}

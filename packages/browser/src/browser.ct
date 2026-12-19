@@ -1,2 +1,12 @@
 // Explicit, capability-based calls between Carrot and its browser application.
-use std.browser_host.{JsError, Pending, Ticket, available, request_bytes, request_f64, request_text}
+use std.browser_host.{
+    HostObject,
+    JsError,
+    Pending,
+    Ticket,
+    available,
+    request_bytes,
+    request_f64,
+    request_object,
+    request_text,
+}
