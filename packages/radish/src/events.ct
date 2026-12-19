@@ -965,14 +965,23 @@ Tree<M> {
 
     priv fn scroll_wheel_from(&mut self, index: usize, dx: f64, dy: f64): bool {
         let mut current = index
+        let mut remaining_x = dx
+        let mut remaining_y = dy
+        let mut scrolled = false
         loop {
-            if self.scroll_by(current, dx, dy) {
-                return true
+            let before_x = self.nodes[current].scroll_x
+            let before_y = self.nodes[current].scroll_y
+            if self.scroll_by(current, remaining_x, remaining_y) {
+                // A clamped axis consumes only its actual movement. Keep the
+                // other axis, including fractional trackpad movement, intact.
+                remaining_x = remaining_x - (self.nodes[current].scroll_x - before_x)
+                remaining_y = remaining_y - (self.nodes[current].scroll_y - before_y)
+                scrolled = true
             }
             // Try the modal itself before stopping. A dialog that fits
             // must not scroll the covered application.
-            if self.wheel_boundary(current) {
-                return false
+            if self.wheel_boundary(current) || (remaining_x == 0.0 && remaining_y == 0.0) {
+                return scrolled
             }
             current = self.nodes[current].parent
         }
