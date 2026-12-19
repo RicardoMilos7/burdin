@@ -7,7 +7,7 @@
 use crate::api::{Api, Class, carrot_name, carrot_string};
 use std::fmt::Write as _;
 
-/// The Carrot module: constants, types with their layout checks, and one `extern "C"` block.
+/// The Carrot module: constants, types with their layout checks, and one `c` block.
 pub fn carrot_module(api: &Api, format_version: u32) -> String {
     let mut out = String::new();
     let version = api.crate_version.as_deref().map(|v| format!(" {v}")).unwrap_or_default();
@@ -34,7 +34,7 @@ pub fn carrot_module(api: &Api, format_version: u32) -> String {
                 }
             }
             Class::Value { fields, size, align } => {
-                let _ = writeln!(out, "struct {} repr(C) {{", def.name);
+                let _ = writeln!(out, "struct {}: C {{", def.name);
                 for field in fields {
                     let _ = writeln!(out, "    {}: {}", carrot_name(&field.rust_name), field.carrot_ty);
                 }
@@ -57,13 +57,13 @@ pub fn carrot_module(api: &Api, format_version: u32) -> String {
                 );
             }
             Class::Handle => {
-                let _ = writeln!(out, "struct {} repr(C) {{ }}", def.name);
+                let _ = writeln!(out, "struct {}: C {{ }}", def.name);
             }
         }
     }
     let has_functions = !api.wrappers.is_empty() || !api.direct.is_empty() || api.string_free.is_some();
     if has_functions {
-        out.push_str("extern \"C\" {\n");
+        out.push_str("c {\n");
         for wrapper in &api.wrappers {
             let params = join_params(&wrapper.carrot_params);
             let _ = writeln!(out, "    fn {}({params}){}", wrapper.symbol, ret(&wrapper.carrot_ret));

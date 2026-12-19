@@ -184,7 +184,7 @@ adapter).
 
 ## AN10: What `any` cannot be
 
-`any I` cannot be used in an `extern "C"` signature (E0162), because it is not a C ABI value. It cannot be the target
+`any I` cannot be used in a `c` signature (E0162), because it is not a C ABI value. It cannot be the target
 of an `impl` block or a `Drop` implementation, and it cannot be a bound (`T: any I` is E0200). It cannot be matched
 with an ordinary pattern: no destructuring pattern names the boxed value's type. A `match` can test it with a type
 pattern (AN15), and `is`/`downcast` remain (AN6). It cannot be a type

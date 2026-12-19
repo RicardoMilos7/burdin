@@ -36,7 +36,7 @@ Read these chapters in order if you are new to Carrot:
 15. [Concurrency](/guide/concurrency/) — tasks, channels, `select`, threads, `ThreadLocal`, and parallel iteration.
 16. [Packages and modules](/guide/packages-and-modules/) — `carrot.toml`, dependencies, workspaces, and C interop.
 17. [Arbitrary precision with bignum](/guide/bignum/) — big integers, exact fractions, and decimal calculations.
-18. [Platform bindings](/guide/platform-bindings/) — OS-specific bindings (`linux`, `macos`, `windows`) and `extern "C"`.
+18. [Platform bindings](/guide/platform-bindings/) — OS-specific bindings (`linux`, `macos`, `windows`) and `c`.
 19. [Testing](/guide/testing/) — `test` items, `carrot test`, fuzzing, and mutation testing.
 
 ## Where to go next

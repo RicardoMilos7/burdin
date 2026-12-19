@@ -52,7 +52,7 @@ the `windows`, `linux`, and `macos` platform binding packages.
     pause/resume (`snd_pcm_pause`), and `/proc/asound/pcm` discovery.
   - `BackendKind.CoreAudio` (macOS default) provides live `AudioQueue` playback, capture, and HAL discovery by loading
     `AudioToolbox` (and `CoreAudio`/`CoreFoundation`) dynamically via `std.dylib.Library`, bridging zero-allocation,
-    lock-free `extern "C"` callbacks to Carrot worker threads through `RingBuffer`.
+    lock-free `c` callbacks to Carrot worker threads through `RingBuffer`.
   - `BackendKind.Null` provides a paced OS-thread virtual backend on all platforms; `OfflineRenderer` runs callbacks
     synchronously and deterministically.
   - Parameter negotiation helpers (`negotiate_wasapi_params`, `negotiate_alsa_params`, `negotiate_coreaudio_params`)

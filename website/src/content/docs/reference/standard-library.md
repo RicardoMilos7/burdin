@@ -223,7 +223,7 @@ Derived `Serialize` and `Deserialize` impls read annotations from `std.serialize
 
 ## The C bridge
 
-`extern "C"` declarations, `CPtr<T>` for raw pointers at the boundary, and `CString` and `CStr` for C strings. Every call
+`c` declarations, `CPtr<T>` for raw pointers at the boundary, and `CString` and `CStr` for C strings. Every call
 to a C function is `unsafe`. See [coming from C and C++](/coming-from/c-and-cpp/).
 
 ## Terminal helpers

@@ -190,7 +190,7 @@ c-header = "include/greet.h" # optional: a C header of the exported functions
 - `static` writes an archive: `libNAME.a` on Linux and macOS, `NAME.lib` on Windows.
 - `shared` writes a shared library: `libNAME.so` on Linux, `libNAME.dylib` on macOS, and `NAME.dll` with `NAME.lib` on
   Windows.
-- The exports are the `extern "C" fn` items that are not `priv`. A `priv` function has no C symbol.
+- The exports are the `c fn` items that are not `priv`. A `priv` function has no C symbol.
 - `carrot build` writes the artifact and, with `c-header`, the header. `carrot run` refuses a library, since it has
   nothing to run.
 - A static or shared library must not have a `src/main.ct`. An invalid `[lib]` table is error E0265.

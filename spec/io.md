@@ -19,7 +19,7 @@ let (n, from) = socket.recv_from(mut bytes, 4096)?       // parks until a datagr
 
 let addrs = net.lookup_host("localhost", 8080)?          // parks while the system resolves the name
 
-extern "C" {
+c {
     blocking fn slow_call(arg: u32): i32                // a C function that may block
 }
 let answer = unsafe { slow_call(7) }                     // inside a task: runs on a helper thread
@@ -130,10 +130,10 @@ CI), `s2_io/offload_leak_free` (the checking allocator sees no leak).
 
 ## IO4. `blocking` extern functions (decision, issue #223)
 
-An `extern "C"` declaration may carry the contextual marker `blocking` before `fn` (or before `unsafe fn`):
+An `c` declaration may carry the contextual marker `blocking` before `fn` (or before `unsafe fn`):
 
 ```
-extern "C" {
+c {
     blocking fn usleep(usec: u32): i32
 }
 ```
@@ -150,7 +150,7 @@ compiler:
 
 The rules:
 
-* `blocking` is allowed only on a declaration inside an `extern "C" { ... }` block. Anywhere else it is **E0290**.
+* `blocking` is allowed only on a declaration inside an `c { ... }` block. Anywhere else it is **E0290**.
 * A blocking declaration cannot be variadic: the thunk marshals a fixed parameter list, so it needs a fixed one. It is
   **E0290**.
 * One C symbol has one declaration and one `blocking` answer; two declarations of one symbol that disagree are

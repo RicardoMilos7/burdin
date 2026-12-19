@@ -13,7 +13,7 @@ onto Carrot in short comparison sections, with a cheat-sheet index on the right.
 - [Coming from Java](/coming-from/java/) — structs and method blocks, no JVM or inheritance, and `Result` instead of exceptions.
 - [Coming from C#](/coming-from/csharp/) — value types with no GC, LINQ-like iterator chains, and no `null` in ordinary code.
 - [Coming from Ruby](/coming-from/ruby/) — blocks as typed closures, no `nil` or exceptions, and `carrot test` instead of gems.
-- [Coming from C and C++](/coming-from/c-and-cpp/) — memory safety without manual `free`, slices instead of raw pointers, and direct `extern "C"` interop.
+- [Coming from C and C++](/coming-from/c-and-cpp/) — memory safety without manual `free`, slices instead of raw pointers, and direct `c` interop.
 
 After skimming your cheat sheet, jump into the [quickstart](/getting-started/quickstart/) or the
 [language guide](/guide/).

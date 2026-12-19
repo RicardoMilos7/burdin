@@ -22,7 +22,7 @@ installed by CI or shipped under the dependency policy (`docs/dependencies.md`).
 ## Decisions
 
 **The C bridge only where the database is a library.** The issue asked for the C bridge "where a C client exists".
-SQLite is a library, not a server: there is no protocol to speak, so `sqlite` links `libsqlite3` through `extern "C"`
+SQLite is a library, not a server: there is no protocol to speak, so `sqlite` links `libsqlite3` through `c`
 blocks, as `tls` links OpenSSL. Every server database is spoken to in Carrot instead, although C clients exist for
 most (libpq, libmysqlclient, hiredis, mongo-c-driver; SQL Server has only ODBC). The reasons, in order:
 
@@ -123,7 +123,7 @@ statement belongs to the connection that prepared it in every one of these proto
 
 - **SQ1.** The package links `sqlite3` on Unix and `winsqlite3` on Windows (`[target.unix.link]` and
   `[target.windows.link]`), and calls
-  it through `extern "C"` declarations. `sqlite.version()` is the library's version.
+  it through `c` declarations. `sqlite.version()` is the library's version.
 - **SQ2.** `sqlite.open(path)` or `Options.open()` gives a `Database`, one connection and a `db.Connection`. `Options`
   has `read_only`, `create`, `busy_timeout` (5 seconds), `statement_cache`, and `init` statements run after opening
   (`PRAGMA foreign_keys = ON` by default). Parameters are `?`, `?NNN`, `:name`, `@name`, and `$name`, bound in order.

@@ -426,7 +426,7 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0150 | Use of a `priv` item from another package |
 | E0160 | `?` used in a function whose return type is not `Option` or `Result` |
 | E0161 | Operation that requires `unsafe` used outside `unsafe` |
-| E0162 | Type or convention not allowed in an `extern "C"` declaration (parameters and results are C-compatible scalars, function pointers, or repr(C) records; also invalid union storage or packed references) |
+| E0162 | Type or convention not allowed in a `c` declaration (parameters and results are C-compatible scalars, function pointers, or : C records; also invalid union storage or packed references) |
 | E0163 | Invalid `extern` declaration: a runtime-reserved symbol, a generic function, or a signature that conflicts with an earlier declaration of the symbol |
 | E0164 | Unsupported C representation or packing alignment |
 | E0170 | Invalid test attribute: an unknown name, a repeated attribute, a value the attribute does not take, or `should_panic` with `should_fail` |
@@ -474,7 +474,7 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0260 | Invalid build configuration: a dependency has a `build.ct` that the entry package's `[build] allow` list does not name, or the list names a package that is not a dependency |
 | E0261 | A build script failed: it did not compile, could not be run, or ended with a non-zero status |
 | E0262 | Invalid generated modules: a generated path is not a module name, a generated module repeats a source module's name, or the output directory cannot be read |
-| E0263 | A declaration `carrot bindgen --export` cannot put in a C header: a name C reserves, two C names that collide, a generic struct, a struct held by value that is not `repr(C)`, or a field that is not a C identifier |
+| E0263 | A declaration `carrot bindgen --export` cannot put in a C header: a name C reserves, two C names that collide, a generic struct, a struct held by value that is not `: C`, or a field that is not a C identifier |
 | E0264 | Rust interop failed: an invalid `[rust]` table, a `[rust.crates]` path with no crate, a toolchain that is not the pinned one, a `cargo` or rustdoc failure, or a shim that did not build (including a failed layout check) |
 | E0265 | Invalid library configuration: a `[lib]` key or `kind` that is not known or not a string, a `c-header` that is not a relative path or that a `source` library has, or a static or shared library with a `src/main.ct` (spec/library.md, LB1 and LB4) |
 | E0270 | An allocator-aware container whose allocator type does not implement `Allocator` |
@@ -482,7 +482,7 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0272 | A container with a stored allocator created with `new`, `from_iter`, or `from`, which have no allocator value to store; it is made with `new_in` |
 | E0280 | A value that is not `Send` (or not `Sync`) given to something that needs it: a task or thread whose closure moves or borrows one, a `Channel<T>` of one, or a call whose type argument misses a `Send` or `Sync` bound. The message names the field or capture that makes it so |
 | E0281 | An invalid `Send` or `Sync` implementation: one not written `unsafe`, an `unsafe` block for an interface other than `Send`, `Sync`, `Iterator`, or `DoubleEndedIterator`, or one that gives a method |
-| E0290 | An invalid `blocking` marker: on a declaration that is not an `extern "C"` function, on a variadic declaration, or two declarations of one C symbol that disagree about it |
+| E0290 | An invalid `blocking` marker: on a declaration that is not a `c` function, on a variadic declaration, or two declarations of one C symbol that disagree about it |
 | E0291 | An invalid serialization derive annotation: an unknown `rename_all` / `rename_all_fields` case convention, duplicate serialized or deserialized field/variant names after renaming or aliasing, `#[transparent]` on a struct without exactly one non-skipped field, conflicting enum representation annotations (`#[tag]` with `#[untagged]`, `#[content]` without `#[tag]`), `#[other]` on a non-unit variant or repeated, or an empty function/type path |
 | E0300 | A `#!` shebang line anywhere but the first line of a file |
 | E0301 | Warning: a form the package's edition deprecates and the next edition removes; the fix writes the replacement (`spec/fix.md`, FX11). In the edition that removes the form, a use is E0002 with the same fix |
@@ -784,7 +784,7 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     driver reruns the script only when the script, the manifest, the compiler binary, or an input changed; the
     inputs are the files the script lists in `<out>/inputs` plus the files its `embed` calls read, and the cache key
     records their contents per package and profile. `carrot bindgen <header> --out <file>` is the minimal C
-    declaration generator a script may invoke: functions as `extern "C"`, `repr(C)` structs, typedefs, enums and
+    declaration generator a script may invoke: functions as `c`, `: C` structs, typedefs, enums and
     object-like `#define`s. `spec/build-scripts.md` BS1-BS8, `tests/m22_build/`.
 
 30. **Allocators, arenas, and `Shared`.** The allocator is an ordinary value and an ordinary generic parameter:
@@ -813,8 +813,8 @@ These extend the list above; they are settled in `spec/` and witnessed by the st
     `spec/allocators.md` AL1-AL10, `tests/m23_allocators/`, `tests/runner/leaks/`.
 
 31. **Derived interfaces follow the name.** A struct, enum, or error enum lists the interfaces it implements by
-    itself after its name and generic parameters: `struct Pair<T>: Copy, Clone, Eq repr(C) { ... }`, with `,`
-    between names and before `repr(C)`. A name may be a built-in derive, a `derive` declaration, or an interface
+    itself after its name and generic parameters: `struct Pair<T>: C, Copy, Clone, Eq { ... }`, with `,`
+    between names and before `: C`. A name may be a built-in derive, a `derive` declaration, or an interface
     whose methods all have default bodies (the declaration then implements it as an empty `Type: Iface {}` would).
     On a generic type each type parameter needs the interface too, as for every derive. An interface with a method
     that has no default (`Drop`, `From`, `Display`, ...) is E0234; a name that is none of these is E0002. The old
@@ -923,10 +923,10 @@ m04_ m05_ m06_ m07_ m08_ m09_ m10_ m11_` prints them; fixtures outside those fol
 | `m05_ownership` | 18 | moves, reassignment, partial and conditional moves, drop order and flags, `Heap` |
 | `m06_conventions` | 43 | `mut`/`own`, exclusivity, borrows, views, return origins, E0120/E0121/E0122 |
 | `m07_generics` | 12 | monomorphization, bounds, interfaces, defaults, `requires`, derives, E0140/E0141/E0142 |
-| `m08_modules` | 6 | files and folders as modules, `use`, `priv` in and across packages, `extern "C"`, E0150/E0161 |
+| `m08_modules` | 6 | files and folders as modules, `use`, `priv` in and across packages, `c`, E0150/E0161 |
 | `m09_stdlib` | 15 | `Option`/`Result`/`?`, `String`, `List`, `Map`, file I/O, process and environment |
 | `m10_test_runner` | 5 | `test` blocks, counts, failed names, abort recovery, stripping from builds |
-| `m11_llvm` | 1 | the LLVM C API through `extern "C"` and `CPtr`; target initialization, host object emission, linking with the host C compiler, and execution |
+| `m11_llvm` | 1 | the LLVM C API through `c` and `CPtr`; target initialization, host object emission, linking with the host C compiler, and execution |
 | **Total** | **134** | |
 
 ### Decision tests (issue #21)
@@ -958,7 +958,7 @@ rule; the existing tests listed in that section remain the main coverage, and th
 
 Settling them also fixed four implementation gaps: `Drop` now rejects a read-only or `own` receiver (E0003),
 `CPtr.null` rejects arguments (E0004), `<`/`<=`/`>`/`>=` work on `str` and `String` (they previously crashed in
-code generation; `std/src/text`), and an invalid `extern "C"` type or convention has its own code, E0162
+code generation; `std/src/text`), and an invalid `c` type or convention has its own code, E0162
 (`m08_modules/extern_signature`).
 
 ## Intentional choices and deviations
@@ -1108,10 +1108,10 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
 - **C bridge surface.** `CPtr<T>` (with `null`, `is_null`, load/store through `*p`, `==`/`!=`, offsets `p ± n` and
   `p - q`, and casts to/from integers and other `CPtr` types), `CChar` (`i8`), `CSize` (`usize`), `CVoid` (only
   behind a pointer), `CString` (with a deep `clone`), `CStr` (an alias for `CPtr<CChar>`), `CString.from(str)`,
-  `.as_ptr()`, `CPtr.null()` (no arguments), and `CStr.to_string(ptr): String`. `struct Name repr(C)` has the C field
-  order/padding/alignment and reports it with `Type.size()`/`Type.align()`. `extern "C"` parameters and results are
-  integers, floats, and `CPtr`; `...` passes extra C-ABI arguments; `extern "C" fn` exports a Carrot function under
-  its plain symbol. C-compatible `repr(C)` records cross by value (CA1–CA3), C `_Bool` is declared `u8`,
+  `.as_ptr()`, `CPtr.null()` (no arguments), and `CStr.to_string(ptr): String`. `struct Name: C` has the C field
+  order/padding/alignment and reports it with `Type.size()`/`Type.align()`. `c` parameters and results are
+  integers, floats, and `CPtr`; `...` passes extra C-ABI arguments; `c fn` exports a Carrot function under
+  its plain symbol. C-compatible `: C` records cross by value (CA1–CA3), C `_Bool` is declared `u8`,
   and C `char` is `CChar`. Issues #72-#76, #489, #490; [standard library](../spec/stdlib.md);
   `m08_modules/unit/src/cptr_operations.ct`, `m08_modules/c_abi_structs.ct`, `m08_modules/c_out_parameter.ct`, `m08_modules/unit/src/cstring_clone.ct`,
   `export_c_abi`, `extern_signature.ct`, `export_c_abi_invalid.ct`.

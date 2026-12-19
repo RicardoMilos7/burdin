@@ -2,7 +2,7 @@
 
 This file is the behavior of the `mmap` official package: read-only and read-write memory maps (issue #594). It is
 an ordinary Carrot package in `packages/mmap`, reached with `use mmap` and no manifest entry (`packages.md`, PKG15).
-It calls the operating system directly through `extern "C"` (`stdlib.md`, "C bridge"), behind compile-time `if
+It calls the operating system directly through `c` (`stdlib.md`, "C bridge"), behind compile-time `if
 target.os == ...` branches (`const-eval.md`, CE4), so each target references only its own system's symbols.
 
 ```

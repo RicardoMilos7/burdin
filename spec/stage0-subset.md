@@ -57,7 +57,7 @@ the executable form. Two decisions worth calling out here:
 | Heap | `Heap<T>` on C `malloc`/`free` | S |
 | Errors | `Option`, `Result<T, E>` with explicit `E`, `?` with `From`, `orelse` with a default value, `unwrap`, `expect`; panics abort | M |
 | Modules | Files as modules, `use` with braces and `as`, `priv`, re-exports from the package root, a prelude; one package with a minimal `carrot.toml` | M |
-| Unsafe and C | `unsafe`/`unsafe fn`, `extern "C"` blocks and exported functions, `CPtr<T>` operations, `repr(C)` structs, used for libc and the LLVM C API | M |
+| Unsafe and C | `unsafe`/`unsafe fn`, `c` blocks and exported functions, `CPtr<T>` operations, `: C` structs, used for libc and the LLVM C API | M |
 | Tests | `test` blocks with `[ignore]`, `[timeout(ms)]`, `[should_panic]`, and `[should_fail]` attributes, `assert` and `assert_eq` returning errors, a concurrent runner with captured output and per-test processes | M |
 | Diagnostics and driver | Spans, error codes (see `../tests/README.md`), `carrot build`, `run`, `test` | M |
 
@@ -78,7 +78,7 @@ Written mostly in Carrot itself on top of `unsafe` and C's `malloc`, so it also 
 | Output | `print`, `println`, `eprint`, `eprintln` taking `str` |
 | Files and process | `read_to_string`, `write_file`, `env.args()`, `process.exit`, running a child process |
 | Errors | `IoError`, `AssertError`, `panic`, `unreachable` |
-| C bridge | `CPtr<T>` (with `null`, `is_null`, load/store, comparison, offsets, and casts), `CChar`, `CSize`, `CVoid`, `CString` (with `clone`), `CStr` (a `std` alias for `CPtr<CChar>`, not a view type), `repr(C)` structs with `size()`/`align()`, variadic declarations, exported `extern "C" fn`, and hand-written `extern` declarations for libc and the LLVM C API |
+| C bridge | `CPtr<T>` (with `null`, `is_null`, load/store, comparison, offsets, and casts), `CChar`, `CSize`, `CVoid`, `CString` (with `clone`), `CStr` (a `std` alias for `CPtr<CChar>`, not a view type), `: C` structs with `size()`/`align()`, variadic declarations, exported `c fn`, and hand-written `extern` declarations for libc and the LLVM C API |
 
 **Language items** the Rust compiler knows by name: `Copy`, `Clone`, `Drop`, `Eq`, `Ord`, `Hash`, `From`, `Option`, `Result`,
 the range types, and the intrinsics behind `str` and `[T]`. Everything else is ordinary library code. The exact
@@ -127,7 +127,7 @@ Each milestone is a vertical slice. It is done when every test in its folder (an
 | 5 | `m05_ownership` | Moves, `Drop`, drop order and flags, `Heap` | Drop order exact, including early return and conditional moves; use after move rejected |
 | 6 | `m06_conventions` | `mut`, `own`, `&T`, `str`, `[T]`, exclusivity, single-source return | Every program compiles or is rejected exactly as written |
 | 7 | `m07_generics` | Monomorphization, interfaces, `requires`, derives, orphan rule | Generic stack and `max_of` work; derived `Eq`, `Ord`, `Hash` behave |
-| 8 | `m08_modules` | Files as modules, `use`, `priv`, `extern "C"`, `CPtr<T>` | Multi-file program runs; `priv` across packages rejected; libc call works |
+| 8 | `m08_modules` | Files as modules, `use`, `priv`, `c`, `CPtr<T>` | Multi-file program runs; `priv` across packages rejected; libc call works |
 | 9 | `m09_stdlib` | `Option`, `Result`, `?`, `String`, `List`, `Map`, file I/O, processes | Word count and tokenizer pass |
 | 10 | `m10_test_runner` | `test` blocks and attributes, assert errors, per-test processes, driver commands | The runner reports passed, failed, and ignored counts correctly, including after an abort |
 | 11 | `m11_llvm` | LLVM C API from Carrot (a large, real C library through `extern`) | A Carrot program builds and verifies a function returning 42, emits a host object, links it with the host C compiler, and runs the resulting executable. Then stage 0 is complete and stage 1 starts |

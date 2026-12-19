@@ -11,13 +11,13 @@ type ShapeKind = i32
 const SHAPE_POINT: i32 = 0
 const SHAPE_LINE: i32 = 5
 const SHAPE_POLY: i32 = 6
-struct Vec2: Copy repr(C) {
+struct Vec2: C, Copy {
     x: f64
     y: f64
 }
 priv const VEC2_SIZE_CHECK: () = if Vec2.size() == 16 { } else { panic("`Vec2` must have size 16, as in the C header") }
 priv const VEC2_ALIGN_CHECK: () = if Vec2.align() == 8 { } else { panic("`Vec2` must have alignment 8, as in the C header") }
-struct Shape: Copy repr(C) {
+struct Shape: C, Copy {
     id: shape_id
     kind: ShapeKind
     points: [Vec2; 4]
@@ -33,34 +33,34 @@ type Color = i32
 const COLOR_RED: i32 = 0
 const COLOR_GREEN: i32 = -1
 const COLOR_BLUE: i32 = 7
-struct Tagged: Copy repr(C) {
+struct Tagged: C, Copy {
     a: i8
     b: i64
     c: i16
 }
 priv const TAGGED_SIZE_CHECK: () = if Tagged.size() == 24 { } else { panic("`Tagged` must have size 24, as in the C header") }
 priv const TAGGED_ALIGN_CHECK: () = if Tagged.align() == 8 { } else { panic("`Tagged` must have alignment 8, as in the C header") }
-struct Rect_origin: Copy repr(C) {
+struct Rect_origin: C, Copy {
     x: i32
     y: i32
 }
 priv const RECT_ORIGIN_SIZE_CHECK: () = if Rect_origin.size() == 8 { } else { panic("`Rect_origin` must have size 8, as in the C header") }
 priv const RECT_ORIGIN_ALIGN_CHECK: () = if Rect_origin.align() == 4 { } else { panic("`Rect_origin` must have alignment 4, as in the C header") }
-struct Rect: Copy repr(C) {
+struct Rect: C, Copy {
     origin: Rect_origin
     width: i32
     height: i32
 }
 priv const RECT_SIZE_CHECK: () = if Rect.size() == 16 { } else { panic("`Rect` must have size 16, as in the C header") }
 priv const RECT_ALIGN_CHECK: () = if Rect.align() == 4 { } else { panic("`Rect` must have alignment 4, as in the C header") }
-struct List repr(C) { }
-struct Pair: Copy repr(C) {
+struct List: C { }
+struct Pair: C, Copy {
     first: i32
     second: i32
 }
 priv const PAIR_SIZE_CHECK: () = if Pair.size() == 8 { } else { panic("`Pair` must have size 8, as in the C header") }
 priv const PAIR_ALIGN_CHECK: () = if Pair.align() == 4 { } else { panic("`Pair` must have alignment 4, as in the C header") }
-extern "C" {
+c {
     fn shape_new(kind: ShapeKind, color: Color): shape_id
     fn shape_free(shape: CPtr<Shape>)
     fn shape_points(shape: CPtr<Shape>, out: CPtr<Vec2>, capacity: shape_count): shape_count

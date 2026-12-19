@@ -36,7 +36,7 @@ impl Ty {
                     args.push("...".into());
                 }
                 format!(
-                    "extern \"C\" fn({}): {}",
+                    "c fn({}): {}",
                     args.join(", "),
                     if **ret == Ty::Void { "()".into() } else { ret.carrot() }
                 )
@@ -66,7 +66,7 @@ pub struct Function {
 /// How a struct or union reaches Carrot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Layout {
-    /// A `repr(C)` struct with the same fields: Carrot's layout equals C's.
+    /// A `: C` struct with the same fields: Carrot's layout equals C's.
     Natural,
     /// A C record whose fields use a capped alignment.
     Packed(u64),
@@ -151,7 +151,7 @@ impl Module {
             }
         }
         if !self.functions.is_empty() {
-            text.push_str("extern \"C\" {\n");
+            text.push_str("c {\n");
             for function in &self.functions {
                 if let Some(original) = &function.wrapper_of {
                     text.push_str(&format!("    // a wrapper for the static inline function `{original}`\n"));
@@ -180,19 +180,22 @@ fn render_function(function: &Function) -> String {
 
 fn render_record(record: &Record, text: &mut String) {
     let name = &record.name;
-    let derives =
-        if record.is_copy && !(record.is_union && matches!(record.layout, Layout::Natural)) { ": Copy" } else { "" };
+    let layout = if record.is_copy && !(record.is_union && matches!(record.layout, Layout::Natural)) {
+        ": C, Copy"
+    } else {
+        ": C"
+    };
     match &record.layout {
         Layout::Natural | Layout::Packed(_) => {
             if let Some(note) = &record.note {
                 text.push_str(&format!("// {note}\n"));
             }
             let kind = if record.is_union { "union" } else { "struct" };
-            let repr = match record.layout {
-                Layout::Packed(n) => format!("C, packed({n})"),
-                _ => "C".into(),
-            };
-            text.push_str(&format!("{kind} {name}{derives} repr({repr}) {{\n"));
+            text.push_str(&format!("{kind} {name}{layout}"));
+            if let Layout::Packed(n) = record.layout {
+                text.push_str(&format!(" repr(packed({n}))"));
+            }
+            text.push_str(" {\n");
             for field in &record.fields {
                 text.push_str(&format!("    {}: {}\n", field.name, field.ty.carrot()));
             }
@@ -213,16 +216,16 @@ fn render_record(record: &Record, text: &mut String) {
             let word = word_for_alignment(record.align).unwrap_or("u8");
             let count = record.size / record.align.max(1);
             if count == 0 {
-                text.push_str(&format!("struct {name}{derives} repr(C) {{ }}\n"));
+                text.push_str(&format!("struct {name}{layout} {{ }}\n"));
             } else {
-                text.push_str(&format!("struct {name}{derives} repr(C) {{\n    bytes: [{word}; {count}]\n}}\n"));
+                text.push_str(&format!("struct {name}{layout} {{\n    bytes: [{word}; {count}]\n}}\n"));
             }
         }
         Layout::Opaque { reason } => {
             if let Some(reason) = reason {
                 text.push_str(&format!("// `{name}` is declared without fields because {reason}\n"));
             }
-            text.push_str(&format!("struct {name} repr(C) {{ }}\n"));
+            text.push_str(&format!("struct {name}: C {{ }}\n"));
         }
     }
     if !matches!(record.layout, Layout::Opaque { .. }) {
@@ -284,7 +287,7 @@ mod tests {
         assert_eq!(Ty::Ptr(Box::new(Ty::Void)).carrot(), "CPtr<CVoid>");
         assert_eq!(
             Ty::FnPtr { params: vec![Ty::Prim("i32")], ret: Box::new(Ty::Prim("i32")), variadic: false }.carrot(),
-            "extern \"C\" fn(i32): i32"
+            "c fn(i32): i32"
         );
         assert_eq!(Ty::Array(Box::new(Ty::Prim("u8")), 16).carrot(), "[u8; 16]");
         assert_eq!(Ty::Ptr(Box::new(Ty::Named("Node".into()))).carrot(), "CPtr<Node>");
@@ -294,7 +297,7 @@ mod tests {
     fn a_natural_struct_is_repr_c_with_a_size_check() {
         let mut text = String::new();
         render_record(&pair(), &mut text);
-        assert!(text.starts_with("struct Pair: Copy repr(C) {\n    first: i32\n    second: i32\n}\n"), "{text}");
+        assert!(text.starts_with("struct Pair: C, Copy {\n    first: i32\n    second: i32\n}\n"), "{text}");
         assert!(text.contains("priv const PAIR_SIZE_CHECK: () = if Pair.size() == 8 { } else { panic("), "{text}");
         assert!(text.contains("priv const PAIR_ALIGN_CHECK: () = if Pair.align() == 4 { } else { panic("), "{text}");
     }
@@ -314,7 +317,7 @@ mod tests {
         };
         let mut text = String::new();
         render_record(&record, &mut text);
-        assert!(text.contains("struct Value: Copy repr(C) {\n    bytes: [u64; 1]\n}\n"), "{text}");
+        assert!(text.contains("struct Value: C, Copy {\n    bytes: [u64; 1]\n}\n"), "{text}");
         assert!(text.contains("// members: `i`: i32, `d`: f64"), "{text}");
         assert!(text.contains("Value.size() == 8"), "{text}");
     }
@@ -334,7 +337,7 @@ mod tests {
         };
         let mut text = String::new();
         render_record(&record, &mut text);
-        assert_eq!(text, "struct Handle repr(C) { }\n");
+        assert_eq!(text, "struct Handle: C { }\n");
     }
 
     #[test]
@@ -362,7 +365,7 @@ mod tests {
         assert!(text.contains("// bindgen: `x` was skipped because it is not representable\n"), "{text}");
         assert!(text.contains("const ANSWER: i32 = 42\ntype Handle = CPtr<CVoid>\n"), "{text}");
         assert!(
-            text.contains("extern \"C\" {\n    fn open(path: CPtr<CChar>, ...): i32\n    fn close()\n}\n"),
+            text.contains("c {\n    fn open(path: CPtr<CChar>, ...): i32\n    fn close()\n}\n"),
             "{text}"
         );
     }

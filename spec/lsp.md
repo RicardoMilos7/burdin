@@ -332,7 +332,7 @@ Tests: `hover_shows_signatures_types_and_docs`, `hover_shows_the_callee_of_an_in
   and the derives an official package's root exports (`Args` of `args`, `Asn1` of `x509`), and nothing else.
   Accepting a derive of an official package the file does not import adds its `use` with the package's types the
   derive's body names and the file does not import yet, since a derive's body resolves where it is applied
-  (`spec/reflection.md`, RFL8): `use args.{Args, Command}`, or `use args.Args` when `Command` is imported. Directly after the type's name nothing is offered (the list's `:`, `repr(C)`, or the body comes
+  (`spec/reflection.md`, RFL8): `use args.{Args, Command}`, or `use args.Args` when `Command` is imported. Directly after the type's name nothing is offered (the list's `:`, `: C`, or the body comes
   next), and a `:` inside the generic parameters starts a bound, not the list. The name a `struct`, `enum`,
   `interface`, or `fn` is introducing gets no completion.
 - **Where a type is written** (issue #849): after the `:` of a `let` or `const` annotation, of a function parameter

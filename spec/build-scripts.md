@@ -131,7 +131,7 @@ rather than one expression. They are preceded by any diagnostics of the script i
 ## BS7. `bindgen` from a build script
 
 A build script may invoke the full `carrot bindgen`, which reads the C header through libclang and writes a Carrot
-module of raw declarations: `extern "C"` prototypes, `repr(C)` structs with a compile-time layout check, typedefs,
+module of raw declarations: `c` prototypes, `: C` structs with a compile-time layout check, typedefs,
 enumerations, constants from object-like macros, and C wrappers for `static inline` functions
 ([`spec/bindgen.md`](bindgen.md)). Nothing about the tool changes when a script runs it; the driver has already put
 `carrot` first on `PATH`, and the script's working directory is its package, so relative paths resolve there.

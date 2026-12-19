@@ -3,7 +3,7 @@
 The `tls` package (stage 3, issue #262, with #322 the backend decision and binding, #323 the client, and #324 the
 server and the tests; `packages/tls`). It is an ordinary official package (`spec/packages.md`, PKG15-PKG18) whose
 engine is OpenSSL 3, called through the C bridge (`spec/stdlib.md`, "C interop"; `spec/bindgen.md`) and written as
-hand-made `extern "C"` declarations. This page says what the package is built on, what it exposes, and which test
+hand-made `c` declarations. This page says what the package is built on, what it exposes, and which test
 witnesses each rule. The rule IDs are TLS1-TLS8. Phase A (issue #322) landed TLS1, TLS2, and TLS7 and the bindings; phase B (#323, #324)
 landed TLS3-TLS6: certificates and keys, the client and server configurations, the stream, and the in-process tests.
 

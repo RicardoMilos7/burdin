@@ -937,13 +937,13 @@ fn main() {}
 
 ## E0161: Operation that requires `unsafe` outside `unsafe`
 
-Calling an `extern "C"` function, an `unsafe fn`, or an `unsafe` interface method needs an `unsafe` block (or an
+Calling a `c` function, an `unsafe fn`, or an `unsafe` interface method needs an `unsafe` block (or an
 `unsafe fn` body). So does any raw-pointer operation: creating, holding, passing, moving, dereferencing, testing
 (`.is_null()`), comparing, offsetting, or casting a `CPtr` value.
 
 <!-- error-example: E0161 -->
 ```carrot
-extern "C" {
+c {
     fn abs(x: i32): i32
 }
 
@@ -956,10 +956,10 @@ fn main() {
 **How to fix:** wrap the call in `unsafe { ... }`, or mark the enclosing function `unsafe` if the whole body
 should carry the requirement.
 
-## E0162: Type or convention not allowed in an `extern "C"` declaration
+## E0162: Type or convention not allowed in a `c` declaration
 
 Parameters and results may be integers up to 64 bits, floats, raw or C function pointers, and
-`repr(C)` records whose fields are recursively C-compatible and have no destructor. Non-C records,
+`: C` records whose fields are recursively C-compatible and have no destructor. Non-C records,
 Carrot owning types, and root `bool` values are rejected. C `_Bool` uses `u8`.
 Declarations have no generics, receiver, or `mut`/`own` convention markers. Exported definitions
 follow the same type rules and reject `...`. This code also reports non-Copy union fields,
@@ -967,7 +967,7 @@ union destructors, invalid union literals, and references into packed records or
 
 <!-- error-example: E0162 -->
 ```carrot
-extern "C" {
+c {
     fn takes_string(s: String): usize //~ E0162
 }
 
@@ -986,7 +986,7 @@ at the offending name.
 
 <!-- error-example: E0163 -->
 ```carrot
-extern "C" {
+c {
     fn carrot_rt_panic(): i32 //~ E0163
 }
 
@@ -999,8 +999,8 @@ every declaration of one symbol use the same signature. The first declaration de
 
 ## E0164: Unsupported `repr`
 
-Supported layouts are `repr(C)`, `repr(C, packed)`, and `repr(C, packed(N))`.
-The packing cap must be 1, 2, 4, 8, or 16. A union requires plain `repr(C)`.
+Supported layouts are `: C`, `: C repr(packed)`, and `: C repr(packed(N))`.
+The packing cap must be 1, 2, 4, 8, or 16. A union requires plain `: C`.
 
 <!-- error-example: E0164 -->
 ```carrot
@@ -1013,7 +1013,7 @@ fn main() {}
 ```
 <!-- /error-example -->
 
-**How to fix:** write `repr(C)`, or remove the marker to keep the default layout.
+**How to fix:** put `C` in the record’s interface list. For a packed struct, write `: C repr(packed)` or `: C repr(packed(N))`. Remove the layout clause for an ordinary struct.
 
 ## E0170: Invalid test attribute
 
@@ -1471,7 +1471,7 @@ A parameter written `name: Type = expr` declares a value the call may omit. The 
 at compile time at the declaration against the parameter's type, with the same rules as `const`, and the function's
 parameters and `self` are not in scope in it. A default may not depend on a type parameter, may not be declared on a
 `&mut` parameter (which is the caller's place, not a value), may not appear in an interface method signature (shared by
-every implementation), and may not appear in an `extern "C"` declaration. The parameters with defaults must be the
+every implementation), and may not appear in a `c` declaration. The parameters with defaults must be the
 trailing ones: a default before a required parameter would make a positional call ambiguous. `spec/arguments.md`
 AG1-AG3 and AG5.
 
@@ -2061,10 +2061,10 @@ fn main() {} //~ E0262
 
 ## E0263: A declaration that cannot be exported to a C header
 
-`carrot bindgen --export` writes a C header for the `extern "C" fn`s of a package, the `repr(C)` structs they reach,
+`carrot bindgen --export` writes a C header for the `c fn`s of a package, the `: C` structs they reach,
 and the constants those modules declare. Some declarations have no C form: a name C reserves (`int`, `double`) or
 one that is not a C identifier, two declarations that would share a C name, a generic struct, a struct held by value
-that is not `repr(C)`, or a field whose name C cannot declare. Every offending declaration is reported, and no header
+that is not `: C`, or a field whose name C cannot declare. Every offending declaration is reported, and no header
 is written. `spec/bindgen.md` BG10 and BG11.
 
 <!-- error-example: E0263 target=. mode=export -->
@@ -2078,15 +2078,15 @@ struct Loose {
     a: i32
 }
 
-struct Holder repr(C) {
+struct Holder: C {
     loose: Loose
 }
 
-extern "C" fn holder_value(h: CPtr<Holder>): i32 { //~ E0263
+c fn holder_value(h: CPtr<Holder>): i32 { //~ E0263
     0
 }
 
-extern "C" fn int(x: i32): i32 { //~ E0263
+c fn int(x: i32): i32 { //~ E0263
     x
 }
 
@@ -2095,7 +2095,7 @@ fn main() {}
 <!-- /error-example -->
 
 **How to fix:** rename the declaration to a C identifier C does not reserve (and keep C names unique across the
-package), use a concrete struct instead of a generic one, mark a struct that C holds by value `repr(C)`, and rename
+package), use a concrete struct instead of a generic one, mark a struct that C holds by value `: C`, and rename
 any field that is not a C identifier.
 
 ## E0264: Rust interop failed
@@ -2264,7 +2264,7 @@ compiler derive the interface from the fields.
 
 ## E0290: Invalid `blocking` marker
 
-`blocking` marks an `extern "C"` function declaration as one that may block its thread, so a call to it runs on the
+`blocking` marks a `c` function declaration as one that may block its thread, so a call to it runs on the
 helper pool and parks the calling task (`spec/io.md`, IO4). The marker is allowed only there, only on a declaration
 whose parameters are fixed, and every declaration of one C symbol must agree about it.
 
@@ -2277,7 +2277,7 @@ fn main() {}
 <!-- /error-example -->
 
 **How to fix:** write a helper with an ordinary body when the call does not block, or declare the C function inside
-an `extern "C" { ... }` block and mark the declaration there. A variadic declaration cannot be `blocking`, because
+an `c { ... }` block and mark the declaration there. A variadic declaration cannot be `blocking`, because
 the thunk marshals a fixed argument list, and every declaration of one C symbol must agree about the marker.
 
 ## E0291: Invalid serialization derive annotation

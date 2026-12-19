@@ -3,15 +3,15 @@ title: Calling C and loading shared libraries
 description: Typed callbacks, C records, foreign threads, and owned shared-library handles.
 ---
 
-Carrot calls the platform C ABI inside `unsafe`. Use `extern "C" fn(A): R`
+Carrot calls the platform C ABI inside `unsafe`. Use `c { ... }` to group declarations, a bodyless `c fn` for one declaration, or `c fn` with a body to export a function to C. Use `c fn(A): R`
 for a nullable C function pointer. These pointers are Copy and occupy one machine
 word. A named C declaration or definition can be assigned to one. Capturing
 closures and generic functions cannot cross this boundary.
 
 ```carrot
-type Callback = extern "C" fn(i32): i32
-extern "C" { fn abs(value: i32): i32 }
-extern "C" fn increment(value: i32): i32 { value + 1 }
+type Callback = c fn(i32): i32
+c fn abs(value: i32): i32
+c fn increment(value: i32): i32 { value + 1 }
 fn main() {
     unsafe {
         let callback: Callback = increment
@@ -30,7 +30,7 @@ signature. A trailing `...` declares a variadic signature. Extra `f32` arguments
 promote to `f64`, and integers narrower than 32 bits promote to `i32`.
 The constant interpreter reports C calls as operations requiring native execution.
 
-C-compatible `repr(C)` records can be passed and returned by value. Fields may be
+C-compatible `: C` records can be passed and returned by value. Fields may be
 C scalars, pointers, nested C records, or arrays of these. Records with `Drop`,
 non-C records, and owning Carrot types remain E0162. The compiler handles register
 classification, homogeneous floating aggregates, and indirect results for each
@@ -43,8 +43,8 @@ Packed records cap field alignment: `packed` means one byte, and `packed(N)` acc
 references into those fields are E0162.
 
 ```carrot
-union Number repr(C) { integer: u32, real: f32 }
-struct Packed repr(C, packed) { tag: u8, value: i32 }
+union Number: C { integer: u32, real: f32 }
+struct Packed: C repr(packed) { tag: u8, value: i32 }
 fn main() {
     let number = Number { real: 1.0 }
     assert_eq(unsafe { number.integer }, 1065353216)
@@ -75,7 +75,7 @@ fn main() {
         else { "libc.so.6" }
     let library = Library.open_system(name).unwrap()
     unsafe {
-        let abs_fn = library.symbol("abs").unwrap() as extern "C" fn(i32): i32
+        let abs_fn = library.symbol("abs").unwrap() as c fn(i32): i32
         assert_eq(abs_fn(-42), 42)
         assert(library.symbol("carrot_missing_symbol_1768").is_err())
     }

@@ -2,7 +2,7 @@
 
 This file is the behavior of the `filelock` official package: shared and exclusive advisory file locks (issue #594).
 It is an ordinary Carrot package in `packages/filelock`, reached with `use filelock` and no manifest entry
-(`packages.md`, PKG15). It calls the operating system directly through `extern "C"` (`stdlib.md`, "C bridge"),
+(`packages.md`, PKG15). It calls the operating system directly through `c` (`stdlib.md`, "C bridge"),
 behind compile-time `if target.os == ...` branches (`const-eval.md`, CE4), so each target references only its own
 system's symbols.
 
