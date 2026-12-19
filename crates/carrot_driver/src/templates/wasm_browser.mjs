@@ -1,5 +1,6 @@
 // Carrot browser target loader. Use the same module in a browser, a worker, or Node.
-const DEFAULT_SOURCE = new URL(import.meta.url.replace(/\.mjs(?:[?#].*)?$/, ".wasm"));
+const MODULE_SUFFIX = typeof CARROT_CUSTOM_OUTPUT_NAME === "undefined" ? ".wasm" : "";
+const DEFAULT_SOURCE = new URL(import.meta.url.replace(/\.mjs(?:[?#].*)?$/, MODULE_SUFFIX));
 const NODE = typeof process !== "undefined" && Boolean(process.versions?.node);
 
 const BAD_ARGUMENT = -1;

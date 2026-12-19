@@ -103,7 +103,7 @@ fn check_loader_output(loader: &Path) -> Result<(), String> {
     ))
 }
 
-fn write_loader(loader: &Path) -> Result<(), String> {
+fn write_loader(loader: &Path, module: &Path) -> Result<(), String> {
     static NONCE: AtomicU64 = AtomicU64::new(0);
     let nonce = NONCE.fetch_add(1, Ordering::Relaxed);
     let mut name = loader.as_os_str().to_os_string();
@@ -116,6 +116,9 @@ fn write_loader(loader: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot stage browser loader `{}`: {error}", loader.display()))?;
     let result = (|| {
         file.write_all(GENERATED)?;
+        if module.extension().is_none_or(|extension| extension != "wasm") {
+            file.write_all(b"const CARROT_CUSTOM_OUTPUT_NAME = true;\n")?;
+        }
         file.write_all(include_bytes!("templates/wasm_browser.mjs"))?;
         drop(file);
         std::fs::rename(&staged, loader)
@@ -144,7 +147,7 @@ pub(crate) fn link(objects: &[PathBuf], output: &Path, opts: &LinkOptions) -> Re
             String::from_utf8_lossy(&out.stderr),
         ));
     }
-    write_loader(&loader)
+    write_loader(&loader, output)
 }
 
 #[cfg(test)]
