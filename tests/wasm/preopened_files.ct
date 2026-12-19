@@ -1,12 +1,41 @@
 // A successful round trip must be confined to the Wasmtime runner's preopened directory.
 use std.fs
+use std.io.IoErrorKind
+use std.rw.SeekFrom
 
 fn main() {
     fs.create_dir("nested").unwrap()
+    fs.create_dir("nested/child").unwrap()
     fs.write("nested/α.bin", [0 as u8, 255, 13, 10][0..4]).unwrap()
     fs.rename("nested/α.bin", "nested/final.bin").unwrap()
+
+    let meta = fs.metadata("nested/final.bin").unwrap()
+    assert(meta.is_file())
+    assert_eq(meta.size, 4)
+    assert(fs.metadata("nested/child").unwrap().is_dir())
+    assert_eq(fs.read("nested/α.bin").unwrap_err().kind(), IoErrorKind.NotFound)
+
+    let mut files = 0
+    let mut dirs = 0
+    for entry in fs.read_dir_entries("nested").unwrap() {
+        let entry = entry.unwrap()
+        if entry.name.as_str() == "final.bin" && entry.is_file() {
+            files = files + 1
+        } else if entry.name.as_str() == "child" && entry.is_dir() {
+            dirs = dirs + 1
+        }
+    }
+    assert_eq(files, 1)
+    assert_eq(dirs, 1)
+
+    let mut file = fs.File.open("nested/final.bin").unwrap()
+    assert_eq(file.seek(SeekFrom.End(-2)).unwrap(), 2)
+    let mut tail = List<u8>.new()
+    file.read_exact(&mut tail, 2).unwrap()
+    file.close().unwrap()
+    assert_eq(tail, List<u8>.from([13 as u8, 10]))
+
     let bytes = fs.read("nested/final.bin").unwrap()
     assert_eq(bytes, List<u8>.from([0 as u8, 255, 13, 10]))
-    assert(!fs.exists("nested/α.bin"))
     println("files")
 }
