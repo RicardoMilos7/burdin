@@ -44,7 +44,7 @@ class Runner(private val executable: Path, private val timeoutMillis: Long = 10_
         require(methodName.matches(operation)) { "Invalid Carrot operation name" }
         val payload = Json.encodeToString(requestSerializer, request).encodeToByteArray()
         if (payload.size > LIMIT) throw CallException.Limit()
-        val scratch = Files.createTempDirectory("carrot-kotlin-")
+        val scratch = Files.createTempDirectory("carrot-kotlin-").toAbsolutePath()
         try {
             val requestFile = scratch.resolve("request.json")
             val reply = scratch.resolve("response.json")
