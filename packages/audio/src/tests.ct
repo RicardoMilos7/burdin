@@ -702,7 +702,15 @@ test "Backend discovery, /proc/asound/pcm parsing, and negotiation helpers" {
                 assert_eq(stream.backend(), BackendKind.Wasapi)?
                 assert_eq(stream.state(), StreamState.Running)?
                 stream.set_volume(0.0)
-                sleep(Duration.from_millis(40))
+                let mut waited_ms = 0
+                while waited_ms < 3000 {
+                    let ready = stream.stats()
+                    if ready.callback_count >= 1 && ready.frames_processed >= 480 {
+                        break
+                    }
+                    sleep(Duration.from_millis(5))
+                    waited_ms = waited_ms + 5
+                }
                 let st = stream.stats()
                 assert(st.callback_count >= 1)?
                 assert(st.frames_processed >= 480)?
@@ -759,7 +767,15 @@ test "Null OutputStream and InputStream open_ring lifecycle" {
     assert_eq(out.state(), StreamState.Running)?
     out.set_volume(0.5)
     assert((out.volume() - 0.5).abs() < 0.001)?
-    sleep(Duration.from_millis(25))
+    let mut waited_out_ms = 0
+    while waited_out_ms < 3000 {
+        let ready = out.stats()
+        if ready.callback_count >= 1 && ready.frames_processed >= 128 {
+            break
+        }
+        sleep(Duration.from_millis(5))
+        waited_out_ms = waited_out_ms + 5
+    }
     let stats = out.stats()
     assert(stats.callback_count >= 1)?
     assert(stats.frames_processed >= 128)?
@@ -775,7 +791,14 @@ test "Null OutputStream and InputStream open_ring lifecycle" {
     let in_rb = RingBuffer.new(1024)
     let mut inp = InputStream.open_ring(in_cfg, in_rb.clone())?
     assert_eq(inp.backend(), BackendKind.Null)?
-    sleep(Duration.from_millis(25))
+    let mut waited_in_ms = 0
+    while waited_in_ms < 3000 {
+        if inp.stats().callback_count >= 1 && in_rb.available_read() >= 128 {
+            break
+        }
+        sleep(Duration.from_millis(5))
+        waited_in_ms = waited_in_ms + 5
+    }
     assert(inp.stats().callback_count >= 1)?
     assert(in_rb.available_read() >= 128)?
     inp.stop()
