@@ -27,3 +27,28 @@ For this workload, release produced a module about 20% smaller. The
 process-plus-program measurements varied enough that these five samples
 do not establish a general runtime speedup. This is a baseline for future
 WASI changes, not a comparison with another compiler.
+
+## Browser baseline and bulk memory
+
+On the same portable workload, Node.js 24.24 running the browser loader
+produced a 33,676-byte dev module and an 11,337-byte release module (about
+66% smaller), plus a 23,958-byte loader in either profile. Five samples
+showed median builds of 217 ms and 403 ms respectively; Node startup plus
+the program was 85 ms and 69 ms. Build timings include other machine
+activity; the byte counts are deterministic for the tested artifacts.
+Reproduce with `measure.py --carrot /absolute/carrot
+--browser-node /absolute/node` and `CARROT_WASM_LD` pointing to wasm-ld.
+
+The browser provider also switched from byte loops to Wasm bulk-memory
+instructions. An isolated Node benchmark of 384 operations over 1 MiB,
+median of seven warmed alternating samples, observed:
+
+| Primitive | Byte loop | Bulk memory |
+| --- | ---: | ---: |
+| Copy | 153.64 ms | 9.48 ms |
+| Overlapping move | 179.93 ms | 5.60 ms |
+| Fill | 66.80 ms | 4.90 ms |
+
+These times are for individual memory primitives, not whole apps. To run
+the same comparison, use [`bulk.sh`](bulk.sh) with `CARROT_CLANG` and
+`CARROT_WASM_LD` set to the SDK's clang and wasm-ld.
