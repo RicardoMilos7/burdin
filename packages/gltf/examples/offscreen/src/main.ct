@@ -1,0 +1,71 @@
+use gltf.{Asset, Scene, load}
+use graphics.{Canvas, Paint, Path}
+use images.{Format, Image, Rgba}
+
+error enum ExampleError {
+    Usage "usage: gltf_offscreen <preview.png>",
+}
+
+priv fn fixture_external(): Result<Scene> {
+    let bin: [u8] = embed("fixtures/triangle.bin")
+    let asset = Asset { uri: String.from("triangle.bin"), bytes: bin.to_list() }
+    let assets = List<Asset>.from([asset])
+    Result.Ok(load(embed("fixtures/triangle.gltf"), &assets)?)
+}
+
+priv fn fixture_binary(): Result<Scene> {
+    let assets = List<Asset>.new()
+    Result.Ok(load(embed("fixtures/triangle.glb"), &assets)?)
+}
+
+priv fn paint(scene: &Scene): Result<Image> {
+    let mut canvas = Canvas.new(64, 64)?
+    canvas.clear(Rgba.new(16, 24, 40, 255))
+    for triangle in scene.triangles.iter() {
+        let mut path = Path.new()
+        path.move_to(32.0 + (triangle.a[0] as f64) * 32.0, 32.0 - (triangle.a[1] as f64) * 32.0)
+        path.line_to(32.0 + (triangle.b[0] as f64) * 32.0, 32.0 - (triangle.b[1] as f64) * 32.0)
+        path.line_to(32.0 + (triangle.c[0] as f64) * 32.0, 32.0 - (triangle.c[1] as f64) * 32.0)
+        path.close()
+        let c = &triangle.color
+        canvas.fill(
+            &path,
+            &Paint.solid(
+                Rgba.new((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (c[3] * 255.0) as u8),
+            ),
+        )
+    }
+    Result.Ok(canvas.into_image())
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 2 {
+        return Result.Err(ExampleError.Usage)
+    }
+    let scene = fixture_external()?
+    let picture = paint(&scene)?
+    let png = images.encode(&picture, Format.Png)?
+    fs.write(args[1].as_str(), png.as_slice())?
+    Result.Ok(())
+}
+
+test "external glTF and GLB produce identical pixels and exact PNG round trip" {
+    let external = fixture_external()?
+    let binary = fixture_binary()?
+    assert_eq(external.triangles.len(), 1)?
+    assert_eq(external.triangles[0].a[0], -0.25)?
+    let expected = paint(&external)?
+    assert_eq(expected, paint(&binary)?)?
+    assert_eq(expected.get_pixel(40, 32).unwrap(), Rgba.new(0, 255, 255, 255))?
+    assert_eq(expected.get_pixel(32, 10).unwrap(), Rgba.new(16, 24, 40, 255))?
+    let png = images.encode(&expected, Format.Png)?
+    assert_eq(images.decode(png.as_slice())?, expected)?
+}
+
+test "external binary is resolved only from caller-owned assets" {
+    let empty = List<Asset>.new()
+    assert(load(embed("fixtures/triangle.gltf"), &empty).is_err())?
+    let asset = Asset { uri: String.from("triangle.bin"), bytes: List<u8>.from([0]) }
+    assert(load(embed("fixtures/triangle.gltf"), &List<Asset>.from([asset])).is_err())?
+}
