@@ -593,8 +593,8 @@ a value of the wrong type is an error naming the manifest line, with the closest
 `[lint]`, `[lib]`, `[rust]`, `[rust.crates]`, `[fmt]`, `[test]`, `[workspace]`, `[workspace.package]`,
 `[workspace.dependencies]`, `[patch]` (PKG57), `[profile.<name>]` (and its `.package.<pkg>` form), the
 `[target.<platform>.<kind>]` tables of PKG25/PKG27/PKG34, and the `[[bin]]` array. `[package]` has the keys
-`name`, `version`, `edition`, `license`, `authors`, `description`, `repository`, `homepage`, `readme`,
-`keywords`, `categories`, `include`, and `exclude`; `name`, `version`, `edition`, `license`, `description`,
+`name`, `version`, `carrot-version`, `edition`, `license`, `authors`, `description`, `repository`, `homepage`, `readme`,
+`keywords`, `categories`, `include`, and `exclude`; `name`, `version`, `carrot-version`, `edition`, `license`, `description`,
 `repository`, `homepage`, and `readme` are quoted strings, the rest arrays of quoted strings. `[build]` has only
 `allow`, `[fmt]` only `exclude`, `[test]` only `tags`, `exclude-tags`, `parallel`, and `jobs`, `[rust]` only
 `toolchain`, `[link]` only `libs` (PKG34), `[workspace]` only `members`, `exclude`, and `default-members`, and

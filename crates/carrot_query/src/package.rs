@@ -3459,6 +3459,19 @@ license = "local/WGPU.txt"
     }
 
     #[test]
+    fn compiler_minimum_manifest_requires_a_full_uninherited_version() {
+        let read = |value: &str| manifest(&format!("[package]\nname = \"app\"\ncarrot-version = {value}\n"));
+        let m = read("\"0.10.1-nightly.20261219+local\"").unwrap();
+        let (floor, line) = m.carrot_version.unwrap();
+        assert_eq!(line, 3);
+        assert!(floor < crate::semver::Version::parse("0.10.1").unwrap());
+        for malformed in ["\"0.10\"", "\">=0.10.1\"", "0.10", "{ workspace = true }"] {
+            let error = read(malformed).unwrap_err();
+            assert!(error.contains("carrot.toml:3"), "{error}");
+        }
+    }
+
+    #[test]
     fn comments_are_ignored_but_unknown_sections_are_errors() {
         // Comments still never reach the parser (PKG51); an unknown section is now a schema error at its line.
         let m = manifest("# a comment\n[package]\nname = \"app\" # trailing\nauthors = [\"x\"]\n").unwrap();
