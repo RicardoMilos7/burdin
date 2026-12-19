@@ -9,7 +9,7 @@ Carrot ships three separate official packages for low-level operating system bin
 - `macos` — macOS / Darwin POSIX and kqueue bindings (`files`, `sockets`, `signals`, `memory`, `threads`, `errno`)
 - `windows` — Win32 API bindings (`types`, `fs`, `console`, `registry`, `sockets`, `com`)
 
-All `extern "C"` functions in these packages are raw bindings and require `unsafe` to call. Every `repr(C)` struct carries compile-time `size()` and `align()` assertions matching the platform C ABI.
+All `c` functions in these packages are raw bindings and require `unsafe` to call. Every `: C` struct carries compile-time `size()` and `align()` assertions matching the platform C ABI.
 
 ## Using `linux`
 

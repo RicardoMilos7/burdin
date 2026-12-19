@@ -2723,10 +2723,10 @@ fn CStr.to_string(ptr: CStr): String // reads the NUL-terminated bytes; associat
 `CPtr<T>` supports `null`, assignment, copying, `==`/`!=`, `.is_null()`, element offsets (`p + n`, `p - n`,
 `p - q` as a count of elements), dereference (`*p` as a place to read or write), and casts between `CPtr` types and
 integers. Creating, holding, reading, passing, or moving a `CPtr` value requires an `unsafe` context (E0161,
-`memory-rules.md` US); a field of a `repr(C)` struct behind a `CPtr` is read and written through `*p` and field
+`memory-rules.md` US); a field of a `: C` struct behind a `CPtr` is read and written through `*p` and field
 selection. A `CPtr` does not distinguish `const`: writing through the pointer is an `unsafe` operation and is allowed
-whatever the parameter convention that produced the pointer. `extern "C" fn(...): R` is a typed C function pointer
-(CF1), and `union Name repr(C)` declares a C union (CU1).
+whatever the parameter convention that produced the pointer. `c fn(...): R` is a typed C function pointer
+(CF1), and `union Name: C` declares a C union (CU1).
 `CString` owns its buffer, has `Drop`, and `clone` deep-copies the NUL-terminated buffer.
 
 **`CStr` is an alias, not a view type (issue #83).** `CStr` is a `std` type alias for `CPtr<CChar>`: one type
@@ -2749,15 +2749,15 @@ implicit conversion (IC1 admits only `String` to `str`), need its own origin and
 C string as a safe borrowed string whose termination and lifetime the compiler cannot check. The alias keeps
 the C bridge honest: unvalidated bytes are a pointer (`CStr`), and `CString` is the owning buffer.
 
-`extern "C" { fn name(params): ret }` declares a C function. Parameters are passed by value and may be integers
-(up to 64 bits), floats, raw pointers, C function pointers (CF1), or C-compatible `repr(C)` records (CA1). A call
+`c { fn name(params): ret }` and a bodyless `c fn name(params): ret` declare a C function. Parameters are passed by value and may be integers
+(up to 64 bits), floats, raw pointers, C function pointers (CF1), or C-compatible `: C` records (CA1). A call
 requires `unsafe` (E0161). Structs and unions keep the C layout; packed records use CU2. C `_Bool` parameters and
 results use `u8` (0 or 1). C `char` is `CChar`. Other ABIs, generics, receivers, and `mut`/`own` parameter markers
 are rejected. A symbol is declared once: identical declarations reuse it, and conflicting signatures are an error.
 Variadic arguments use the C default promotions (`f32` to `f64`, narrow integers to `i32`).
 
-`extern "C" fn name(params): ret { ... }` exports a Carrot function under its plain C symbol, so C code (or another
-module that declares it `extern "C"`) can call it. The signature follows the same rules as a declaration: ABI "C",
+`c fn name(params): ret { ... }` exports a Carrot function under its plain C symbol, so C code (or another
+module that declares it with a bodyless `c fn`) can call it. The signature follows the same rules as a declaration: ABI "C",
 value parameters, no generics, no `...`, no receiver, and only the C-ABI types above. A panic does not unwind across
 the boundary; it aborts like any other panic (`memory-rules.md`, DR10).
 
@@ -3030,11 +3030,11 @@ standard library"). The table names them as `std/src/<module>`, next to the conf
 
 ## CF1–CF5. C function pointers (issue #1764)
 
-CF1. `extern "C" fn(A, B): R` is a nullable, pointer-sized, Copy C
+CF1. `c fn(A, B): R` is a nullable, pointer-sized, Copy C
 function pointer. It uses the platform C calling convention. A trailing `...`
 is allowed after at least one fixed parameter. Only C ABI types cross it.
 
-CF2. A declared or defined non-generic `extern "C"` function used as a value
+CF2. A declared or defined non-generic `c` function used as a value
 has this type. Ordinary functions and capturing closures do not convert to it.
 
 CF3. Calling a pointer requires `unsafe` (E0161). The caller must ensure it
@@ -3061,7 +3061,7 @@ DL2. A `Library` owns one loader reference and closes it on drop.
 `keep_loaded(&mut self)` retains that reference for the process lifetime.
 
 DL3. `unsafe symbol(&self, name): Result<CPtr<CVoid>, LibraryError>` looks up a
-data or code address. Cast a code address to `extern "C" fn(...): R` to call it.
+data or code address. Cast a code address to `c fn(...): R` to call it.
 The caller guarantees the type, and must keep the library loaded until every
 symbol use, callback, and object destructor from that library has finished.
 The local checker cannot enforce this rule through raw pointers.
@@ -3073,16 +3073,16 @@ DL5. Loading a library executes its initializers. Only load trusted code.
 
 ## CU1–CU4. Unions and packed C records (issue #1766)
 
-CU1. `union Name repr(C) { field: Type, ... }` declares a C union. All
+CU1. `union Name: C { field: Type, ... }` declares a C union. All
 fields start at zero. Size is the greatest field size rounded to the greatest
 field alignment. Fields must be Copy and a union cannot implement Drop (E0162).
 Unions are Copy. A literal initializes exactly one field; writing a field
 changes the active interpretation. Reading a field requires unsafe (E0161),
 and the caller guarantees that the bytes are valid for that field's type.
 
-CU2. `struct Name repr(C, packed)` uses byte alignment. Its fields must be
+CU2. `struct Name: C repr(packed)` uses byte alignment. Its fields must be
 recursively C-compatible and have no destructor (E0162).
-`repr(C, packed(N))` caps each field's alignment at N, a power of two in
+`: C repr(packed(N))` caps each field's alignment at N, a power of two in
 1..=16. Size is rounded to the resulting maximum alignment.
 
 CU3. Packed fields can be read or written by value. References into a packed
@@ -3093,7 +3093,7 @@ CU4. Bit-fields remain outside the language; bindgen retains their byte represen
 
 ## CA1–CA3. Aggregate C ABI (issue #1765)
 
-CA1. A repr(C) record with recursively C-compatible fields and no Drop may
+CA1. A `: C` record with recursively C-compatible fields and no Drop may
 cross the C ABI by value, including callbacks. Non-C records and records
 containing owning Carrot types remain E0162. Arrays are allowed as fields.
 

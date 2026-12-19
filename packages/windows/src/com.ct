@@ -24,7 +24,7 @@ const CLSCTX_ALL: u32 = 23
 /// use windows.com.GUID
 /// assert(GUID.size() > 0)
 /// ```
-struct GUID : Copy repr(C) {
+struct GUID : C, Copy {
     Data1: u32,
     Data2: u16,
     Data3: u16,
@@ -40,7 +40,7 @@ priv const GUID_ALIGN_CHECK: () = if GUID.align() == 4 {} else {
 type IID = GUID
 /// Platform type alias `CLSID` from `windows/com.h`.
 type CLSID = GUID
-extern "C" {
+c {
     /// Raw C binding to `CoInitializeEx`.
     fn CoInitializeEx(pvReserved: CPtr<CVoid>, dwCoInit: u32): i32
     /// Raw C binding to `CoUninitialize`.

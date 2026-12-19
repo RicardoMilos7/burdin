@@ -1318,7 +1318,7 @@ priv fn spawn_child(
 /// Creates a Unix pipe whose descriptors are close-on-exec. The caller owns both
 /// descriptors and must close them. The pair is ordered as read end, write end.
 /// ```
-/// extern "C" { fn close(fd: i32): i32 }
+/// c { fn close(fd: i32): i32 }
 /// if target.os != Os.Windows {
 ///     let (read, write) = unsafe { native_pipe().unwrap() }
 ///     assert_eq(unsafe { close(read) }, 0)
@@ -1348,7 +1348,7 @@ unsafe fn native_pipe(): Result<(i32, i32), IoError> {
 /// The startup info and its attributes must remain valid throughout the call.
 ///
 /// ```
-/// extern "C" { fn waitpid(pid: i32, status: CPtr<i32>, options: i32): i32 }
+/// c { fn waitpid(pid: i32, status: CPtr<i32>, options: i32): i32 }
 /// if target.os != Os.Windows {
 ///     let cmd = Command.new("true")
 ///     let child = unsafe { spawn_native(&cmd, [0, 0, 0], 1, 0, false).unwrap() }

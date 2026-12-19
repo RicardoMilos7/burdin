@@ -20,7 +20,7 @@ const
 use
 use a.
 extern
-extern "C" {
+c {
 test
 test "a"
 match

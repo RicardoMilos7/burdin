@@ -1391,7 +1391,7 @@ fn audit_cmd() -> Command {
             Arg::new("db").long("db").value_name("path-or-url").help("Advisory database path or git URL"),
             flag("offline", "Use the cached advisory database without fetching"),
             flag("no-fetch", "Do not fetch updates to the cached advisory database"),
-            flag("unsafe", "Report unsafe blocks, raw-pointer ops, extern \"C\", native libs, and build scripts"),
+            flag("unsafe", "Report unsafe blocks, raw-pointer ops, C ABI declarations, native libs, and build scripts"),
             flag("json", "Emit machine-readable JSON output"),
             Arg::new("ignore").long("ignore").value_name("id").action(ArgAction::Append).help("Ignore an advisory ID"),
         ])
@@ -1746,6 +1746,7 @@ fn bindgen() -> Command {
                         "Also emit declarations from included headers matching this path, suffix, or directory prefix; may repeat",
                     )
                     .action(ArgAction::Append),
+                    option("inputs", "file", "Append actual header dependencies to a build-script input list"),
                     option("wrappers", "file.c", "Write C wrappers for the functions that need them to this file"),
                     option("wrapper-include", "text", "The #include line the wrapper file starts with"),
                 ]

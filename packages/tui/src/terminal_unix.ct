@@ -6,7 +6,7 @@ use std.target.{Os, os}
 priv use terminal.TerminalError
 
 // Linux glibc termios on x86_64/aarch64 and Darwin termios on its 64-bit targets.
-priv struct LinuxTermios : Copy repr(C) {
+priv struct LinuxTermios : C, Copy {
     input: u32,
     output: u32,
     control: u32,
@@ -17,7 +17,7 @@ priv struct LinuxTermios : Copy repr(C) {
     output_speed: u32,
 }
 
-priv struct DarwinTermios : Copy repr(C) {
+priv struct DarwinTermios : C, Copy {
     input: u64,
     output: u64,
     control: u64,
@@ -27,14 +27,14 @@ priv struct DarwinTermios : Copy repr(C) {
     output_speed: u64,
 }
 
-priv struct WinSize repr(C) {
+priv struct WinSize : C {
     rows: u16,
     columns: u16,
     pixel_x: u16,
     pixel_y: u16,
 }
 
-priv struct PollFd repr(C) {
+priv struct PollFd : C {
     fd: i32,
     events: i16,
     ready: i16,
@@ -49,7 +49,7 @@ priv enum SavedMode : Copy {
     Darwin(DarwinTermios),
 }
 
-extern "C" {
+c {
     priv fn tcgetattr(fd: i32, mode: CPtr<CVoid>): i32
     priv fn tcsetattr(fd: i32, action: i32, mode: CPtr<CVoid>): i32
     priv fn cfmakeraw(mode: CPtr<CVoid>)

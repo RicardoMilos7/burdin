@@ -201,6 +201,7 @@ impl Fmt<'_> {
             || self.at_fuzz_item()
             || self.at(&TokenKind::Hash)
             || self.at_annotation_decl()
+            || lookahead::c_item_ahead(&self.raw, self.pos)
         {
             return true;
         }
@@ -295,7 +296,7 @@ impl Fmt<'_> {
             {
                 self.static_decl()?
             }
-            TokenKind::Extern => self.extern_item()?,
+            TokenKind::Ident(_) if lookahead::c_item_ahead(&self.raw, self.pos) => self.c_item()?,
             TokenKind::Ident(word) if word == "annotation" && matches!(self.nth(1), TokenKind::Ident(_)) => {
                 self.annotation_decl()?
             }
@@ -366,7 +367,7 @@ impl Fmt<'_> {
             parts.push(self.generic_params()?);
         }
         let params = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| f.param())?;
-        parts.push(self.list_doc(params, false));
+        parts.push(self.params_doc(params));
         if self.at(&TokenKind::Colon) {
             parts.push(self.tok_doc());
             parts.push(space());
@@ -780,14 +781,9 @@ impl Fmt<'_> {
         Ok(concat(parts))
     }
 
-    /// `extern "C" { fn ... }` and `extern "C" fn ... { }`.
-    fn extern_item(&mut self) -> R<D> {
-        let kw = self.tok_doc();
-        if !matches!(self.kind(), TokenKind::Str(_)) {
-            return Err(self.error("expected an ABI string"));
-        }
-        let abi = self.tok_doc();
-        let mut parts = vec![kw, space(), abi, space()];
+    /// `c { fn ... }`, `c fn ...`, and `c fn ... { }`.
+    fn c_item(&mut self) -> R<D> {
+        let mut parts = vec![self.tok_doc(), space()];
         if self.at(&TokenKind::LBrace) {
             parts.push(self.method_list(true, true, false)?);
         } else {
@@ -795,7 +791,11 @@ impl Fmt<'_> {
                 parts.push(self.tok_doc());
                 parts.push(space());
             }
-            parts.push(self.fn_decl(false, false)?);
+            if self.at_word("blocking") {
+                parts.push(self.tok_doc());
+                parts.push(space());
+            }
+            parts.push(self.fn_decl(true, false)?);
         }
         Ok(concat(parts))
     }

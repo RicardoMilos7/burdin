@@ -16,7 +16,7 @@ type pthread_t = CPtr<CVoid>
 /// use macos.threads.timespec
 /// assert(timespec.size() > 0)
 /// ```
-struct timespec : Copy repr(C) {
+struct timespec : C, Copy {
     tv_sec: i64,
     tv_nsec: i64,
 }
@@ -32,7 +32,7 @@ priv const TIMESPEC_ALIGN_CHECK: () = if timespec.align() == 8 {} else {
 /// use macos.threads.pthread_attr_t
 /// assert(pthread_attr_t.size() > 0)
 /// ```
-struct pthread_attr_t : Copy repr(C) {
+struct pthread_attr_t : C, Copy {
     __sig: i64,
     __opaque: [u8; 56],
 }
@@ -48,7 +48,7 @@ priv const PTHREAD_ATTR_T_ALIGN_CHECK: () = if pthread_attr_t.align() == 8 {} el
 /// use macos.threads.pthread_mutex_t
 /// assert(pthread_mutex_t.size() > 0)
 /// ```
-struct pthread_mutex_t : Copy repr(C) {
+struct pthread_mutex_t : C, Copy {
     __sig: i64,
     __opaque: [u8; 56],
 }
@@ -64,7 +64,7 @@ priv const PTHREAD_MUTEX_T_ALIGN_CHECK: () = if pthread_mutex_t.align() == 8 {} 
 /// use macos.threads.pthread_mutexattr_t
 /// assert(pthread_mutexattr_t.size() > 0)
 /// ```
-struct pthread_mutexattr_t : Copy repr(C) {
+struct pthread_mutexattr_t : C, Copy {
     __sig: i64,
     __opaque: [u8; 8],
 }
@@ -80,7 +80,7 @@ priv const PTHREAD_MUTEXATTR_T_ALIGN_CHECK: () = if pthread_mutexattr_t.align() 
 /// use macos.threads.pthread_cond_t
 /// assert(pthread_cond_t.size() > 0)
 /// ```
-struct pthread_cond_t : Copy repr(C) {
+struct pthread_cond_t : C, Copy {
     __sig: i64,
     __opaque: [u8; 40],
 }
@@ -96,7 +96,7 @@ priv const PTHREAD_COND_T_ALIGN_CHECK: () = if pthread_cond_t.align() == 8 {} el
 /// use macos.threads.pthread_condattr_t
 /// assert(pthread_condattr_t.size() > 0)
 /// ```
-struct pthread_condattr_t : Copy repr(C) {
+struct pthread_condattr_t : C, Copy {
     __sig: i64,
     __opaque: [u8; 8],
 }
@@ -112,7 +112,7 @@ priv const PTHREAD_CONDATTR_T_ALIGN_CHECK: () = if pthread_condattr_t.align() ==
 /// use macos.threads.pthread_rwlock_t
 /// assert(pthread_rwlock_t.size() > 0)
 /// ```
-struct pthread_rwlock_t : Copy repr(C) {
+struct pthread_rwlock_t : C, Copy {
     __sig: i64,
     __opaque: [u8; 192],
 }
@@ -122,7 +122,7 @@ priv const PTHREAD_RWLOCK_T_SIZE_CHECK: () = if pthread_rwlock_t.size() == 200 {
 priv const PTHREAD_RWLOCK_T_ALIGN_CHECK: () = if pthread_rwlock_t.align() == 8 {} else {
     panic("`pthread_rwlock_t` must have alignment 8, as in the C header")
 }
-extern "C" {
+c {
     /// Raw C binding to `pthread_create`.
     fn pthread_create(
         thread: CPtr<pthread_t>,

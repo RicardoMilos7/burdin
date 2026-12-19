@@ -1221,7 +1221,7 @@ fn named_param_sig(
     sig
 }
 
-/// The signature of an `extern "C"` function: every parameter is passed by value, and only C-compatible types may
+/// The signature of a `c` function: every parameter is passed by value, and only C-compatible types may
 /// cross the boundary.
 fn extern_signature(f: &ast::FnDecl, module: usize, globals: &Globals, diags: &mut Diagnostics) -> Signature {
     if f.is_blocking && f.is_vararg {
@@ -1234,14 +1234,14 @@ fn extern_signature(f: &ast::FnDecl, module: usize, globals: &Globals, diags: &m
     let mut params = Vec::new();
     for p in &f.params {
         if matches!(p.kind, ast::ParamKind::SelfParam) {
-            diags.error(Code::C_ABI, p.span, "an `extern` function cannot take `self`");
+            diags.error(Code::C_ABI, p.span, "a `c` function cannot take `self`");
             continue;
         }
         if p.convention != ast::Convention::Read {
             diags.error(
                 Code::C_ABI,
                 p.span,
-                "an `extern` function parameter is always passed by value; `mut` and `own` do not apply",
+                "a `c` function parameter is always passed by value; `mut` and `own` do not apply",
             );
         }
         let ast::ParamKind::Named { ty, .. } = &p.kind else { continue };
@@ -1332,7 +1332,7 @@ pub(crate) fn c_abi_rejection(ty: &Ty, direction: &str) -> String {
         ),
         Ty::Struct(_) | Ty::Enum(_) | Ty::Tuple(_) | Ty::Array(..) => {
             format!(
-                "`{ty}` cannot be {direction} by value; use a `repr(C)` record with C-compatible fields and no Drop (CA1), or pass `CPtr<{ty}>`"
+                "`{ty}` cannot be {direction} by value; use a `: C` record with C-compatible fields and no Drop (CA1), or pass `CPtr<{ty}>`"
             )
         }
         _ => format!("`{ty}` cannot be {direction}; only integers, floats, and `CPtr` can"),

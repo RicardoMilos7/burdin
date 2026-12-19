@@ -270,6 +270,8 @@ fn snippets_follow_the_position_and_the_client() {
         Some(14),
         "a statement snippet is not offered at the top level"
     );
+    assert!(has(&items, "c"));
+    assert!(!has(&items, "extern"));
     // In a body: the statement snippets, and the item words only as keywords.
     let body = original.replace("    println(", "    wh\n    println(");
     s.edit(&body);
@@ -338,7 +340,7 @@ fn completing_a_function_inserts_the_call() {
 fn derives_and_the_derivable_interfaces() {
     let mut s = open(false);
     let original = s.text.clone();
-    // After the name, before the list, nothing is offered: `:`, `repr(C)`, or the body comes next.
+    // After the name, before the list, nothing is offered: `:` or the body comes next.
     let after_name = format!("{original}\nstruct Pair \n");
     s.edit(&after_name);
     assert!(s.complete("struct Pair ", 12).is_empty());
@@ -349,10 +351,11 @@ fn derives_and_the_derivable_interfaces() {
     let generic = format!("{original}\nenum Either<A, B>: \n");
     s.edit(&generic);
     assert!(has(&s.complete("enum Either<A, B>: ", 19), "Copy"));
+    assert!(!has(&s.complete("enum Either<A, B>: ", 19), "C"));
     let inside = format!("{original}\nstruct Pair: \n");
     s.edit(&inside);
     let items = s.complete("struct Pair: ", 13);
-    for name in ["Copy", "Clone", "Eq", "Ord", "Hash", "Default", "Debug", "Describe"] {
+    for name in ["C", "Copy", "Clone", "Eq", "Ord", "Hash", "Default", "Debug", "Describe"] {
         assert!(has(&items, name), "{name}: {:?}", labels(&items));
     }
     for name in ["Point", "String", "i32", "main"] {
@@ -362,6 +365,11 @@ fn derives_and_the_derivable_interfaces() {
     let second = format!("{original}\nstruct Pair: Clone, \n");
     s.edit(&second);
     assert!(has(&s.complete("struct Pair: Clone, ", 20), "Eq"));
+    let union = format!("{original}\nunion Number: \n");
+    s.edit(&union);
+    let items = s.complete("union Number: ", 14);
+    assert!(has(&items, "C"));
+    assert!(!has(&items, "Copy"));
     assert_eq!(s.client.shutdown(), 0);
 }
 
@@ -1418,5 +1426,18 @@ fn reflect_demo<T>() {
         assert!(has(&param_var, name), "p.{name} missing: {:?}", labels(&param_var));
     }
 
+    assert_eq!(s.client.shutdown(), 0);
+}
+
+#[test]
+fn c_functions_are_not_mistaken_for_methods() {
+    let mut s = open(false);
+    let original = s.text.clone();
+    s.edit(&format!("{original}\nc {{\n    fn imported(\n}}\n"));
+    let parameters = s.complete("fn imported(", 12);
+    assert!(!has(&parameters, "self"));
+    s.edit(&format!("{original}\nc fn exported(\n"));
+    let parameters = s.complete("fn exported(", 12);
+    assert!(!has(&parameters, "self"));
     assert_eq!(s.client.shutdown(), 0);
 }

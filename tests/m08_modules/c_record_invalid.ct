@@ -1,11 +1,11 @@
 //@ compile-fail
-union Bad repr(C) {
+union Bad: C {
     text: String, //~ E0162
 }
-union Number repr(C) {
+union Number: C {
     integer: i32,
 }
-struct Packed repr(C, packed) {
+struct Packed: C repr(packed) {
     tag: u8,
     value: i32,
 }

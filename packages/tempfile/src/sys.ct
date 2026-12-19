@@ -80,7 +80,7 @@ priv fn create_new(path: str): Result<i32, IoError> {
     Result.Ok(fd)
 }
 
-extern "C" {
+c {
     priv fn MultiByteToWideChar(
         code_page: u32,
         flags: u32,

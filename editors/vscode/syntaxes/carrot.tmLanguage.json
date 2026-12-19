@@ -10,6 +10,7 @@
     { "include": "#chars" },
     { "include": "#numbers" },
     { "include": "#annotations" },
+    { "include": "#cInterop" },
     { "include": "#keywords" },
     { "include": "#declarations" },
     { "include": "#types" },
@@ -102,6 +103,18 @@
         { "name": "variable.other.property.carrot", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*:)" },
         { "include": "#annotationArguments" },
         { "include": "$self" }
+      ]
+    },
+    "cInterop": {
+      "patterns": [
+        {
+          "match": "^\\s*(?:priv\\s+)?(c)(?=\\s*\\{)",
+          "captures": { "1": { "name": "keyword.declaration.carrot" } }
+        },
+        {
+          "name": "keyword.declaration.carrot",
+          "match": "(?<![A-Za-z0-9_.])c\\b(?=\\s*(?:(?:priv|blocking|unsafe)\\s+)*fn\\b)"
+        }
       ]
     },
     "keywords": {

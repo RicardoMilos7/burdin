@@ -44,7 +44,7 @@ const REG_QWORD: u32 = 11
 const REG_OPTION_NON_VOLATILE: u32 = 0
 /// Platform constant `REG_OPTION_VOLATILE` from `windows/registry.h`.
 const REG_OPTION_VOLATILE: u32 = 1
-extern "C" {
+c {
     /// Raw C binding to `RegOpenKeyExW`.
     fn RegOpenKeyExW(hKey: u64, lpSubKey: CPtr<u16>, ulOptions: u32, samDesired: u32, phkResult: CPtr<u64>): i32
     /// Raw C binding to `RegCreateKeyExW`.

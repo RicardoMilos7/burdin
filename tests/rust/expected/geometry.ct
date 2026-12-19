@@ -11,20 +11,20 @@ const MAX_SHAPES: u32 = 64
 const NAME: str = "geometry"
 const OFFSET: i64 = -7
 const SCALE: f64 = 2.5
-struct Canvas repr(C) { }
-struct Counter repr(C) { }
+struct Canvas: C { }
+struct Counter: C { }
 type Kind = u8
 const KIND_POINT: u8 = 0
 const KIND_LINE: u8 = 5
 const KIND_POLY: u8 = 6
-struct Rect repr(C) { }
-struct Vec2 repr(C) {
+struct Rect: C { }
+struct Vec2: C {
     x: f64
     y: f64
 }
 priv const VEC2_SIZE_CHECK: () = if Vec2.size() == 16 { } else { panic("`Vec2` must have size 16, as in the Rust crate") }
 priv const VEC2_ALIGN_CHECK: () = if Vec2.align() == 8 { } else { panic("`Vec2` must have alignment 8, as in the Rust crate") }
-struct Segment repr(C) {
+struct Segment: C {
     a: Vec2
     b: Vec2
     tag: u8
@@ -32,7 +32,7 @@ struct Segment repr(C) {
 }
 priv const SEGMENT_SIZE_CHECK: () = if Segment.size() == 40 { } else { panic("`Segment` must have size 40, as in the Rust crate") }
 priv const SEGMENT_ALIGN_CHECK: () = if Segment.align() == 8 { } else { panic("`Segment` must have alignment 8, as in the Rust crate") }
-extern "C" {
+c {
     fn geometry_add(a: CPtr<Vec2>, b: CPtr<Vec2>, result: CPtr<Vec2>)
     fn geometry_describe(kind: u8): u32
     fn geometry_double_all(values: CPtr<i32>, values_len: usize)

@@ -1,0 +1,93 @@
+========================================
+Contextual C declarations, exports, types, and ordinary c identifiers
+========================================
+
+c { fn abs(value: i32): i32 }
+priv c blocking fn read(fd: i32, buf: CPtr<u8>): isize
+type Callback = c fn(i32): i32
+c fn add_one(value: i32): i32 { value + 1 }
+struct Point: C, Copy { x: f64, y: f64 }
+struct Packet: C repr(packed(2)) { tag: u8, value: i32 }
+fn ordinary(c: i32) { let blocking = c; record.c; c(1) }
+
+----------------------------------------
+
+(source_file
+  (c_declaration
+    (identifier)
+    (block
+      (function_declaration
+        (identifier))
+      (parenthesized
+        (identifier)
+        (identifier))
+      (identifier)))
+  (c_declaration
+    (identifier)
+    (identifier)
+    (function_declaration
+      (identifier)))
+  (parenthesized
+    (identifier)
+    (identifier)
+    (identifier)
+    (identifier)
+    (identifier))
+  (identifier)
+  (type_declaration
+    (identifier))
+  (c_declaration
+    (identifier)
+    (parenthesized
+      (identifier)))
+  (identifier)
+  (c_declaration
+    (identifier)
+    (function_declaration
+      (identifier)))
+  (parenthesized
+    (identifier)
+    (identifier))
+  (identifier)
+  (block
+    (identifier)
+    (integer_literal))
+  (type_declaration
+    (identifier))
+  (identifier)
+  (identifier)
+  (block
+    (identifier)
+    (identifier)
+    (identifier)
+    (identifier))
+  (type_declaration
+    (identifier))
+  (identifier)
+  (call
+    (identifier)
+    (arguments
+      (call
+        (identifier)
+        (arguments
+          (integer_literal)))))
+  (block
+    (identifier)
+    (identifier)
+    (identifier)
+    (identifier))
+  (function_declaration
+    (identifier))
+  (parenthesized
+    (identifier)
+    (identifier))
+  (block
+    (identifier)
+    (identifier)
+    (identifier)
+    (member
+      (identifier))
+    (call
+      (identifier)
+      (arguments
+        (integer_literal)))))

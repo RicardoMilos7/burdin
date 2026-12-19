@@ -6,7 +6,7 @@ the way an impl block names its interface (`grammar.md`, issue #825):
 ```
 struct Point: Copy, Clone, Eq { x: i32, y: i32 }
 struct Pair<T>: Clone, Debug { a: T, b: T }
-struct Rgb: Copy, Clone repr(C) { r: u8, g: u8, b: u8 }
+struct Rgb: C, Copy, Clone { r: u8, g: u8, b: u8 }
 enum Color: Copy, Eq { Red, Green }
 error enum ParseError: Eq { Empty "empty input" }
 struct Config: Default {}
@@ -23,9 +23,16 @@ is one of:
 
 An interface with a method that has no default (`Drop`, `From`, `TryFrom`, `Display`, or a user interface) cannot be listed:
 that is E0234 at the name, because the method has to be written in an impl block. A name that is neither a built-in derive nor an interface in scope
-is E0002. The names are separated by `,`, with no trailing comma, and `repr(C)` comes after the list. On a generic
+is E0002. The names are separated by `,`, with no trailing comma. On a generic
 type, each type parameter needs the interface as well (`Pair<T>: Describe` holds for `Pair<A>` when `A: Describe`),
 the rule of every derive; a const parameter needs nothing.
+
+A struct or union may also list the contextual marker `C` once, in any position among the names. It selects
+target C layout and does not derive or implement an interface, create a type named `C`, or add bounds to generic
+parameters. All other names keep the rules above. Only an unqualified `C` without type arguments is the marker.
+C ABI eligibility still uses the existing field-type and no-`Drop` checks; the marker adds no stricter declaration-time
+validation. Natural records use `: C`; packed structs use `: C repr(packed)` / `: C repr(packed(N))` after the list.
+The old `repr(C...)` forms are rejected (E0164), not compatibility aliases.
 
 The old `derives (...)` clause is gone, and `derives` is an ordinary identifier, so `struct P derives (Eq) { ... }`
 is a syntax error (E0001).

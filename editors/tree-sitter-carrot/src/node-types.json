@@ -54,6 +54,10 @@
           "named": true
         },
         {
+          "type": "c_declaration",
+          "named": true
+        },
+        {
           "type": "call",
           "named": true
         },
@@ -208,6 +212,10 @@
           "named": true
         },
         {
+          "type": "c_declaration",
+          "named": true
+        },
+        {
           "type": "call",
           "named": true
         },
@@ -288,6 +296,10 @@
         },
         {
           "type": "bracketed",
+          "named": true
+        },
+        {
+          "type": "c_declaration",
           "named": true
         },
         {
@@ -379,6 +391,10 @@
           "named": true
         },
         {
+          "type": "c_declaration",
+          "named": true
+        },
+        {
           "type": "call",
           "named": true
         },
@@ -432,6 +448,58 @@
         },
         {
           "type": "type_declaration",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "c_declaration",
+    "named": true,
+    "fields": {
+      "keyword": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "modifier": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "priv",
+            "named": false
+          },
+          {
+            "type": "unsafe",
+            "named": false
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "block",
+          "named": true
+        },
+        {
+          "type": "function_declaration",
+          "named": true
+        },
+        {
+          "type": "parenthesized",
           "named": true
         }
       ]
@@ -516,6 +584,10 @@
         },
         {
           "type": "bracketed",
+          "named": true
+        },
+        {
+          "type": "c_declaration",
           "named": true
         },
         {
@@ -632,6 +704,10 @@
           "named": true
         },
         {
+          "type": "c_declaration",
+          "named": true
+        },
+        {
           "type": "call",
           "named": true
         },
@@ -743,6 +819,10 @@
         },
         {
           "type": "bracketed",
+          "named": true
+        },
+        {
+          "type": "c_declaration",
           "named": true
         },
         {

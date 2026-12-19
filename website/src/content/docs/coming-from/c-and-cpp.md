@@ -267,7 +267,7 @@ fn main() {
 | `std::deque<T>` | `Deque<T>` | Double-ended queue. |
 | `T* p = new T(...)` | `Heap.new(value)` | Frees itself when its owner goes out of scope. |
 | `std::shared_ptr<T>` | `Shared<T>` | `Shared.new(value)`, `clone()`, `get()`. |
-| raw `T*` at a C boundary | `CPtr<T>` | Only for `extern "C"` calls. |
+| raw `T*` at a C boundary | `CPtr<T>` | Only for `c` calls. |
 
 An index past the end is a checked panic, not a read past the buffer. A slice `[i32]` is a view: it cannot be stored in
 a struct or collection, and a function may return a slice only from its one borrowed parameter.
@@ -379,7 +379,7 @@ Variants are named through the enum (`Shape.Circle`), patterns can bind tuple el
 
 ## Calling C
 
-Carrot's C bridge is explicit and small. Declare the C functions in an `extern "C"` block, then call them inside an
+Carrot's C bridge is explicit and small. Declare the C functions in a `c` block, then call them inside an
 `unsafe` block because the compiler cannot verify what the C code does. `CPtr<T>` is the raw-pointer type at this
 boundary; ordinary values, references, and slices are the safe interface around it.
 
@@ -396,7 +396,7 @@ int abs(int n);
 The Carrot declaration mirrors the C signature; the call is wrapped in `unsafe`.
 
 ```carrot
-extern "C" {
+c {
     fn abs(n: i32): i32
 }
 
@@ -463,7 +463,7 @@ across the package by default, and `use util.{helper}` imports a name from a sib
 | `-O2`, `-g` | `carrot build --release`, `carrot build -g`, profiles in `carrot.toml` |
 | `gdb` / `lldb` | `carrot debug`, or attach gdb/lldb to a `-g` build |
 | compiler flags per file | `carrot.toml` manifest, profiles, and `[link]` for system libraries |
-| `extern` declarations in headers | `extern "C" { ... }` blocks in Carrot source |
+| `extern` declarations in headers | `c { ... }` blocks in Carrot source |
 | `va_list` / `printf` formats | `println("{name}: {count}")` interpolation checked by the compiler |
 | `#define` constants | `const` declarations |
 | `static_assert` | compile-time `if` and `const` evaluation |

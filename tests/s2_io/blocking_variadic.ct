@@ -1,5 +1,5 @@
 //@ compile-fail
-extern "C" {
+c {
     blocking fn printf(format: CPtr<CChar>, ...): i32 //~ E0290
 }
 

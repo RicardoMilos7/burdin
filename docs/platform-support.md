@@ -47,7 +47,7 @@ no claim at all.
 | Linker choice (`CARROT_LD`, `mold`/`wild`/`lld`) | `carrot_test_driver check_linker` | yes (lld installed, mold simulated; sanitizer and fuzz builds keep the platform linker) | explicit `CARROT_LD` only (ld64 stays the platform linker) | `lld-link` when installed, otherwise `link.exe`; another `CARROT_LD` is a usage error |
 | Diagnostics formats, color, width, and limits | `carrot_test_driver check_diagnostics` | yes | yes | yes |
 | Error-code reference and `carrot explain` | `carrot_test_driver check_error_docs` | yes | yes | yes |
-| C bridge (`extern "C"`, `CPtr`, `CString`) | `tests/m08_modules/extern_libc.ct`, `tests/m08_modules/unit/src/cstr_roundtrip.ct` | yes | yes | yes |
+| C bridge (`c`, `CPtr`, `CString`) | `tests/m08_modules/extern_libc.ct`, `tests/m08_modules/unit/src/cstr_roundtrip.ct` | yes | yes | yes |
 | `--sanitize` (SAN1-SAN6) | `carrot_test_driver check_sanitizers` | yes; `address`, `leak`, `thread`, and `undefined` | `undefined` only; `address`, `leak`, and `thread` are a usage error | `undefined` only |
 | `carrot fuzz` (libFuzzer) | `carrot_test_driver check_fuzz` | yes | no; a usage error | no; a usage error |
 | `carrot test --interpret` | `carrot_test_driver check_interpret` | yes | yes | yes |

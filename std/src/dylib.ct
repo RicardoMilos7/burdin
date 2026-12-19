@@ -6,7 +6,7 @@ use path.Path
 use target.{Os, os}
 use text.{contains, is_empty}
 
-extern "C" {
+c {
     priv fn dlopen(name: CPtr<CChar>, flags: i32): CPtr<CVoid>
     priv fn dlsym(handle: CPtr<CVoid>, name: CPtr<CChar>): CPtr<CVoid>
     priv fn dlclose(handle: CPtr<CVoid>): i32
@@ -175,7 +175,7 @@ Library {
     }
 
     /// Looks up a data or code address. The caller guarantees its type and keeps this library loaded while using it.
-    /// Cast a code address to `extern "C" fn(...): R` before calling it.
+    /// Cast a code address to `c fn(...): R` before calling it.
     ///
     /// ```
     /// use std.dylib.Library
@@ -184,7 +184,7 @@ Library {
     ///     else if target.os == target.Os.MacOs { "libSystem.B.dylib" } else { "libc.so.6" }
     /// let lib = Library.open_system(name).unwrap()
     /// unsafe {
-    ///     let abs_fn = lib.symbol("abs").unwrap() as extern "C" fn(i32): i32
+    ///     let abs_fn = lib.symbol("abs").unwrap() as c fn(i32): i32
     ///     assert_eq(abs_fn(-7), 7)
     /// }
     /// ```
@@ -278,7 +278,7 @@ test "library and symbol failures carry their names" {
     }
     let lib = Library.open_system(name).unwrap()
     unsafe {
-        let abs_fn = lib.symbol("abs").unwrap() as extern "C" fn(i32): i32
+        let abs_fn = lib.symbol("abs").unwrap() as c fn(i32): i32
         assert_eq(abs_fn(-42), 42)?
         match lib.symbol("carrot_nonexistent_symbol_1768") {
             Result.Ok(_) => assert(false)?,
@@ -303,7 +303,7 @@ test "retained code remains callable after dropping the handle" {
     let pointer = unsafe {
         let mut library = Library.open_system(name).unwrap()
         library.keep_loaded()
-        library.symbol("abs").unwrap() as extern "C" fn(i32): i32
+        library.symbol("abs").unwrap() as c fn(i32): i32
     }
     unsafe { assert_eq(pointer(-19), 19)? }
 }

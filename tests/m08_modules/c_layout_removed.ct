@@ -1,0 +1,5 @@
+//@ compile-fail
+// The superseded representation spelling gives an actionable migration error.
+struct Old repr(C) { value: i32 } //~ E0164
+struct Packed repr(C, packed(2)) { value: i32 } //~ E0164
+fn main() {}

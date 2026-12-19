@@ -3,13 +3,13 @@ use std.process
 use std.pty.{PtyPair, Termios, WinSize, get_termios}
 use std.time.{Instant, sleep}
 
-extern "C" {
+c {
     fn GetStdHandle(which: i32): i32
     fn GetConsoleMode(handle: i32, mode: CPtr<u32>): i32
     fn ioctl(fd: i32, request: usize, ...): i32
 }
 
-struct RawWinSize48 repr(C) {
+struct RawWinSize48: C {
     rows: u16,
     cols: u16,
     pixel_x: u16,
@@ -712,7 +712,7 @@ fn check_tui(args: &List<String>): i32 {
     // Session cleanup on panic and failed setup.
     {
         let source = format("{}/main.ct", work_path)
-        let mut hook_src = String.from("extern \"C\" fn carrot_before_panic(value: i32): i32 ")
+        let mut hook_src = String.from("c fn carrot_before_panic(value: i32): i32 ")
         hook_src.push('{')
         hook_src.push_str(" panic(\"wrong hook\") ")
         hook_src.push('}')

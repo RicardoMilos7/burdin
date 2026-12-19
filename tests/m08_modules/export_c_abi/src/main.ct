@@ -2,9 +2,9 @@
 //@ keep-run: its subject is a Carrot function exported with the C ABI, called through an extern declaration
 //> 42
 
-// The C caller of `defs.ct`'s exported function is another module that declares it `extern "C"`.
+// The C caller of `defs.ct`'s exported function is another module that declares it `c`.
 
-extern "C" {
+c {
     fn add_one(x: i32): i32
 }
 

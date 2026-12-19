@@ -7,6 +7,21 @@ fn kind_at(toks: &[Token], i: usize) -> Option<&TokenKind> {
     toks.get(i).map(|t| &t.kind)
 }
 
+/// A contextual `c` item prefix. Check only in module item positions, never in expressions or paths.
+pub fn c_item_ahead(toks: &[Token], pos: usize) -> bool {
+    matches!(kind_at(toks, pos), Some(TokenKind::Ident(word)) if word == "c")
+        && (matches!(
+            kind_at(toks, pos + 1),
+            Some(TokenKind::LBrace | TokenKind::Fn | TokenKind::Priv | TokenKind::Unsafe)
+        ) || matches!(kind_at(toks, pos + 1), Some(TokenKind::Ident(word)) if word == "blocking"))
+}
+
+/// A contextual `c fn` type prefix. A new line can start an ordinary `fn` item after a type named `c`.
+pub fn c_fn_type_ahead(toks: &[Token], pos: usize) -> bool {
+    matches!(kind_at(toks, pos), Some(TokenKind::Ident(word)) if word == "c")
+        && toks.get(pos + 1).is_some_and(|tok| tok.kind == TokenKind::Fn && !tok.nl_before)
+}
+
 /// Whether `kind` can appear inside a type argument list: the type grammar (`spec/grammar.md`, section 4), a const
 /// argument (a string literal among them, `spec/const-generics.md` CG10), or the punctuation around them. Any other
 /// token (an operator, a keyword) means the `<` before it is a comparison, so `a < b && c > (d)` is never read as type

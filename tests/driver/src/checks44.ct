@@ -555,7 +555,7 @@ fn check_bindgen(_args: &List<String>): i32 {
             "the constant `double` is not a name a C header can declare",
             "`int` is not a name a C header can declare",
             "cannot export `holder_value`",
-            "is not `repr(C)`, so C cannot see its layout",
+            "is not `: C`, so C cannot see its layout",
             "cannot export `odd_value`",
             "the field `int` of `Odd` is not a name a C header can declare",
             "cannot export `wrapped`",
@@ -640,8 +640,8 @@ fn check_bindgen(_args: &List<String>): i32 {
                 )
                 checker.check(!text.contains("_UMBRELLA_H"), "include guard _UMBRELLA_H should not be emitted")
                 checker.check(
-                    text.contains("struct my_event: Copy repr(C)"),
-                    "my_event should be marked : Copy repr(C)",
+                    text.contains("struct my_event: C, Copy"),
+                    "my_event should be marked : C, Copy",
                 )
                 checker.check(
                     text.contains("    wd: i32\n    len: u32\n"),

@@ -24,7 +24,7 @@ const PAGE_EXECUTE_READWRITE: u32 = 64
 /// use windows.memory.SYSTEM_INFO
 /// assert(SYSTEM_INFO.size() > 0)
 /// ```
-struct SYSTEM_INFO : Copy repr(C) {
+struct SYSTEM_INFO : C, Copy {
     wProcessorArchitecture: u16,
     wReserved: u16,
     dwPageSize: u32,
@@ -43,7 +43,7 @@ priv const SYSTEM_INFO_SIZE_CHECK: () = if SYSTEM_INFO.size() == 48 {} else {
 priv const SYSTEM_INFO_ALIGN_CHECK: () = if SYSTEM_INFO.align() == 8 {} else {
     panic("`SYSTEM_INFO` must have alignment 8, as in the C header")
 }
-extern "C" {
+c {
     /// Raw C binding to `VirtualAlloc`.
     fn VirtualAlloc(lpAddress: CPtr<CVoid>, dwSize: usize, flAllocationType: u32, flProtect: u32): CPtr<CVoid>
     /// Raw C binding to `VirtualFree`.

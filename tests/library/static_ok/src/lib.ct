@@ -4,15 +4,15 @@
 
 static BASE: i32 = 40
 
-extern "C" fn greet_base(): i32 {
+c fn greet_base(): i32 {
     BASE + helper()
 }
 
-extern "C" fn greet_print(n: i32) {
+c fn greet_print(n: i32) {
     println(n.to_string())
 }
 
-priv extern "C" fn hidden(): i32 {
+priv c fn hidden(): i32 {
     7
 }
 

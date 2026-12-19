@@ -14,7 +14,7 @@ const STARTF_USESTDHANDLES: u32 = 256
 /// use windows.process.STARTUPINFOW
 /// assert(STARTUPINFOW.size() > 0)
 /// ```
-struct STARTUPINFOW : Copy repr(C) {
+struct STARTUPINFOW : C, Copy {
     cb: u32,
     lpReserved: CPtr<u16>,
     lpDesktop: CPtr<u16>,
@@ -46,7 +46,7 @@ priv const STARTUPINFOW_ALIGN_CHECK: () = if STARTUPINFOW.align() == 8 {} else {
 /// use windows.process.PROCESS_INFORMATION
 /// assert(PROCESS_INFORMATION.size() > 0)
 /// ```
-struct PROCESS_INFORMATION : Copy repr(C) {
+struct PROCESS_INFORMATION : C, Copy {
     hProcess: i64,
     hThread: i64,
     dwProcessId: u32,
@@ -58,7 +58,7 @@ priv const PROCESS_INFORMATION_SIZE_CHECK: () = if PROCESS_INFORMATION.size() ==
 priv const PROCESS_INFORMATION_ALIGN_CHECK: () = if PROCESS_INFORMATION.align() == 8 {} else {
     panic("`PROCESS_INFORMATION` must have alignment 8, as in the C header")
 }
-extern "C" {
+c {
     /// Raw C binding to `CreateProcessW`.
     fn CreateProcessW(
         lpApplicationName: CPtr<u16>,

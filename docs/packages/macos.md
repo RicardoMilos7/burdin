@@ -14,10 +14,10 @@ use macos
 | `dl.RTLD_NOW` | `const RTLD_NOW: i32 = 2` |
 | `dl.RTLD_LOCAL` | `const RTLD_LOCAL: i32 = 4` |
 | `dl.RTLD_GLOBAL` | `const RTLD_GLOBAL: i32 = 8` |
-| `dl.dlopen` | `extern "C" fn dlopen(filename: CPtr<CChar>, flags: i32): CPtr<CVoid>` |
-| `dl.dlsym` | `extern "C" fn dlsym(handle: CPtr<CVoid>, symbol: CPtr<CChar>): CPtr<CVoid>` |
-| `dl.dlclose` | `extern "C" fn dlclose(handle: CPtr<CVoid>): i32` |
-| `dl.dlerror` | `extern "C" fn dlerror(): CPtr<CChar>` |
+| `dl.dlopen` | `c fn dlopen(filename: CPtr<CChar>, flags: i32): CPtr<CVoid>` |
+| `dl.dlsym` | `c fn dlsym(handle: CPtr<CVoid>, symbol: CPtr<CChar>): CPtr<CVoid>` |
+| `dl.dlclose` | `c fn dlclose(handle: CPtr<CVoid>): i32` |
+| `dl.dlerror` | `c fn dlerror(): CPtr<CChar>` |
 | `errno.EPERM` | `const EPERM: i32 = 1` |
 | `errno.ENOENT` | `const ENOENT: i32 = 2` |
 | `errno.ESRCH` | `const ESRCH: i32 = 3` |
@@ -118,27 +118,27 @@ use macos
 | `files.NOTE_LINK` | `const NOTE_LINK: u32 = 16` |
 | `files.NOTE_RENAME` | `const NOTE_RENAME: u32 = 32` |
 | `files.NOTE_REVOKE` | `const NOTE_REVOKE: u32 = 64` |
-| `files.pollfd` | `struct pollfd : Copy repr(C)` |
-| `files.kevent_t` | `struct kevent_t : Copy repr(C)` |
-| `files.timespec_kevent` | `struct timespec_kevent : Copy repr(C)` |
-| `files.iovec` | `struct iovec : Copy repr(C)` |
-| `files.open` | `extern "C" fn open(pathname: CPtr<CChar>, flags: i32, ...): i32` |
-| `files.openat` | `extern "C" fn openat(dirfd: i32, pathname: CPtr<CChar>, flags: i32, mode: u32): i32` |
-| `files.close` | `extern "C" fn close(fd: i32): i32` |
-| `files.read` | `extern "C" fn read(fd: i32, buf: CPtr<CVoid>, count: usize): isize` |
-| `files.write` | `extern "C" fn write(fd: i32, buf: CPtr<CVoid>, count: usize): isize` |
-| `files.pread` | `extern "C" fn pread(fd: i32, buf: CPtr<CVoid>, count: usize, offset: i64): isize` |
-| `files.pwrite` | `extern "C" fn pwrite(fd: i32, buf: CPtr<CVoid>, count: usize, offset: i64): isize` |
-| `files.lseek` | `extern "C" fn lseek(fd: i32, offset: i64, whence: i32): i64` |
-| `files.fsync` | `extern "C" fn fsync(fd: i32): i32` |
-| `files.ftruncate` | `extern "C" fn ftruncate(fd: i32, length: i64): i32` |
-| `files.dup` | `extern "C" fn dup(oldfd: i32): i32` |
-| `files.dup2` | `extern "C" fn dup2(oldfd: i32, newfd: i32): i32` |
-| `files.pipe` | `extern "C" fn pipe(pipefd: CPtr<i32>): i32` |
-| `files.fcntl` | `extern "C" fn fcntl(fd: i32, cmd: i32, ...): i32` |
-| `files.poll` | `extern "C" fn poll(fds: CPtr<pollfd>, nfds: u32, timeout: i32): i32` |
-| `files.kqueue` | `extern "C" fn kqueue(): i32` |
-| `files.kevent` | `extern "C" fn kevent( kq: i32, changelist: CPtr<kevent_t>, nchanges: i32, eventlist: CPtr<kevent_t>, nevents: i32, timeout: CPtr<timespec_kevent>, ): i32` |
+| `files.pollfd` | `struct pollfd: C, Copy` |
+| `files.kevent_t` | `struct kevent_t: C, Copy` |
+| `files.timespec_kevent` | `struct timespec_kevent: C, Copy` |
+| `files.iovec` | `struct iovec: C, Copy` |
+| `files.open` | `c fn open(pathname: CPtr<CChar>, flags: i32, ...): i32` |
+| `files.openat` | `c fn openat(dirfd: i32, pathname: CPtr<CChar>, flags: i32, mode: u32): i32` |
+| `files.close` | `c fn close(fd: i32): i32` |
+| `files.read` | `c fn read(fd: i32, buf: CPtr<CVoid>, count: usize): isize` |
+| `files.write` | `c fn write(fd: i32, buf: CPtr<CVoid>, count: usize): isize` |
+| `files.pread` | `c fn pread(fd: i32, buf: CPtr<CVoid>, count: usize, offset: i64): isize` |
+| `files.pwrite` | `c fn pwrite(fd: i32, buf: CPtr<CVoid>, count: usize, offset: i64): isize` |
+| `files.lseek` | `c fn lseek(fd: i32, offset: i64, whence: i32): i64` |
+| `files.fsync` | `c fn fsync(fd: i32): i32` |
+| `files.ftruncate` | `c fn ftruncate(fd: i32, length: i64): i32` |
+| `files.dup` | `c fn dup(oldfd: i32): i32` |
+| `files.dup2` | `c fn dup2(oldfd: i32, newfd: i32): i32` |
+| `files.pipe` | `c fn pipe(pipefd: CPtr<i32>): i32` |
+| `files.fcntl` | `c fn fcntl(fd: i32, cmd: i32, ...): i32` |
+| `files.poll` | `c fn poll(fds: CPtr<pollfd>, nfds: u32, timeout: i32): i32` |
+| `files.kqueue` | `c fn kqueue(): i32` |
+| `files.kevent` | `c fn kevent( kq: i32, changelist: CPtr<kevent_t>, nchanges: i32, eventlist: CPtr<kevent_t>, nevents: i32, timeout: CPtr<timespec_kevent>, ): i32` |
 | `macos.MACOS_BINDINGS_VERSION` | `const MACOS_BINDINGS_VERSION: str = "0.1.0"` |
 | `memory.PROT_NONE` | `const PROT_NONE: i32 = 0` |
 | `memory.PROT_READ` | `const PROT_READ: i32 = 1` |
@@ -159,33 +159,33 @@ use macos
 | `memory.MS_SYNC` | `const MS_SYNC: i32 = 16` |
 | `memory._SC_PAGESIZE` | `const _SC_PAGESIZE: i32 = 29` |
 | `memory._SC_NPROCESSORS_ONLN` | `const _SC_NPROCESSORS_ONLN: i32 = 58` |
-| `memory.mmap` | `extern "C" fn mmap(addr: CPtr<CVoid>, length: usize, prot: i32, flags: i32, fd: i32, offset: i64): CPtr<CVoid>` |
-| `memory.munmap` | `extern "C" fn munmap(addr: CPtr<CVoid>, length: usize): i32` |
-| `memory.mprotect` | `extern "C" fn mprotect(addr: CPtr<CVoid>, len: usize, prot: i32): i32` |
-| `memory.madvise` | `extern "C" fn madvise(addr: CPtr<CVoid>, length: usize, advice: i32): i32` |
-| `memory.msync` | `extern "C" fn msync(addr: CPtr<CVoid>, length: usize, flags: i32): i32` |
-| `memory.mlock` | `extern "C" fn mlock(addr: CPtr<CVoid>, len: usize): i32` |
-| `memory.munlock` | `extern "C" fn munlock(addr: CPtr<CVoid>, len: usize): i32` |
-| `memory.sysconf` | `extern "C" fn sysconf(name: i32): i64` |
+| `memory.mmap` | `c fn mmap(addr: CPtr<CVoid>, length: usize, prot: i32, flags: i32, fd: i32, offset: i64): CPtr<CVoid>` |
+| `memory.munmap` | `c fn munmap(addr: CPtr<CVoid>, length: usize): i32` |
+| `memory.mprotect` | `c fn mprotect(addr: CPtr<CVoid>, len: usize, prot: i32): i32` |
+| `memory.madvise` | `c fn madvise(addr: CPtr<CVoid>, length: usize, advice: i32): i32` |
+| `memory.msync` | `c fn msync(addr: CPtr<CVoid>, length: usize, flags: i32): i32` |
+| `memory.mlock` | `c fn mlock(addr: CPtr<CVoid>, len: usize): i32` |
+| `memory.munlock` | `c fn munlock(addr: CPtr<CVoid>, len: usize): i32` |
+| `memory.sysconf` | `c fn sysconf(name: i32): i64` |
 | `process.WNOHANG` | `const WNOHANG: i32 = 1` |
 | `process.WUNTRACED` | `const WUNTRACED: i32 = 2` |
 | `process.WCONTINUED` | `const WCONTINUED: i32 = 16` |
-| `process.getpid` | `extern "C" fn getpid(): i32` |
-| `process.getppid` | `extern "C" fn getppid(): i32` |
-| `process.getuid` | `extern "C" fn getuid(): u32` |
-| `process.geteuid` | `extern "C" fn geteuid(): u32` |
-| `process.getgid` | `extern "C" fn getgid(): u32` |
-| `process.getegid` | `extern "C" fn getegid(): u32` |
-| `process.fork` | `extern "C" fn fork(): i32` |
-| `process.execve` | `extern "C" fn execve(pathname: CPtr<CChar>, argv: CPtr<CPtr<CChar>>, envp: CPtr<CPtr<CChar>>): i32` |
-| `process.waitpid` | `extern "C" fn waitpid(pid: i32, wstatus: CPtr<i32>, options: i32): i32` |
-| `process._exit` | `extern "C" fn _exit(status: i32)` |
-| `process.setsid` | `extern "C" fn setsid(): i32` |
-| `process.getpgid` | `extern "C" fn getpgid(pid: i32): i32` |
-| `process.setpgid` | `extern "C" fn setpgid(pid: i32, pgid: i32): i32` |
-| `process.umask` | `extern "C" fn umask(mask: u32): u32` |
-| `process.chdir` | `extern "C" fn chdir(path: CPtr<CChar>): i32` |
-| `process.getcwd` | `extern "C" fn getcwd(buf: CPtr<CChar>, size: usize): CPtr<CChar>` |
+| `process.getpid` | `c fn getpid(): i32` |
+| `process.getppid` | `c fn getppid(): i32` |
+| `process.getuid` | `c fn getuid(): u32` |
+| `process.geteuid` | `c fn geteuid(): u32` |
+| `process.getgid` | `c fn getgid(): u32` |
+| `process.getegid` | `c fn getegid(): u32` |
+| `process.fork` | `c fn fork(): i32` |
+| `process.execve` | `c fn execve(pathname: CPtr<CChar>, argv: CPtr<CPtr<CChar>>, envp: CPtr<CPtr<CChar>>): i32` |
+| `process.waitpid` | `c fn waitpid(pid: i32, wstatus: CPtr<i32>, options: i32): i32` |
+| `process._exit` | `c fn _exit(status: i32)` |
+| `process.setsid` | `c fn setsid(): i32` |
+| `process.getpgid` | `c fn getpgid(pid: i32): i32` |
+| `process.setpgid` | `c fn setpgid(pid: i32, pgid: i32): i32` |
+| `process.umask` | `c fn umask(mask: u32): u32` |
+| `process.chdir` | `c fn chdir(path: CPtr<CChar>): i32` |
+| `process.getcwd` | `c fn getcwd(buf: CPtr<CChar>, size: usize): CPtr<CChar>` |
 | `signals.SIGHUP` | `const SIGHUP: i32 = 1` |
 | `signals.SIGINT` | `const SIGINT: i32 = 2` |
 | `signals.SIGQUIT` | `const SIGQUIT: i32 = 3` |
@@ -215,11 +215,11 @@ use macos
 | `signals.SA_NOCLDWAIT` | `const SA_NOCLDWAIT: i32 = 32` |
 | `signals.SA_SIGINFO` | `const SA_SIGINFO: i32 = 64` |
 | `signals.sigset_t` | `type sigset_t = u32` |
-| `signals.sigaction_` | `struct sigaction_ : Copy repr(C)` |
-| `signals.kill` | `extern "C" fn kill(pid: i32, sig: i32): i32` |
-| `signals.raise` | `extern "C" fn raise(sig: i32): i32` |
-| `signals.sigprocmask` | `extern "C" fn sigprocmask(how: i32, set: CPtr<sigset_t>, oldset: CPtr<sigset_t>): i32` |
-| `signals.sigaction` | `extern "C" fn sigaction(signum: i32, act: CPtr<sigaction_>, oldact: CPtr<sigaction_>): i32` |
+| `signals.sigaction_` | `struct sigaction_: C, Copy` |
+| `signals.kill` | `c fn kill(pid: i32, sig: i32): i32` |
+| `signals.raise` | `c fn raise(sig: i32): i32` |
+| `signals.sigprocmask` | `c fn sigprocmask(how: i32, set: CPtr<sigset_t>, oldset: CPtr<sigset_t>): i32` |
+| `signals.sigaction` | `c fn sigaction(signum: i32, act: CPtr<sigaction_>, oldact: CPtr<sigaction_>): i32` |
 | `sockets.AF_UNSPEC` | `const AF_UNSPEC: i32 = 0` |
 | `sockets.AF_UNIX` | `const AF_UNIX: i32 = 1` |
 | `sockets.AF_INET` | `const AF_INET: i32 = 2` |
@@ -249,30 +249,30 @@ use macos
 | `sockets.SHUT_RD` | `const SHUT_RD: i32 = 0` |
 | `sockets.SHUT_WR` | `const SHUT_WR: i32 = 1` |
 | `sockets.SHUT_RDWR` | `const SHUT_RDWR: i32 = 2` |
-| `sockets.sockaddr` | `struct sockaddr : Copy repr(C)` |
-| `sockets.in_addr` | `struct in_addr : Copy repr(C)` |
-| `sockets.sockaddr_in` | `struct sockaddr_in : Copy repr(C)` |
-| `sockets.in6_addr` | `struct in6_addr : Copy repr(C)` |
-| `sockets.sockaddr_in6` | `struct sockaddr_in6 : Copy repr(C)` |
-| `sockets.sockaddr_un` | `struct sockaddr_un : Copy repr(C)` |
-| `sockets.sockaddr_storage` | `struct sockaddr_storage : Copy repr(C)` |
-| `sockets.addrinfo` | `struct addrinfo : Copy repr(C)` |
-| `sockets.socket` | `extern "C" fn socket(domain: i32, type_: i32, protocol: i32): i32` |
-| `sockets.bind` | `extern "C" fn bind(sockfd: i32, addr: CPtr<sockaddr>, addrlen: u32): i32` |
-| `sockets.listen` | `extern "C" fn listen(sockfd: i32, backlog: i32): i32` |
-| `sockets.accept` | `extern "C" fn accept(sockfd: i32, addr: CPtr<sockaddr>, addrlen: CPtr<u32>): i32` |
-| `sockets.connect` | `extern "C" fn connect(sockfd: i32, addr: CPtr<sockaddr>, addrlen: u32): i32` |
-| `sockets.send` | `extern "C" fn send(sockfd: i32, buf: CPtr<CVoid>, len: usize, flags: i32): isize` |
-| `sockets.recv` | `extern "C" fn recv(sockfd: i32, buf: CPtr<CVoid>, len: usize, flags: i32): isize` |
-| `sockets.sendto` | `extern "C" fn sendto(sockfd: i32, buf: CPtr<CVoid>, len: usize, flags: i32, dest_addr: CPtr<sockaddr>, addrlen: u32): isize` |
-| `sockets.recvfrom` | `extern "C" fn recvfrom( sockfd: i32, buf: CPtr<CVoid>, len: usize, flags: i32, src_addr: CPtr<sockaddr>, addrlen: CPtr<u32>, ): isize` |
-| `sockets.setsockopt` | `extern "C" fn setsockopt(sockfd: i32, level: i32, optname: i32, optval: CPtr<CVoid>, optlen: u32): i32` |
-| `sockets.getsockopt` | `extern "C" fn getsockopt(sockfd: i32, level: i32, optname: i32, optval: CPtr<CVoid>, optlen: CPtr<u32>): i32` |
-| `sockets.getsockname` | `extern "C" fn getsockname(sockfd: i32, addr: CPtr<sockaddr>, addrlen: CPtr<u32>): i32` |
-| `sockets.getpeername` | `extern "C" fn getpeername(sockfd: i32, addr: CPtr<sockaddr>, addrlen: CPtr<u32>): i32` |
-| `sockets.shutdown` | `extern "C" fn shutdown(sockfd: i32, how: i32): i32` |
-| `sockets.getaddrinfo` | `extern "C" fn getaddrinfo(node: CPtr<CChar>, service: CPtr<CChar>, hints: CPtr<addrinfo>, res: CPtr<CPtr<addrinfo>>): i32` |
-| `sockets.freeaddrinfo` | `extern "C" fn freeaddrinfo(res: CPtr<addrinfo>)` |
+| `sockets.sockaddr` | `struct sockaddr: C, Copy` |
+| `sockets.in_addr` | `struct in_addr: C, Copy` |
+| `sockets.sockaddr_in` | `struct sockaddr_in: C, Copy` |
+| `sockets.in6_addr` | `struct in6_addr: C, Copy` |
+| `sockets.sockaddr_in6` | `struct sockaddr_in6: C, Copy` |
+| `sockets.sockaddr_un` | `struct sockaddr_un: C, Copy` |
+| `sockets.sockaddr_storage` | `struct sockaddr_storage: C, Copy` |
+| `sockets.addrinfo` | `struct addrinfo: C, Copy` |
+| `sockets.socket` | `c fn socket(domain: i32, type_: i32, protocol: i32): i32` |
+| `sockets.bind` | `c fn bind(sockfd: i32, addr: CPtr<sockaddr>, addrlen: u32): i32` |
+| `sockets.listen` | `c fn listen(sockfd: i32, backlog: i32): i32` |
+| `sockets.accept` | `c fn accept(sockfd: i32, addr: CPtr<sockaddr>, addrlen: CPtr<u32>): i32` |
+| `sockets.connect` | `c fn connect(sockfd: i32, addr: CPtr<sockaddr>, addrlen: u32): i32` |
+| `sockets.send` | `c fn send(sockfd: i32, buf: CPtr<CVoid>, len: usize, flags: i32): isize` |
+| `sockets.recv` | `c fn recv(sockfd: i32, buf: CPtr<CVoid>, len: usize, flags: i32): isize` |
+| `sockets.sendto` | `c fn sendto(sockfd: i32, buf: CPtr<CVoid>, len: usize, flags: i32, dest_addr: CPtr<sockaddr>, addrlen: u32): isize` |
+| `sockets.recvfrom` | `c fn recvfrom( sockfd: i32, buf: CPtr<CVoid>, len: usize, flags: i32, src_addr: CPtr<sockaddr>, addrlen: CPtr<u32>, ): isize` |
+| `sockets.setsockopt` | `c fn setsockopt(sockfd: i32, level: i32, optname: i32, optval: CPtr<CVoid>, optlen: u32): i32` |
+| `sockets.getsockopt` | `c fn getsockopt(sockfd: i32, level: i32, optname: i32, optval: CPtr<CVoid>, optlen: CPtr<u32>): i32` |
+| `sockets.getsockname` | `c fn getsockname(sockfd: i32, addr: CPtr<sockaddr>, addrlen: CPtr<u32>): i32` |
+| `sockets.getpeername` | `c fn getpeername(sockfd: i32, addr: CPtr<sockaddr>, addrlen: CPtr<u32>): i32` |
+| `sockets.shutdown` | `c fn shutdown(sockfd: i32, how: i32): i32` |
+| `sockets.getaddrinfo` | `c fn getaddrinfo(node: CPtr<CChar>, service: CPtr<CChar>, hints: CPtr<addrinfo>, res: CPtr<CPtr<addrinfo>>): i32` |
+| `sockets.freeaddrinfo` | `c fn freeaddrinfo(res: CPtr<addrinfo>)` |
 | `termios.TCSANOW` | `const TCSANOW: i32 = 0` |
 | `termios.TCSADRAIN` | `const TCSADRAIN: i32 = 1` |
 | `termios.TCSAFLUSH` | `const TCSAFLUSH: i32 = 2` |
@@ -289,39 +289,39 @@ use macos
 | `termios.IEXTEN` | `const IEXTEN: u32 = 1024` |
 | `termios.VMIN` | `const VMIN: i32 = 16` |
 | `termios.VTIME` | `const VTIME: i32 = 17` |
-| `termios.termios` | `struct termios : Copy repr(C)` |
-| `termios.isatty` | `extern "C" fn isatty(fd: i32): i32` |
-| `termios.tcgetattr` | `extern "C" fn tcgetattr(fd: i32, termios_p: CPtr<termios>): i32` |
-| `termios.tcsetattr` | `extern "C" fn tcsetattr(fd: i32, optional_actions: i32, termios_p: CPtr<termios>): i32` |
-| `termios.tcdrain` | `extern "C" fn tcdrain(fd: i32): i32` |
-| `termios.tcflush` | `extern "C" fn tcflush(fd: i32, queue_selector: i32): i32` |
+| `termios.termios` | `struct termios: C, Copy` |
+| `termios.isatty` | `c fn isatty(fd: i32): i32` |
+| `termios.tcgetattr` | `c fn tcgetattr(fd: i32, termios_p: CPtr<termios>): i32` |
+| `termios.tcsetattr` | `c fn tcsetattr(fd: i32, optional_actions: i32, termios_p: CPtr<termios>): i32` |
+| `termios.tcdrain` | `c fn tcdrain(fd: i32): i32` |
+| `termios.tcflush` | `c fn tcflush(fd: i32, queue_selector: i32): i32` |
 | `threads.CLOCK_REALTIME` | `const CLOCK_REALTIME: i32 = 0` |
 | `threads.CLOCK_MONOTONIC` | `const CLOCK_MONOTONIC: i32 = 6` |
 | `threads.CLOCK_MONOTONIC_RAW` | `const CLOCK_MONOTONIC_RAW: i32 = 4` |
 | `threads.CLOCK_UPTIME_RAW` | `const CLOCK_UPTIME_RAW: i32 = 8` |
 | `threads.pthread_t` | `type pthread_t = CPtr<CVoid>` |
-| `threads.timespec` | `struct timespec : Copy repr(C)` |
-| `threads.pthread_attr_t` | `struct pthread_attr_t : Copy repr(C)` |
-| `threads.pthread_mutex_t` | `struct pthread_mutex_t : Copy repr(C)` |
-| `threads.pthread_mutexattr_t` | `struct pthread_mutexattr_t : Copy repr(C)` |
-| `threads.pthread_cond_t` | `struct pthread_cond_t : Copy repr(C)` |
-| `threads.pthread_condattr_t` | `struct pthread_condattr_t : Copy repr(C)` |
-| `threads.pthread_rwlock_t` | `struct pthread_rwlock_t : Copy repr(C)` |
-| `threads.pthread_create` | `extern "C" fn pthread_create( thread: CPtr<pthread_t>, attr: CPtr<pthread_attr_t>, start_routine: CPtr<CVoid>, arg: CPtr<CVoid>, ): i32` |
-| `threads.pthread_join` | `extern "C" fn pthread_join(thread: pthread_t, retval: CPtr<CPtr<CVoid>>): i32` |
-| `threads.pthread_detach` | `extern "C" fn pthread_detach(thread: pthread_t): i32` |
-| `threads.pthread_self` | `extern "C" fn pthread_self(): pthread_t` |
-| `threads.pthread_equal` | `extern "C" fn pthread_equal(t1: pthread_t, t2: pthread_t): i32` |
-| `threads.pthread_mutex_init` | `extern "C" fn pthread_mutex_init(mutex: CPtr<pthread_mutex_t>, attr: CPtr<pthread_mutexattr_t>): i32` |
-| `threads.pthread_mutex_destroy` | `extern "C" fn pthread_mutex_destroy(mutex: CPtr<pthread_mutex_t>): i32` |
-| `threads.pthread_mutex_lock` | `extern "C" fn pthread_mutex_lock(mutex: CPtr<pthread_mutex_t>): i32` |
-| `threads.pthread_mutex_trylock` | `extern "C" fn pthread_mutex_trylock(mutex: CPtr<pthread_mutex_t>): i32` |
-| `threads.pthread_mutex_unlock` | `extern "C" fn pthread_mutex_unlock(mutex: CPtr<pthread_mutex_t>): i32` |
-| `threads.pthread_cond_init` | `extern "C" fn pthread_cond_init(cond: CPtr<pthread_cond_t>, attr: CPtr<pthread_condattr_t>): i32` |
-| `threads.pthread_cond_destroy` | `extern "C" fn pthread_cond_destroy(cond: CPtr<pthread_cond_t>): i32` |
-| `threads.pthread_cond_wait` | `extern "C" fn pthread_cond_wait(cond: CPtr<pthread_cond_t>, mutex: CPtr<pthread_mutex_t>): i32` |
-| `threads.pthread_cond_signal` | `extern "C" fn pthread_cond_signal(cond: CPtr<pthread_cond_t>): i32` |
-| `threads.pthread_cond_broadcast` | `extern "C" fn pthread_cond_broadcast(cond: CPtr<pthread_cond_t>): i32` |
-| `threads.clock_gettime` | `extern "C" fn clock_gettime(clk_id: i32, tp: CPtr<timespec>): i32` |
-| `threads.nanosleep` | `extern "C" fn nanosleep(req: CPtr<timespec>, rem: CPtr<timespec>): i32` |
-| `threads.sched_yield` | `extern "C" fn sched_yield(): i32` |
+| `threads.timespec` | `struct timespec: C, Copy` |
+| `threads.pthread_attr_t` | `struct pthread_attr_t: C, Copy` |
+| `threads.pthread_mutex_t` | `struct pthread_mutex_t: C, Copy` |
+| `threads.pthread_mutexattr_t` | `struct pthread_mutexattr_t: C, Copy` |
+| `threads.pthread_cond_t` | `struct pthread_cond_t: C, Copy` |
+| `threads.pthread_condattr_t` | `struct pthread_condattr_t: C, Copy` |
+| `threads.pthread_rwlock_t` | `struct pthread_rwlock_t: C, Copy` |
+| `threads.pthread_create` | `c fn pthread_create( thread: CPtr<pthread_t>, attr: CPtr<pthread_attr_t>, start_routine: CPtr<CVoid>, arg: CPtr<CVoid>, ): i32` |
+| `threads.pthread_join` | `c fn pthread_join(thread: pthread_t, retval: CPtr<CPtr<CVoid>>): i32` |
+| `threads.pthread_detach` | `c fn pthread_detach(thread: pthread_t): i32` |
+| `threads.pthread_self` | `c fn pthread_self(): pthread_t` |
+| `threads.pthread_equal` | `c fn pthread_equal(t1: pthread_t, t2: pthread_t): i32` |
+| `threads.pthread_mutex_init` | `c fn pthread_mutex_init(mutex: CPtr<pthread_mutex_t>, attr: CPtr<pthread_mutexattr_t>): i32` |
+| `threads.pthread_mutex_destroy` | `c fn pthread_mutex_destroy(mutex: CPtr<pthread_mutex_t>): i32` |
+| `threads.pthread_mutex_lock` | `c fn pthread_mutex_lock(mutex: CPtr<pthread_mutex_t>): i32` |
+| `threads.pthread_mutex_trylock` | `c fn pthread_mutex_trylock(mutex: CPtr<pthread_mutex_t>): i32` |
+| `threads.pthread_mutex_unlock` | `c fn pthread_mutex_unlock(mutex: CPtr<pthread_mutex_t>): i32` |
+| `threads.pthread_cond_init` | `c fn pthread_cond_init(cond: CPtr<pthread_cond_t>, attr: CPtr<pthread_condattr_t>): i32` |
+| `threads.pthread_cond_destroy` | `c fn pthread_cond_destroy(cond: CPtr<pthread_cond_t>): i32` |
+| `threads.pthread_cond_wait` | `c fn pthread_cond_wait(cond: CPtr<pthread_cond_t>, mutex: CPtr<pthread_mutex_t>): i32` |
+| `threads.pthread_cond_signal` | `c fn pthread_cond_signal(cond: CPtr<pthread_cond_t>): i32` |
+| `threads.pthread_cond_broadcast` | `c fn pthread_cond_broadcast(cond: CPtr<pthread_cond_t>): i32` |
+| `threads.clock_gettime` | `c fn clock_gettime(clk_id: i32, tp: CPtr<timespec>): i32` |
+| `threads.nanosleep` | `c fn nanosleep(req: CPtr<timespec>, rem: CPtr<timespec>): i32` |
+| `threads.sched_yield` | `c fn sched_yield(): i32` |

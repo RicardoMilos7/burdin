@@ -1,7 +1,7 @@
 // A test that needs C or the operating system cannot run in the interpreter, so `carrot test --interpret` skips it
 // with the reason instead of failing (spec/test-runner.md, IN6).
 
-extern "C" {
+c {
     fn getpid(): i32
 }
 

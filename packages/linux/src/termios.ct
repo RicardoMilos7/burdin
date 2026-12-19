@@ -38,7 +38,7 @@ const VMIN: i32 = 6
 /// use linux.termios.termios
 /// assert(termios.size() > 0)
 /// ```
-struct termios : Copy repr(C) {
+struct termios : C, Copy {
     c_iflag: u32,
     c_oflag: u32,
     c_cflag: u32,
@@ -54,7 +54,7 @@ priv const TERMIOS_SIZE_CHECK: () = if termios.size() == 60 {} else {
 priv const TERMIOS_ALIGN_CHECK: () = if termios.align() == 4 {} else {
     panic("`termios` must have alignment 4, as in the C header")
 }
-extern "C" {
+c {
     /// Raw C binding to `isatty`.
     fn isatty(fd: i32): i32
     /// Raw C binding to `tcgetattr`.

@@ -4,7 +4,7 @@
 //
 // SChannel, like OpenSSL's memory BIOs, never sees a socket: `InitializeSecurityContext`, `AcceptSecurityContext`,
 // `EncryptMessage`, and `DecryptMessage` work on byte buffers the caller owns, so the engine of `engine.ct` moves the
-// bytes. Every Windows type is declared by its C layout (`repr(C)`), and a handle is a `CPtr<u8>` or a `usize`. The
+// bytes. Every Windows type is declared by its C layout (`: C`), and a handle is a `CPtr<u8>` or a `usize`. The
 // state of a connection and of a configuration lives in memory this file allocates with `calloc`, so the existing
 // `Engine` and configuration structs carry it in the pointer field that holds OpenSSL's object on the other platforms.
 
@@ -106,25 +106,25 @@ priv const BCRYPT_PAD_PKCS1: u32 = 2
 // ----- the structs, by their C layout ---------------------------------------------------------------------------------
 
 /// `SecHandle` (`CredHandle`, `CtxtHandle`).
-priv struct SecHandle repr(C) {
+priv struct SecHandle : C {
     lower: usize,
     upper: usize,
 }
 
-priv struct SecBuffer repr(C) {
+priv struct SecBuffer : C {
     size: u32,
     kind: u32,
     data: CPtr<u8>,
 }
 
-priv struct SecBufferDesc repr(C) {
+priv struct SecBufferDesc : C {
     version: u32,
     count: u32,
     buffers: CPtr<SecBuffer>,
 }
 
 /// `TLS_PARAMETERS`: here only the protocols to refuse.
-priv struct TlsParameters repr(C) {
+priv struct TlsParameters : C {
     alpn_count: u32,
     alpn_ids: CPtr<u8>,
     disabled_protocols: u32,
@@ -134,7 +134,7 @@ priv struct TlsParameters repr(C) {
 }
 
 /// `SCH_CREDENTIALS`, the credential structure that enables TLS 1.3.
-priv struct SchCredentials repr(C) {
+priv struct SchCredentials : C {
     version: u32,
     cred_format: u32,
     count: u32,
@@ -149,7 +149,7 @@ priv struct SchCredentials repr(C) {
 }
 
 /// `CERT_CONTEXT`.
-priv struct CertContext repr(C) {
+priv struct CertContext : C {
     encoding: u32,
     encoded: CPtr<u8>,
     encoded_size: u32,
@@ -158,30 +158,30 @@ priv struct CertContext repr(C) {
 }
 
 /// `CRYPT_INTEGER_BLOB` and the other `{ cbData, pbData }` blobs.
-priv struct Blob repr(C) {
+priv struct Blob : C {
     size: u32,
     data: CPtr<u8>,
 }
 
-priv struct BitBlob repr(C) {
+priv struct BitBlob : C {
     size: u32,
     data: CPtr<u8>,
     unused: u32,
 }
 
-priv struct AlgId repr(C) {
+priv struct AlgId : C {
     oid: CPtr<u8>,
     params: Blob,
 }
 
 /// `CERT_PUBLIC_KEY_INFO`.
-priv struct PublicKeyInfo repr(C) {
+priv struct PublicKeyInfo : C {
     algorithm: AlgId,
     key: BitBlob,
 }
 
 /// `CERT_INFO`.
-priv struct CertInfo repr(C) {
+priv struct CertInfo : C {
     version: u32,
     serial: Blob,
     signature: AlgId,
@@ -195,7 +195,7 @@ priv struct CertInfo repr(C) {
 }
 
 /// `CRYPT_KEY_PROV_INFO`: names the CNG key behind a certificate, which is how SChannel finds it.
-priv struct KeyProvInfo repr(C) {
+priv struct KeyProvInfo : C {
     container: CPtr<u16>,
     provider: CPtr<u16>,
     provider_type: u32,
@@ -205,12 +205,12 @@ priv struct KeyProvInfo repr(C) {
     key_spec: u32,
 }
 
-priv struct FileTime repr(C) {
+priv struct FileTime : C {
     low: u32,
     high: u32,
 }
 
-priv struct SystemTime repr(C) {
+priv struct SystemTime : C {
     year: u16,
     month: u16,
     weekday: u16,
@@ -221,7 +221,7 @@ priv struct SystemTime repr(C) {
     millis: u16,
 }
 
-priv struct ChainEngineConfig repr(C) {
+priv struct ChainEngineConfig : C {
     size: u32,
     restricted_root: CPtr<u8>,
     restricted_trust: CPtr<u8>,
@@ -237,27 +237,27 @@ priv struct ChainEngineConfig repr(C) {
     exclusive_flags: u32,
 }
 
-priv struct ChainPara repr(C) {
+priv struct ChainPara : C {
     size: u32,
     match_type: u32,
     usage_count: u32,
     usage_list: CPtr<u8>,
 }
 
-priv struct ChainPolicyPara repr(C) {
+priv struct ChainPolicyPara : C {
     size: u32,
     flags: u32,
     extra: CPtr<u8>,
 }
 
-priv struct SslPolicyPara repr(C) {
+priv struct SslPolicyPara : C {
     size: u32,
     auth_type: u32,
     checks: u32,
     server_name: CPtr<u16>,
 }
 
-priv struct ChainPolicyStatus repr(C) {
+priv struct ChainPolicyStatus : C {
     size: u32,
     code: u32,
     chain_index: i32,
@@ -266,7 +266,7 @@ priv struct ChainPolicyStatus repr(C) {
 }
 
 /// The start of `CERT_CHAIN_CONTEXT`.
-priv struct ChainContext repr(C) {
+priv struct ChainContext : C {
     size: u32,
     error_status: u32,
     info_status: u32,
@@ -275,7 +275,7 @@ priv struct ChainContext repr(C) {
 }
 
 /// The start of `CERT_SIMPLE_CHAIN`.
-priv struct SimpleChain repr(C) {
+priv struct SimpleChain : C {
     size: u32,
     error_status: u32,
     info_status: u32,
@@ -284,14 +284,14 @@ priv struct SimpleChain repr(C) {
 }
 
 /// The start of `CERT_CHAIN_ELEMENT`.
-priv struct ChainElement repr(C) {
+priv struct ChainElement : C {
     size: u32,
     cert: CPtr<CertContext>,
     error_status: u32,
     info_status: u32,
 }
 
-priv struct StreamSizes repr(C) {
+priv struct StreamSizes : C {
     header: u32,
     trailer: u32,
     max_message: u32,
@@ -301,7 +301,7 @@ priv struct StreamSizes repr(C) {
 
 // ----- the C functions --------------------------------------------------------------------------------------------------
 
-extern "C" {
+c {
     // The C runtime.
     priv fn calloc(count: usize, size: usize): CPtr<u8>
     priv fn realloc(pointer: CPtr<u8>, size: usize): CPtr<u8>
@@ -485,7 +485,7 @@ priv unsafe fn bytes_at(data: [u8]): CPtr<u8> {
 
 /// A growable byte buffer in C memory. The engine keeps three per connection: the peer's bytes not yet consumed, the
 /// bytes waiting to be sent, and decrypted bytes not yet returned.
-priv struct Buf repr(C) {
+priv struct Buf : C {
     data: CPtr<u8>,
     len: usize,
     cap: usize,
@@ -838,7 +838,7 @@ priv unsafe fn cert_fingerprint(cert: CPtr<CertContext>): String {
 
 /// What a `PrivateKey` owns on Windows: the PKCS#8 encoding of the key, in C memory. A configuration imports it into
 /// CNG when it is built, so a key may be dropped while a configuration that used it lives.
-priv struct KeyBlock repr(C) {
+priv struct KeyBlock : C {
     der: CPtr<u8>,
     len: usize,
 }
@@ -1019,7 +1019,7 @@ priv const MODE_SKIP: u32 = 3
 /// What a configuration is on Windows: the settings the builder methods change, and the Crypt32 and CNG objects they
 /// make. It is allocated with `calloc` and reached through the `ctx` pointer of `ClientConfig` and `ServerConfig`. A
 /// connection reads it only while its handshake runs.
-priv struct WinConfig repr(C) {
+priv struct WinConfig : C {
     server: u32,
     /// 0 is TLS 1.2 and 1 is TLS 1.3.
     min_version: u32,
@@ -1401,7 +1401,7 @@ priv const NEXT_EOF: u32 = 4
 /// `Buf`s are `bufs[0]` (the peer's bytes not yet consumed), `bufs[1]` (bytes waiting to be sent), and `bufs[2]`
 /// (decrypted bytes not yet returned). `handles[0]` is the credential and `handles[1]` the security context.
 /// `buffers` and `descs` are the argument blocks of the SSPI calls, kept here so their addresses are stable.
-priv struct WinConn repr(C) {
+priv struct WinConn : C {
     cfg: CPtr<WinConfig>,
     server: u32,
     skip: u32,

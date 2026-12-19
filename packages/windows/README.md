@@ -17,4 +17,4 @@ use windows
 - `windows.winmm` — WinMM waveform audio (`waveOut*`, `waveIn*`, `WAVEFORMATEX_PACKED`, `WAVEHDR`, `WAVEOUTCAPSW`, `WAVEINCAPSW`, `MMTIME`, `WAVE_FORMAT_*`, `CALLBACK_*`, `WHDR_*`, `MMSYSERR_*`).
 - `windows.wasapi` — WASAPI GUIDs (`CLSID_MMDeviceEnumerator`, `IID_IMMDevice*`, `IID_IAudio*`, `KSDATAFORMAT_SUBTYPE_*`), `WAVEFORMATEXTENSIBLE_PACKED`, `PROPERTYKEY`, `AUDCLNT_*`, `E_RENDER`/`E_CAPTURE`, and COM vtable slot indices.
 
-All `extern "C"` functions are raw bindings and require `unsafe` to call. Structs carry compile-time `size()` and `align()` assertions matching the 64-bit Windows C ABI.
+All `c` functions are raw bindings and require `unsafe` to call. Structs carry compile-time `size()` and `align()` assertions matching the 64-bit Windows C ABI.

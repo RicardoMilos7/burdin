@@ -4,7 +4,7 @@ A Carrot package can call a Rust crate. The crate is not compiled by Carrot and 
 `carrot bindgen --rust` reads the crate's public API from **rustdoc JSON** and writes two things, a small Rust crate
 of `extern "C"` functions (the **shim**) and a Carrot module of declarations for them. The shim is built as a static
 library and the program links it. Everything that crosses the boundary is the C ABI, so the Carrot side needs nothing
-beyond the C interop it already has (`extern "C"`, `repr(C)`, `CPtr<T>`), and the Rust side runs its own code with its
+beyond the C interop it already has (`c`, `: C`, `CPtr<T>`), and the Rust side runs its own code with its
 own allocator, destructors, and panics.
 
 The generated module is declarations only, like the one `carrot bindgen` writes for a C header (`spec/bindgen.md`):
@@ -53,8 +53,8 @@ every run and on every platform.
 | Item | Result |
 |---|---|
 | `pub const` of a primitive or `&str` | a Carrot `const`; one in a nested module is prefixed `MODULE_NAME` |
-| a struct with `#[repr(C)]`, only public fields, every field C-compatible, no `Drop` | a **value**: a `repr(C)` struct, with layout checks (RI10) |
-| any other struct or enum | a **handle**: an opaque `repr(C)` struct with no fields, used through `CPtr<T>` |
+| a struct with `#[repr(C)]`, only public fields, every field C-compatible, no `Drop` | a **value**: a `: C` struct, with layout checks (RI10) |
+| any other struct or enum | a **handle**: an opaque `: C` struct with no fields, used through `CPtr<T>` |
 | a fieldless enum with `#[repr(u8..u64)]`, `#[repr(i8..i64)]`, or `#[repr(C)]` | the integer type as an alias, and a constant for every variant (`KIND_POINT`) |
 | a free function or an inherent method of a bound type | a shim function (RI4) |
 | a `#[no_mangle] pub extern "C" fn` | declared directly; the shim needs no wrapper for it |
@@ -99,7 +99,7 @@ value; `<crate>_string_free` is generated once when a function returns a `String
 `this`. A Rust name that is a Carrot keyword gains a trailing underscore. The type and constant names keep the Rust names.
 
 The module has a header comment (the crate's name and version and the rustdoc format version, never a path or a
-date), the notes, then the constants, types, layout assertions, and one `extern "C"` block, each group in a fixed
+date), the notes, then the constants, types, layout assertions, and one `c` block, each group in a fixed
 order. It imports nothing, so a package uses it as a generated module (RI7): `use geometry.{Vec2, Segment}`.
 
 ## RI6. The shim crate
@@ -108,7 +108,7 @@ order. It imports nothing, so a package uses it as a generated module (RI7): `us
 the shim when it can be, absolute otherwise), in its own `[workspace]` so a workspace around the crate does not adopt it.
 `<dir>/rust-toolchain.toml` pins
 the toolchain (RI2). `<dir>/src/lib.rs` holds the layout checks (RI10), then one `#[unsafe(no_mangle)] pub extern "C"`
-function per bound function, in the same order as the Carrot `extern "C"` block. Nothing in it depends on the
+function per bound function, in the same order as the Carrot `c` block. Nothing in it depends on the
 machine, so it is byte-identical across runs; the files are written only when their content changed, so cargo's own
 freshness check is not disturbed.
 
@@ -167,7 +167,7 @@ A value struct is the one place where Carrot and Rust must agree on bytes, so it
 
 - The **Carrot module** carries a `priv const` of type `()` for every value struct, whose initializer is `if T.size() == N { } else { panic(...) }`
   and another for `T.align() == N`, where `N` is what rustc computed. A `const` is evaluated whether or
-  not it is used (`spec/const-eval.md`, CE2), so a Carrot compiler whose `repr(C)` layout differs fails the build
+  not it is used (`spec/const-eval.md`, CE2), so a Carrot compiler whose `: C` layout differs fails the build
   with E0222 (a panic during constant evaluation) and the message "`T` must have size N, as in the Rust crate".
 - The **shim** carries `const _: () = { assert!(size_of::<T>() == N) ... }` for the size, the alignment, and
   `offset_of!` of every field, and for an enumeration's width. A crate whose layout changed since the shim was

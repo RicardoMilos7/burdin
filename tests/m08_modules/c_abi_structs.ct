@@ -1,5 +1,5 @@
 //@ run
-//@ keep-run: its subject is the C ABI: a repr(C) struct crossing to C and a variadic extern function
+//@ keep-run: its subject is the C ABI: a : C struct crossing to C and a variadic extern function
 //> 10
 //> 3
 //> 8
@@ -8,15 +8,15 @@
 //> 42-abc
 //> 5
 
-// A `repr(C)` struct has the C field order, size, and alignment, and crosses the C ABI through `CPtr<T>`; a
+// A `: C` struct has the C field order, size, and alignment, and crosses the C ABI through `CPtr<T>`; a
 // variadic C function takes its extra arguments (issues #73 and #490).
 
-struct DivResult repr(C) {
+struct DivResult: C {
     quot: i32
     rem: i32
 }
 
-extern "C" {
+c {
     fn snprintf(buf: CPtr<CChar>, size: CSize, fmt: CPtr<CChar>, ...): i32
     fn malloc(size: CSize): CPtr<CVoid>
     fn free(p: CPtr<CVoid>)

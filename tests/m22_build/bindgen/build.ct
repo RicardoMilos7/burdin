@@ -1,12 +1,5 @@
-// `carrot bindgen` is on `PATH` for a build script, so it can generate raw declarations from a header
-// (spec/build-scripts.md, BS7). The full tool is stage 3; this one handles the simple forms.
-
-fn main() {
-    let args = env.args()
-    let out = args[2]
-    match process.run("carrot bindgen c/strings.h --out \"{out}/src/bindings.ct\"") {
-        Result.Ok(0) => {}
-        Result.Ok(code) => process.exit(code)
-        Result.Err(_) => process.exit(1)
-    }
+// Generation uses the driver's build-script helper and records actual headers for BS5 caching.
+fn main(): Result<()> {
+    build.Bindgen.new("c/strings.h").module("bindings").generate()?
+    Result.Ok(())
 }

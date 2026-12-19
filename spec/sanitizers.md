@@ -3,7 +3,7 @@
 `--sanitize=<list>` builds a program, or the test binary of `carrot test`, with LLVM's sanitizers (issue #620).
 Safe Carrot should never trigger one: the memory rules, the bounds checks, and the overflow checks already rule
 out what they look for. Their value is the code the language cannot check: `unsafe` blocks, raw `CPtr` arithmetic
-and dereferences, C libraries called through `extern "C"` and `carrot bindgen`, and the stage 2 task and thread
+and dereferences, C libraries called through `c` and `carrot bindgen`, and the stage 2 task and thread
 runtime. The black-box checks are [`carrot_test_driver check_sanitizers`](../tests/driver/src/checks25.ct), with one program per
 bug class in [`tests/sanitize/`](../tests/sanitize); a scheduled CI job runs the stage 0 and stage 1 conformance
 suite with `--sanitize=address`.

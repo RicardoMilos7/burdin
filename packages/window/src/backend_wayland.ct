@@ -192,7 +192,7 @@ fn wayland_axis_to_scroll_delta(axis: u32, value: f64): ScrollDelta {
     }
 }
 
-extern "C" {
+c {
     fn dlopen(filename: CPtr<u8>, flags: i32): CPtr<u8>
     fn dlclose(handle: CPtr<u8>): i32
 }

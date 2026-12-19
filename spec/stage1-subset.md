@@ -23,7 +23,7 @@ A feature is in stage 1 only if one of these is true:
    collection, `List.map`, a `Result` returned from `main`, a test that reports a typed failure).
 3. It closes a stage 0 gap that would otherwise be a soundness or consistency problem. Issue #48 closed the known
    stage 0 gaps in stage 0 itself (view lifetime, ranges as values, the tracked move forms, the generic gaps,
-   re-exports and module visibility, `repr(C)`, and the C pointers and signatures); what remains is listed under
+   re-exports and module visibility, `: C`, and the C pointers and signatures); what remains is listed under
    "Fixes that ship with stage 1".
 
 Everything else waits for stage 2 (tasks and concurrency) or stage 3 (tooling and ecosystem), even if it is already

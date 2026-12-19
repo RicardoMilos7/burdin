@@ -5,7 +5,7 @@
 // The branch that is not taken is type-checked but never evaluated and never generated: its panic has no effect,
 // and a C function only it calls is not linked (spec/const-eval.md, CE4).
 
-extern "C" {
+c {
     fn carrot_no_such_symbol(x: i32): i32
 }
 

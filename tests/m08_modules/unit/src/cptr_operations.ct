@@ -1,6 +1,6 @@
 // Raw pointer load/store, null test, equality, element offsets, difference, and casts (issue #72).
 
-extern "C" {
+c {
     fn malloc(size: CSize): CPtr<CVoid>
     fn free(p: CPtr<CVoid>)
 }

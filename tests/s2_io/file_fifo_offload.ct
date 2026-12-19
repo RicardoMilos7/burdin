@@ -9,7 +9,7 @@
 // Opening a FIFO for reading blocks until a writer opens it. Offloaded to the helper pool, that open parks the
 // reading task while the writer task runs — with one worker, a blocking open would deadlock (spec/io.md, IO3).
 
-extern "C" {
+c {
     fn mkfifo(path: CPtr<CChar>, mode: u32): i32
 }
 

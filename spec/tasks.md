@@ -53,7 +53,7 @@ and `__cpu_count`. Each needs `unsafe`. They are LLVM IR text linked into the pr
   registers, swap the stack pointer, and return into the other context. A new context's first frame is built by
   `ctx_new` and enters `ctx_entry`.
 * On Windows a context is a fiber (`CreateFiberEx`, `SwitchToFiber`).
-* The scheduler's records are `repr(C)` structs of integers and raw pointers behind `CPtr`; they have no destructors.
+* The scheduler's records are `: C` structs of integers and raw pointers behind `CPtr`; they have no destructors.
 
 **Contract between the scheduler and `ctx_entry`.** The first word of the worker record that `__tls_get` returns is
 the worker's own context (its `main_ctx`). When a task's body returns, `ctx_entry` switches there and never returns:
@@ -370,7 +370,7 @@ ThreadLocal<T> {
 
 ## FC1–FC6. Callbacks from C (issue #1767)
 
-FC1. An `extern "C" fn` may execute on any OS thread. Allocation, printing,
+FC1. An `c fn` may execute on any OS thread. Allocation, printing,
 atomics, mutexes, channels, thread-local storage, and task spawn/join have the
 same behavior as on the main thread. A foreign thread has no current Carrot
 task; waits block that OS thread. An exported function's panic aborts; no

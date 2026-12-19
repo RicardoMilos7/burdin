@@ -132,7 +132,7 @@ enum ShaderStage : Copy, Clone, Eq, Debug {
 /// use gpu.{Binding, BindingType, ShaderStage}
 /// let _ = Binding.new(0, BindingType.Storage, ShaderStage.Compute)
 /// ```
-struct Binding : Copy repr(C) {
+struct Binding : C, Copy {
     priv index: u32,
     priv kind: u32,
     priv visibility: u32,

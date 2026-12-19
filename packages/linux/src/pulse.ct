@@ -95,7 +95,7 @@ const PA_CHANNEL_POSITION_SIDE_RIGHT: i32 = 11
 /// use linux.pulse.pa_sample_spec
 /// assert(pa_sample_spec.size() == 12)
 /// ```
-struct pa_sample_spec : Copy repr(C) {
+struct pa_sample_spec : C, Copy {
     format: i32,
     rate: u32,
     channels: u8,
@@ -115,7 +115,7 @@ priv const PA_SAMPLE_SPEC_ALIGN_CHECK: () = if pa_sample_spec.align() == 4 {} el
 /// use linux.pulse.pa_buffer_attr
 /// assert(pa_buffer_attr.size() == 20)
 /// ```
-struct pa_buffer_attr : Copy repr(C) {
+struct pa_buffer_attr : C, Copy {
     maxlength: u32,
     tlength: u32,
     prebuf: u32,
@@ -133,7 +133,7 @@ priv const PA_BUFFER_ATTR_SIZE_CHECK: () = if pa_buffer_attr.size() == 20 {} els
 /// use linux.pulse.pa_channel_map
 /// assert(pa_channel_map.size() == 132)
 /// ```
-struct pa_channel_map : Copy repr(C) {
+struct pa_channel_map : C, Copy {
     channels: u8,
     map: [i32; 32],
 }
@@ -142,7 +142,7 @@ priv const PA_CHANNEL_MAP_SIZE_CHECK: () = if pa_channel_map.size() == 132 {} el
     panic("`pa_channel_map` must have size 132, as in PulseAudio headers")
 }
 
-extern "C" {
+c {
     /// Raw C binding to `pa_simple_new`.
     fn pa_simple_new(
         server: CPtr<CChar>,

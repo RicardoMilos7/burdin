@@ -16,4 +16,4 @@ use macos
 - `macos.errno` — `__error` and Darwin `E*` error number constants.
 - `macos.coreaudio` — Core Audio / AudioToolbox constants (`kAudioFormat*`, `kAudioObject*`, `kAudioHardwareProperty*`, `kAudioDeviceProperty*`), `AudioStreamBasicDescription`, `AudioBuffer`, `AudioBufferList`, `AudioObjectPropertyAddress`, `AudioValueRange`, `SMPTETime`, `AudioTimeStamp`, and `AudioObjectGetPropertyData*`/`AudioQueue*` declarations.
 
-All `extern "C"` functions are raw bindings and require `unsafe` to call. Structs carry compile-time `size()` and `align()` assertions matching the macOS 64-bit C ABI.
+All `c` functions are raw bindings and require `unsafe` to call. Structs carry compile-time `size()` and `align()` assertions matching the macOS 64-bit C ABI.

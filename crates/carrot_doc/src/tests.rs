@@ -502,3 +502,22 @@ fn no_examples_means_no_page() {
     assert!(pages.iter().all(|p| p.path != "examples.html"));
     assert!(!pages.iter().find(|p| p.path == "index.html").unwrap().text.contains("id=\"examples\""));
 }
+
+#[test]
+fn c_declarations_and_exports_use_the_current_spelling() {
+    let source = r#"
+struct Point: C, Copy { x: i32 }
+c {
+    fn abs(value: i32): i32
+}
+c fn exit(code: i32)
+c fn identity(value: i32): i32 { value }
+"#;
+    let fixture = Fixture::new(&[("", source)]);
+    let (api, diagnostics) = fixture.api(false);
+    assert_eq!(diagnostics, "");
+    assert_eq!(api.item(&[], "Point").unwrap().signature, "struct Point: C, Copy");
+    assert_eq!(api.item(&[], "abs").unwrap().signature, "c fn abs(value: i32): i32");
+    assert_eq!(api.item(&[], "exit").unwrap().signature, "c fn exit(code: i32)");
+    assert_eq!(api.item(&[], "identity").unwrap().signature, "c fn identity(value: i32): i32");
+}

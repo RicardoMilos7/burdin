@@ -1,0 +1,5 @@
+//@ compile-fail
+struct Duplicate: C, C { value: i32 } //~ E0164
+struct Missing repr(packed) { value: i32 } //~ E0164
+struct BadCap: C repr(packed(3)) { value: i32 } //~ E0164
+fn main() {}

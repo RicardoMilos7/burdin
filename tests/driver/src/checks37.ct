@@ -362,7 +362,7 @@ fn check_cross(_args: &List<String>): i32 {
     )
     write_text(
         format("{}/src/lib.ct", library_dir).as_str(),
-        "extern \"C\" fn answer(): i32 {{\n    42\n}}\n",
+        "c fn answer(): i32 {{\n    42\n}}\n",
     )
     for spec in targets.iter() {
         let (triple, kind, machine, _, _) = (spec.0.clone(), spec.1.clone(), spec.2, spec.3.clone(), spec.4.clone())

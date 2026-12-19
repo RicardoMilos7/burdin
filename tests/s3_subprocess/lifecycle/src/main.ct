@@ -8,7 +8,7 @@ use subprocess.{Command, Stdio}
 const LIMIT: Duration = Duration.from_secs(10)
 const BINARY: [u8; 4] = [0, 10, 128, 255]
 
-extern "C" {
+c {
     priv fn CreatePipe(read: CPtr<usize>, write: CPtr<usize>, attributes: usize, size: u32): i32
     priv fn SetHandleInformation(handle: usize, mask: u32, flags: u32): i32
     priv fn CloseHandle(handle: usize): i32

@@ -458,7 +458,7 @@ dev-dependencies. A dependency's own dev-dependencies appear nowhere in the lock
 (the golden lockfile), `resolve.rs` (`the_lockfile_pins_the_potential_graph`).
 ## Native libraries
 
-**PKG34. The `[link]` table.** A package that calls a C library (through `extern "C"`, `spec/stdlib.md`) names it in its
+**PKG34. The `[link]` table.** A package that calls a C library (through `c`, `spec/stdlib.md`) names it in its
 manifest, so a program that depends on the package links it without a `--link-lib` of its own:
 
 ```toml

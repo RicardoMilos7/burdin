@@ -15,7 +15,7 @@ use std.target.Os
 
 type Handle = CPtr<CVoid>
 
-extern "C" {
+c {
     fn LLVMContextCreate(): Handle
     fn LLVMModuleCreateWithNameInContext(name: CPtr<CChar>, ctx: Handle): Handle
     fn LLVMInt32TypeInContext(ctx: Handle): Handle

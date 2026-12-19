@@ -1,7 +1,7 @@
 // An `unsafe fn` body is an unsafe context, so raw-pointer work needs no nested `unsafe` block; calling the
 // function still requires one (issue #85).
 
-extern "C" {
+c {
     fn malloc(size: CSize): CPtr<CVoid>
     fn free(p: CPtr<CVoid>)
 }

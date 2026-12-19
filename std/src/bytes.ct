@@ -11,7 +11,7 @@ use marker.{Send, Sync}
 use ops.{Index, IndexMut}
 use sync.Shared
 
-extern "C" {
+c {
     priv fn memcmp(a: CPtr<u8>, b: CPtr<u8>, n: usize): i32
     priv fn memcpy(dst: CPtr<u8>, src: CPtr<u8>, n: usize): CPtr<u8>
 }

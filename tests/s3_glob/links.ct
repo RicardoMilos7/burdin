@@ -1,7 +1,7 @@
 //@ carrot-test passed=1 failed=0
 use std.fs.{FileKind, LinkPolicy, WalkError, WalkOptions, walk_entries}
 
-extern "C" {
+c {
     fn symlink(target: CPtr<CChar>, path: CPtr<CChar>): i32
 }
 

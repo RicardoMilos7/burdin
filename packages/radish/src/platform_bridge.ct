@@ -5,7 +5,7 @@ priv use platform.Desktop
 priv use platform_access.{AccessNode, Role, accessibility_with_invalid_fields}
 priv use retained.Tree
 
-extern "C" {
+c {
     priv fn carrot_ui_access_status(id: u32): i32
     priv fn carrot_ui_access_provider_info(probe: i32, out: CPtr<u8>, capacity: usize): i32
     priv fn carrot_ui_access_begin(id: u32, count: usize, focus: u64): i32

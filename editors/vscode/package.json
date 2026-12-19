@@ -223,5 +223,12 @@
   "dependencies": {
     "vscode-languageclient": "9.0.1"
   },
-  "icon": "icon.png"
+  "icon": "icon.png",
+  "scripts": {
+    "test:grammar": "node test/c-interop-highlighting.cjs"
+  },
+  "devDependencies": {
+    "vscode-textmate": "9.3.2",
+    "vscode-oniguruma": "2.0.1"
+  }
 }

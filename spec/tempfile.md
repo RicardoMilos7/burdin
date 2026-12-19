@@ -2,7 +2,7 @@
 
 This file is the behavior of the `tempfile` official package: secure temporary files and directories, and persisting
 a file by an atomic rename (issue #594). It is an ordinary Carrot package in `packages/tempfile`, reached with `use
-tempfile` and no manifest entry (`packages.md`, PKG15). It calls the operating system directly through `extern "C"`
+tempfile` and no manifest entry (`packages.md`, PKG15). It calls the operating system directly through `c`
 (`stdlib.md`, "C bridge"), behind compile-time `if target.os == ...` branches (`const-eval.md`, CE4), so each target
 references only its own system's symbols.
 

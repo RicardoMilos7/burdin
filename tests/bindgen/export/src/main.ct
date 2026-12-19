@@ -7,40 +7,40 @@ const LIB_NAME: str = "exports \"v3\"\n"
 const LIB_OFFSET: i32 = -4
 const LIB_BIG: u64 = 5000000000
 
-struct Point repr(C) {
+struct Point: C {
     x: i32
     y: i32
 }
 
-struct Segment repr(C) {
+struct Segment: C {
     from: Point
     to: Point
     label: [CChar; 8]
     weight: f32
 }
 
-// Not `repr(C)`: C only ever holds a pointer to it.
+// Not `: C`: C only ever holds a pointer to it.
 struct Counter {
     ticks: i32
 }
 
-extern "C" fn add_one(x: i32): i32 {
+c fn add_one(x: i32): i32 {
     x + 1
 }
 
-extern "C" fn scale(x: f64, k: f64): f64 {
+c fn scale(x: f64, k: f64): f64 {
     x * k
 }
 
-extern "C" fn point_sum(p: CPtr<Point>): i32 {
+c fn point_sum(p: CPtr<Point>): i32 {
     unsafe { (*p).x + (*p).y }
 }
 
-extern "C" fn segment_dx(s: CPtr<Segment>): i32 {
+c fn segment_dx(s: CPtr<Segment>): i32 {
     unsafe { (*s).to.x - (*s).from.x }
 }
 
-extern "C" fn fill(buffer: CPtr<u8>, length: usize, value: u8) {
+c fn fill(buffer: CPtr<u8>, length: usize, value: u8) {
     unsafe {
         let mut i = 0 as usize
         while i < length {
@@ -50,27 +50,27 @@ extern "C" fn fill(buffer: CPtr<u8>, length: usize, value: u8) {
     }
 }
 
-extern "C" fn name_length(name: CPtr<CChar>): usize {
+c fn name_length(name: CPtr<CChar>): usize {
     unsafe { CStr.to_string(name).len() }
 }
 
-extern "C" fn counter_ticks(counter: CPtr<Counter>): i32 {
+c fn counter_ticks(counter: CPtr<Counter>): i32 {
     42
 }
 
-extern "C" fn nothing() {}
+c fn nothing() {}
 
 // Private: not part of the header.
-priv extern "C" fn hidden(x: i32): i32 {
+priv c fn hidden(x: i32): i32 {
     x
 }
 
-// Not exported to C: no `extern "C"`.
+// Not exported to C: no `c`.
 fn helper(x: i32): i32 {
     x
 }
 
-extern "C" {
+c {
     // The C side of the test (c/user.c).
     fn run_c(): i32
 }

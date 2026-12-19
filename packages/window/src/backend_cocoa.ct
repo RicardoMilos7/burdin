@@ -177,7 +177,7 @@ fn cocoa_modifier_flags_to_modifiers(flags: u64): Modifiers {
     }
 }
 
-extern "C" {
+c {
     fn dlopen(filename: CPtr<u8>, flags: i32): CPtr<u8>
     fn dlclose(handle: CPtr<u8>): i32
 }

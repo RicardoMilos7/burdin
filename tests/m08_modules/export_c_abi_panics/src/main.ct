@@ -5,7 +5,7 @@
 
 // The C caller of `defs.ct`'s exported function sees an abort, not an unwind (issue #489).
 
-extern "C" {
+c {
     fn boom()
 }
 

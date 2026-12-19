@@ -431,6 +431,7 @@ const ITEM_SNIPPETS: &[(&str, &str, &str)] = &[
     ("annotation", "annotation ${1:Name} on ${2:field} {\n    $0\n}", "an annotation"),
     ("main", "fn main() {\n    $0\n}", "the program's entry point"),
     ("fn", "fn ${1:name}(${2}): ${3:Type} {\n    $0\n}", "a function"),
+    ("c", "c {\n    fn ${1:name}(${2}): ${3:Type}\n}\n$0", "C declarations"),
     ("struct", "struct ${1:Name} {\n    $0\n}", "a struct"),
     ("enum", "enum ${1:Name} {\n    $0\n}", "an enum"),
     ("error enum", "error enum ${1:Name} {\n    ${2:Variant} \"${3:message}\"\n}", "an error enum"),
@@ -766,7 +767,8 @@ fn top_level_block(text: &str, ix: &FileIndex, brace: usize) -> Block {
     }
     match first {
         Some(Tk::Keyword("interface")) => Block::Methods,
-        Some(Tk::Keyword("fn" | "extern" | "const")) => Block::Code,
+        Some(Tk::Keyword("fn" | "const")) => Block::Code,
+        Some(Tk::Ident(word)) if word == "c" => Block::Code,
         Some(Tk::Ident(word)) if word == "test" || word == "bench" => Block::Code,
         Some(Tk::Ident(word)) if word == "annotation" => Block::Declaration,
         Some(Tk::Ident(_) | Tk::SelfType) => Block::Methods,
@@ -840,6 +842,7 @@ fn in_derive_list(ix: &FileIndex, end: usize) -> bool {
             Tk::Lt => depth -= 1,
             Tk::Colon if depth == 0 => colon = true,
             Tk::Keyword("struct" | "enum") => return colon && depth == 0,
+            Tk::Ident(word) if word == "union" => return colon && depth == 0,
             Tk::Ident(_) | Tk::Comma | Tk::Dot | Tk::Colon => {}
             _ => return false,
         }
@@ -986,7 +989,7 @@ fn context(text: &str, ix: &FileIndex, start: usize) -> Context {
         return Context::Derives;
     }
     match (before, prev) {
-        // After `struct Name` comes `:`, `repr(C)`, or the body: nothing to complete.
+        // After `struct Name` comes `:` or the body: nothing to complete.
         (Some(Tk::Keyword("struct" | "enum")), Some(Tk::Ident(_))) => return Context::NewName,
         (_, Some(Tk::Gt)) => {
             // `struct Name<T> `: the generic parameters' `<` follows the name, which follows the keyword.
@@ -1208,7 +1211,22 @@ pub fn completion(server: &mut Server, params: &Json) -> Reply {
                 out.add(word, 14, "keyword", None, 1);
             }
         }
-        Context::Derives => derive_completions(&mut r, &official, &imports, &path, &ix, &mut out),
+        Context::Derives => {
+            // `C` is a record layout marker, not an interface or an enum derive.
+            let record = ix.tokens[..place.end].iter().rev().find_map(|token| match &token.kind {
+                Tk::Keyword("struct") => Some("struct"),
+                Tk::Keyword("enum") => Some("enum"),
+                Tk::Ident(word) if word == "union" => Some("union"),
+                _ => None,
+            });
+            if matches!(record, Some("struct" | "union")) {
+                out.add("C", 14, "C ABI record layout", None, 0);
+            }
+            // Unions accept only the layout marker, not derived or user interfaces.
+            if record != Some("union") {
+                derive_completions(&mut r, &official, &imports, &path, &ix, &mut out);
+            }
+        }
         Context::Annotation => annotations::names(&mut r, &official, &place, &mut out),
         Context::AnnotationArg { owner, paren } => {
             annotations::arguments(&mut r, &official, &place, &owner, paren, &mut out)
@@ -2899,7 +2917,7 @@ fn scope_completions(r: &mut Resolver, official: &OfficialIndex, site: &Site<'_>
         }
     }
     if scope == Scope::Values {
-        for word in KEYWORDS {
+        for word in KEYWORDS.iter().filter(|&&word| word != "extern") {
             out.add(word, 14, "keyword", None, 5);
         }
     }

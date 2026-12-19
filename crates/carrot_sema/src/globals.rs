@@ -108,7 +108,7 @@ pub(crate) enum Global {
     Static(ConstId),
     /// A generic function: an index into [`Globals::generic_fns`].
     Generic(usize),
-    /// An `extern "C"` declaration: an index into [`Globals::externs`].
+    /// An `c` declaration: an index into [`Globals::externs`].
     Extern(usize),
 }
 
@@ -244,7 +244,7 @@ pub(crate) struct PackageInfo {
     pub(crate) official: Vec<String>,
 }
 
-/// One `extern "C"` function. Its parameters are always passed by value.
+/// One `c` function. Its parameters are always passed by value.
 pub(crate) struct ExternInfo {
     pub(crate) symbol: String,
     pub(crate) sig: Signature,
@@ -369,7 +369,7 @@ pub(crate) struct Globals {
     /// The other way around: the generic type and arguments of an instance.
     pub(crate) adt_origin: tir::LazyMap<(bool, usize), (usize, Vec<Ty>)>,
     pub(crate) fn_instances: tir::LazyMap<(usize, Vec<Ty>), FuncId>,
-    /// `extern "C"` declarations, by symbol (a symbol is declared once).
+    /// `c` declarations, by symbol (a symbol is declared once).
     pub(crate) externs: Vec<ExternInfo>,
     pub(crate) extern_symbols: HashMap<(usize, String), usize>,
     /// `Type: From<Source>` conversions, for `?` and `Type.from(v)`.

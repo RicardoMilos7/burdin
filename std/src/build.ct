@@ -1,3 +1,7 @@
+use anyerror.Error
+use fmt.{Display, Formatter}
+use text.{contains, replace, split_char, trim}
+
 // The build the program is compiled by (issue #398). Like the `target` module's facts, these are constants the
 // compiler knows before it reads the program, so they work in a compile-time `if` (spec/const-eval.md, CE4).
 
@@ -69,4 +73,304 @@ priv fn current_profile(): Profile {
         "bench" => Profile.Bench,
         _ => Profile.Custom,
     }
+}
+
+/// A failed build-script binding request. Generator diagnostics are inherited on stderr.
+///
+/// ```
+/// let e = BindgenError.Config { message: String.from("invalid module name") }
+/// assert_eq(format("{}", e), String.from("invalid build binding request: invalid module name"))
+/// ```
+error enum BindgenError {
+    Config { message: String } "invalid build binding request: {message}",
+    Failed { header: String, status: String } "cannot generate bindings for {header}: {status}",
+}
+
+/// Generated paths, not a loaded C library. Compiling a wrapper and linking libraries remain explicit.
+///
+/// ```
+/// let bindings = Bindings {
+///     module_path: String.from("out/src/bindings.ct"),
+///     wrappers: Option.None,
+/// }
+/// assert_eq(bindings.module_path, String.from("out/src/bindings.ct"))
+/// ```
+struct Bindings {
+    /// A module under `CARROT_OUT_DIR/src`, available through the normal module name.
+    module_path: String,
+    /// Generated C source, when `wrappers()` was requested. This is not compiled automatically.
+    wrappers: Option<String>,
+}
+
+/// A build-script request to the same driver's `bindgen` subcommand. No generation runs until `generate`.
+/// Each option is one argv value, never text passed to a shell. The compiler does not link libclang;
+/// only a script which uses this helper needs libclang installed.
+///
+/// ```
+/// let _request = Bindgen.new("c/strings.h").module("bindings")
+/// ```
+struct Bindgen {
+    priv header: String,
+    priv module_name: String,
+    priv arguments: List<String>,
+    priv extra_inputs: List<String>,
+    priv make_wrappers: bool,
+}
+
+Bindgen {
+    /// Selects one header. Relative header/include/input paths resolve against the package directory.
+    ///
+    /// ```
+    /// let _request = Bindgen.new("c/strings.h")
+    /// ```
+    fn new(header: str): Bindgen {
+        Bindgen {
+            header: header.to_string(),
+            module_name: String.from("bindings"),
+            arguments: List<String>.new(),
+            extra_inputs: List<String>.new(),
+            make_wrappers: false,
+        }
+    }
+
+    /// Selects a dotted module path, e.g. `ffi.geometry`. No generated output is written to the source tree.
+    ///
+    /// ```
+    /// let _request = Bindgen.new("c/strings.h").module("ffi.geometry")
+    /// ```
+    fn module(self, name: str): Bindgen {
+        let mut b = self
+        b.module_name = name.to_string()
+        b
+    }
+
+    /// Adds one C include directory. Actual transitive includes are recorded as build inputs automatically.
+    ///
+    /// ```
+    /// let _request = Bindgen.new("c/strings.h").include_dir("c/include")
+    /// ```
+    fn include_dir(self, path: str): Bindgen {
+        let mut b = self
+        b.arguments.push(String.from("-I"))
+        b.arguments.push(path.to_string())
+        b
+    }
+
+    /// Defines a preprocessor name, optionally with its value, such as `COUNT=3`.
+    ///
+    /// ```
+    /// let _request = Bindgen.new("c/strings.h").define("COUNT=3")
+    /// ```
+    fn define(self, value: str): Bindgen {
+        let mut b = self
+        b.arguments.push(String.from("-D"))
+        b.arguments.push(value.to_string())
+        b
+    }
+
+    /// Passes a single extra argument to clang. The build target is supplied before these arguments;
+    /// a target SDK/sysroot must still be supplied explicitly when cross compiling.
+    ///
+    /// ```
+    /// let _request = Bindgen.new("c/strings.h").clang_arg("-std=c11")
+    /// ```
+    fn clang_arg(self, value: str): Bindgen {
+        let mut b = self
+        b.arguments.push(String.from("--clang-arg"))
+        b.arguments.push(value.to_string())
+        b
+    }
+
+    /// Also generates declarations from included headers matching this path, suffix, or directory prefix.
+    ///
+    /// ```
+    /// let _request = Bindgen.new("wgpu.h").include_header("webgpu.h")
+    /// ```
+    fn include_header(self, pattern: str): Bindgen {
+        let mut b = self
+        b.arguments.push(String.from("--include-header"))
+        b.arguments.push(pattern.to_string())
+        b
+    }
+
+    /// Generates `static inline` wrappers under `<out>/bindgen/<module>/wrappers.c`.
+    /// Read the returned `Bindings.wrappers` to compile the source with the project's C toolchain.
+    ///
+    /// ```
+    /// let _request = Bindgen.new("c/strings.h").wrappers()
+    /// ```
+    fn wrappers(self): Bindgen {
+        let mut b = self
+        b.make_wrappers = true
+        b
+    }
+
+    /// Overrides the generated wrapper's include spelling; it does not add another header input.
+    ///
+    /// ```
+    /// let _request = Bindgen.new("c/strings.h").wrappers().wrapper_include("shim.h")
+    /// ```
+    fn wrapper_include(self, text: str): Bindgen {
+        let mut b = self
+        b.arguments.push(String.from("--wrapper-include"))
+        b.arguments.push(text.to_string())
+        b
+    }
+
+    /// Declares an additional input file/directory, such as an include search directory whose new files
+    /// should invalidate generation. Existing header inputs are discovered by libclang automatically.
+    ///
+    /// ```
+    /// let _request = Bindgen.new("c/strings.h").input("c/include")
+    /// ```
+    fn input(self, path: str): Bindgen {
+        let mut b = self
+        b.extra_inputs.push(path.to_string())
+        b
+    }
+
+    /// Generates raw C declarations and records actual header inputs in the driver's BS5 cache.
+    /// Only valid from a package `build.ct`, with the driver's documented environment. Normal single-file
+    /// programs have no implicit build script. Errors propagate through `Result` and E0261.
+    ///
+    /// ```carrot,no_run
+    /// let request = Bindgen.new("c/strings.h").module("ffi.strings")
+    /// match request.generate() {
+    ///     Result.Ok(bindings) => assert(bindings.module_path.len() > 0),
+    ///     Result.Err(_) => {}
+    /// }
+    /// ```
+    fn generate(&self): Result<Bindings> {
+        let out = required_build_env("CARROT_OUT_DIR")?
+        let package = required_build_env("CARROT_MANIFEST_DIR")?
+        let compiler = required_build_env("CARROT")?
+        let build_target = required_build_env("CARROT_BUILD_TARGET")?
+        let module = self.module_name.as_str()
+        if !valid_binding_module(module) {
+            return Result.Err(BindgenError.Config { message: format("invalid module name {module}") })
+        }
+        if self.header.len() == 0 || self.header.as_str().starts_with("-") {
+            return Result.Err(
+                BindgenError.Config {
+                    message: String.from("header is empty or starts with '-'; use ./ for such a path"),
+                },
+            )
+        }
+        let relative = module.replace(".", "/")
+        let module_path = format("{out}/src/{relative}.ct")
+        // Multiple requests must never silently replace each other's module in one script run.
+        if path.Path.new(module_path.as_str()).exists() {
+            return Result.Err(BindgenError.Config { message: format("generated module {module} already exists") })
+        }
+        let input_path = format("{out}/inputs")
+        let mut command = process.Command.new(compiler.as_str())
+        command.cwd(package.as_str())
+        command.arg("bindgen")
+        command.arg(self.header.as_str())
+        command.arg("--out")
+        command.arg(module_path.as_str())
+        command.arg("--inputs")
+        command.arg(input_path.as_str())
+        command.arg("--clang-arg")
+        command.arg(format("--target={build_target}").as_str())
+        command.args(self.arguments.clone())
+        let mut wrapper_path: Option<String> = Option.None
+        if self.make_wrappers {
+            let generated = format("{out}/bindgen/{relative}/wrappers.c")
+            command.arg("--wrappers")
+            command.arg(generated.as_str())
+            wrapper_path = Option.Some(generated)
+        }
+        for input in self.extra_inputs.iter() {
+            if !valid_input_line(input.as_str()) {
+                return Result.Err(
+                    BindgenError.Config { message: String.from("input is not representable in the build input list") },
+                )
+            }
+        }
+        let status = command.status()?
+        if !status.success() {
+            return Result.Err(BindgenError.Failed {
+                header: self.header.clone(),
+                status: match status.code() {
+                    Option.Some(code) => format("exit code {code}"),
+                    Option.None => String.from("terminated by a signal"),
+                },
+            })
+        }
+        if self.make_wrappers {
+            fs.append(input_path.as_str(), format("{out}/bindgen/{relative}/wrappers.c\n").as_bytes())?
+        }
+        for input in self.extra_inputs.iter() {
+            fs.append(input_path.as_str(), format("{input}\n").as_bytes())?
+        }
+        Result.Ok(Bindings { module_path, wrappers: wrapper_path })
+    }
+}
+
+priv fn required_build_env(name: str): Result<String, BindgenError> {
+    match env.get(name) {
+        Option.Some(value) if value.len() > 0 => Result.Ok(value),
+        _ => Result.Err(
+            BindgenError.Config { message: format("{name} is missing; call generate from a package build.ct") },
+        ),
+    }
+}
+
+priv fn valid_input_line(text: str): bool {
+    text.len() > 0 && text.trim() == text && !text.starts_with("#") && !text.contains("\n") && !text.contains("\r")
+}
+
+priv fn valid_binding_module(text: str): bool {
+    let mut parts = text.split_char('.')
+    while let Option.Some(part) = parts.next() {
+        if part.len() == 0 {
+            return false
+        }
+        let bytes = part.as_bytes()
+        for i in 0..bytes.len() {
+            let b = bytes[i]
+            let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+            if !letter && (i == 0 || b < 48 || b > 57) {
+                return false
+            }
+        }
+        match part {
+            "any"
+                | "as"
+                | "break"
+                | "const"
+                | "continue"
+                | "else"
+                | "enum"
+                | "error"
+                | "extern"
+                | "false"
+                | "fn"
+                | "for"
+                | "if"
+                | "impl"
+                | "in"
+                | "interface"
+                | "let"
+                | "loop"
+                | "match"
+                | "mut"
+                | "orelse"
+                | "own"
+                | "priv"
+                | "return"
+                | "self"
+                | "Self"
+                | "struct"
+                | "true"
+                | "type"
+                | "unsafe"
+                | "use"
+                | "where"
+                | "while" => { return false }
+            _ => {}
+        }
+    }
+    text.len() > 0
 }

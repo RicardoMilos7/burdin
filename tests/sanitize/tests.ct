@@ -1,6 +1,6 @@
 // `carrot test --sanitize=address` instruments the test binary (spec/sanitizers.md): the first test is clean, and
 // the second writes past the end of a C allocation, which only the sanitizer notices.
-extern "C" {
+c {
     fn malloc(size: CSize): CPtr<CVoid>
     fn free(p: CPtr<CVoid>)
 }

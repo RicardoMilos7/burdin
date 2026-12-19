@@ -435,7 +435,7 @@ impl fmt::Display for Ty {
             Ty::Heap(t, a) => write!(f, "Heap<{t}, {a}>"),
             Ty::Any(a) => write!(f, "any {}", a.name),
             Ty::CPtr(t) if let Ty::Fn { sig, .. } = &**t => {
-                f.write_str("extern \"C\" fn(")?;
+                f.write_str("c fn(")?;
                 for (i, p) in sig.params.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
@@ -443,7 +443,10 @@ impl fmt::Display for Ty {
                     write!(f, "{p}")?;
                 }
                 if sig.variadic {
-                    f.write_str(", ...")?;
+                    if !sig.params.is_empty() {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str("...")?;
                 }
                 write!(f, "): {}", sig.ret)
             }
@@ -621,6 +624,22 @@ mod tests {
         assert_eq!(g.to_string(), "FnMut(): ()");
         assert!(g.is_second_class(), "a borrowing closure is second-class");
         assert!(!f.is_second_class());
+    }
+
+    #[test]
+    fn c_callback_types_display_in_the_current_spelling() {
+        let callback = |params, variadic| {
+            Ty::CPtr(Box::new(Ty::Fn {
+                sig: Arc::new(FnSig { params, ret: Box::new(Ty::Int(IntTy::I32)), variadic }),
+                kind: FnKind::Fn,
+                borrowed: false,
+                send: FnSend::unknown(),
+            }))
+        };
+        assert_eq!(callback(vec![Ty::Int(IntTy::I32)], false).to_string(), "c fn(i32): i32");
+        assert_eq!(callback(Vec::new(), false).to_string(), "c fn(): i32");
+        assert_eq!(callback(vec![Ty::Int(IntTy::I32)], true).to_string(), "c fn(i32, ...): i32");
+        assert_eq!(callback(Vec::new(), true).to_string(), "c fn(...): i32");
     }
 
     #[test]

@@ -258,7 +258,7 @@ fn x11_event_to_window_event(event_type: i32, a: i32, b: i32, state: u32): Optio
     }
 }
 
-extern "C" {
+c {
     fn dlopen(filename: CPtr<u8>, flags: i32): CPtr<u8>
     fn dlclose(handle: CPtr<u8>): i32
 }

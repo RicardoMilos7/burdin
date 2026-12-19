@@ -6,55 +6,55 @@
 // bindgen: `Anonymous` is declared as bytes with C's size and alignment, not field by field: it has an anonymous struct or union member
 // bindgen: the function `flags_by_value` at layout.h:55 was skipped: a by-value record has a blob or opaque layout whose C ABI classes cannot be reproduced
 
-union Number repr(C) {
+union Number: C {
     i: i32
     d: f64
     bytes: [u8; 12]
 }
 priv const NUMBER_SIZE_CHECK: () = if Number.size() == 16 { } else { panic("`Number` must have size 16, as in the C header") }
 priv const NUMBER_ALIGN_CHECK: () = if Number.align() == 8 { } else { panic("`Number` must have alignment 8, as in the C header") }
-struct Packed: Copy repr(C, packed(1)) {
+struct Packed: C, Copy repr(packed(1)) {
     tag: CChar
     value: i32
 }
 priv const PACKED_SIZE_CHECK: () = if Packed.size() == 5 { } else { panic("`Packed` must have size 5, as in the C header") }
 priv const PACKED_ALIGN_CHECK: () = if Packed.align() == 1 { } else { panic("`Packed` must have alignment 1, as in the C header") }
 // `Flags` is declared as words with C's size and alignment because `ready` is a bit-field
-struct Flags: Copy repr(C) {
+struct Flags: C, Copy {
     bytes: [u32; 1]
 }
 priv const FLAGS_SIZE_CHECK: () = if Flags.size() == 4 { } else { panic("`Flags` must have size 4, as in the C header") }
 priv const FLAGS_ALIGN_CHECK: () = if Flags.align() == 4 { } else { panic("`Flags` must have alignment 4, as in the C header") }
 // `Header` omits its trailing flexible array member `data`
-struct Header: Copy repr(C) {
+struct Header: C, Copy {
     length: i32
 }
 priv const HEADER_SIZE_CHECK: () = if Header.size() == 4 { } else { panic("`Header` must have size 4, as in the C header") }
 priv const HEADER_ALIGN_CHECK: () = if Header.align() == 4 { } else { panic("`Header` must have alignment 4, as in the C header") }
 // `Wide` is declared without fields because its alignment of 16 bytes has no Carrot integer
-struct Wide repr(C) { }
+struct Wide: C { }
 // `Anonymous` is declared as words with C's size and alignment because it has an anonymous struct or union member
 // members: `tag`: i32 at 0
-struct Anonymous: Copy repr(C) {
+struct Anonymous: C, Copy {
     bytes: [u32; 2]
 }
 priv const ANONYMOUS_SIZE_CHECK: () = if Anonymous.size() == 8 { } else { panic("`Anonymous` must have size 8, as in the C header") }
 priv const ANONYMOUS_ALIGN_CHECK: () = if Anonymous.align() == 4 { } else { panic("`Anonymous` must have alignment 4, as in the C header") }
-struct Plain: Copy repr(C) {
+struct Plain: C, Copy {
     a: CChar
     b: i32
     c: CChar
 }
 priv const PLAIN_SIZE_CHECK: () = if Plain.size() == 12 { } else { panic("`Plain` must have size 12, as in the C header") }
 priv const PLAIN_ALIGN_CHECK: () = if Plain.align() == 4 { } else { panic("`Plain` must have alignment 4, as in the C header") }
-struct Holder: Copy repr(C) {
+struct Holder: C, Copy {
     number: Number
     plain: Plain
     pointer: CPtr<Number>
 }
 priv const HOLDER_SIZE_CHECK: () = if Holder.size() == 40 { } else { panic("`Holder` must have size 40, as in the C header") }
 priv const HOLDER_ALIGN_CHECK: () = if Holder.align() == 8 { } else { panic("`Holder` must have alignment 8, as in the C header") }
-extern "C" {
+c {
     fn use_number(n: CPtr<Number>)
     fn use_packed(p: CPtr<Packed>, f: CPtr<Flags>, h: CPtr<Header>, w: CPtr<Wide>, a: CPtr<Anonymous>)
 }

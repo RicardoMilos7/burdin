@@ -11,7 +11,7 @@
 // describes what the link points to, while `metadata` of the link itself still reports `Symlink`. The Windows twin
 // of this test is canonicalize_symlink_windows.ct.
 
-extern "C" {
+c {
     fn symlink(target: CPtr<CChar>, path: CPtr<CChar>): i32
 }
 

@@ -1,9 +1,9 @@
 //@ run
-//@ keep-run: multi-package dependency test for cross-package extern "C" declarations
+//@ keep-run: multi-package dependency test for cross-package c declarations
 //> ok
 
 // Different packages may declare the same C symbol with different signatures
-// (for example platform-specific binding packages with distinct repr(C) structs
+// (for example platform-specific binding packages with distinct : C structs
 // or integer widths) without triggering E0163 (#1364).
 
 use std.target.{Os, os}

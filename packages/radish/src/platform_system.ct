@@ -11,7 +11,7 @@ priv use platform_menu.valid_label
 priv use render_style.Theme
 priv use retained.Tree
 
-extern "C" {
+c {
     priv fn carrot_ui_notify(id: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
     priv fn carrot_ui_notify_action(id: u32, command: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
     priv fn carrot_ui_preferences(id: u32): i32

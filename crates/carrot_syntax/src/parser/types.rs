@@ -9,10 +9,14 @@ impl Parser<'_> {
         let start = self.span();
         match self.kind().clone() {
             TokenKind::Extern => {
-                self.bump();
-                if !matches!(self.kind(), TokenKind::Str(abi) if abi == "C") {
-                    return Err(self.unexpected("the ABI string \"C\""));
-                }
+                self.diags.error(
+                    carrot_diag::Code::SYNTAX,
+                    start,
+                    "`extern` function-pointer syntax has been replaced by `c fn(...)`",
+                );
+                Err(super::Reported)
+            }
+            TokenKind::Ident(_) if crate::lookahead::c_fn_type_ahead(&self.toks, self.pos) => {
                 self.bump();
                 self.expect(&TokenKind::Fn)?;
                 self.open(&TokenKind::LParen, false)?;

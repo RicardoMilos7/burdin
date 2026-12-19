@@ -1,5 +1,5 @@
 //@ compile-fail
-struct Bad repr(C, packed(3)) { //~ E0164
+struct Bad: C repr(packed(3)) { //~ E0164
     value: i32
 }
 fn main() {}

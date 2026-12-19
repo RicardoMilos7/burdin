@@ -15,7 +15,7 @@
 // and reads of different sizes mix with `read_line` on the same buffer. Each redirect happens after the previous
 // input was read to its end, because the runtime keeps the bytes it buffered from the old descriptor.
 
-extern "C" {
+c {
     fn fopen(path: CPtr<CChar>, mode: CPtr<CChar>): CPtr<u8>
     fn fileno(file: CPtr<u8>): i32
     fn fclose(file: CPtr<u8>): i32

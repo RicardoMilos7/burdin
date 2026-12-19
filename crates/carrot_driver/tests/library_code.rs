@@ -671,7 +671,7 @@ fn native_objects_belong_to_resolved_official_packages() {
         dir.write(&format!("{root}/gpu/native/carrot_gpu.c"), "#error not part of this compiler\n");
     }
     let app = "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2027\"\n[lib]\nkind = \"static\"\n";
-    dir.write("probe/src/lib.ct", "use gpu\n\nextern \"C\" fn probe(): i32 {\n    gpu.answer()\n}\n");
+    dir.write("probe/src/lib.ct", "use gpu\n\nc fn probe(): i32 {\n    gpu.answer()\n}\n");
     let archive = dir.0.join(if cfg!(windows) { "probe.lib" } else { "probe.a" });
     for official in [true, false] {
         let dep = if official { "" } else { "[dependencies]\ngpu = { path = \"../other/gpu\" }\n" };
@@ -722,11 +722,7 @@ fn native_doc_tests_keep_the_tested_entry_identity() {
         } else {
             manifest
         };
-        let native = if signature.is_empty() {
-            String::new()
-        } else {
-            format!("extern \"C\" {{\n    priv fn {signature}\n}}\n")
-        };
+        let native = if signature.is_empty() { String::new() } else { format!("c {{\n    priv fn {signature}\n}}\n") };
         let probe = if call.is_empty() { String::new() } else { format!("    unsafe {{ {call} }}\n") };
         let source = format!(
             "//! ```\n//! use {name}.probe\n//! probe()\n//! ```\n\n\

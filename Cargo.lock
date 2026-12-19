@@ -217,6 +217,7 @@ dependencies = [
 name = "carrot_pkg"
 version = "0.10.1"
 dependencies = [
+ "carrot_diag",
  "carrot_json",
  "carrot_query",
  "carrot_sha256",

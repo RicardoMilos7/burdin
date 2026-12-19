@@ -1,8 +1,8 @@
 //! `carrot bindgen --export`: a C header for what a package exports (`spec/bindgen.md`, BG10 and BG11).
 //!
-//! The package is checked like any other compilation. Every `extern "C" fn` with a body that is not `priv`, in a
-//! module of the entry package, becomes a prototype; the `repr(C)` structs its signature reaches (through pointers,
-//! and through the fields of those structs) become definitions, and a struct that is not `repr(C)` becomes an opaque
+//! The package is checked like any other compilation. Every `c fn` with a body that is not `priv`, in a
+//! module of the entry package, becomes a prototype; the `C`-marked structs its signature reaches (through pointers,
+//! and through the fields of those structs) become definitions, and a struct without the `C` marker becomes an opaque
 //! declaration that is only used through pointers. The public integer, floating-point, string, and `bool` constants
 //! of the modules that export a function become `#define`s. A signature C cannot spell is E0263 at the function.
 
@@ -76,7 +76,7 @@ pub(crate) fn run(target: &Path, out: &Path, guard: Option<&str>, diagnostics: &
         return ExitCode::from(1);
     }
     if header.functions.is_empty() {
-        eprintln!("warning: {} exports no `extern \"C\"` function, so the header declares nothing", target.display());
+        eprintln!("warning: {} exports no `c fn` function, so the header declares nothing", target.display());
     }
     let code = match crate::bindgen::write_file(&out.display().to_string(), &header.render()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -314,7 +314,7 @@ impl<'a> Collector<'a> {
     }
 
     /// Declares a struct the first time it is reached. `by_value` says a field holds it directly, which needs its
-    /// layout; a pointer to a struct that is not `repr(C)` only needs the name.
+    /// layout; a pointer to a struct without the `C` marker only needs the name.
     fn declare_struct(&mut self, id: usize, display: &str, by_value: bool) -> Result<String, String> {
         if let Some(name) = self.by_id.get(&id) {
             return Ok(name.clone());
@@ -337,7 +337,7 @@ impl<'a> Collector<'a> {
         if !definition.repr_c {
             if by_value {
                 return Err(format!(
-                    "the struct `{name}` is held by value but is not `repr(C)`, so C cannot see its layout"
+                    "the struct `{name}` is held by value but is not `: C`, so C cannot see its layout"
                 ));
             }
             self.structs.push(ExportStruct {

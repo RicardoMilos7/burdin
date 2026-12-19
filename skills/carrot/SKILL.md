@@ -281,7 +281,7 @@ Use the `stdlib` label for `std` and the closest existing labels otherwise.
       println(text)
   }
   ```
-- **C FFI:** Declare C symbols in `extern "C" { ... }` using integers, floats,
+- **C FFI:** Declare C symbols in `c { ... }` using integers, floats,
   and `CPtr<T>`. Calling C functions requires `unsafe { ... }`. Use
   `if target.os == target.Os.Linux` (a compile-time condition) for platform-specific calls.
 

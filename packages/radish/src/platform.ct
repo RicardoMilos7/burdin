@@ -19,7 +19,7 @@ priv use platform_control.{
 priv use platform_control.WindowHitRole
 priv use tree.Rect
 
-extern "C" {
+c {
     priv fn carrot_ui_open_styled(
         title: CPtr<CChar>,
         width: i32,

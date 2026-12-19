@@ -9,7 +9,7 @@ The tests are `tests/m17_arguments/`. The call site's explicit type arguments (i
 method's own type parameters (issue #391) are GM1-GM6.
 
 **AG1. Declaration.** A named parameter is written `name: Type = expr`. Only a function or method with one
-implementation can declare one: not `self`, not an interface method signature, not an `extern "C"` declaration,
+implementation can declare one: not `self`, not an interface method signature, not a `c` declaration,
 and not a `mut` parameter. A parameter with a default may not precede a parameter without one, so a positional
 call can always fill the leading parameters. A default in any other position is E0213; the parameters with
 defaults are the trailing ones.
@@ -20,7 +20,7 @@ connect("localhost")
 connect("localhost", 9000)
 ```
 
-An `extern "C" fn` exported by the program is an ordinary Carrot function to its callers, so it may declare
+An `c fn` exported by the program is an ordinary Carrot function to its callers, so it may declare
 defaults; the C ABI it exports still has every parameter.
 
 **AG2. Checking a default.** A default is checked once, at the declaration, against the parameter's type and in

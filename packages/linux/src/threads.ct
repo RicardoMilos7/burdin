@@ -18,7 +18,7 @@ type pthread_t = u64
 /// use linux.threads.timespec
 /// assert(timespec.size() > 0)
 /// ```
-struct timespec : Copy repr(C) {
+struct timespec : C, Copy {
     tv_sec: i64,
     tv_nsec: i64,
 }
@@ -34,7 +34,7 @@ priv const TIMESPEC_ALIGN_CHECK: () = if timespec.align() == 8 {} else {
 /// use linux.threads.pthread_attr_t
 /// assert(pthread_attr_t.size() > 0)
 /// ```
-struct pthread_attr_t : Copy repr(C) {
+struct pthread_attr_t : C, Copy {
     __align: [u64; 7],
 }
 priv const PTHREAD_ATTR_T_SIZE_CHECK: () = if pthread_attr_t.size() == 56 {} else {
@@ -49,7 +49,7 @@ priv const PTHREAD_ATTR_T_ALIGN_CHECK: () = if pthread_attr_t.align() == 8 {} el
 /// use linux.threads.pthread_mutex_t
 /// assert(pthread_mutex_t.size() > 0)
 /// ```
-struct pthread_mutex_t : Copy repr(C) {
+struct pthread_mutex_t : C, Copy {
     __align: [u64; 5],
 }
 priv const PTHREAD_MUTEX_T_SIZE_CHECK: () = if pthread_mutex_t.size() == 40 {} else {
@@ -64,7 +64,7 @@ priv const PTHREAD_MUTEX_T_ALIGN_CHECK: () = if pthread_mutex_t.align() == 8 {} 
 /// use linux.threads.pthread_mutexattr_t
 /// assert(pthread_mutexattr_t.size() > 0)
 /// ```
-struct pthread_mutexattr_t : Copy repr(C) {
+struct pthread_mutexattr_t : C, Copy {
     __align: u32,
 }
 priv const PTHREAD_MUTEXATTR_T_SIZE_CHECK: () = if pthread_mutexattr_t.size() == 4 {} else {
@@ -79,7 +79,7 @@ priv const PTHREAD_MUTEXATTR_T_ALIGN_CHECK: () = if pthread_mutexattr_t.align() 
 /// use linux.threads.pthread_cond_t
 /// assert(pthread_cond_t.size() > 0)
 /// ```
-struct pthread_cond_t : Copy repr(C) {
+struct pthread_cond_t : C, Copy {
     __align: [u64; 6],
 }
 priv const PTHREAD_COND_T_SIZE_CHECK: () = if pthread_cond_t.size() == 48 {} else {
@@ -94,7 +94,7 @@ priv const PTHREAD_COND_T_ALIGN_CHECK: () = if pthread_cond_t.align() == 8 {} el
 /// use linux.threads.pthread_condattr_t
 /// assert(pthread_condattr_t.size() > 0)
 /// ```
-struct pthread_condattr_t : Copy repr(C) {
+struct pthread_condattr_t : C, Copy {
     __align: u32,
 }
 priv const PTHREAD_CONDATTR_T_SIZE_CHECK: () = if pthread_condattr_t.size() == 4 {} else {
@@ -109,7 +109,7 @@ priv const PTHREAD_CONDATTR_T_ALIGN_CHECK: () = if pthread_condattr_t.align() ==
 /// use linux.threads.pthread_rwlock_t
 /// assert(pthread_rwlock_t.size() > 0)
 /// ```
-struct pthread_rwlock_t : Copy repr(C) {
+struct pthread_rwlock_t : C, Copy {
     __align: [u64; 7],
 }
 priv const PTHREAD_RWLOCK_T_SIZE_CHECK: () = if pthread_rwlock_t.size() == 56 {} else {
@@ -118,7 +118,7 @@ priv const PTHREAD_RWLOCK_T_SIZE_CHECK: () = if pthread_rwlock_t.size() == 56 {}
 priv const PTHREAD_RWLOCK_T_ALIGN_CHECK: () = if pthread_rwlock_t.align() == 8 {} else {
     panic("`pthread_rwlock_t` must have alignment 8, as in the C header")
 }
-extern "C" {
+c {
     /// Raw C binding to `pthread_create`.
     fn pthread_create(
         thread: CPtr<pthread_t>,

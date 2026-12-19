@@ -65,6 +65,8 @@ struct CxUnsavedFile {
     length: c_ulong,
 }
 
+type InclusionVisitor = extern "C" fn(*mut c_void, *mut CxSourceLocation, c_uint, *mut c_void);
+
 type Visitor = extern "C" fn(CxCursor, CxCursor, *mut c_void) -> c_int;
 
 // --- The function table -----------------------------------------------------------------------------------------
@@ -102,6 +104,11 @@ api! {
     fn clang_formatDiagnostic(*mut c_void, c_uint) -> CxString;
     fn clang_defaultDiagnosticDisplayOptions() -> c_uint;
     fn clang_disposeDiagnostic(*mut c_void);
+    fn clang_getTranslationUnitTargetInfo(*mut c_void) -> *mut c_void;
+    fn clang_TargetInfo_getTriple(*mut c_void) -> CxString;
+    fn clang_TargetInfo_getPointerWidth(*mut c_void) -> c_int;
+    fn clang_TargetInfo_dispose(*mut c_void);
+    fn clang_getInclusions(*mut c_void, InclusionVisitor, *mut c_void);
     fn clang_getTranslationUnitCursor(*mut c_void) -> CxCursor;
     fn clang_visitChildren(CxCursor, Visitor, *mut c_void) -> c_uint;
     fn clang_getCursorKind(CxCursor) -> c_int;
@@ -519,11 +526,80 @@ impl TranslationUnit {
         }
     }
 
+    /// The C target's `long` width: Windows is LLP64; other supported targets use their pointer width.
+    /// Query the actual translation unit rather than the machine executing the build script.
+    pub fn long_bits(&self) -> Result<u8, String> {
+        // SAFETY: libclang returns a separately owned target-info handle for this live unit.
+        unsafe {
+            let info = (self.api.clang_getTranslationUnitTargetInfo)(self.unit);
+            if info.is_null() {
+                return Err("libclang returned no translation-unit target info".to_string());
+            }
+            let triple = take_string(&self.api, (self.api.clang_TargetInfo_getTriple)(info));
+            let pointer_bits = (self.api.clang_TargetInfo_getPointerWidth)(info);
+            (self.api.clang_TargetInfo_dispose)(info);
+            c_long_bits(&triple, pointer_bits)
+        }
+    }
+
+    /// Every file read by the C preprocessor, including the main header and transitive/system includes.
+    /// A stable, canonical path list can be used as content-keyed build-script inputs.
+    pub fn inputs(&self) -> Result<Vec<PathBuf>, String> {
+        struct State<'a> {
+            api: &'a Api,
+            paths: Vec<PathBuf>,
+            invalid_path: bool,
+        }
+        extern "C" fn visit(file: *mut c_void, _: *mut CxSourceLocation, _: c_uint, data: *mut c_void) {
+            // SAFETY: libclang calls synchronously with the State passed below and a live CXFile.
+            let state = unsafe { &mut *data.cast::<State<'_>>() };
+            // The input-line format is UTF-8. Never silently replace filename bytes before recording them.
+            unsafe {
+                let name = (state.api.clang_getFileName)(file);
+                let pointer = (state.api.clang_getCString)(name);
+                if pointer.is_null() {
+                    state.invalid_path = true;
+                } else {
+                    match CStr::from_ptr(pointer).to_str() {
+                        Ok(text) if !text.is_empty() => {
+                            let path = PathBuf::from(text);
+                            state.paths.push(path.canonicalize().unwrap_or(path));
+                        }
+                        _ => state.invalid_path = true,
+                    }
+                }
+                (state.api.clang_disposeString)(name);
+            }
+        }
+        let mut state = State { api: &self.api, paths: Vec::new(), invalid_path: false };
+        // SAFETY: the translation unit and State live throughout the synchronous visitor call.
+        unsafe { (self.api.clang_getInclusions)(self.unit, visit, (&mut state as *mut State<'_>).cast()) };
+        state.paths.sort();
+        state.paths.dedup();
+        if state.invalid_path {
+            Err("cannot record a bindgen input whose name is empty or not UTF-8".to_string())
+        } else {
+            Ok(state.paths)
+        }
+    }
+
     /// The translation unit's own cursor: the parent of every top-level declaration.
     pub fn root(&self) -> Cursor<'_> {
         // SAFETY: the unit is alive.
         let raw = unsafe { (self.api.clang_getTranslationUnitCursor)(self.unit) };
         Cursor { unit: self, raw }
+    }
+}
+
+fn c_long_bits(triple: &str, pointer_bits: c_int) -> Result<u8, String> {
+    if triple.contains("windows") || triple.contains("mingw") || triple.contains("win32") {
+        Ok(32)
+    } else {
+        match pointer_bits {
+            32 => Ok(32),
+            64 => Ok(64),
+            _ => Err(format!("unsupported C target pointer width {pointer_bits} for {triple}")),
+        }
     }
 }
 
@@ -962,5 +1038,19 @@ impl<'a> Ty<'a> {
     pub fn align(&self) -> Option<u64> {
         // SAFETY: as above.
         u64::try_from(unsafe { (self.api().clang_Type_getAlignOf)(self.raw) }).ok()
+    }
+}
+
+#[cfg(test)]
+mod target_width_tests {
+    use super::c_long_bits;
+    #[test]
+    fn c_long_width_follows_the_parsed_target_not_the_bindgen_host() {
+        assert_eq!(c_long_bits("x86_64-pc-windows-msvc", 64), Ok(32));
+        assert_eq!(c_long_bits("aarch64-pc-windows-msvc", 64), Ok(32));
+        assert_eq!(c_long_bits("x86_64-unknown-linux-gnu", 64), Ok(64));
+        assert_eq!(c_long_bits("aarch64-apple-darwin", 64), Ok(64));
+        assert_eq!(c_long_bits("i686-unknown-linux-gnu", 32), Ok(32));
+        assert!(c_long_bits("unknown", -1).is_err());
     }
 }

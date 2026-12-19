@@ -1,6 +1,6 @@
 // The SQLite C functions this package calls (spec/databases.md, SQ1). Every call is `unsafe`.
 
-extern "C" {
+c {
     fn sqlite3_libversion(): CPtr<CChar>
     fn sqlite3_open_v2(filename: CPtr<CChar>, db: CPtr<CPtr<CVoid>>, flags: i32, vfs: CPtr<CChar>): i32
     fn sqlite3_close_v2(db: CPtr<CVoid>): i32

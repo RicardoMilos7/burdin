@@ -176,7 +176,7 @@ pub struct Options {
     /// of a program has.
     pub local_prefix: String,
     /// Build a library rather than a program (`spec/library.md`, LB5 and LB6): no entry point, the static initializer
-    /// runs when the object is loaded, every function that is not an exported `extern "C" fn` is local, and the
+    /// runs when the object is loaded, every function that is not an exported `c fn` is local, and the
     /// plain allocator is used, as in a program.
     pub library: bool,
     /// Install the allocation-profiling tracking allocator as the default allocator (`carrot run --profile-alloc`).

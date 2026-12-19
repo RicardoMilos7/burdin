@@ -97,7 +97,7 @@ impl Parser<'_> {
                 | TokenKind::Type
                 | TokenKind::Const
                 | TokenKind::Extern => true,
-                TokenKind::Ident(word) => word == "static",
+                TokenKind::Ident(word) => word == "static" || crate::lookahead::c_item_ahead(&self.toks, self.pos + 1),
                 _ => false,
             }
     }
@@ -310,14 +310,14 @@ impl Parser<'_> {
 
     fn item_after_annotations(&mut self, start: Span) -> PResult<Option<Item>> {
         let is_priv = self.eat(&TokenKind::Priv);
-        // `blocking fn` is contextual: it is only a marker inside an `extern "C" { ... }` block, so at item level
+        // `blocking fn` is contextual: it is only a marker on a C declaration, so at item level
         // it is reported and then read as the function it precedes (`spec/io.md`, IO4).
         if self.at_blocking() {
             let span = self.span();
             self.diags.error(
                 Code::INVALID_BLOCKING,
                 span,
-                "`blocking` is allowed only on an `extern \"C\"` function declaration (`spec/io.md`, IO4)",
+                "`blocking` is allowed only on a `c` function declaration (`spec/io.md`, IO4)",
             );
             self.bump();
         }
@@ -346,7 +346,17 @@ impl Parser<'_> {
             TokenKind::Type => Ok(Some(Item::TypeAlias(self.type_alias(is_priv, start)?))),
             TokenKind::Const if !is_priv && self.at_const_assert() => Ok(Some(Item::ConstAssert(self.const_assert()?))),
             TokenKind::Const => Ok(Some(Item::Const(self.const_decl(is_priv, start)?))),
-            TokenKind::Extern => Ok(Some(self.extern_item(is_priv, start)?)),
+            TokenKind::Ident(_) if crate::lookahead::c_item_ahead(&self.toks, self.pos) => {
+                Ok(Some(self.c_item(is_priv, start)?))
+            }
+            TokenKind::Extern => {
+                self.diags.error(
+                    Code::SYNTAX,
+                    self.span(),
+                    "`extern` ABI syntax has been replaced by `c`; write `c { ... }` or `c fn ...` instead",
+                );
+                Err(Reported)
+            }
             TokenKind::Ident(_) if self.at_annotation_decl() => {
                 Ok(Some(Item::Annotation(self.annotation_decl(is_priv, start)?)))
             }
@@ -399,18 +409,11 @@ impl Parser<'_> {
         Ok(UseDecl { is_priv, path, alias, items, span: start.to(self.prev_span()) })
     }
 
-    /// `extern "C" { [priv] fn ... }` declares C functions; `extern "C" fn ... { ... }` exports a Carrot
-    /// function with the C ABI (issue #489).
-    pub(super) fn extern_item(&mut self, is_priv: bool, start: Span) -> PResult<Item> {
-        self.expect(&TokenKind::Extern)?;
-        let abi_span = self.span();
-        let abi = match self.kind().clone() {
-            TokenKind::Str(s) => {
-                self.bump();
-                s
-            }
-            _ => return Err(self.unexpected("an ABI string, such as \"C\"")),
-        };
+    /// `c { [priv] [blocking] [unsafe] fn ... }` declares C functions. A single `c fn` may have a body,
+    /// in which case it exports a Carrot implementation with the C ABI.
+    fn c_item(&mut self, is_priv: bool, start: Span) -> PResult<Item> {
+        let abi_span = self.bump().span;
+        let abi = "C".to_owned();
         if self.at(&TokenKind::LBrace) {
             self.open(&TokenKind::LBrace, true)?;
             let mut decls = Vec::new();
@@ -424,11 +427,10 @@ impl Parser<'_> {
                 if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
                     return Err(self.unexpected("a function signature"));
                 }
-                let (mut decl, has_body) = self.fn_decl_opt(fn_priv, fn_start, true, blocking, false)?;
+                let (decl, has_body) = self.fn_decl_opt(fn_priv, fn_start, true, blocking, false)?;
                 if has_body {
-                    self.diags.error(Code::SYNTAX, decl.body.span, "an `extern` function has no body");
+                    self.diags.error(Code::SYNTAX, decl.body.span, "a declaration in a `c` block has no body; write a top-level `c fn` to export an implementation");
                 }
-                decl.is_blocking = blocking;
                 decls.push(decl);
             }
             self.close(&TokenKind::RBrace)?;
@@ -436,25 +438,28 @@ impl Parser<'_> {
         }
         let fn_start = self.span();
         let fn_priv = self.eat(&TokenKind::Priv);
-        // `extern "C" blocking fn ...` declares a Carrot function exported with the C ABI; `blocking` has no
-        // meaning on an exported function, so it is rejected where it is written.
         let blocking_span = self.blocking_span();
-        if let Some(span) = blocking_span {
-            self.diags.error(
-                Code::INVALID_BLOCKING,
-                span,
-                "`blocking` is allowed only on a declaration inside an `extern \"C\" { ... }` block; an exported \
-                 function is an implementation, not a declaration (`spec/io.md`, IO4)",
-            );
-            self.bump();
-        }
+        let blocking = self.eat_blocking();
         if !matches!(self.kind(), TokenKind::Fn | TokenKind::Unsafe) {
             return Err(self.unexpected("`{` or a function signature"));
         }
-        let (mut decl, _) = self.fn_decl_opt(fn_priv, fn_start, false, false, false)?;
-        // `priv extern "C" fn` and `extern "C" priv fn` both mark the function package-private.
-        decl.is_priv |= is_priv;
-        Ok(Item::ExternFn(ExternFnDecl { abi, abi_span, decl }))
+        let (mut decl, has_body) = self.fn_decl_opt(fn_priv, fn_start, true, blocking, false)?;
+        if has_body {
+            if let Some(span) = blocking_span {
+                self.diags.error(Code::INVALID_BLOCKING, span,
+                    "`blocking` is allowed only on a C function declaration, not an exported implementation (`spec/io.md`, IO4)");
+            }
+            decl.is_priv |= is_priv;
+            Ok(Item::ExternFn(ExternFnDecl { abi, abi_span, decl }))
+        } else {
+            Ok(Item::Extern(ExternBlock {
+                abi,
+                abi_span,
+                is_priv,
+                decls: vec![decl],
+                span: start.to(self.prev_span()),
+            }))
+        }
     }
 
     /// The span of the contextual `blocking` marker when one is written here.
@@ -532,11 +537,25 @@ impl Parser<'_> {
         }
         let name = self.ident("a struct name")?;
         let generics = if self.at(&TokenKind::Lt) { self.generic_params()? } else { Vec::new() };
-        let derives = self.derives()?;
-        let (repr_c, packed) = self.repr_c()?;
+        let mut derives = self.derives()?;
+        // `C` is a declaration layout marker, not a derived interface or a generic bound.
+        // Lower it into the existing layout bit so all ABI checks and serialized ASTs stay unchanged.
+        let mut repr_c = false;
+        derives.retain(|ty| {
+            let is_c = matches!(&ty.kind, TypeKind::Path(path)
+                if path.len() == 1 && path[0].name.name == "C" && path[0].args.is_empty());
+            if is_c {
+                if repr_c {
+                    self.diags.error(Code::UNSUPPORTED_REPR, ty.span, "duplicate `C` layout marker");
+                }
+                repr_c = true;
+            }
+            !is_c
+        });
+        let packed = self.record_packing(repr_c)?;
         if is_union && !repr_c {
             self.diags
-                .error(Code::C_ABI, start, "a union requires `repr(C)` (CU1)")
+                .error(Code::C_ABI, start, "a union requires the `: C` layout marker (CU1)")
                 .label(start, "C representation is required");
         }
         if is_union && (!generics.is_empty() || !derives.is_empty() || packed.is_some()) {
@@ -559,19 +578,31 @@ impl Parser<'_> {
         })
     }
 
-    /// The contextual marker `repr(C)` after a struct name (issue #490).
-    fn repr_c(&mut self) -> PResult<(bool, Option<u64>)> {
+    /// Optional packing after the declaration's `C` marker (issue #1779).
+    fn record_packing(&mut self, repr_c: bool) -> PResult<Option<u64>> {
         if !matches!(self.kind(), TokenKind::Ident(name) if name == "repr") {
-            return Ok((false, None));
+            return Ok(None);
         }
-        self.bump();
+        let start = self.bump().span;
         self.open(&TokenKind::LParen, false)?;
-        let abi = self.ident("an ABI name")?;
+        let marker = self.ident("`packed`")?;
+        // Consume legacy forms for one precise migration diagnostic instead of cascading syntax errors.
+        let legacy = marker.name == "C";
+        let packed_marker = if legacy && self.eat(&TokenKind::Comma) {
+            Some(self.ident("`packed`")?)
+        } else if legacy {
+            None
+        } else {
+            Some(marker.clone())
+        };
         let mut packed = None;
-        if self.eat(&TokenKind::Comma) {
-            let marker = self.ident("`packed`")?;
+        if let Some(marker) = packed_marker {
             if marker.name != "packed" {
-                return Err(self.unexpected("`packed`"));
+                self.diags.error(
+                    Code::UNSUPPORTED_REPR,
+                    marker.span,
+                    "only `repr(packed)` or `repr(packed(N))` is supported",
+                );
             }
             let mut n = 1;
             if self.eat(&TokenKind::LParen) {
@@ -588,18 +619,17 @@ impl Parser<'_> {
                     .label(marker.span, "invalid packing cap");
                 n = 1;
             }
-            packed = Some(n);
+            if marker.name == "packed" {
+                packed = Some(n);
+            }
         }
         self.close(&TokenKind::RParen)?;
-        if abi.name != "C" {
-            self.diags.error(
-                Code::UNSUPPORTED_REPR,
-                abi.span,
-                format!("`repr({})` is not supported; only `repr(C)` is", abi.name),
-            );
-            return Ok((false, None));
+        if legacy {
+            self.diags.error(Code::UNSUPPORTED_REPR, start, "`repr(C...)` was replaced by the `: C` layout marker; use `: C repr(packed)` or `: C repr(packed(N))` for packed records");
+        } else if !repr_c && packed.is_some() {
+            self.diags.error(Code::UNSUPPORTED_REPR, start, "record packing requires the `: C` layout marker");
         }
-        Ok((true, packed))
+        Ok(packed)
     }
 
     pub(super) fn enum_decl(&mut self, is_priv: bool, start: Span) -> PResult<EnumDecl> {

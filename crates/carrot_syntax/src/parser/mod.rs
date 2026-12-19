@@ -308,8 +308,10 @@ impl Parser<'_> {
                 || (matches!(&t.kind, TokenKind::Ident(name) if name == "fuzz")
                     && self.toks.get(self.pos + 1).is_some_and(|next| matches!(next.kind, TokenKind::Ident(_)))
                     && self.toks.get(self.pos + 2).is_some_and(|next| next.kind == TokenKind::LParen));
-            let item_start =
-                Self::starts_item_only(&t.kind) || (depth == 0 && t.kind == TokenKind::Unsafe) || contextual_item;
+            let item_start = Self::starts_item_only(&t.kind)
+                || (depth == 0 && t.kind == TokenKind::Unsafe)
+                || contextual_item
+                || crate::lookahead::c_item_ahead(&self.toks, self.pos);
             if self.pos > start && t.nl_before && item_start {
                 break;
             }
@@ -844,8 +846,8 @@ struct Point { x: i32 }
             "use",
             "use a.",
             "impl",
-            "extern",
-            "extern \"C\" {",
+            "c fn",
+            "c {",
             "fn f() { g(] }",
             "fn f() { a.b. }",
             "fn f() { let (a, = 1 }",
@@ -1213,5 +1215,78 @@ enum Kw {
         let Item::Enum(kw) = &file.items[1] else { panic!("expected enum") };
         assert!(kw.variants[0].default_span.is_none());
         assert_eq!(kw.variants[0].name.name, "default");
+    }
+}
+
+#[cfg(test)]
+mod c_layout_tests {
+    use super::*;
+
+    fn record(src: &str) -> StructDecl {
+        let mut diags = Diagnostics::default();
+        let file = crate::parse(FileId(0), src, &mut diags);
+        assert!(!diags.has_errors(), "{:?}", diags.iter().map(|d| &d.message).collect::<Vec<_>>());
+        let Item::Struct(record) = &file.items[0] else { panic!("expected record") };
+        record.clone()
+    }
+
+    #[test]
+    fn c_layout_marker_lowers_to_existing_layout_and_not_a_derive() {
+        for source in ["struct Point: C, Copy { x: f64, y: f64 }", "struct Point: Copy, C { x: f64, y: f64 }"] {
+            let item = record(source);
+            assert!(item.repr_c);
+            assert!(!item.is_union);
+            assert_eq!(item.derives.len(), 1);
+            assert!(matches!(&item.derives[0].kind, TypeKind::Path(p) if p[0].name.name == "Copy"));
+            assert_eq!(item.packed, None);
+        }
+        assert!(record("union Number: C { integer: i32, real: f32 }").is_union);
+    }
+
+    #[test]
+    fn packing_requires_c_marker_and_keeps_the_existing_alignment_cap() {
+        for (repr, expected) in [("repr(packed)", 1), ("repr(packed(2))", 2), ("repr(packed(16))", 16)] {
+            let item = record(&format!("struct Packet: C, Copy {repr} {{ tag: u8, value: i32 }}"));
+            assert!(item.repr_c);
+            assert_eq!(item.packed, Some(expected));
+        }
+        for source in [
+            "struct Packet repr(packed) { tag: u8 }",
+            "struct Packet: C repr(packed(3)) { tag: u8 }",
+            "struct Packet: C, C { tag: u8 }",
+        ] {
+            let mut diags = Diagnostics::default();
+            crate::parse(FileId(0), source, &mut diags);
+            assert!(
+                diags.iter().any(|d| d.code == Code::UNSUPPORTED_REPR),
+                "{source}: {:?}",
+                diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_c_layout_syntax_is_rejected_with_migration_guidance() {
+        for repr in ["repr(C)", "repr(C, packed)", "repr(C, packed(2))"] {
+            let mut diags = Diagnostics::default();
+            crate::parse(FileId(0), &format!("struct Packet {repr} {{ tag: u8 }}"), &mut diags);
+            assert!(
+                diags.iter().any(|d| d.code == Code::UNSUPPORTED_REPR && d.message.contains(": C")),
+                "{:?}",
+                diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn c_layout_marker_is_not_an_interface_or_stricter_field_check() {
+        assert!(record("struct Text: C { value: String }").repr_c);
+        assert!(!record("struct Plain { value: i32 }").repr_c);
+        // Only bare `C` is a declaration marker, not a path or a parameterized interface.
+        for source in ["struct T: api.C { x: i32 }", "struct T: C<i32> { x: i32 }"] {
+            let item = record(source);
+            assert!(!item.repr_c);
+            assert_eq!(item.derives.len(), 1);
+        }
     }
 }

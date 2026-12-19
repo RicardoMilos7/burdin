@@ -1,14 +1,14 @@
 //@ compile-fail
-struct Owned repr(C) {
+struct Owned: C {
     value: i32,
 }
 Owned : Drop {
     fn drop(&mut self) {}
 }
-struct ContainsOwner repr(C) {
+struct ContainsOwner: C {
     value: String,
 }
-extern "C" {
+c {
     fn takes_drop(value: Owned) //~ E0162
     fn returns_drop(): Owned //~ E0162
     fn takes_owner(value: ContainsOwner) //~ E0162

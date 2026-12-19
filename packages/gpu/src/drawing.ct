@@ -797,7 +797,7 @@ Queue {
 /// let caret = Region { x: 8, y: 12, width: 2, height: 20 }
 /// assert_eq(caret.width, 2)
 /// ```
-struct Region : Copy, Clone, Eq, Debug repr(C) {
+struct Region : C, Copy, Clone, Eq, Debug {
     x: u32,
     y: u32,
     width: u32,
@@ -819,7 +819,7 @@ priv fn inside_region(clip: [f32; 4], regions: [Region]): bool {
 
 // One native vertex record per instance. The shader expands its corners.
 // All fields are initialized, including the final padding word.
-priv struct Quad : Copy repr(C) {
+priv struct Quad : C, Copy {
     bounds: [f32; 4],
     uv: [f32; 4],
     clip: [f32; 4],
@@ -829,7 +829,7 @@ priv struct Quad : Copy repr(C) {
     padding: u32,
 }
 
-priv struct AtlasRun : Copy repr(C) {
+priv struct AtlasRun : C, Copy {
     start: usize,
     slot: usize,
 }

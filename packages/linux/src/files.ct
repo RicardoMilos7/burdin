@@ -120,7 +120,7 @@ const IN_ONESHOT: u32 = 2147483648
 /// use linux.files.pollfd
 /// assert(pollfd.size() > 0)
 /// ```
-struct pollfd : Copy repr(C) {
+struct pollfd : C, Copy {
     fd: i32,
     events: i16,
     revents: i16,
@@ -137,7 +137,7 @@ priv const POLLFD_ALIGN_CHECK: () = if pollfd.align() == 4 {} else {
 /// use linux.files.inotify_event
 /// assert(inotify_event.size() > 0)
 /// ```
-struct inotify_event : Copy repr(C) {
+struct inotify_event : C, Copy {
     wd: i32,
     mask: u32,
     cookie: u32,
@@ -155,7 +155,7 @@ priv const INOTIFY_EVENT_ALIGN_CHECK: () = if inotify_event.align() == 4 {} else
 /// use linux.files.iovec
 /// assert(iovec.size() > 0)
 /// ```
-struct iovec : Copy repr(C) {
+struct iovec : C, Copy {
     iov_base: CPtr<CVoid>,
     iov_len: usize,
 }
@@ -165,7 +165,7 @@ priv const IOVEC_SIZE_CHECK: () = if iovec.size() == 16 {} else {
 priv const IOVEC_ALIGN_CHECK: () = if iovec.align() == 8 {} else {
     panic("`iovec` must have alignment 8, as in the C header")
 }
-extern "C" {
+c {
     /// Raw C binding to `open`.
     fn open(pathname: CPtr<CChar>, flags: i32, ...): i32
     /// Raw C binding to `openat`.

@@ -1,5 +1,5 @@
 //@ compile-fail
-union Number repr(C) {
+union Number: C {
     integer: i32,
 }
 Number : Drop {

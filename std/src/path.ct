@@ -36,7 +36,7 @@ struct Path : Clone, Eq {
 }
 
 // `access` is the POSIX name; the Windows C runtime spells it `_access`. Only the one for the target is called.
-extern "C" {
+c {
     priv fn access(path: CPtr<CChar>, mode: i32): i32
     priv fn _access(path: CPtr<CChar>, mode: i32): i32
 }

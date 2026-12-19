@@ -52,7 +52,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let has_worker = self.builder.build_is_not_null(worker, "safepoint.has_worker").map_err(llvm_err)?;
         self.builder.build_conditional_branch(has_worker, worker_bb, fast_bb).map_err(llvm_err)?;
         self.builder.position_at_end(worker_bb);
-        // Worker.current is the fifth pointer-sized field in `Worker repr(C)`. A worker record can remain
+        // Worker.current is the fifth pointer-sized field in `Worker: C`. A worker record can remain
         // installed on an OS thread after joining a task, so its presence alone does not mean this code is
         // running inside a task (`std/src/task.ct`, `current_worker`).
         let current_addr = unsafe {

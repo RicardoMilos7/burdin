@@ -109,16 +109,16 @@ Load any bundled official package with `use <name>`—do **not** add it to
 - `args` — command-line parsing: `derive Args`, flags, options, positionals,
   subcommands, help, completions (see [Command-Line Programs](./cli-programs.md))
 
-## C FFI (`extern "C"`)
+## C FFI (`c`)
 
-- Declare C functions inside `extern "C" { ... }`. Allowed types: integers,
+- Declare C functions inside `c { ... }`. Allowed types: integers,
   floats, and `CPtr<T>`.
-- Calls to `extern "C"` functions must be inside `unsafe { ... }`.
+- Calls to `c` functions must be inside `unsafe { ... }`.
 - Gate OS-specific symbols with `if target.os == target.Os.Linux` (a compile-time condition) (only the
   matching branch is codegen'd).
 
 ```carrot
-extern "C" {
+c {
     fn abs(n: i32): i32
 }
 

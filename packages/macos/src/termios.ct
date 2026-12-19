@@ -38,7 +38,7 @@ const VTIME: i32 = 17
 /// use macos.termios.termios
 /// assert(termios.size() > 0)
 /// ```
-struct termios : Copy repr(C) {
+struct termios : C, Copy {
     c_iflag: u64,
     c_oflag: u64,
     c_cflag: u64,
@@ -53,7 +53,7 @@ priv const TERMIOS_SIZE_CHECK: () = if termios.size() == 72 {} else {
 priv const TERMIOS_ALIGN_CHECK: () = if termios.align() == 8 {} else {
     panic("`termios` must have alignment 8, as in the C header")
 }
-extern "C" {
+c {
     /// Raw C binding to `isatty`.
     fn isatty(fd: i32): i32
     /// Raw C binding to `tcgetattr`.

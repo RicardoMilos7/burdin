@@ -3,7 +3,7 @@
 //> 5
 //> 11
 
-extern "C" {
+c {
     fn abs(x: i32): i32
     fn strlen(s: CPtr<CChar>): CSize
 }

@@ -1,7 +1,7 @@
 # `carrot bindgen`
 
 `carrot bindgen` moves declarations between C and Carrot in both directions. The import side reads a C header and
-writes a Carrot module of raw declarations: `extern "C"` prototypes, `repr(C)` structs, type aliases, enumerations,
+writes a Carrot module of raw declarations: `c` prototypes, `: C` structs, type aliases, enumerations,
 and constants. The export side (`--export`) writes a C header for what a Carrot package exports.
 
 The import side reads the header through **libclang**, the C API of the clang compiler, which `carrot bindgen`
@@ -87,25 +87,25 @@ in BG3.
 | `int8_t` ... `uint64_t` | `i8` ... `u64` |
 | `T *` | `CPtr<T>`; `void *` is `CPtr<CVoid>`, `char *` is `CPtr<CChar>` |
 | `T[n]` | `[T; n]` |
-| `T (*f)(...)` (a function pointer) | `extern "C" fn(...): T` (BG6) |
+| `T (*f)(...)` (a function pointer) | `c fn(...): T` (BG6) |
 | an enumeration | its integer type, or the alias the header declares (BG5) |
 
 The fixed-width and pointer-sized names in the table are their primitive wherever they are declared, because that is
-what they are. `long` follows the target the C front end is configured for, which is the host: 32 bits on Windows
-and 64 bits elsewhere.
+what they are. `long` follows the target the C front end is configured for: 32 bits on Windows and 64 bits on the other supported 64-bit targets.
+Macro casts use that same parsed translation-unit target, not the bindgen process host.
 
 A type with no Carrot equivalent (a vector type, an unknown builtin) fails conversion, and the declaration that needs
 it is skipped with a note naming it (BG9). Nothing is guessed.
 
 ## BG4. Structs, unions, and the layout check
 
-A struct whose fields Carrot lays out exactly as C does becomes a `repr(C)` struct with the same fields. Generated
-non-opaque `repr(C)` structs whose fields are all `Copy` (including byte blobs) are marked `: Copy`;
+A struct whose fields Carrot lays out exactly as C does becomes a `: C` struct with the same fields. Generated
+non-opaque `: C` structs whose fields are all `Copy` (including byte blobs) are marked `: Copy`;
 opaque structs are not. Its size and alignment are checked at compile time, so a disagreement between the bindings and
 the C compiler is a compile error rather than a wrong read:
 
 ```
-struct Vec2: Copy repr(C) {
+struct Vec2: C, Copy {
     x: f64
     y: f64
 }
@@ -126,13 +126,13 @@ comment listing every member and its offset. That covers:
 
 A C union with representable fields becomes a `union` declaration. A packed
 struct whose member offsets are reproduced by a packing cap becomes
-`repr(C, packed(N))`. The generator retains size and alignment checks for both.
+`: C repr(packed(N))`. The generator retains size and alignment checks for both.
 
 For the remaining byte blobs, the bytes are the word of the struct's alignment (`u8`, `u16`, `u32`, or `u64`) repeated to the size, so
 `bytes: [u64; 2]` is a 16-byte, 8-aligned struct:
 
 ```
-union Number repr(C) {
+union Number: C {
     i: i32
     d: f64
     bytes: [u8; 12]
@@ -168,7 +168,7 @@ which case that name is the type. A forward declaration (`enum E;`) contributes 
 
 ## BG6. Function pointers and variadic functions
 
-C function pointers retain their signature as `extern "C" fn(A, B): R` (CF1),
+C function pointers retain their signature as `c fn(A, B): R` (CF1),
 including `...` for variadic pointers. Calls require `unsafe` and a non-null
 pointer. A static inline wrapper uses the original C function-pointer type.
 
@@ -267,10 +267,10 @@ too (`spec/diagnostics.md`).
 `carrot bindgen --export <package or file> --out <header.h> [--guard <NAME>]` goes the other way. It checks the
 package as `carrot test` does (a library package needs no `main`), then writes one C header for:
 
-- every `extern "C" fn` **with a body** in a module of the entry package that is not `priv`, as a prototype;
-- every `repr(C)` struct those prototypes reach, by pointer or by value, including through the fields of a struct it
+- every `c fn` **with a body** in a module of the entry package that is not `priv`, as a prototype;
+- every `: C` struct those prototypes reach, by pointer or by value, including through the fields of a struct it
   already declared, as a definition, with the structs in dependency order;
-- a struct that is not `repr(C)` and is only reached through a pointer, as an opaque declaration (`struct Counter;`
+- a struct that is not `: C` and is only reached through a pointer, as an opaque declaration (`struct Counter;`
   and `typedef struct Counter Counter;`), which is enough for the pointer;
 - every public integer, floating-point, string, and `bool` constant of the modules that export a function, as a
   `#define`, with the suffix that keeps it the right width (`U`, `LL`, `ULL`) and parentheses around a negative
@@ -296,11 +296,11 @@ reported (not just the first), and no header is written:
 
 | Declaration | Reason |
 | --- | --- |
-| an `extern "C" fn` named like a C keyword (`int`, `double`) | C reserves the name |
+| a `c fn` named like a C keyword (`int`, `double`) | C reserves the name |
 | a constant whose name is a C keyword or not a C identifier | the same |
 | two exported functions, or a function and a constant, with the same C name | C has one namespace |
 | a pointer to a generic struct (`CPtr<Wrapper<i32>>`) | C has no generics |
-| a struct held **by value** that is not `repr(C)` | C cannot see its layout |
+| a struct held **by value** that is not `: C` | C cannot see its layout |
 | a field whose name is not a C identifier | C cannot declare the name |
 | a parameter or result with no C spelling | C has no such type |
 
@@ -322,7 +322,7 @@ a header can be written.
 | `headers/options.h` | `-D` and `--clang-arg` changing which declarations the preprocessor keeps |
 | `headers/broken.h` | a header clang rejects: exit 1 with clang's error |
 | `expected/*.ct`, `expected/inline_wrappers.c` | the golden modules and wrapper file, byte for byte (compared on every platform but Windows, whose C ABI the goldens do not assume) |
-| `export/` | a package that exports functions, `repr(C)` structs, and constants, and the C program (`c/user.c`) that calls them through the generated header |
+| `export/` | a package that exports functions, `: C` structs, and constants, and the C program (`c/user.c`) that calls them through the generated header |
 | `export/expected.h` | the golden export header |
 | `export_invalid/` | five declarations a C header cannot spell, one E0263 each |
 
@@ -338,3 +338,12 @@ own, and the generated module's constant, struct size, enumeration, and libc `st
 The parts the black-box check cannot reach are unit tests in the crate: `crates/carrot_bindgen/src/macros.rs` for
 the evaluation of macro bodies, `model.rs` for the rendering of each layout, and `export.rs` for C's spelling of a
 type.
+
+## BG12. Build-script dependency output
+
+`--inputs <file>` on a C-header import appends actual preprocessor input paths (including the main header and
+transitive/system includes) in canonical sorted order to a UTF-8 build-script input list. It preserves existing
+lines and omits duplicate paths; it is not a Makefile depfile. Paths containing CR/LF or otherwise not representable
+as an input line fail with status 2. This option is invalid with `--export` and `--rust`. It does not change which
+included declarations are emitted (`--include-header` remains independent). `build.Bindgen` uses it for the ordinary
+BS5 cache; see BS9 for its explicit file, target, wrapper and library-link policy.

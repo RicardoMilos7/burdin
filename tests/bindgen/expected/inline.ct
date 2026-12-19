@@ -3,7 +3,7 @@
 // bindgen: the static function `variadic_sum` at inline.h:12 was skipped: a variadic function cannot be wrapped
 // bindgen: the static function `internal_helper` at inline.h:13 was skipped: it is only declared here, so there is no definition to call
 
-extern "C" {
+c {
     // a wrapper for the static inline function `add`
     fn add__extern(a: i32, b: i32): i32
     // a wrapper for the static inline function `scale`

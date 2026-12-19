@@ -21,8 +21,8 @@ package, so the dependency rules (PKG25-PKG34) apply to it unchanged.
   read a built artifact, since there is no interface file.
 - **A library has no `main`.** A static or shared library with `src/main.ct` is an error, so the artifact is never
   ambiguous between a program and a library.
-- **The C surface is the `extern "C" fn` items.** A library exports the `extern "C" fn` items that have a body and are
-  not `priv`, under their plain names, with the C ABI. The same set goes in the C header (BG10). A `priv extern "C" fn`
+- **The C surface is the `c fn` items.** A library exports the `c fn` items that have a body and are
+  not `priv`, under their plain names, with the C ABI. The same set goes in the C header (BG10). A `priv c fn`
   has no C symbol in any build, which is a change for executables too: `priv` hides the function from C as well as
   from other packages, as the header rule already did.
 
@@ -63,13 +63,13 @@ name `NAME`:
 A static or shared library with `src/main.ct` is E0265, reported at the `[lib]` table's `kind` line.
 
 **LB4. The root module.** A static or shared library needs no `main`. Its root module is the one `use <package>`
-reaches, as today. A library whose root has no `extern "C" fn` still builds: its artifact has no exports, and a header
+reaches, as today. A library whose root has no `c fn` still builds: its artifact has no exports, and a header
 (LB8) declares nothing and warns.
 
-**LB5. Exports.** Every `extern "C" fn` with a body that is not `priv`, in any module of the package, is exported
+**LB5. Exports.** Every `c fn` with a body that is not `priv`, in any module of the package, is exported
 under its plain name with the C ABI. Every other function is local to the artifact: a static library's and a shared
 library's local symbols do not collide with another library's, and a shared library exports nothing else. The
-program's static initializer (LB6) is local too. A `priv extern "C" fn` has no symbol (LB5 is the rule for every build;
+program's static initializer (LB6) is local too. A `priv c fn` has no symbol (LB5 is the rule for every build;
 `tests/bindgen/export` already left it out of the header). The task runtime's context switch is module assembly that
 names two symbols globally, `carrot_rt_ctx_asm_switch` and `carrot_rt_ctx_boot`, so a library's `carrot_rt_ctx_*` globals
 are the only non-export global symbols allowed.
@@ -122,7 +122,7 @@ executable's is, with the tool's output.
 - LB1-LB4: a `source` library still fails `build` with "has no entry point" (LB2); a static and a shared library build
   (LB3, with the file names of the table, checked on the host's platform); each invalid `[lib]` entry, a `main` next to a
   library kind, and a `c-header` on a `source` library are E0265 with the line number (LB1, LB4).
-- LB5: the exports are the non-`priv` `extern "C" fn` items (`nm` reports them on Unix and macOS; the priv function is
+- LB5: the exports are the non-`priv` `c fn` items (`nm` reports them on Unix and macOS; the priv function is
   absent), and a C program that calls an exported function links and runs.
 - LB6: a C program calls an exported function whose result comes from a `static` (the initializer ran before the
   call), and an exported function that prints through `println` shows the output after the C program returns (the

@@ -13,7 +13,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     pub(crate) fn program(&mut self) -> GenResult<()> {
         let program = self.program;
         self.find_library_owned();
-        // `extern "C"` declarations first: they are what the runtime and the program call by symbol.
+        // `c` declarations first: they are what the runtime and the program call by symbol.
         for e in &program.externs {
             let fn_ty = self.c_function_type(&e.params, &e.ret, e.vararg);
             // The runtime or another package's platform bindings may already declare the same C symbol with a
@@ -221,7 +221,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         Ok(())
     }
 
-    /// The linkage of a library (`spec/library.md`, LB5): an `extern "C" fn` with a body keeps its C symbol, which a
+    /// The linkage of a library (`spec/library.md`, LB5): an `c fn` with a body keeps its C symbol, which a
     /// Windows DLL exports, and every other function and variable with a definition is local to the object, so two
     /// libraries linked into one program do not define the same symbols. Declarations (what the program calls, and
     /// what it reads from C) and the constructor list are left alone.
