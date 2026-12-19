@@ -1,0 +1,16 @@
+use std.fs
+
+fn exercise_files() {
+    assert(!fs.exists("same-relative-name.txt"))
+    fs.write("same-relative-name.txt", "isolated".as_bytes()).unwrap()
+    let bytes = fs.read("same-relative-name.txt").unwrap()
+    assert_eq(from_utf8(bytes.as_slice()).unwrap(), "isolated".to_string())
+}
+
+test "first isolated guest filesystem" {
+    exercise_files()
+}
+
+test "second isolated guest filesystem" {
+    exercise_files()
+}

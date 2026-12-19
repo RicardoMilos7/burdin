@@ -67,6 +67,7 @@ UNIT_TESTS = (
     ("m15_any/unit", "match on a box takes the value out by type", 1),
     ("m18_extension/unit", "an extension on a generic struct", 1),
     ("m23_allocators/unit", "a List<u128> asks for 16-byte alignment", 1),
+    ("wasm/test_isolation.ct", "", 2),
 )
 
 REFUSALS = ("channel", "dylib", "mmap", "native_c", "process", "pty", "socket", "task", "thread")
@@ -277,6 +278,28 @@ def cli_refusals(carrot, cwd, env):
     return len(cases) + 1
 
 
+
+def toolchain_boundaries(carrot, wasmtime, cwd, env):
+    alias = ("--target", "wasm32-wasip1")
+    missing = cwd / "not-installed"
+    frontend_env = dict(env, CARROT_CC_WASM32_WASI=os.fspath(missing),
+                        CARROT_SYSROOT_WASM32_WASI=os.fspath(missing), CARROT_WASI_RUNNER=os.fspath(missing))
+    target_facts = FIXTURES / "target_facts.ct"
+    success(run([carrot, "check", "--offline", *alias, target_facts], cwd=cwd, env=frontend_env))
+    # A build may use the SDK but must not need a configured WASI runner.
+    build_env = dict(env, CARROT_WASI_RUNNER=os.fspath(missing))
+    source = cwd / "default-output.ct"
+    shutil.copyfile(ROOT / "tests/m01_hello/hello.ct", source)
+    success(run([carrot, "build", "--offline", *alias, "--emit", "obj", source], cwd=cwd, env=build_env))
+    artifact = cwd / "default-output.wasm"
+    obj = cwd / "default-output.o"
+    require(artifact.is_file() and obj.is_file(), "default WASI module or requested object was not emitted")
+    with obj.open("rb") as stream:
+        require(stream.read(len(WASM_V1)) == WASM_V1, "WASI object is not a wasm32 object")
+    compare("command built via wasm32-wasip1 alias", run_wasm(wasmtime, artifact, parity_case("m01_hello/hello.ct"),
+                                                                cwd, env), (0, b"Hello, Carrot!\n", b""))
+
+
 def traps(carrot, wasmtime, label, profile, native_dir, guest_dir, env):
     for relative, expected_stdout, diagnostic in (
         ("m02_basics/panic_flushes_stdout.ct", b"flushed line\n", b"boom"),
@@ -384,6 +407,7 @@ def main():
             work.mkdir()
             profile_matrix(carrot, wasmtime, label, ("--release",) if label == "release" else (), work, env)
         if wasmtime:
+            toolchain_boundaries(carrot, wasmtime, cwd, env)
             n = cli_refusals(carrot, cwd, env)
             print(f"{n} unsupported CLI combinations and runner configuration errors checked")
             for name in REFUSALS:

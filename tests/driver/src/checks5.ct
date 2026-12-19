@@ -580,7 +580,40 @@ fn check_tests(_args: &List<String>): i32 {
             }
         }
     }
-    println("Checked {} tests:", total)
+    // Target-only refusals have no general-runner directive: they must be
+    // valid on a native target. Account for their markers without asking the
+    // host conformance runner to execute them. tests/check_wasm.py checks
+    // the actual WASI diagnostics and their source lines.
+    let mut wasi_refusals: i64 = 0
+    let wasi_dir = join_path(tests_dir.as_str(), "wasm/refusals")
+    match fs.read_dir(wasi_dir.as_str()) {
+        Result.Ok(entries) => {
+            let mut names = entries
+            names.sort()
+            for name in names.iter() {
+                if !name.ends_with(".ct") {
+                    continue
+                }
+                let rel = format("wasm/refusals/{}", name)
+                let case = make_case(tests_dir.as_str(), rel.as_str())
+                wasi_refusals = wasi_refusals + 1
+                if !case.directives.is_empty() || case.markers.is_empty() || !case.expected_lines.is_empty() {
+                    problems.push(format("{}: WASI refusal needs //~ markers and no native directives or stdout", rel))
+                }
+                for marker in case.markers.iter() {
+                    let (number, code) = split_marker(marker.as_str())
+                    if !used.contains(&code) {
+                        used.push(code.clone())
+                    }
+                    if !known.contains(&code) {
+                        problems.push(format("{}:{}: unknown error code {}", rel, number, code))
+                    }
+                }
+            }
+        }
+        Result.Err(err) => problems.push(format("cannot read WASI refusal fixtures: {}", err)),
+    }
+    println("Checked {} tests:", total + wasi_refusals)
     for kind in [
         "compile-fail",
         "test-compile-fail",
@@ -594,6 +627,7 @@ fn check_tests(_args: &List<String>): i32 {
         let kind_count: i64 = map_count_of(&counts, &kind.to_string())
         println("  {} {}", pad_kind(kind, 18), kind_count)
     }
+    println("  {} {}", pad_kind("wasm-compile-fail", 18), wasi_refusals)
     let mut has_exceptions_heading = false
     for line in readme_lines.iter() {
         if line.contains(exceptions_heading) {
