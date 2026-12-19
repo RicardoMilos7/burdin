@@ -1,6 +1,6 @@
 //@ compile-fail
 
-// An exported function uses the C ABI: the "C" ABI only, no generics or variadic arguments, by-value parameters,
+// An exported function uses the C ABI: no generics or variadic arguments, by-value parameters,
 // and only integers, floats, and `CPtr`; a non-C struct cannot cross by value (issues #489 and #490).
 
 struct Point {
@@ -15,6 +15,5 @@ c fn takes_point(p: Point) {} //~ E0162
 c fn returns_point(): Point { //~ E0162
     Point { x: 1, y: 2 }
 }
-extern "Rust" fn wrong_abi() {} //~ E0162
 
 fn main() {}

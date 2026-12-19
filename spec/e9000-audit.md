@@ -75,8 +75,8 @@ and compile-fail tests, or are implemented; nothing here was assigned to a futur
 | A constant that depends on itself | `E0009` | `m03_typecheck/constant_cycle` |
 | A type alias cycle or a type that contains itself | `E0009` | `m04_data/cyclic_types` |
 | A `Drop` implementation that is not exactly one `drop` method | `E0131` | `m05_ownership/drop_impl_shape` |
-| An `extern` block for an ABI other than `"C"` | `E0162` | `m08_modules/extern_invalid` |
-| A runtime-reserved `extern` symbol, a generic `extern` function, or a conflicting declaration signature | `E0163` | `m08_modules/extern_invalid`, `extern_signature_conflict` |
+| Legacy ABI-string syntax instead of a `c` item | `E0001` | `m08_modules/c_legacy_extern` |
+| A runtime-reserved C symbol, a generic C declaration, or a conflicting declaration signature | `E0163` | `m08_modules/extern_invalid`, `extern_signature_conflict` |
 | A `repr` other tha `: C` | `E0164` | `m08_modules/repr_other` |
 | Type arguments on a non-generic type | `E0180` | `m07_generics/type_args_on_non_generic` |
 | Generic instantiation recursion limit or instance budget reached (`instances-limit`, #1159) | `E0181` | `m07_generics/recursion_limit`, `check/err_instance_limit` |

@@ -1,0 +1,5 @@
+//@ compile-fail
+
+extern "C" fn old_export() {} //~ E0001
+
+fn main() {}
