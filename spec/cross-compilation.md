@@ -9,7 +9,7 @@ Without `--target` nothing changes: the platform is the machine the compiler run
 
 ## The targets
 
-XC1. `--target` takes one of six triples, and nothing else:
+XC1. `--target` takes one of the following six native triples, or the WASI target in [WA1](wasm.md):
 
 | Triple                       | `target.os` | `target.arch` |
 | ---------------------------- | ------------- | --------------- |
@@ -20,8 +20,9 @@ XC1. `--target` takes one of six triples, and nothing else:
 | `x86_64-pc-windows-msvc`     | `Windows`     | `X86_64`        |
 | `aarch64-pc-windows-msvc`    | `Windows`     | `Aarch64`       |
 
-Any other triple is a usage error (exit status 2) that names the six. `--target` is a `build` and `check` option: on
-`run`, `test`, `bench`, and `fuzz` it is a usage error, because a program built for another platform cannot run here.
+An unknown triple is a usage error (exit status 2) that names the supported triples. Native cross targets are
+accepted by `build` and `check`, not by `run`, `test`, `bench`, or `fuzz`. WASI can also run and test through
+a WASI runtime; its rules are in [WA5](wasm.md).
 It cannot be combined with `--sanitize` or profile-guided optimization, whose runtimes and profiles belong to the host.
 `--target <the host's own triple>` is a native build and behaves exactly as a build without `--target`.
 
@@ -39,8 +40,8 @@ file is in the target's format (ELF, Mach-O, or COFF) for the target's architect
 `--emit llvm-ir`, and `--emit llvm-bc` write the target's artifacts. `--emit asm`'s `--intel` and `--att` need an
 x86-64 target. The object file's extension is the target's (`.obj` for Windows).
 
-XC4. Every supported target is 64-bit and little-endian, so `usize`, `isize`, and pointers are 8 bytes and the layout of
-a Carrot type is the same on all six. The C ABI of an `extern` function or a `repr(C)` type is the target's, as LLVM
+XC4. The six native targets are 64-bit and little-endian: `usize`, `isize`, and pointers are 8 bytes.
+The WASI target is little-endian with 32-bit pointer integers (see [WA2](wasm.md)). The C ABI of an `extern` function or a `repr(C)` type is the target's, as LLVM
 lays it out for the triple.
 
 XC5. The generated runtime is the target's. It reads the operating system's structures through fixed offsets, and those
@@ -96,8 +97,8 @@ facts (XC2). It generates no code and links nothing, so it needs no cross toolch
 ## What is not supported
 
 XC12. A `[rust.crates]` package is built with `cargo` for the host (`spec/rust-interop.md`), so `--target` with one is
-an error. `--sanitize` and PGO are refused (XC1). A cross build cannot be run, tested, or benchmarked by Carrot; run the
-executable on the target. `carrot asm`, `carrot bloat`, and `carrot expand` have no `--target`: use
+an error. `--sanitize` and PGO are refused (XC1). A native cross build cannot be run, tested, or benchmarked by
+Carrot; run the executable on the target. For WASI `run` and `test`, see [WA5](wasm.md). `carrot asm`, `carrot bloat`, and `carrot expand` have no `--target`: use
 `carrot build --target <triple> --emit asm`.
 
 No toolchain is installed or located by the compiler. A cross link needs a clang driver, lld, and the target's
