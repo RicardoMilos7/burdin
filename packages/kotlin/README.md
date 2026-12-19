@@ -38,13 +38,28 @@ memory, disk, or networking. Don't point it at untrusted JARs.
 
 ## Kotlin → Carrot
 
-See [the JVM fixture](examples/jvm/). Kotlin's `Session` owns the JNI adapter's
-opaque handle. Use Kotlin's `use` or call `close` explicitly; close is idempotent.
-Methods and close synchronize on the session. The adapter copies Java arrays,
-including embedded NUL, and doesn't retain Java references across calls.
-A nonzero Carrot validation status maps to Kotlin's `InvalidPayload`; no
-native result storage crosses the ABI or needs JVM cleanup. JNI calls enter on
-JVM-attached threads; the fixture doesn't create native threads.
+See [the JVM fixture](examples/jvm/) for a reusable binding pattern. Load the
+locally built adapter at application startup, then let each Kotlin session own
+one native handle:
+
+```kotlin
+System.load("/absolute/path/to/libcarrot_jni.so")
+Session(key = 42).use { session ->
+    val translated = session.transform(byteArrayOf(0, 42, -1))
+    check(translated.contentEquals(byteArrayOf(42, 0, -43)))
+}
+```
+
+`Session` implements `AutoCloseable`; always use `use` or call `close`
+explicitly. Methods and close synchronize on each session, and close is
+idempotent. Separate sessions can run concurrently. The adapter copies Java
+arrays, including embedded NUL, and makes one bulk Carrot ABI call per
+nonempty request. It returns a fresh byte array, doesn't pin JVM memory or
+retain Java references across calls, and doesn't create native threads.
+A nonzero Carrot validation status for payloads over 1 MiB maps to Kotlin's
+`InvalidPayload`; attempting to call a closed session yields
+`IllegalStateException`. The bridge is built against the compiler-generated
+C header rather than relying on Kotlin or Carrot object layouts.
 
 With Linux, an installed JDK 21, Kotlin 2.2, a C compiler and Carrot on PATH:
 
@@ -56,5 +71,9 @@ gradle --offline -p packages/kotlin/examples/jvm smoke
 ```
 
 `CARROT`, `KOTLINC` and `CC` can select local tools; `JNI_HEADERS` can point to
-matching local JNI headers. No Android packaging, JVM embedding, automatic
-binding generation, or Gradle download is included.
+matching local JNI headers. The smoke executes both real runtimes, checks
+missing/malformed/oversized replies, remote status, deadline/cleanup and
+JVM-option isolation, then exercises the JNI path under `-Xcheck:jni`,
+including bulk bytes, independent sessions, concurrency and close races.
+The shell runner verifies Linux; it does not claim macOS, Windows, or Android
+packaging. No JVM embedding or Gradle download is included.

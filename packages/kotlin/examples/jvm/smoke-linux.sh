@@ -7,6 +7,8 @@ trap 'rm -rf -- "$out"' EXIT
 : "${JAVA_HOME:?Set JAVA_HOME to a local JDK 21}"
 java="$JAVA_HOME/bin/java"
 headers="${JNI_HEADERS:-$JAVA_HOME/include}"
+"$CARROT" test --offline "$here/../.."
+"$CARROT" test --offline "$here/native"
 mkdir -p "$out/trusted adapters" "$out/call scratch"
 workers="$out/trusted adapters"
 "$KOTLINC" "$here/src/main/kotlin/demo/Worker.kt" -include-runtime -d "$workers/worker λ.jar"
