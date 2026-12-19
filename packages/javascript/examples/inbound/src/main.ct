@@ -9,7 +9,7 @@ fn expect_error<T>(result: Result<T>, description: str) {
         Result.Err(err) => {
             let actual = err.downcast<JavascriptError>().unwrap()
             assert_eq(actual.to_string().as_str(), description)
-        },
+        }
     }
 }
 
@@ -49,7 +49,10 @@ fn typed(runtime: str, path: str): Result<()> {
     }
     expect_error(module.call<String>("bigText", &empty), "JavaScript output is larger than 1 MiB")
     expect_error(module.call<String>("rejects", &empty), "the JavaScript module could not be loaded or the call failed")
-    expect_error(module.call_timeout<String>("spin", &empty, Duration.from_millis(250)), "the JavaScript subprocess exceeded the call deadline")
+    expect_error(
+        module.call_timeout<String>("spin", &empty, Duration.from_millis(250)),
+        "the JavaScript subprocess exceeded the call deadline",
+    )
     let mut invalid = Arguments.new()
     let large: u64 = 9007199254740992
     invalid.push(&large)?
@@ -94,7 +97,10 @@ fn main(): Result<()> {
     }
     for name in ["spin", "handles"] {
         let stuck = LocalModule.new(runtime, path, name)?
-        expect_error(stuck.call_timeout(empty.as_slice(), Duration.from_millis(250)), "the JavaScript subprocess exceeded the call deadline")
+        expect_error(
+            stuck.call_timeout(empty.as_slice(), Duration.from_millis(250)),
+            "the JavaScript subprocess exceeded the call deadline",
+        )
     }
     assert_eq(call.call(bytes.as_slice())?, bytes)
     typed(runtime, path)?
