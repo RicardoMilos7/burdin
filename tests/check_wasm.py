@@ -67,6 +67,7 @@ UNIT_TESTS = (
     ("m15_any/unit", "match on a box takes the value out by type", 1),
     ("m18_extension/unit", "an extension on a generic struct", 1),
     ("m23_allocators/unit", "a List<u128> asks for 16-byte alignment", 1),
+    ("wasm/atomic_pointer.ct", "", 2),
     ("wasm/test_isolation.ct", "", 2),
 )
 
@@ -325,7 +326,8 @@ def profile_matrix(carrot, wasmtime, label, profile, cwd, env):
     cases = [parity_case(relative) for relative in PROGRAMS]
     cases += [wasi_case("clock_and_random.ct", b"clock and entropy\n"),
               wasi_case("env.ct", b"environment\n", env_vars=("CARROT_WASM_TEST_VALUE",)),
-              wasi_case("preopened_files.ct", b"files\n", mounts=True)]
+              wasi_case("preopened_files.ct", b"files\n", mounts=True),
+              wasi_case("atomic_pointer.ct", b"pointer atomics\n")]
     native_dir, guest_dir = cwd / "native", cwd / "guest"
     native_dir.mkdir()
     guest_dir.mkdir()
@@ -410,10 +412,13 @@ def main():
             toolchain_boundaries(carrot, wasmtime, cwd, env)
             n = cli_refusals(carrot, cwd, env)
             print(f"{n} unsupported CLI combinations and runner configuration errors checked")
-            for name in REFUSALS:
-                assert_marked_refusal(carrot, FIXTURES / "refusals" / f"{name}.ct", cwd, env)
+            refusals = sorted((FIXTURES / "refusals").glob("*.ct"))
+            missing = set(REFUSALS) - {source.stem for source in refusals}
+            require(not missing, f"missing WASI refusal fixtures: {sorted(missing)}")
+            for source in refusals:
+                assert_marked_refusal(carrot, source, cwd, env)
             assert_marked_refusal(carrot, ROOT / "tests/m03_typecheck/assign_immutable.ct", cwd, env)
-            print(f"{len(REFUSALS)} WASI refusal fixtures and one shared frontend error checked in build and check")
+            print(f"{len(refusals)} WASI refusal fixtures and one shared frontend error checked in build and check")
     return 0
 
 
