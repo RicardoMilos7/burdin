@@ -892,6 +892,28 @@ where
     }
 }
 
+List<T>
+where
+    T: Clone,
+{
+    /// Clones the elements into an independently owned list with no spare capacity.
+    /// The source keeps its reservation. Use `clone()` if the new list needs the
+    /// existing reservation for subsequent appends.
+    ///
+    /// ```
+    /// let mut source = List<i32>.with_capacity(1024)
+    /// source.push(42)
+    /// let copy = source.clone_compact()
+    /// assert_eq(copy.capacity(), 1)
+    /// assert_eq(copy[0], 42)
+    /// ```
+    fn clone_compact(&self): List<T> {
+        let mut out = List<T>.with_capacity(self.len())
+        out.extend_from_slice(self.as_slice())
+        out
+    }
+}
+
 List<T, A>
 where
     T: Eq,
@@ -1422,6 +1444,37 @@ test "a clone copies the elements and leaves the original" {
     let mut b = a.clone()
     b.push(String.from("z"))
     assert_eq("{a:?} {b:?}".as_str(), "[\"x\", \"y\"] [\"x\", \"y\", \"z\"]")?
+}
+
+test "clone_compact reserves just enough space for independent owned items" {
+    let mut source = List<String>.with_capacity(4096)
+    source.push(String.from("first"))
+    source.push(String.from("second"))
+
+    let mut copy = source.clone_compact()
+    assert_eq(source.capacity(), 4096)?
+    assert_eq(copy.capacity(), 2)?
+    assert_eq(copy.len(), 2)?
+    copy[0].push_str(" copy")
+    copy.push(String.from("third"))
+
+    assert_eq(source.len(), 2)?
+    assert_eq(source[0].as_str(), "first")?
+    assert_eq(copy[0].as_str(), "first copy")?
+    assert_eq(copy[1].as_str(), "second")?
+    assert_eq(copy[2].as_str(), "third")?
+}
+
+test "clone_compact does not allocate for a reserved but empty list" {
+    let source = List<u64>.with_capacity(4096)
+    let before = __alloc_count()
+    let mut copy = source.clone_compact()
+    assert_eq(__alloc_count() - before, 0)?
+    assert_eq(source.capacity(), 4096)?
+    assert_eq(copy.capacity(), 0)?
+    copy.push(42)
+    assert(source.is_empty())?
+    assert_eq(copy[0], 42)?
 }
 
 // Tests moved from tests/m24_stdlib (issue #1145).

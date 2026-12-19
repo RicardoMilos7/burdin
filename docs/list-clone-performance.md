@@ -37,3 +37,37 @@ executables were not necessarily byte-identical across clean caches.
 
 Three focused tests passed for independent clone storage, empty/reserved lists,
 and a handwritten Clone implementation on a user-defined Copy type.
+
+## Smaller snapshots with `clone_compact()`
+
+`List<T>.clone_compact()` is an explicit choice to keep the elements without the
+spare reservation. It clones in order and leaves the source untouched. Regular
+`clone()` still keeps capacity. Use ordinary cloning if the copy will immediately
+grow into the spare room, or reserve the additional capacity yourself.
+
+In a fixture holding 16 copies of a list with 17 live values in a 16 MiB reservation,
+the allocation profiler measured **285,213,064 → 16,779,784 bytes** of peak live
+requested heap (272 → 16 MiB, −94.1%). There were 19 allocation events in each
+case and no leaks. The original list is included in both totals. Real process RSS
+was unchanged: unused reservations need not occupy physical pages. The small
+prebuilt runtime samples varied between repeats and do not establish a speedup.
+
+The append control added 32,768 values after each clone. Compact cloning raised
+recorded allocation events (including reallocations) from 131 to 1,155, despite
+the same one-MiB peak live heap and unchanged process RSS. Its repeat paired
+median wall time was about 2% slower. Compact snapshots are not a replacement for
+cloning a deliberately pre-reserved buffer.
+
+To reproduce the allocation data on the same driver (the Release binaries for
+the separate wall-time check are built without `--profile-alloc`):
+
+```sh
+f=crates/carrot_bench/fixtures/list_clone
+for case in sparse sparse-compact append_growth append_growth-compact; do
+  carrot run --offline --backend llvm --profile-alloc "$f/$case.ct" > /tmp/"$case".stdout
+  cmp "$f/${case%-compact}.stdout" /tmp/"$case".stdout
+done
+```
+
+The focused checks cover independent owned copies, empty reserved sources,
+and preservation of a handwritten Clone implementation.

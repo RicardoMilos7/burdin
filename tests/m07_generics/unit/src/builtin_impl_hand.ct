@@ -143,3 +143,15 @@ test "scalar List clones handle empty and reserved but empty storage" {
     assert(source.is_empty())?
     assert_eq(reserved[0], 17)?
 }
+
+test "clone_compact calls a hand-written Clone on Copy items" {
+    let mut source = List<Tag>.with_capacity(256)
+    source.push(Tag { id: 10 })
+    source.push(Tag { id: 30 })
+    let copy = source.clone_compact()
+    assert_eq(copy.capacity(), 2)?
+    assert_eq(source[0].id, 10)?
+    assert_eq(source[1].id, 30)?
+    assert_eq(copy[0].id, 11)?
+    assert_eq(copy[1].id, 31)?
+}

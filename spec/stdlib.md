@@ -1091,6 +1091,7 @@ struct List<T, A = Global> {
     fn reserve(mut self, additional: usize)
     fn reserve_exact(mut self, additional: usize)
     fn shrink_to_fit(mut self)
+    fn clone_compact(self): List<T>                  // only Global, needs Clone on T
     fn insert(mut self, index: usize, value: T)
     fn remove(mut self, index: usize): T
     fn swap(mut self, a: usize, b: usize)
@@ -1123,8 +1124,8 @@ with the same `==`. Tests: `std/src/list.ct`, `m24_stdlib/list_equality_needs_eq
 IT10). The call borrows the list through `iter()` and builds no intermediate list; call `to_list()` or `collect()` when
 an eager `List` is wanted, as in `xs.map(f).to_list()`. A prelude constructor is a closure value too: `Option.Some`
 maps the items to `Option`s, as in `xs.map(Option.Some).collect()`, while `Result.Ok` and `Result.Err` need the other
-type argument written in a closure type (`memory-rules.md` CL11). Every method except `new` and `with_capacity` exists
-for every allocator argument.
+type argument written in a closure type (`memory-rules.md` CL11). The members `new`, `with_capacity`, and
+`clone_compact` are on the default-allocator type.
 
 The capacity methods (`spec/allocators.md`, AL1-AL4): `with_capacity(n)` and `with_capacity_in(n, alloc)` make an
 empty list with room for `n` elements, allocating the buffer up front through the default allocator or through the
@@ -1135,6 +1136,11 @@ would overflow `usize` panics (`reserve: capacity overflow`). Every allocation a
 list's allocator, so an arena-backed list never touches the C heap. `new` and `with_capacity` exist only for
 `Global`: `List<T, A>.new()` or `List<T, A>.with_capacity(n)` where `A` is not `Global` is E0272, because the
 constructor has no allocator value to store (`allocators.md`, AL4).
+
+`List<T>.clone_compact()` clones every element in order into a new default-allocator list with capacity equal to its
+length; it does not allocate a list buffer when empty. It leaves the source and its reservation alone and does not
+change ordinary `clone()` or clones through stored allocators. Use it for independent snapshots that do not need
+spare room. Use `clone()` to retain the reservation or explicitly `reserve` more space before appending.
 
 The accessors that answer instead of panicking: `get(i)` and `get_mut(i)` are `Option.Some` only when `i < len`, and
 `first`, `first_mut`, `last`, `last_mut`, and `is_empty` describe the ends and the emptiness. The `get_mut`,
