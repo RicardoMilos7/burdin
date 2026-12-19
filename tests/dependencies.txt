@@ -3,24 +3,26 @@
 # One line per external crate in Cargo.lock: name, version, license expression, and why the compiler
 # needs it. carrot_test_driver check_deps fails when Cargo.lock and this file disagree, when a license is outside
 # the policy below, when Cargo.lock is missing or a crate has no checksum, or when a direct dependency
-# in a Cargo.toml is not pinned to an exact version. Every CI job runs that script after `cargo build`,
-# with CARROT_DEPS_REQUIRE_METADATA=1, so the license strings are also re-read from the crates'
-# own metadata rather than trusted from this file.
+# in a Cargo.toml is not pinned to an exact version. The CI audit jobs first load locked metadata for
+# all features, then require an offline metadata comparison (CARROT_DEPS_REQUIRE_METADATA=1). The
+# license strings are re-read from the crates' own metadata rather than trusted from this file.
 #
 # License policy: permissive licenses only. Every identifier in an expression must be one of
 #   MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Zlib, BSL-1.0, Unlicense,
 #   CC0-1.0, Unicode-3.0, Unicode-DFS-2016
-# or the exact term `Apache-2.0 WITH LLVM-exception`. Copyleft licenses (GPL, LGPL, AGPL, MPL, EPL,
+# or the exact term `Apache-2.0 WITH LLVM-exception`. Only bitflags 1.3.2 and fallible-iterator 0.3.0
+# may use the historical Cargo spelling MIT/Apache-2.0, kept verbatim for the metadata comparison.
+# Copyleft licenses (GPL, LGPL, AGPL, MPL, EPL,
 # ...) and identifiers the script does not know fail the check. Because every identifier must be
 # allowed, an expression such as `MIT OR GPL-2.0-only` is rejected rather than accepted through MIT.
 #
-# The compiler has four direct external dependencies: inkwell, which wraps LLVM 23; clap, which declares
+# The base compiler has four direct external dependencies: inkwell, which wraps LLVM 23; clap, which declares
 # the `carrot` command tree and renders its help (builder API only: clap -> clap_builder -> anstyle,
 # clap_lex, strsim); libc, whose
 # `struct stat` and `struct dirent` layouts the generated runtime reads for the directory and metadata
 # operations (issue #411) and whose `dlopen` and `dlsym` load libclang when `carrot bindgen` runs (issue
 # #245); and cc, which also compiles the driver's official package shims at build time.
-# Everything else comes through inkwell: inkwell -> llvm-sys -> (build) anyhow,
+# These and their transitive dependencies form the non-Cranelift graph. For example, inkwell -> llvm-sys -> (build) anyhow,
 # cc, lazy_static, regex-lite, semver; cc -> find-msvc-tools, shlex; inkwell_internals -> proc-macro2,
 # quote, syn; thiserror -> thiserror-impl; and the macro plumbing -> unicode-ident.
 #
@@ -56,3 +58,73 @@ syn	3.0.10	MIT OR Apache-2.0	inkwell_internals and thiserror-impl: macro parsing
 thiserror	2.0.21	MIT OR Apache-2.0	inkwell: error types
 thiserror-impl	2.0.21	MIT OR Apache-2.0	thiserror: derive macro
 unicode-ident	1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0	proc-macro2 and syn: identifier tables
+
+# Optional cranelift feature. The complete lockfile graph is recorded even though
+# target-conditional Windows and macOS crates are not linked by the Linux build.
+allocator-api2	0.2.22	MIT OR Apache-2.0	regalloc2: allocator support for its collections
+arbitrary	1.5.0	MIT OR Apache-2.0	Cranelift control and compiler stress-testing inputs
+bitflags	1.3.2	MIT/Apache-2.0	region: memory page protection flags used by the JIT
+bumpalo	3.20.4	MIT OR Apache-2.0	Cranelift and regalloc2: arena allocation
+cfg-if	1.0.5	MIT OR Apache-2.0	conditional code for JIT instruction-cache synchronization
+cranelift-assembler-x64	0.125.4	Apache-2.0 WITH LLVM-exception	x86-64 instruction encoding
+cranelift-assembler-x64-meta	0.125.4	Apache-2.0 WITH LLVM-exception	build-time descriptions of x86-64 assembler instructions
+cranelift-bforest	0.125.4	Apache-2.0 WITH LLVM-exception	Cranelift IR: compact B-tree maps
+cranelift-bitset	0.125.4	Apache-2.0 WITH LLVM-exception	Cranelift IR: bitsets for entity and compiler metadata
+cranelift-codegen	0.125.4	Apache-2.0 WITH LLVM-exception	direct optional backend dependency: lowers Cranelift IR to machine code
+cranelift-codegen-meta	0.125.4	Apache-2.0 WITH LLVM-exception	build-time descriptions for backend IR and instruction tables
+cranelift-codegen-shared	0.125.4	Apache-2.0 WITH LLVM-exception	definitions shared by codegen and its build-time generator
+cranelift-control	0.125.4	Apache-2.0 WITH LLVM-exception	compiler control inputs used by codegen, object and JIT modules
+cranelift-entity	0.125.4	Apache-2.0 WITH LLVM-exception	typed indices and dense maps for Cranelift IR
+cranelift-frontend	0.125.4	Apache-2.0 WITH LLVM-exception	direct optional backend dependency: constructs SSA functions
+cranelift-isle	0.125.4	Apache-2.0 WITH LLVM-exception	build-time instruction-selection rules and generator
+cranelift-jit	0.125.4	Apache-2.0 WITH LLVM-exception	direct optional backend dependency: in-process machine code and relocations
+cranelift-module	0.125.4	Apache-2.0 WITH LLVM-exception	direct optional backend dependency: common compilation-module API
+cranelift-native	0.125.4	Apache-2.0 WITH LLVM-exception	direct optional backend dependency: host ABI and instruction set selection
+cranelift-object	0.125.4	Apache-2.0 WITH LLVM-exception	direct optional backend dependency: relocatable object output
+cranelift-srcgen	0.125.4	Apache-2.0 WITH LLVM-exception	build-time formatting for generated compiler sources
+crc32fast	1.5.6	MIT OR Apache-2.0	object: object-format checksum support
+equivalent	1.0.3	Apache-2.0 OR MIT	indexmap: equivalent map-key lookup
+fallible-iterator	0.3.0	MIT/Apache-2.0	gimli: fallible binary-format iteration
+foldhash	0.1.5	Zlib	hashbrown: default hasher for internal maps
+gimli	0.32.3	MIT OR Apache-2.0	Cranelift: unwind and DWARF structures
+hashbrown	0.15.5	MIT OR Apache-2.0	internal compiler hash maps used by either Cranelift/regalloc2 or indexmap
+hashbrown	0.17.2	MIT OR Apache-2.0	internal compiler hash maps used by either Cranelift/regalloc2 or indexmap
+heck	0.5.0	MIT OR Apache-2.0	Cranelift build-time code generation: identifier case conversion
+indexmap	2.15.0	Apache-2.0 OR MIT	ordered maps for Cranelift format and object dependencies
+libm	0.2.16	MIT	wasmtime-internal-math: Rust implementations of floating-point helpers
+log	0.4.35	MIT OR Apache-2.0	logging facade for Cranelift and register allocation
+mach2	0.4.3	BSD-2-Clause OR MIT OR Apache-2.0	region: conditional Mach memory APIs for macOS
+memchr	2.8.4	Unlicense OR MIT	object: searching bytes in object-format data
+object	0.37.3	Apache-2.0 OR MIT	cranelift-object: reads and writes binary object formats
+regalloc2	0.13.5	Apache-2.0 WITH LLVM-exception	Cranelift register allocation
+region	3.0.2	MIT	cranelift-jit: platform memory page management
+rustc-hash	2.1.5	Apache-2.0 OR MIT	hash maps for compiler and register allocation state
+serde	1.0.230	MIT OR Apache-2.0	optional compiler data-structure serialization support
+serde_core	1.0.230	MIT OR Apache-2.0	serialization traits under serde
+serde_derive	1.0.230	MIT OR Apache-2.0	compile-time serde derives for compiler data structures
+smallvec	1.16.6	MIT OR Apache-2.0	Cranelift and regalloc2: inline storage for small vectors
+stable_deref_trait	1.2.1	MIT OR Apache-2.0	gimli: abstraction over stable reference storage
+target-lexicon	0.13.6	Apache-2.0 WITH LLVM-exception	Cranelift platform-triple and target data
+wasmtime-internal-jit-icache-coherence	38.0.4	Apache-2.0 WITH LLVM-exception	cranelift-jit: synchronizes emitted instructions on supported CPUs
+wasmtime-internal-math	38.0.4	Apache-2.0 WITH LLVM-exception	Cranelift: math helper implementations
+windows-link	0.2.1	MIT OR Apache-2.0	windows-targets: conditional Windows link declarations
+windows-sys	0.52.0	MIT OR Apache-2.0	conditional Windows system bindings in region and Cranelift JIT dependencies
+windows-sys	0.60.2	MIT OR Apache-2.0	conditional Windows system bindings in region and Cranelift JIT dependencies
+windows-targets	0.52.6	MIT OR Apache-2.0	conditional Windows import-library selection for windows-sys
+windows-targets	0.53.5	MIT OR Apache-2.0	conditional Windows import-library selection for windows-sys
+windows_aarch64_gnullvm	0.52.6	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_aarch64_gnullvm	0.53.1	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_aarch64_msvc	0.52.6	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_aarch64_msvc	0.53.1	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_i686_gnu	0.52.6	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_i686_gnu	0.53.1	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_i686_gnullvm	0.52.6	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_i686_gnullvm	0.53.1	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_i686_msvc	0.52.6	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_i686_msvc	0.53.1	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_x86_64_gnu	0.52.6	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_x86_64_gnu	0.53.1	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_x86_64_gnullvm	0.52.6	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_x86_64_gnullvm	0.53.1	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_x86_64_msvc	0.52.6	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
+windows_x86_64_msvc	0.53.1	MIT OR Apache-2.0	windows-targets: conditional import libraries for this target and ABI
