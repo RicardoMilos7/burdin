@@ -19,7 +19,7 @@ from threading import Event, Thread
 import time
 
 from check_wasm import (
-    Case, FIXTURES as WASI_FIXTURES, PROGRAMS as WASI_PROGRAMS, ROOT, UNIT_TESTS as WASI_UNIT_TESTS, assert_marked_refusal,
+    Case, FIXTURES as WASI_FIXTURES, PROGRAMS as WASI_PROGRAMS, ROOT, UNIT_TESTS as WASI_UNIT_TESTS, allocator_leak, assert_marked_refusal,
     build, compare, describe, executable, parity_case, require, run, success, tests_summary,
 )
 
@@ -170,6 +170,8 @@ def direct_cli_runs(carrot, profile, cwd, env):
         path = ROOT / "tests" / relative
         tests_summary(carrot, path, selection, count, profile, (), cwd, env)
         tests_summary(carrot, path, selection, count, profile, TARGET, cwd, env)
+    allocator_leak(carrot, profile, (), cwd, env)
+    allocator_leak(carrot, profile, TARGET, cwd, env)
 
 
 def headless_hello(carrot, chromium, profile, cwd, env):
@@ -259,7 +261,7 @@ def main():
             headless_hello(carrot, chromium, profile, work, env)
             typed_interop(carrot, node, chromium, profile, work, env)
             print(f"{label}: {len(PROGRAMS)} native/Node pairs, numeric/clock/entropy, target facts, module validation and failure reporting, "
-                  f"{len(UNIT_TESTS)} unit selections, CLI run, real Chromium, typed Promise/DOM interop")
+                  f"{len(UNIT_TESTS)} unit selections and allocator leak, CLI run, real Chromium, typed Promise/DOM interop")
         toolchain_boundaries(carrot, node, cwd, env)
         cli_refusals(carrot, cwd, env)
         paths = sorted((WASI_FIXTURES / "refusals").glob("*.ct")) + sorted((FIXTURES / "refusals").glob("*.ct"))
