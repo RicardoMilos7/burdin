@@ -3,9 +3,16 @@
 version = 1
 
 [[package]]
+name = "json"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:da4dd166e2628abc55e385a6939594801f1b10e9d947c7c28053e11dde29bf8b"
+dependencies = []
+
+[[package]]
 name = "kotlin"
 version = "0.1.0"
-dependencies = ["subprocess", "tempfile"]
+dependencies = ["json", "subprocess", "tempfile"]
 
 [[package]]
 name = "linux"
