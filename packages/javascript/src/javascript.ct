@@ -67,7 +67,10 @@ LocalModule {
         let runner = format("{}/bridge.mjs", work.path())
         let source = format("{}/input.bin", work.path())
         let dest = format("{}/output.bin", work.path())
+        let schema = format("{}/json-value.mjs", work.path())
+        let validator: [u8] = embed("json-value.mjs")
         let bridge: [u8] = embed("bridge.mjs")
+        fs.write(schema.as_str(), validator)?
         fs.write(runner.as_str(), bridge)?
         fs.write(source.as_str(), input)?
         let mut command = Command.new(self.executable.as_str())

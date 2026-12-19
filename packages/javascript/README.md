@@ -74,7 +74,38 @@ example=packages/javascript/examples/inbound
 carrot run --offline "$example" -- "$JS_RUNTIME" "$PWD/$example/src/fixture.mjs"
 ```
 
-## Call Carrot from JavaScript
+## Call typed Carrot exports from Node or Bun
+
+Pass the generated JavaScript export schema and the corresponding compiled
+Carrot dispatcher to the async client. It exposes one method per annotated
+operation, using the Carrot parameter names. For an export
+`repeat(text: String, count: i32)`, call it with this shape:
+
+```javascript
+import { createBindings } from "./packages/javascript/src/carrot-client.mjs";
+
+const carrot = createBindings("/absolute/path/to/carrot-dispatcher", schema);
+const value = await carrot.repeat({ text: "café", count: 2 });
+```
+
+The schema identifies operations and their named arguments; the compiled
+dispatcher deserializes and validates the Carrot types. The returned value is
+ordinary JavaScript JSON data. `CarrotModule.call(name, args)` is available
+for code that selects a method at runtime. Both accept the same local trusted
+runner, use a fresh subprocess with no shell, and cap JSON traffic at 1 MiB
+each way. The default 30-second execution deadline can be overridden with
+`{ timeoutMs: ... }`. Do not expose the runner to untrusted callers or use the
+deadline as a sandbox. The client terminates the direct process on timeout;
+it does not manage processes deliberately spawned by the runner.
+
+Protocol v1 launches the runner with arguments `operation request.json response.json`
+(the two paths are absolute and in a new private temporary directory). Requests
+are UTF-8 JSON objects; successful calls return bare UTF-8 JSON at the response
+path. Nonzero exit codes reject the request and discard any response. The
+client raises a `CarrotCallError` with a stable `code` for invalid arguments,
+limits, failed execution, invalid output, and timeout.
+
+### Native C ABI / Node-API example
 
 The example uses plain C ABI exports and Node-API v6. The C wrapper checks
 argument types and lengths, then passes bytes to Carrot using a runtime-owned
@@ -109,7 +140,8 @@ worker threads, and packaged npm distribution are not covered by this example.
 From the repository root, point the matrix at the local compiler, headers and
 runtimes. Include all runtimes you want verified; each path is tested, not
 silently skipped. The script builds both examples in a scratch directory,
-runs both directions, and regenerates and compares the TypeScript declarations
+runs both directions, exercises the typed client against a compiled hand-written
+protocol fixture, and regenerates and compares the native TypeScript declarations
 for every runtime.
 
 ```sh
