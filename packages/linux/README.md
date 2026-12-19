@@ -17,4 +17,4 @@ use linux
 - `linux.alsa` — ALSA `libasound` constants (`SND_PCM_*`, `SND_ERR_*`), `snd_pcm_format_bytes`, and `snd_pcm_*` declarations.
 - `linux.pulse` — PulseAudio / PipeWire constants (`PA_SAMPLE_*`, `PA_STREAM_*`, `PA_COMMAND_*`, `PA_TAG_*`, `PA_PROTOCOL_VERSION`), `pa_sample_spec`, `pa_buffer_attr`, `pa_channel_map`, and `pa_simple_*` declarations.
 
-All `extern "C"` functions are raw bindings and require `unsafe` to call. Structs carry compile-time `size()` and `align()` assertions matching the Linux 64-bit C ABI.
+All `c` functions are raw bindings and require `unsafe` to call. Structs carry compile-time `size()` and `align()` assertions matching the Linux 64-bit C ABI.

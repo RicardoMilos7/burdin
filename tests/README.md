@@ -24,7 +24,7 @@ tests/
   m05_ownership/       moves, Drop, Heap
   m06_conventions/     mut/own, exclusivity, references, views
   m07_generics/        generics, interfaces, derives
-  m08_modules/         files as modules, priv, extern "C", unsafe
+  m08_modules/         files as modules, priv, c, unsafe
   m09_stdlib/          Option, Result, ?, String, List, Map, I/O
   m10_test_runner/     `test` blocks and `carrot test`
   m11_llvm/            building, verifying, emitting, and running LLVM modules from Carrot

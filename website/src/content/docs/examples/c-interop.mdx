@@ -1,5 +1,5 @@
 ---
-title: Calling C with extern "C"
+title: Calling C from Carrot
 description: "Declare C standard library functions with extern \"C\", pass a NUL-terminated CString, and call them inside unsafe."
 ---
 
@@ -7,7 +7,7 @@ import Code from '../../../components/Code.astro';
 import source from '../../../../examples/c-interop.ct?raw';
 import output from '../../../../examples/c-interop.out?raw';
 
-Carrot can call C functions directly without a separate wrapper layer. Declare the C signature in an `extern "C"` block and call it inside `unsafe`.
+Carrot can call C functions directly without a separate wrapper layer. Declare the C signature in a `c` block and call it inside `unsafe`.
 
 <Code code={source} lang="carrot" title="c-interop.ct" />
 
@@ -23,14 +23,14 @@ $ carrot run c-interop.ct
 
 ## What to notice
 
-- `extern "C"` declares the exact C ABI signature for `abs` and `strlen`.
+- `c` declares the exact C ABI signature for `abs` and `strlen`.
 - `CString.from("hello from C")` allocates a NUL-terminated buffer that C expects and frees it automatically when `greeting` is dropped.
 - `CStr` is a type alias for `CPtr<CChar>`, matching C's `const char*`.
-- Every call to an `extern "C"` function requires an `unsafe` block so foreign-code boundaries stay visible. See [coming from C and C++](/coming-from/c-and-cpp/).
+- Every call to a `c` function requires an `unsafe` block so foreign-code boundaries stay visible. See [coming from C and C++](/coming-from/c-and-cpp/).
 
 ## Try changing it
 
 - Declare `fn strcmp(a: CStr, b: CStr): i32` and compare two `CString` values.
-- For larger C headers, use `carrot bindgen` to generate the `extern "C"` declarations automatically.
+- For larger C headers, use `carrot bindgen` to generate the `c` declarations automatically.
 
 The source is in the repository at [`website/examples/c-interop.ct`](https://github.com/RicardoMilos7/carrot/blob/main/website/examples/c-interop.ct).

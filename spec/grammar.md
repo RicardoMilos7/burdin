@@ -41,19 +41,19 @@ and the name of a method declared in an `impl` block or an `interface` (`MemberF
 member names are `any`, `impl`, and `error`: the words a `.` already lets stand as names. So
 `.any(...)` reaches the `Iterator` default method `any` (`iterators.md`, IT9), and `fn any(self)` declares it. The
 name of an extension method follows a `.` in its declaration (`fn Type.name`), so it may be a member name too. A
-keyword is still rejected as the name of a free function or an `extern` function, since no `.` reaches those names.
+keyword is still rejected as the name of a free function or a C function, since no `.` reaches those names.
 
 `static` is not a keyword. A declaration that begins `static` followed by `mut` or a name is a `StaticItem` at module
 scope (`globals.md`, GL1); in a function body it is E0302, and the rest of it is read as a `let`. Otherwise the word is
 an ordinary identifier, so `static: Interface { }` is still an impl block, and `static` may name a local.
 
-Contextual keywords, meaningful only in one position and otherwise ordinary identifiers: `test` (item start, followed
+Contextual keywords, meaningful only in one position and otherwise ordinary identifiers: `c` (before a C item or function-pointer type), `test` (item start, followed
 by a string), `bench` (item start, followed by a string; [`bench.md`](bench.md), BN1), `fuzz` (item start, followed
 by a name and a parameter list; [`fuzz.md`](fuzz.md), FZ1),
 `requires` (after an interface name), `repr` (after a struct
 name), `from` (after an error variant's payload), `select` (an expression start,
 followed by `{` on the same line, `channels.md` CH6), `default` (the head of a `select` arm or before an enum variant), `blocking` (before `fn`
-or `unsafe fn` inside an `extern "C" { ... }` block, `io.md` IO4; before a `fn` anywhere else it is reported as
+or `unsafe fn` in a bodyless C declaration, `io.md` IO4; before a `fn` anywhere else it is reported as
 E0290), and `Fn`/`FnMut`/`FnOnce` (a closure type when followed by `(`). The attribute names of a test item (`ignore`,
 `timeout`, `should_panic`, `should_fail`) are contextual only inside the `[...]` after the test name; the checker rejects an
 unknown name with E0170 ([`test-runner.md`](test-runner.md)). A bench item takes no attributes in this stage, so
@@ -100,7 +100,7 @@ There are no statement terminators. Each token records whether a line break come
    starts a new statement.
 3. **After a binary operator, `=`, `,`, `.`, `:`, `=>`, or an opening bracket**, the expression necessarily continues on the next line.
 4. **Lists inside braces** (struct fields, enum variants, struct-literal fields, match arms) are separated by `,` or
-   by a line break. A trailing separator is allowed. Interface methods and `extern` declarations follow one another
+   by a line break. A trailing separator is allowed. Interface methods and C declarations follow one another
    with no separator, like top-level items. Lists inside `(...)`, `[...]` and `<...>` use commas only.
 5. `return` and `break` take a value only if one starts on the same line. A label after `break` or `continue` must start
    on the same line too; a value after the label follows the same rule.
@@ -120,7 +120,7 @@ foo()
 File          = { Item } ;
 
 Item          = TestItem | BenchItem | FuzzItem | UseItem | ImplBlock | ConstAssert
-              | [ "priv" ] ( FnItem | ExtensionItem | StructItem | EnumItem | ErrorItem | InterfaceItem | TypeAlias | ConstItem | ExternItem ) ;
+              | [ "priv" ] ( FnItem | ExtensionItem | StructItem | EnumItem | ErrorItem | InterfaceItem | TypeAlias | ConstItem | CItem ) ;
 
 FnSig         = [ "unsafe" ] "fn" IDENT [ GenericParams ] "(" [ ParamList ] ")" [ ":" Type ] [ WhereClause ] ;
 FnItem        = FnSig Block ;
@@ -213,9 +213,9 @@ StaticItem    = "static" [ "mut" ] IDENT ":" Type "=" Expr ;   (* module scope o
 
 UseItem       = [ "priv" ] "use" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] ;   (* see "Re-exports" *)
 
-ExternItem    = "extern" STRING ( "{" { [ "priv" ] ExternFnSig } "}" | ExternFnSig Block ) ;
-ExternFnSig   = [ "blocking" ] [ "unsafe" ] "fn" IDENT "(" [ ExternParams ] ")" [ ":" Type ] ;   (* no generics, no `where` *)
-ExternParams  = Param { "," Param } [ "," [ "..." ] ] ;   (* `...` only in a declaration *)
+CItem         = "c" ( "{" { [ "priv" ] CFnSig } "}" | [ "priv" ] CFnSig [ Block ] ) ;
+CFnSig   = [ "blocking" ] [ "unsafe" ] "fn" IDENT "(" [ CParams ] ")" [ ":" Type ] ;   (* no generics, no `where` *)
+CParams  = Param { "," Param } [ "," [ "..." ] ] ;   (* `...` only in a declaration *)
 
 TestItem      = "test" STRING [ TestAttrs ] Block ;
 TestAttrs     = "[" TestAttr { "," TestAttr } [ "," ] "]" ;
@@ -235,12 +235,12 @@ Sep           = "," | NL ;
 recommended style put one struct field, one enum variant, and one struct-literal field per line; the parser accepts
 both forms, so `struct P { x: i32, y: i32 }` and the one-per-line version mean the same thing. Struct literals,
 variant constructors, argument lists, generic arguments, tuples, and arrays also use commas. Interface methods,
-`extern` declarations, and top-level items need no separator: each one ends where the next begins.
+C declarations, and top-level items need no separator: each one ends where the next begins.
 
 **Default arguments.** A named parameter may end with `= Expr`, the value a call may omit. Only a function or
 method with one implementation may declare one, the parameters with defaults must be the trailing ones, and the
 expression must be a constant expression checked at the declaration (`arguments.md`, AG1-AG3). Interface method
-signatures and `extern` declarations cannot (E0213).
+signatures and C declarations cannot (E0213).
 
 **Type parameter defaults.** A struct's or enum's type parameter may end with `= Type`, the argument a use may
 omit (`struct Buffer<A: Allocator = Global>`). The parameters with defaults must be the trailing ones, a const
@@ -272,13 +272,12 @@ An impl block may name the type through a type alias (`type-aliases.md` AL5).
 and alignment, reported by `Type.size()` and `Type.align()`. It may be used behind `CPtr<T>` in the C bridge; passing
 or returning it by value across the C ABI is E0162 (`stdlib.md`). `repr(...)` with another ABI is E0164.
 
-**`extern "C"`.** A block declares C functions; a single `extern "C" fn` with a body exports a Carrot function under
-its plain C symbol. The signature rules are in `stdlib.md`; `...` is only allowed in a declaration, and a variadic
-parameter list on any other function is E0001. The convention must be `C` (E0162). A generic declaration in a block,
-a runtime-reserved symbol, and a second declaration of one symbol with a different signature are E0163; an exported
-function's generic or variadic form is E0162. `blocking` before the declaration marks a C function that may block:
-a call runs on the helper pool and parks the calling task (`io.md`, IO4). It is allowed only in a block, not on a
-variadic declaration, and every declaration of one symbol must agree about it, or it is E0290.
+**C items.** `c { ... }` and a bodyless `c fn` declare C functions. A top-level `c fn` with a body exports a
+Carrot function under its plain C symbol. The old ABI-string syntax `extern "C"` is rejected (E0001); use `c`
+instead. The signature rules are in `stdlib.md`. A generic declaration, a runtime-reserved symbol, and a second
+declaration of one symbol with a different signature are E0163; a generic or variadic export is E0162.
+`blocking` may precede the signature of a non-variadic declaration, but not a definition. All declarations of one
+symbol must agree about it (E0290); the call parks the task and runs on the helper pool (`io.md`, IO4).
 
 **Re-exports and module visibility.** Carrot has no `pub`: an item is public unless it is marked `priv`, and `pub`
 written before an item is E0001, with an edit that deletes it. A `use` in a package's root module (`src/<package>.ct`
@@ -353,7 +352,7 @@ and a primitive's or built-in container's compiler-provided `Display`/`Debug` im
 `impl I` is accepted in a parameter list and as a return type (E0201 anywhere else). In a parameter list it is sugar
 for one hidden type parameter with `I` as its bound, so `fn f(x: impl I)` is `fn f<T: I>(x: T)`, dispatch is static,
 and `I` need not be object-safe. As a return type it is one concrete type that the body determines; callers see only
-`I` (AN4). `any I` cannot appear in an `extern "C"` signature or as an `impl` target of a block. A `match` arm on an `any I` is
+`I` (AN4). `any I` cannot appear in a C signature or as an `impl` target of a block. A `match` arm on an `any I` is
 written `name: T` or `_: T`, a type pattern that moves the value out of the box when it holds a `T` (AN15); `is`/`downcast`
 remain (AN6, AN10).
 
@@ -613,8 +612,8 @@ tree is never run; it only answers tool queries (`spec/query.md`, QL10).
 
 ### C function-pointer types (CF1)
 
-`CFunctionType = "extern" STRING "fn" "(" [ Type { "," Type } [ "," "..." ] ] ")" [ ":" Type ] ;`
-The ABI string must be `"C"`.
+`CFunctionType = "c" "fn" "(" [ Type { "," Type } [ "," "..." ] ] ")" [ ":" Type ] ;`
+This form always denotes the target C ABI.
 
 ### C record layouts (CU1–CU3)
 
