@@ -1,0 +1,126 @@
+use std.encoding
+use std.env
+use std.fs
+use std.path.Path
+use std.process
+use std.rw.Read
+
+use tempfile.TempDir
+
+const MAX_BYTES: usize = 1048576
+
+error enum PythonError {
+    Configuration "use absolute interpreter and .py paths and one public callable name",
+    Unavailable "could not run the configured Python interpreter",
+    MissingCallable "the Python module or callable is not available",
+    Raised "the local Python module raised an exception",
+    Oversize "Python request or response exceeds 1 MiB",
+    WrongType "the Python callable must return bytes",
+    InvalidUtf8 "the Python callable returned non-UTF-8 bytes",
+    Protocol "the Python call did not produce a valid response",
+}
+
+/// Explicit capability for one public callable in a trusted, local source file.
+/// Configuration does not execute the module. Each call starts a fresh process.
+struct Function {
+    priv interpreter: String,
+    priv module: String,
+    priv name: String,
+}
+
+Function {
+    fn open(interpreter: str, module: str, name: str): Result<Function> {
+        if !Path.new(interpreter).is_absolute()
+            || !Path.new(module).is_absolute()
+            || !module.ends_with(".py")
+            || name.is_empty()
+            || name.len() > 128 {
+            return Result.Err(PythonError.Configuration)
+        }
+        Result.Ok(Function {
+            interpreter: interpreter.to_string(),
+            module: module.to_string(),
+            name: name.to_string(),
+        })
+    }
+
+    fn call(&self, bytes: [u8]): Result<List<u8>> {
+        if bytes.len() > MAX_BYTES {
+            return Result.Err(PythonError.Oversize)
+        }
+        let dir = TempDir.new()?
+        let worker = dir.join("worker.py")
+        let request = dir.join("request.bin")
+        let response = dir.join("response.bin")
+        fs.write(worker.as_str(), embed("worker.py"))?
+        fs.write(request.as_str(), bytes)?
+        let mut command = process.Command.new(self.interpreter.as_str())
+        command.arg("-I")
+        command.arg("-B")
+        command.arg("-S")
+        command.arg(worker.as_str())
+        command.arg(self.module.as_str())
+        command.arg(self.name.as_str())
+        command.arg(request.as_str())
+        command.arg(response.as_str())
+        command.stdin(process.Stdio.Null)
+        command.stdout(process.Stdio.Null)
+        command.stderr(process.Stdio.Null)
+        let code = match command.status() {
+            Result.Ok(status) => status.code().unwrap_or(-1),
+            Result.Err(_) => return Result.Err(PythonError.Unavailable),
+        }
+        match code {
+            0 => {}
+            21 => return Result.Err(PythonError.MissingCallable),
+            22 => return Result.Err(PythonError.Raised),
+            23 => return Result.Err(PythonError.Oversize),
+            24 => return Result.Err(PythonError.WrongType),
+            _ => return Result.Err(PythonError.Protocol),
+        }
+        let mut file = fs.File.open(response.as_str())?
+        let mut out = List<u8>.new()
+        loop {
+            let remaining = MAX_BYTES + 1 - out.len()
+            if remaining == 0 {
+                return Result.Err(PythonError.Oversize)
+            }
+            if file.read(&mut out, remaining)? == 0 {
+                break
+            }
+        }
+        file.close()?
+        Result.Ok(out)
+    }
+
+    fn call_text(&self, text: str): Result<String> {
+        let bytes = self.call(text.as_bytes())?
+        match encoding.from_utf8(bytes.as_slice()) {
+            Result.Ok(value) => Result.Ok(value),
+            Result.Err(_) => Result.Err(PythonError.InvalidUtf8),
+        }
+    }
+}
+
+test "local Python byte and text calling, when a test interpreter is set" {
+    let interpreter = match env.get("CARROT_TEST_PYTHON") {
+        Option.Some(path) => path,
+        Option.None => return Result.Ok(()),
+    }
+    let dir = TempDir.new()?
+    let path = dir.join("local module.py")
+    fs.write(
+        path.as_str(),
+        "def echo(data):\n    return data\ndef raises(data):\n    raise ValueError('test')\ndef wrong(data):\n    return 'not bytes'\n".as_bytes(),
+    )?
+    let f = Function.open(interpreter.as_str(), path.as_str(), "echo")?
+    assert_eq(f.call([1 as u8, 0, 255][0..3])?, List<u8>.from([1 as u8, 0, 255]))?
+    assert_eq(f.call_text("raíces 🌱")?, "raíces 🌱".to_string())?
+    for name in ["absent", "raises", "wrong", "__dict__"] {
+        assert(Function.open(interpreter.as_str(), path.as_str(), name)?.call("".as_bytes()).is_err())?
+    }
+}
+
+test "relative executables and modules are rejected without launching Python" {
+    assert(Function.open("python3", "module.py", "echo").is_err())?
+}
