@@ -222,9 +222,14 @@ priv fn test_assert_eq<T: Eq + Debug>(
 }
 
 priv fn use_ansi_color(): bool {
-    match get("CARROT_COLOR") {
-        Option.Some(v) => v.as_str() == "1" || v.as_str() == "always",
-        Option.None => false,
+    // Browser assertions have no ambient environment or ANSI terminal. Retain the plain-text structural diff.
+    if target.os == target.Os.Browser {
+        false
+    } else {
+        match get("CARROT_COLOR") {
+            Option.Some(v) => v.as_str() == "1" || v.as_str() == "always",
+            Option.None => false,
+        }
     }
 }
 
