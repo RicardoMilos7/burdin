@@ -1262,14 +1262,17 @@ impl Loader {
             DepSource::Official => official_dir(name)
                 .and_then(|dir| dir.canonicalize().map_err(|e| format!("cannot open {}: {e}", dir.display())))
                 .map_err(|e| format!("`{}`: dependency `{name}` (official): {e}", manifest_path.display())),
-            DepSource::Git { url, reference } => {
-                let locked = self.lock.as_ref().and_then(|lock| lock.git_package(url, reference));
+            DepSource::Git { url, reference, subdir } => {
+                let locked = self.lock.as_ref().and_then(|lock| lock.git_package(url, reference, subdir.as_deref()));
                 let Some(git) = locked.and_then(|p| p.git.as_ref()) else {
+                    let place = match subdir {
+                        Some(sub) => format!("{}, subdir {sub}", reference.describe()),
+                        None => reference.describe(),
+                    };
                     return Err(format!(
-                        "`{}`: git dependency `{name}` ({url}, {}) is not in carrot.lock; run `carrot build` to \
+                        "`{}`: git dependency `{name}` ({url}, {place}) is not in carrot.lock; run `carrot build` to \
                          resolve it",
-                        manifest_path.display(),
-                        reference.describe()
+                        manifest_path.display()
                     ));
                 };
                 let checkout = lockfile::git_checkout_dir(url, &git.commit)?;
@@ -1280,7 +1283,8 @@ impl Loader {
                         git.commit
                     ));
                 }
-                checkout.canonicalize().map_err(|e| format!("`{}`: dependency `{name}`: {e}", manifest_path.display()))
+                lockfile::git_package_dir(&checkout, subdir.as_deref())
+                    .map_err(|e| format!("`{}`: dependency `{name}`: {e}", manifest_path.display()))
             }
         }
     }
@@ -1291,8 +1295,9 @@ impl Loader {
 pub enum DepSource {
     /// A directory, relative to the manifest that names it.
     Path(String),
-    /// A git repository and the reference to build; `carrot.lock` pins it to a commit.
-    Git { url: String, reference: GitRef },
+    /// A git repository, the reference to build, and an optional repository-relative subdirectory; `carrot.lock`
+    /// pins it to a commit.
+    Git { url: String, reference: GitRef, subdir: Option<String> },
     /// The official package of the dependency's own name, bundled with the compiler (`use <name>`).
     Official,
 }
@@ -2870,9 +2875,10 @@ pub(crate) struct DependencySpec {
 }
 
 /// `{ path = "../lib" }` (or a bare `"../lib"` as a shorthand), or `{ git = "<url>" }` with at most one of `branch`,
-/// `tag`, and `rev` (`spec/packages.md`, PKG1-PKG2), with the keys of PKG25: `optional`, `default-features`, and
-/// `features`, and optional SemVer `version` requirement (PKG38). An unknown key is an error naming it, with the
-/// closest known key as a suggestion (PKG51). An official package is not declared here: `use <name>` loads it (PKG15).
+/// `tag`, and `rev` and an optional repository-relative `subdir` (`spec/packages.md`, PKG1-PKG2), with the keys of
+/// PKG25: `optional`, `default-features`, and `features`, and optional SemVer `version` requirement (PKG38). An unknown
+/// key is an error naming it, with the closest known key as a suggestion (PKG51). An official package is not declared
+/// here: `use <name>` loads it (PKG15).
 fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
     let plain = |source: DepSource| DependencySpec {
         source,
@@ -2893,6 +2899,7 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
     let inner = &value[1..value.len() - 1];
     let mut path = None;
     let mut git = None;
+    let mut subdir = None;
     let mut references: Vec<GitRef> = Vec::new();
     let mut version: Option<crate::semver::VersionReq> = None;
     let mut optional = false;
@@ -2911,6 +2918,7 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
         match key {
             "path" => path = Some(parse_string(value)?),
             "git" => git = Some(parse_string(value)?),
+            "subdir" => subdir = Some(parse_string(value)?),
             "branch" => references.push(GitRef::Branch(parse_string(value)?)),
             "tag" => references.push(GitRef::Tag(parse_string(value)?)),
             "rev" => references.push(GitRef::Rev(parse_string(value)?)),
@@ -2928,6 +2936,7 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
                 const KNOWN: &[&str] = &[
                     "path",
                     "git",
+                    "subdir",
                     "branch",
                     "tag",
                     "rev",
@@ -2954,15 +2963,25 @@ fn parse_dependency_spec(value: &str) -> Result<DependencySpec, String> {
         (Some(_), None) if !references.is_empty() => {
             return Err("`branch`, `tag`, and `rev` apply only to a `git` dependency".to_string());
         }
+        (Some(_), None) if subdir.is_some() => {
+            return Err("`subdir` applies only to a `git` dependency".to_string());
+        }
         (Some(path), None) => DepSource::Path(path),
         (None, Some(url)) => {
             if url.trim().is_empty() {
                 return Err("a `git` dependency needs a repository URL".to_string());
             }
-            DepSource::Git { url, reference: references.pop().unwrap_or(GitRef::DefaultBranch) }
+            let subdir = match subdir {
+                Some(raw) => Some(lockfile::normalize_git_subdir(&raw)?),
+                None => None,
+            };
+            DepSource::Git { url, reference: references.pop().unwrap_or(GitRef::DefaultBranch), subdir }
         }
         (None, None) if !references.is_empty() => {
             return Err("`branch`, `tag`, and `rev` apply only to a `git` dependency".to_string());
+        }
+        (None, None) if subdir.is_some() => {
+            return Err("`subdir` applies only to a `git` dependency".to_string());
         }
         (None, None) if version.is_some() => {
             return Err("a dependency needs a `path` or a `git` repository: there is no package registry yet, so a \
@@ -3457,17 +3476,23 @@ a = { git = \"https://example.com/a.git\" }
 b = { git = \"https://example.com/b.git\", branch = \"main\" }
 c = { git = \"https://example.com/c.git\", tag = \"v1\" }
 d = { git = \"https://example.com/d.git\", rev = \"1a2b3c\" }
+e = { git = \"https://example.com/mono.git\", tag = \"v2\", subdir = \"packages/e/\" }
 ";
         let m = manifest(text).unwrap();
         assert_eq!(m.version.as_deref(), Some("0.3.1"));
-        let git = |url: &str, reference: GitRef| DepSource::Git { url: url.to_string(), reference };
+        let git = |url: &str, reference: GitRef, subdir: Option<&str>| DepSource::Git {
+            url: url.to_string(),
+            reference,
+            subdir: subdir.map(str::to_string),
+        };
         assert_eq!(
             sources(&m.deps),
             vec![
-                ("a".to_string(), git("https://example.com/a.git", GitRef::DefaultBranch)),
-                ("b".to_string(), git("https://example.com/b.git", GitRef::Branch("main".into()))),
-                ("c".to_string(), git("https://example.com/c.git", GitRef::Tag("v1".into()))),
-                ("d".to_string(), git("https://example.com/d.git", GitRef::Rev("1a2b3c".into()))),
+                ("a".to_string(), git("https://example.com/a.git", GitRef::DefaultBranch, None)),
+                ("b".to_string(), git("https://example.com/b.git", GitRef::Branch("main".into()), None)),
+                ("c".to_string(), git("https://example.com/c.git", GitRef::Tag("v1".into()), None)),
+                ("d".to_string(), git("https://example.com/d.git", GitRef::Rev("1a2b3c".into()), None)),
+                ("e".to_string(), git("https://example.com/mono.git", GitRef::Tag("v2".into()), Some("packages/e"))),
             ]
         );
     }
@@ -3563,6 +3588,12 @@ d = { git = \"https://example.com/d.git\", rev = \"1a2b3c\" }
         assert!(dep("{ git = \"x\", tag = \"a\", branch = \"b\" }").unwrap_err().contains("at most one"));
         assert!(dep("{ path = \"../lib\", git = \"x\" }").unwrap_err().contains("not both"));
         assert!(dep("{ path = \"../lib\", tag = \"v1\" }").unwrap_err().contains("only to a `git`"));
+        assert!(dep("{ path = \"../lib\", subdir = \"sub\" }").unwrap_err().contains("only to a `git`"));
+        assert!(dep("{ subdir = \"sub\" }").unwrap_err().contains("only to a `git`"));
+        assert!(dep("{ git = \"x\", subdir = \"\" }").unwrap_err().contains("non-empty"));
+        assert!(dep("{ git = \"x\", subdir = \".\" }").unwrap_err().contains("omit `subdir`"));
+        assert!(dep("{ git = \"x\", subdir = \"../escape\" }").unwrap_err().contains("`..`"));
+        assert!(dep("{ git = \"x\", subdir = \"/abs\" }").unwrap_err().contains("relative path"));
         assert!(dep("{ version = \"1.0\" }").unwrap_err().contains("no package registry"));
         assert!(dep("{ git = \"\" }").unwrap_err().contains("repository URL"));
         assert!(dep("{ }").unwrap_err().contains("needs a `path` or a `git`"));
