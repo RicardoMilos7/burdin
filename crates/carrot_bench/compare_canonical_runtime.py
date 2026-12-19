@@ -97,6 +97,11 @@ def main():
             b"none\nzero\nnegative\n",
             runtime_modes,
         ),
+        "small_sum_arguments": (
+            (fixtures / "small_sum_arguments.ct").read_text(encoding="utf-8"),
+            b"owned sum arguments\n",
+            runtime_modes,
+        ),
     }
     for case, (program, expected, modes) in cases.items():
         reports[case] = compare(driver, program, expected, modes)

@@ -213,8 +213,10 @@ The explicit canonical-runtime AOT path supports the standard Copy
 value. Construction evaluates each payload once. An exhaustive unguarded
 `Ok`/`Err` match preserves the tag even for `Err(0)` and keeps signed payloads
 intact. This private representation is not the LLVM or C aggregate ABI.
-Parameters, mutable storage, borrowing, drop glue, and `AnyError` are outside
-this preview; `carrot test --jit` is still not implemented.
+Owned immutable parameters in direct Cranelift-to-Cranelift calls now use the
+same private encoding and the callee initializes its own storage. Borrowed
+or mutable parameters, mutable storage, foreign ABI calls, drop glue, and
+`AnyError` are outside this preview; `carrot test --jit` is still not implemented.
 
 The Linux differential checks compare both outcomes with LLVM, including the
 Unit payload's side effect, and reject larger and borrowed Result forms before
@@ -236,3 +238,9 @@ AOT and JIT reject the fixture; the Mac and Windows CI harnesses reuse it.
 Across nine alternating warm edit-and-run trials on one pinned Linux x64 CPU,
 the Option fixture measured **82.51 ms LLVM vs. 48.80 ms canonical Cranelift AOT**
 (−39.9% median paired), with similar peak process RSS (88.1 vs. 88.3 MiB).
+
+The direct-call fixture also passes copies of named values and temporary
+Result/Option values. Nine pinned Linux x64 warm edit-and-run pairs measured
+**79.16 ms LLVM vs. 47.04 ms canonical Cranelift AOT** (−39.9% median paired),
+with similar peak process RSS. Native Mac and Windows fixtures use the same
+source, but native execution remains pending CI.

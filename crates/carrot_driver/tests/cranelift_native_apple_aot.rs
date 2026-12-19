@@ -116,6 +116,7 @@ fn main() {
         (include_str!("dev_backend_cases/dynamic_arrays.ct"), b"dynamic array parity\n", b""),
         (include_str!("dev_backend_cases/local_small_result.ct"), b"construct ok\nzero\nnegative\n", b""),
         (include_str!("dev_backend_cases/local_small_option.ct"), b"none\nzero\nnegative\n", b""),
+        (include_str!("dev_backend_cases/small_sum_arguments.ct"), b"owned sum arguments\n", b""),
         (
             include_str!("dev_backend_cases/local_str_views.ct"),
             "inner ♠\0leaf\n♠\0leaf".as_bytes(),

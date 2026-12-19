@@ -94,9 +94,10 @@ fn validate_for_runtime(
         }
         value_type(program, &f.ret, canonical_runtime)?;
         for &param in &f.params {
-            // Parameter passing follows checked address conventions. Keep this first Result rung
-            // to local storage and private Cranelift return values, without changing any parameter ABI.
-            scalar(&f.locals[param.0].ty)?;
+            let local = &f.locals[param.0];
+            if !packed_sum_param(program, local, canonical_runtime) {
+                scalar(&local.ty)?;
+            }
         }
         let mut array_bytes = 0;
         for (i, local) in f.locals.iter().enumerate() {
@@ -110,7 +111,11 @@ fn validate_for_runtime(
                     return Err("Cranelift local arrays exceed 16 KiB in one function; use LLVM".into());
                 }
             } else {
-                if canonical_runtime && small_sum(program, &local.ty).is_some() && !is_small_sum_slot(local) {
+                if canonical_runtime
+                    && small_sum(program, &local.ty).is_some()
+                    && !is_small_sum_slot(local)
+                    && !packed_sum_param(program, local, canonical_runtime)
+                {
                     return Err("Cranelift sum storage must be owned and immutable".into());
                 }
                 value_type(program, &local.ty, canonical_runtime)?;
@@ -219,6 +224,17 @@ fn is_small_sum_slot(local: &tir::Local) -> bool {
         && !local.ref_param
         && !local.mutable
         && matches!(local.kind, tir::LocalKind::Owned | tir::LocalKind::OwnParam | tir::LocalKind::Scrutinee)
+}
+
+/// Address-passed aggregates in checked LLVM-facing TIR can still have semantic ownership.
+/// For these exact Copy sums only, a private Cranelift caller passes the packed value instead,
+/// and the callee initializes independent local storage. References never enter this path.
+fn packed_sum_param(program: &Program, local: &tir::Local, canonical: bool) -> bool {
+    canonical
+        && local.kind == tir::LocalKind::OwnParam
+        && !local.ref_param
+        && !local.mutable
+        && small_sum(program, &local.ty).is_some()
 }
 
 fn value_type(program: &Program, ty: &Ty, canonical: bool) -> Result<Option<ir::Type>, String> {
@@ -806,7 +822,9 @@ fn signature<M: Module>(module: &M, program: &Program, f: &Function, canonical: 
     let mut sig = module.make_signature();
     for id in &f.params {
         let local = &f.locals[id.0];
-        if local.by_ref {
+        if packed_sum_param(program, local, canonical) {
+            sig.params.push(AbiParam::new(types::I64));
+        } else if local.by_ref {
             sig.params.push(AbiParam::new(module.target_config().pointer_type()));
         } else if let Some(ty) = scalar(&local.ty)? {
             sig.params.push(AbiParam::new(ty));
@@ -899,7 +917,7 @@ fn compile<M: Module>(
         let mut locals = vec![None; f.locals.len()];
         let mut literal_str_views = Vec::new();
         for (i, local) in f.locals.iter().enumerate() {
-            if local.by_ref {
+            if local.by_ref && !packed_sum_param(program, local, canonical_runtime) {
                 continue;
             }
             if matches!(local.ty, Ty::Array(..)) {
@@ -923,10 +941,11 @@ fn compile<M: Module>(
         let mut index = 0;
         for local in &f.params {
             let l = &f.locals[local.0];
-            if l.by_ref {
+            let packed = packed_sum_param(program, l, canonical_runtime);
+            if l.by_ref && !packed {
                 locals[local.0] = Some(builder.block_params(entry)[index]);
                 index += 1;
-            } else if scalar(&l.ty)?.is_some() {
+            } else if packed || scalar(&l.ty)?.is_some() {
                 let value = builder.block_params(entry)[index];
                 index += 1;
                 builder.ins().store(MemFlags::trusted(), value, locals[local.0].unwrap(), 0);
@@ -1338,7 +1357,9 @@ impl<M: Module> Emitter<'_, '_, M> {
                 let mut values = vec![None; args.len()];
                 for i in tir::eval_order(args.len(), order) {
                     let param = &f.locals[f.params[i].0];
-                    values[i] = if param.by_ref || param.ref_param {
+                    let canonical = matches!(self.runtime, RuntimeCalls::Canonical { .. });
+                    let packed = packed_sum_param(self.program, param, canonical);
+                    values[i] = if !packed && (param.by_ref || param.ref_param) {
                         // Both conventions pass a pointee address. A legacy borrowed local uses it as
                         // its storage; an explicit reference parameter stores the pointer as a value.
                         let address = self.borrow_address(&args[i])?;
