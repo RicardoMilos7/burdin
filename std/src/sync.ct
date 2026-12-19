@@ -19,8 +19,8 @@ use hash.Hash
 use marker.{Send, Sync}
 use mem.drop
 use option.take
-use task.{Waiter, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_new, waiter_notify}
 use target.pointer_width
+use task.{Waiter, sched_lock, sched_unlock, waiter_block, waiter_free, waiter_new, waiter_notify}
 use time.{Duration, Instant}
 
 /// The type-erased state of a lock. Guarded by the scheduler's lock.

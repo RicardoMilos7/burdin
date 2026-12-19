@@ -16,17 +16,17 @@ struct {name} {
 
     /// The current value.
     fn load(&self): {ty} {
-        unsafe { {load} }
+        {load}
     }
 
     /// Writes `value`.
     fn store(&self, value: {ty}) {
-        unsafe { {store} }
+        {store}
     }
 
     /// Writes `value` and returns the value that was there.
     fn swap(&self, value: {ty}): {ty} {
-        unsafe { {swap} }
+        {swap}
     }
 
     /// Writes `new` if the atomic holds `current`. `Ok(old)` when it did (and `old == current`), `Err(actual)` when it
@@ -44,27 +44,27 @@ struct {name} {
 
     /// Adds `value` (wrapping around on overflow) and returns the value that was there.
     fn fetch_add(&self, value: {ty}): {ty} {
-        unsafe { {add} }
+        {add}
     }
 
     /// Subtracts `value` (wrapping around on overflow) and returns the value that was there.
     fn fetch_sub(&self, value: {ty}): {ty} {
-        unsafe { {sub} }
+        {sub}
     }
 
     /// Sets the atomic to `old & value` and returns the old value.
     fn fetch_and(&self, value: {ty}): {ty} {
-        unsafe { {and} }
+        {and}
     }
 
     /// Sets the atomic to `old | value` and returns the old value.
     fn fetch_or(&self, value: {ty}): {ty} {
-        unsafe { {or} }
+        {or}
     }
 
     /// Sets the atomic to `old ^ value` and returns the old value.
     fn fetch_xor(&self, value: {ty}): {ty} {
-        unsafe { {xor} }
+        {xor}
     }
 
     /// Sets the atomic to the larger of its value and `value` and returns the old value.

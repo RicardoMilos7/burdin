@@ -211,16 +211,30 @@ fn atomic_call(op: str, word: str, ty: str, cell: str, first: str, second: str, 
         args.push_str(format(", {} as {}", second, word).as_str())
     }
     let call = format("__atomic_{}_{}({})", op, word, args)
-    if op == "store" { call } else { format("{} as {}", call, ty) }
+    if op == "store" {
+        call
+    } else {
+        format("{} as {}", call, ty)
+    }
 }
 
-fn atomic_expression(op: str, word: str, ty: str, cell: str, first: str, second: str): String {
+fn atomic_expression(op: str, word: str, ty: str, cell: str, first: str, second: str, wrap: bool): String {
     if word != "usize" {
-        return atomic_call(op, word, ty, cell, first, second, false)
+        let call = atomic_call(op, word, ty, cell, first, second, false)
+        return if wrap { format("unsafe {{ {} }}", call) } else { call }
     }
     let narrow = atomic_call(op, "u32", ty, cell, first, second, true)
     let wide = atomic_call(op, "u64", ty, cell, first, second, true)
-    format("if pointer_width == 32 {{ {} }} else {{ {} }}", narrow, wide)
+    let choice = format(
+        "if pointer_width == 32 {{\n                {}\n            }} else {{\n                {}\n            }}",
+        narrow,
+        wide,
+    )
+    if wrap {
+        format("unsafe {{\n            {}\n        }}", choice)
+    } else {
+        choice
+    }
 }
 
 /// The generated text of std/src/atomic.ct.
@@ -258,7 +272,8 @@ fn render_atomic(): String {
             ("or", "or", "self.cell", "value", ""),
             ("xor", "xor", "self.cell", "value", ""),
         ] {
-            let code = atomic_expression(entry.1, spec.2, spec.1, entry.2, entry.3, entry.4)
+            let wrap = entry.0 != "new_store" && entry.0 != "cas"
+            let code = atomic_expression(entry.1, spec.2, spec.1, entry.2, entry.3, entry.4, wrap)
             text = text.replace(ph(entry.0).as_str(), code.as_str())
         }
         out.push_str(with_examples(text.as_str(), false, spec.0).as_str())
