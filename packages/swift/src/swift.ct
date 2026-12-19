@@ -4,31 +4,63 @@ use std.dylib.Library
 const MAX_BYTES: usize = 1048576
 
 error enum SwiftError : Copy, Clone, Debug {
+    NullExport "Swift provider exported a null transform pointer",
     TooLarge "Swift bridge byte limit is 1 MiB",
     Foreign { status: i32 } "Swift bridge returned status {status}",
 }
 
-/// Call a trusted Swift dynamic library implementing carrot_swift_bytes_v1.
-/// Opening a native library executes its code; the absolute path must be trusted.
+type TransformFn = extern "C" fn(CPtr<u8>, CPtr<u8>, usize): i32
+
+/// An opened, trusted Swift provider. It owns the native library for as long
+/// as it can call that library's function. A provider must not retain buffers
+/// or leave work running after a call; the bridge is not a sandbox.
+struct Bridge {
+    priv library: Library,
+    priv invoke: TransformFn,
+}
+
+Bridge {
+    fn open(absolute_library: str): Result<Bridge> {
+        let library = Library.open(absolute_library)?
+        unsafe {
+            let address = library.symbol("carrot_swift_bytes_v1")?
+            if address.is_null() {
+                return Result.Err(SwiftError.NullExport)
+            }
+            Result.Ok(Bridge { library, invoke: address as TransformFn })
+        }
+    }
+
+    /// Calls synchronously without reopening the library. Successful output
+    /// belongs to the caller and is unaffected by subsequent calls.
+    fn call(&self, input: [u8]): Result<List<u8>, SwiftError> {
+        if input.len() > MAX_BYTES {
+            return Result.Err(SwiftError.TooLarge)
+        }
+        let mut output = List<u8>.with_capacity(input.len())
+        for _ in 0..input.len() {
+            output.push(0)
+        }
+        let status = unsafe {
+            let call = self.invoke
+            let src = if input.len() == 0 { CPtr<u8>.null() } else { (&input[0]) as CPtr<u8> }
+            let dst = if output.len() == 0 { CPtr<u8>.null() } else { (&mut output[0]) as CPtr<u8> }
+            call(src, dst, input.len())
+        }
+        if status != 0 {
+            return Result.Err(SwiftError.Foreign { status })
+        }
+        Result.Ok(output)
+    }
+}
+
+/// One-shot convenience. Opening a native library executes its code; the path
+/// must identify a trusted provider with the exact documented C ABI.
 fn transform(absolute_library: str, input: [u8]): Result<List<u8>> {
     if input.len() > MAX_BYTES {
         return Result.Err(SwiftError.TooLarge)
     }
-    let library = Library.open(absolute_library)?
-    let mut output = List<u8>.new()
-    for _ in 0..input.len() {
-        output.push(0)
-    }
-    let status = unsafe {
-        let call = library.symbol("carrot_swift_bytes_v1")? as extern "C" fn(CPtr<u8>, CPtr<u8>, usize): i32
-        let src = if input.len() == 0 { CPtr<u8>.null() } else { (&input[0]) as CPtr<u8> }
-        let dst = if output.len() == 0 { CPtr<u8>.null() } else { (&mut output[0]) as CPtr<u8> }
-        call(src, dst, input.len())
-    }
-    if status != 0 {
-        return Result.Err(SwiftError.Foreign { status })
-    }
-    Result.Ok(output)
+    Result.Ok(Bridge.open(absolute_library)?.call(input)?)
 }
 
 test "limits are enforced before loading" {

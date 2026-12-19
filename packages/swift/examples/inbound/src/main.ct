@@ -1,13 +1,40 @@
 use std.env
 
-use swift
+use swift.{Bridge, MAX_BYTES, SwiftError, transform}
 
 fn main(): Result<()> {
     let args = env.args()
-    assert_eq(args.len(), 2)
+    assert(args.len() == 2 || args.len() == 3)
+    if args.len() == 3 {
+        assert(Bridge.open(args[2].as_str()).is_err())
+    }
+    let path = args[1].as_str()
+    let bridge = Bridge.open(path)?
     let bytes: [u8; 3] = [0, 1, 255]
-    assert_eq(swift.transform(args[1].as_str(), bytes[0..3])?, List<u8>.from([255 as u8, 1, 0]))
-    assert_eq(swift.transform(args[1].as_str(), bytes[0..0])?.len(), 0)
-    assert(swift.transform(args[1].as_str(), bytes[2..3]).is_err())
+    let saved = bridge.call(bytes[0..3])?
+    for _ in 0..128 {
+        assert_eq(bridge.call(bytes[0..3])?, saved.clone())
+    }
+    assert_eq(saved, List<u8>.from([255 as u8, 1, 0]))
+    assert_eq(bridge.call(bytes[0..0])?.len(), 0)
+    assert_eq(transform(path, bytes[0..3])?, saved)
+    match bridge.call(bytes[2..3]) {
+        Result.Err(SwiftError.Foreign { status }) => { assert_eq(status, 2) }
+        _ => { assert(false) }
+    }
+    let mut full = List<u8>.with_capacity(MAX_BYTES + 1)
+    for i in 0..MAX_BYTES {
+        full.push((i % 256) as u8)
+    }
+    let output = bridge.call(full.as_slice())?
+    assert_eq(output.len(), MAX_BYTES)
+    for i in 0..MAX_BYTES {
+        assert_eq(output[i], full[MAX_BYTES - 1 - i])
+    }
+    full.push(0)
+    match bridge.call(full.as_slice()) {
+        Result.Err(SwiftError.TooLarge) => {}
+        _ => { assert(false) }
+    }
     Result.Ok(())
 }
