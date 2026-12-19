@@ -88,6 +88,19 @@ const carrot = createBindings("/absolute/path/to/carrot-dispatcher", schema);
 const value = await carrot.repeat({ text: "café", count: 2 });
 ```
 
+To generate a portable Node/Bun client with TypeScript signatures from the
+same Carrot schema, run:
+
+```sh
+node packages/javascript/src/generate-client.mjs /path/to/schema.json ./generated-carrot
+```
+
+Import `connect` from `./generated-carrot/index.mjs` instead of passing the
+schema at runtime. `connect("/absolute/path/to/carrot-dispatcher")` returns the
+named methods; the companion declarations describe the parameters and return
+types derived from the schema, including Carrot records, lists, and options.
+The command takes a new directory and can also run under Bun.
+
 The schema identifies operations and their named arguments; the compiled
 dispatcher deserializes and validates the Carrot types. The returned value is
 ordinary JavaScript JSON data. `CarrotModule.call(name, args)` is available
@@ -140,7 +153,7 @@ worker threads, and packaged npm distribution are not covered by this example.
 From the repository root, point the matrix at the local compiler, headers and
 runtimes. Include all runtimes you want verified; each path is tested, not
 silently skipped. The script builds both examples in a scratch directory,
-runs both directions, exercises the typed client against a compiled hand-written
+runs both directions, generates and exercises the named typed client against a compiled hand-written
 protocol fixture, and regenerates and compares the native TypeScript declarations
 for every runtime.
 

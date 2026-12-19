@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { CarrotModule, createBindings } from '../../src/carrot-client.mjs';
 
 const executable = process.argv[2];
 const module = new CarrotModule(executable);
-const schema = {
-  version: 1, language: 'javascript', module: 'fixture',
-  functions: [{
-    name: 'repeat', parameters: [{ name: 'text', type: 'String' }, { name: 'count', type: 'i32' }],
-    result: 'Repeated',
-  }],
-};
+const schema = JSON.parse(await readFile(new URL('schema.json', import.meta.url), 'utf8'));
 const exports = createBindings(executable, schema);
 const greeting = 'café\u0000';
 const options = { text: greeting, count: 2 };
@@ -29,4 +25,8 @@ await assert.rejects(module.call('oversized'), { code: 'OUTPUT_LIMIT' });
 await assert.rejects(new CarrotModule(executable, { timeoutMs: 200 }).call('timeout'), { code: 'TIMEOUT' });
 await assert.rejects(new CarrotModule(executable + '.missing').call('repeat'), { code: 'SPAWN' });
 assert.deepEqual(await exports.repeat(options), expected);
+if (process.argv[3]) {
+  const { connect } = await import(pathToFileURL(process.argv[3]).href);
+  assert.deepEqual(await connect(executable).repeat(options), expected);
+}
 console.log('Typed Carrot dispatcher client passed');

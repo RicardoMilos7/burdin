@@ -32,14 +32,19 @@ cp -R "$pkg/examples/native/src" "$scratch/native/"
     -I "$NODE_INCLUDE" "$pkg/examples/native/addon.c" -L "$scratch" -ljs_native_fixture \
     -Wl,-rpath,'$ORIGIN' -o "$scratch/carrot.node"
 
+n=0
 for runtime do
+    n=$((n + 1))
     case "$runtime" in
       /*) test -x "$runtime";;
       *) echo "Use an absolute runtime executable path: $runtime" >&2; exit 2;;
     esac
     "$runtime" --version
     "$scratch/inbound-example" "$runtime" "$scratch/inbound/src/fixture.mjs"
-    "$runtime" "$pkg/examples/dispatcher/test.mjs" "$scratch/carrot-dispatcher"
+    generated="$scratch/generated-$n"
+    "$runtime" "$pkg/src/generate-client.mjs" "$pkg/examples/dispatcher/schema.json" "$generated"
+    grep -F '"repeat"(args: { "text": string; "count": number; }): Promise<CarrotTypes["Repeated"]>;' "$generated/index.d.mts"
+    "$runtime" "$pkg/examples/dispatcher/test.mjs" "$scratch/carrot-dispatcher" "$generated/index.mjs"
     "$runtime" "$pkg/examples/native/test.cjs" "$scratch/carrot.node"
     "$runtime" "$pkg/examples/native/generate-types.mjs" > "$scratch/index.d.ts"
     diff -u "$pkg/examples/native/index.d.ts" "$scratch/index.d.ts"
