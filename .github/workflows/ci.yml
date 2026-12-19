@@ -562,6 +562,10 @@ jobs:
       - name: Check the window package
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
+      # The `audio` official package (issue #627; spec/audio.md): codecs, conversion, DSP, real-time callbacks, playback/capture.
+      - name: Check the audio package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/carrot_test_driver check_audio
       # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
       - name: Check the headless UI package
         if: matrix.part == 'tools-pkg-native'
@@ -1324,6 +1328,10 @@ jobs:
       - name: Check the window package
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
+      # The `audio` official package (issue #627; spec/audio.md): codecs, conversion, DSP, real-time callbacks, playback/capture.
+      - name: Check the audio package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/carrot_test_driver check_audio
       # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
       - name: Check the headless UI package
         if: matrix.part == 'tools-pkg-native'
@@ -2145,6 +2153,10 @@ jobs:
       - name: Check the window package
         if: matrix.part == 'tools-pkg-native'
         run: target/carrot_test_driver check_window
+      # The `audio` official package (issue #627; spec/audio.md): codecs, conversion, DSP, real-time callbacks, playback/capture.
+      - name: Check the audio package
+        if: matrix.part == 'tools-pkg-native'
+        run: target/carrot_test_driver check_audio
       # Headless UI tests avoid depending on a display server or GPU driver (issues #271 and #682).
       - name: Check the headless UI package
         if: matrix.part == 'tools-pkg-native'

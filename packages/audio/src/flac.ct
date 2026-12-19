@@ -1,0 +1,641 @@
+// Pure-Carrot native FLAC decoder (RFC 9639).
+// Supports STREAMINFO, VORBIS_COMMENT, SEEKTABLE, CRC-8/CRC-16 verification,
+// CONSTANT/VERBATIM/FIXED (0..4)/LPC (1..32) subframes, Rice/Rice2 entropy coding,
+// wasted bits per sample, independent/left-side/right-side/mid-side channel assignments,
+// and bit depths 4..=32.
+
+use bits.{BitReaderMsb, crc16_flac, crc8_flac, read_u16_be, read_u24_be, read_u32_le, read_u64_be}
+use errors.AudioError
+use types.{AudioBuffer, AudioMetadata}
+
+/// Parsed FLAC `STREAMINFO` metadata block.
+struct FlacStreamInfo : Copy, Clone, Eq {
+    min_block_size: u16,
+    max_block_size: u16,
+    min_frame_size: u32,
+    max_frame_size: u32,
+    sample_rate: u32,
+    channels: u16,
+    bits_per_sample: u16,
+    total_samples: u64,
+    md5: [u8; 16],
+}
+
+/// Parsed FLAC seek point entry.
+struct FlacSeekPoint : Copy, Clone, Eq, Debug {
+    sample_number: u64,
+    stream_offset: u64,
+    frame_samples: u16,
+}
+
+priv fn skip_id3v2(data: [u8]): usize {
+    if data.len() >= 10 && data[0] == 73 && data[1] == 68 && data[2] == 51 {
+        let s0 = (data[6] & 0x7F) as usize
+        let s1 = (data[7] & 0x7F) as usize
+        let s2 = (data[8] & 0x7F) as usize
+        let s3 = (data[9] & 0x7F) as usize
+        let size = (s0 << 21) | (s1 << 14) | (s2 << 7) | s3
+        let footer: usize = if (data[5] & 0x10) != 0 { 10 } else { 0 }
+        let total = 10 + size + footer
+        if total <= data.len() {
+            return total
+        }
+    }
+    0
+}
+
+/// Parses a Vorbis comment payload (used by both FLAC and Ogg Vorbis).
+fn parse_vorbis_comment(data: [u8], meta: &mut AudioMetadata) {
+    if data.len() < 8 {
+        return
+    }
+    let vendor_len = read_u32_le(data, 0) as usize
+    if 4 + vendor_len + 4 > data.len() {
+        return
+    }
+    let mut vbytes = List<u8>.with_capacity(vendor_len)
+    let mut i: usize = 0
+    while i < vendor_len {
+        vbytes.push(data[4 + i])
+        i = i + 1
+    }
+    match String.from_utf8(vbytes) {
+        Result.Ok(s) => { meta.vendor = Option.Some(s) }
+        Result.Err(_) => {}
+    }
+    let mut pos = 4 + vendor_len
+    let count = read_u32_le(data, pos) as usize
+    pos = pos + 4
+    let mut c: usize = 0
+    while c < count && pos + 4 <= data.len() {
+        let elen = read_u32_le(data, pos) as usize
+        pos = pos + 4
+        if pos + elen > data.len() {
+            break
+        }
+        let mut ebytes = List<u8>.with_capacity(elen)
+        let mut k: usize = 0
+        while k < elen {
+            ebytes.push(data[pos + k])
+            k = k + 1
+        }
+        pos = pos + elen
+        match String.from_utf8(ebytes) {
+            Result.Ok(entry) => {
+                match entry.find('=') {
+                    Option.Some(eq) => {
+                        let ebytes = entry.as_bytes()
+                        let kbytes = ebytes[0..eq]
+                        let vbytes = ebytes[(eq + 1)..ebytes.len()]
+                        let mut kl = List<u8>.with_capacity(kbytes.len())
+                        for b in kbytes {
+                            kl.push(b)
+                        }
+                        let mut vl = List<u8>.with_capacity(vbytes.len())
+                        for b in vbytes {
+                            vl.push(b)
+                        }
+                        let ks = String.from_utf8(kl) orelse String.new()
+                        let vs = String.from_utf8(vl) orelse String.new()
+                        meta.insert(ks.as_str(), vs.as_str())
+                    }
+                    Option.None => {}
+                }
+            }
+            Result.Err(_) => {}
+        }
+        c = c + 1
+    }
+}
+
+priv fn read_utf8_coded_u64(br: &mut BitReaderMsb): Result<u64, AudioError> {
+    let first = br.read_byte()? as u64
+    if first < 0x80 {
+        return Result.Ok(first)
+    }
+    let mut extra: usize = 0
+    let mut mask: u64 = 0x3F
+    if (first & 0xE0) == 0xC0 {
+        extra = 1
+        mask = 0x1F
+    } else if (first & 0xF0) == 0xE0 {
+        extra = 2
+        mask = 0x0F
+    } else if (first & 0xF8) == 0xF0 {
+        extra = 3
+        mask = 0x07
+    } else if (first & 0xFC) == 0xF8 {
+        extra = 4
+        mask = 0x03
+    } else if (first & 0xFE) == 0xFC {
+        extra = 5
+        mask = 0x01
+    } else if first == 0xFE {
+        extra = 6
+        mask = 0x00
+    } else {
+        return Result.Err(AudioError.InvalidData("invalid UTF-8 coded FLAC frame number".to_string()))
+    }
+    let mut val = first & mask
+    let mut i: usize = 0
+    while i < extra {
+        let b = br.read_byte()? as u64
+        if (b & 0xC0) != 0x80 {
+            return Result.Err(AudioError.InvalidData("invalid continuation byte in FLAC frame number".to_string()))
+        }
+        val = (val << 6) | (b & 0x3F)
+        i = i + 1
+    }
+    Result.Ok(val)
+}
+
+priv fn read_i64_signed(br: &mut BitReaderMsb, bits: u32): Result<i64, AudioError> {
+    if bits == 0 {
+        return Result.Ok(0)
+    }
+    let raw = br.read_u64(bits)?
+    if bits == 64 {
+        return Result.Ok(raw as i64)
+    }
+    let sign_bit: u64 = 1 as u64 << (bits - 1)
+    if (raw & sign_bit) != 0 {
+        let sub: u64 = (1 as u64 << bits) - raw
+        Result.Ok(-(sub as i64))
+    } else {
+        Result.Ok(raw as i64)
+    }
+}
+
+priv fn decode_residual(
+    br: &mut BitReaderMsb,
+    out: &mut List<i64>,
+    block_size: usize,
+    predictor_order: usize,
+): Result<(), AudioError> {
+    let coding_method = br.read_u32(2)?
+    if coding_method > 1 {
+        return Result.Err(AudioError.InvalidData(format("reserved FLAC residual coding method: {}", coding_method)))
+    }
+    let param_bits: u32 = if coding_method == 0 { 4 } else { 5 }
+    let escape_param: u32 = if coding_method == 0 { 15 } else { 31 }
+    let part_order = br.read_u32(4)?
+    let num_parts: usize = 1 << part_order
+    if block_size % num_parts != 0 {
+        return Result.Err(AudioError.InvalidData("FLAC block size not divisible by partition count".to_string()))
+    }
+    let part_samples = block_size >> part_order
+    if part_samples < predictor_order {
+        return Result.Err(AudioError.InvalidData("FLAC partition smaller than predictor order".to_string()))
+    }
+
+    let mut p: usize = 0
+    while p < num_parts {
+        let count = if p == 0 { part_samples - predictor_order } else { part_samples }
+        let param = br.read_u32(param_bits)?
+        if param == escape_param {
+            let raw_bits = br.read_u32(5)?
+            let mut i: usize = 0
+            while i < count {
+                if raw_bits == 0 {
+                    out.push(0)
+                } else {
+                    out.push(read_i64_signed(br, raw_bits)?)
+                }
+                i = i + 1
+            }
+        } else {
+            let mut i: usize = 0
+            while i < count {
+                let q = br.read_unary()? as u64
+                let r = if param > 0 { br.read_u32(param)? as u64 } else { 0 }
+                let folded = (q << param) | r
+                let val: i64 = if (folded & 1) != 0 { -((folded >> 1) as i64) - 1 } else { (folded >> 1) as i64 }
+                out.push(val)
+                i = i + 1
+            }
+        }
+        p = p + 1
+    }
+    Result.Ok(())
+}
+
+priv fn decode_subframe(
+    br: &mut BitReaderMsb,
+    block_size: usize,
+    bps: u32,
+): Result<List<i64>, AudioError> {
+    let pad = br.read_bit()?
+    if pad != 0 {
+        return Result.Err(AudioError.InvalidData("FLAC subframe padding bit is non-zero".to_string()))
+    }
+    let sub_type = br.read_u32(6)?
+    let has_wasted = br.read_bit()?
+    let mut wasted: u32 = 0
+    if has_wasted != 0 {
+        wasted = br.read_unary()? + 1
+    }
+    if wasted >= bps {
+        return Result.Err(AudioError.InvalidData("FLAC wasted bits exceed subframe sample width".to_string()))
+    }
+    let sub_bps = bps - wasted
+    let mut out = List<i64>.with_capacity(block_size)
+
+    if sub_type == 0 {
+        // CONSTANT
+        let val = read_i64_signed(br, sub_bps)?
+        let mut i: usize = 0
+        while i < block_size {
+            out.push(val)
+            i = i + 1
+        }
+    } else if sub_type == 1 {
+        // VERBATIM
+        let mut i: usize = 0
+        while i < block_size {
+            out.push(read_i64_signed(br, sub_bps)?)
+            i = i + 1
+        }
+    } else if sub_type >= 8 && sub_type <= 12 {
+        // FIXED order 0..=4
+        let order = (sub_type - 8) as usize
+        if order > block_size {
+            return Result.Err(AudioError.InvalidData("FLAC FIXED order exceeds block size".to_string()))
+        }
+        let mut i: usize = 0
+        while i < order {
+            out.push(read_i64_signed(br, sub_bps)?)
+            i = i + 1
+        }
+        decode_residual(br, &mut out, block_size, order)?
+        let mut n = order
+        while n < block_size {
+            let pred: i64 = if order == 0 {
+                0
+            } else if order == 1 {
+                out[n - 1]
+            } else if order == 2 {
+                2 * out[n - 1] - out[n - 2]
+            } else if order == 3 {
+                3 * out[n - 1] - 3 * out[n - 2] + out[n - 3]
+            } else {
+                4 * out[n - 1] - 6 * out[n - 2] + 4 * out[n - 3] - out[n - 4]
+            }
+            out[n] = out[n] + pred
+            n = n + 1
+        }
+    } else if sub_type >= 32 {
+        // LPC order 1..=32
+        let order = ((sub_type & 31) + 1) as usize
+        if order > block_size {
+            return Result.Err(AudioError.InvalidData("FLAC LPC order exceeds block size".to_string()))
+        }
+        let mut i: usize = 0
+        while i < order {
+            out.push(read_i64_signed(br, sub_bps)?)
+            i = i + 1
+        }
+        let prec_raw = br.read_u32(4)?
+        if prec_raw == 15 {
+            return Result.Err(AudioError.InvalidData("invalid FLAC LPC coefficient precision (15)".to_string()))
+        }
+        let qlp_prec = prec_raw + 1
+        let qlp_shift = br.read_i32(5)?
+        let mut coeffs = List<i64>.with_capacity(order)
+        let mut k: usize = 0
+        while k < order {
+            coeffs.push(read_i64_signed(br, qlp_prec)?)
+            k = k + 1
+        }
+        decode_residual(br, &mut out, block_size, order)?
+        let mut n = order
+        while n < block_size {
+            let mut sum: i64 = 0
+            let mut j: usize = 0
+            while j < order {
+                sum = sum + coeffs[j] * out[n - 1 - j]
+                j = j + 1
+            }
+            let pred = if qlp_shift >= 0 { sum >> (qlp_shift as u32) } else { sum << ((-qlp_shift) as u32) }
+            out[n] = out[n] + pred
+            n = n + 1
+        }
+    } else {
+        return Result.Err(AudioError.InvalidData(format("reserved FLAC subframe type: {}", sub_type)))
+    }
+
+    if wasted > 0 {
+        let mut i: usize = 0
+        while i < out.len() {
+            out[i] = out[i] << wasted
+            i = i + 1
+        }
+    }
+    Result.Ok(out)
+}
+
+/// Parses FLAC headers (`STREAMINFO`, `VORBIS_COMMENT`, `SEEKTABLE`) and returns metadata plus audio data offset.
+fn parse_flac_headers(data: [u8]): Result<(FlacStreamInfo, AudioMetadata, List<FlacSeekPoint>, usize), AudioError> {
+    let start = skip_id3v2(data)
+    if start + 4 > data.len()
+        || data[start] != 102
+        || data[start + 1] != 76
+        || data[start + 2] != 97
+        || data[start + 3] != 67 {
+        return Result.Err(AudioError.InvalidData("missing fLaC stream marker".to_string()))
+    }
+    let mut pos = start + 4
+    let mut have_info = false
+    let mut info = FlacStreamInfo {
+        min_block_size: 0,
+        max_block_size: 0,
+        min_frame_size: 0,
+        max_frame_size: 0,
+        sample_rate: 0,
+        channels: 0,
+        bits_per_sample: 0,
+        total_samples: 0,
+        md5: [0; 16],
+    }
+    let mut metadata = AudioMetadata.empty()
+    let mut seeks = List<FlacSeekPoint>.new()
+
+    loop {
+        if pos + 4 > data.len() {
+            return Result.Err(AudioError.UnexpectedEof("truncated FLAC metadata block header".to_string()))
+        }
+        let header = data[pos]
+        let is_last = (header & 0x80) != 0
+        let block_type = header & 0x7F
+        let block_len = read_u24_be(data, pos + 1) as usize
+        pos = pos + 4
+        if pos + block_len > data.len() {
+            return Result.Err(AudioError.UnexpectedEof("truncated FLAC metadata block body".to_string()))
+        }
+        if block_type == 0 {
+            if block_len < 34 {
+                return Result.Err(AudioError.InvalidData("FLAC STREAMINFO shorter than 34 bytes".to_string()))
+            }
+            let min_bs = read_u16_be(data, pos)
+            let max_bs = read_u16_be(data, pos + 2)
+            let min_fs = read_u24_be(data, pos + 4)
+            let max_fs = read_u24_be(data, pos + 7)
+            let b10 = data[pos + 10] as u32
+            let b11 = data[pos + 11] as u32
+            let b12 = data[pos + 12] as u32
+            let b13 = data[pos + 13] as u32
+            let sr = (b10 << 12) | (b11 << 4) | (b12 >> 4)
+            let ch = (((b12 >> 1) & 0x07) + 1) as u16
+            let bps = ((((b12 & 1) << 4) | (b13 >> 4)) + 1) as u16
+            let ts_hi = (b13 & 0x0F) as u64
+            let ts_lo =
+                ((data[pos + 14] as u64) << 24) |
+                ((data[pos + 15] as u64) << 16) |
+                ((data[pos + 16] as u64) << 8) |
+                (data[pos + 17] as u64)
+            let mut md5: [u8; 16] = [0; 16]
+            let mut m: usize = 0
+            while m < 16 {
+                md5[m] = data[pos + 18 + m]
+                m = m + 1
+            }
+            if sr == 0 || ch == 0 || bps < 4 || bps > 32 {
+                return Result.Err(AudioError.InvalidData("invalid FLAC STREAMINFO parameters".to_string()))
+            }
+            info = FlacStreamInfo {
+                min_block_size: min_bs,
+                max_block_size: max_bs,
+                min_frame_size: min_fs,
+                max_frame_size: max_fs,
+                sample_rate: sr,
+                channels: ch,
+                bits_per_sample: bps,
+                total_samples: (ts_hi << 32) | ts_lo,
+                md5: md5,
+            }
+            have_info = true
+        } else if block_type == 3 {
+            let mut sp = pos
+            while sp + 18 <= pos + block_len {
+                seeks.push(
+                    FlacSeekPoint {
+                        sample_number: read_u64_be(data, sp),
+                        stream_offset: read_u64_be(data, sp + 8),
+                        frame_samples: read_u16_be(data, sp + 16),
+                    },
+                )
+                sp = sp + 18
+            }
+        } else if block_type == 4 {
+            parse_vorbis_comment(data[pos..(pos + block_len)], &mut metadata)
+        }
+        pos = pos + block_len
+        if is_last {
+            break
+        }
+    }
+
+    if !have_info {
+        return Result.Err(AudioError.InvalidData("FLAC missing STREAMINFO block".to_string()))
+    }
+    Result.Ok((info, metadata, seeks, pos))
+}
+
+/// Decodes a native FLAC bitstream into an `AudioBuffer`.
+///
+/// Verifies both per-frame CRC-8 headers and CRC-16 footers (RFC 9639).
+///
+/// ```carrot
+/// use audio.flac.decode_flac
+/// let bad = List<u8>.from([0, 1, 2, 3])
+/// assert(decode_flac(bad.as_slice()).is_err())
+/// ```
+fn decode_flac(data: [u8]): Result<AudioBuffer, AudioError> {
+    let (info, metadata, _seeks, audio_start) = parse_flac_headers(data)?
+    let mut owned = List<u8>.with_capacity(data.len())
+    let mut idx: usize = 0
+    while idx < data.len() {
+        owned.push(data[idx])
+        idx = idx + 1
+    }
+    let mut br = BitReaderMsb.from_list(owned, audio_start)
+    let est_samples = if info.total_samples > 0 && info.total_samples < 50000000 {
+        (info.total_samples as usize) * (info.channels as usize)
+    } else {
+        0
+    }
+    let mut samples = List<f32>.with_capacity(est_samples)
+    let mut frame_sr = info.sample_rate
+    let mut frame_ch = info.channels
+
+    while br.remaining_bits() >= 16 {
+        let frame_start = br.aligned_byte_pos()
+        if frame_start + 4 > br.bytes.len() {
+            break
+        }
+        let sync = br.read_u32(14)?
+        if sync != 0x3FFE {
+            return Result.Err(AudioError.InvalidData(format("invalid FLAC frame sync code: {sync}")))
+        }
+        let res0 = br.read_bit()?
+        if res0 != 0 {
+            return Result.Err(AudioError.InvalidData("FLAC reserved frame bit is non-zero".to_string()))
+        }
+        let _blocking = br.read_bit()?
+        let bs_code = br.read_u32(4)?
+        let sr_code = br.read_u32(4)?
+        let ch_assign = br.read_u32(4)?
+        let ss_code = br.read_u32(3)?
+        let res1 = br.read_bit()?
+        if res1 != 0 {
+            return Result.Err(AudioError.InvalidData("FLAC reserved sample size bit is non-zero".to_string()))
+        }
+        let _frame_num = read_utf8_coded_u64(&mut br)?
+
+        let block_size: usize = match bs_code {
+            0 => return Result.Err(AudioError.InvalidData("reserved FLAC block size code 0".to_string())),
+            1 => 192,
+            2 => 576,
+            3 => 1152,
+            4 => 2304,
+            5 => 4608,
+            6 => (br.read_byte()? as usize) + 1,
+            7 => (br.read_u32(16)? as usize) + 1,
+            _ => 256 << (bs_code - 8),
+        }
+
+        frame_sr = match sr_code {
+            0 => info.sample_rate,
+            1 => 88200,
+            2 => 176400,
+            3 => 192000,
+            4 => 8000,
+            5 => 16000,
+            6 => 22050,
+            7 => 24000,
+            8 => 32000,
+            9 => 44100,
+            10 => 48000,
+            11 => 96000,
+            12 => br.read_byte()? as u32 * 1000,
+            13 => br.read_u32(16)?,
+            14 => br.read_u32(16)? * 10,
+            _ => return Result.Err(AudioError.InvalidData("invalid FLAC sample rate code 15".to_string())),
+        }
+
+        let bps: u32 = match ss_code {
+            0 => info.bits_per_sample as u32,
+            1 => 8,
+            2 => 12,
+            3 => return Result.Err(AudioError.InvalidData("reserved FLAC sample size code 3".to_string())),
+            4 => 16,
+            5 => 20,
+            6 => 24,
+            7 => 32,
+            _ => info.bits_per_sample as u32,
+        }
+
+        let header_end = br.aligned_byte_pos()
+        let expected_crc8 = br.read_byte()?
+        let actual_crc8 = crc8_flac(br.bytes[frame_start..header_end])
+        if actual_crc8 != expected_crc8 {
+            return Result.Err(
+                AudioError.ChecksumMismatch(
+                    format("FLAC header CRC-8 mismatch: got {actual_crc8}, expected {expected_crc8}"),
+                ),
+            )
+        }
+
+        let channels: usize = if ch_assign < 8 {
+            (ch_assign + 1) as usize
+        } else if ch_assign <= 10 {
+            2
+        } else {
+            return Result.Err(AudioError.InvalidData(format("reserved FLAC channel assignment: {ch_assign}")))
+        }
+        frame_ch = channels as u16
+
+        let mut ch_samples = List<List<i64>>.with_capacity(channels)
+        let mut c: usize = 0
+        while c < channels {
+            let sub_bps = if (ch_assign == 8 && c == 1) || (ch_assign == 9 && c == 0) || (ch_assign == 10 && c == 1) {
+                bps + 1
+            } else {
+                bps
+            }
+            ch_samples.push(decode_subframe(&mut br, block_size, sub_bps)?)
+            c = c + 1
+        }
+
+        // Stereo decorrelation
+        if ch_assign == 8 {
+            // Left / Side
+            let mut i: usize = 0
+            while i < block_size {
+                let l = ch_samples[0][i]
+                let s = ch_samples[1][i]
+                ch_samples[1][i] = l - s
+                i = i + 1
+            }
+        } else if ch_assign == 9 {
+            // Side / Right
+            let mut i: usize = 0
+            while i < block_size {
+                let s = ch_samples[0][i]
+                let r = ch_samples[1][i]
+                ch_samples[0][i] = r + s
+                i = i + 1
+            }
+        } else if ch_assign == 10 {
+            // Mid / Side
+            let mut i: usize = 0
+            while i < block_size {
+                let m = ch_samples[0][i]
+                let s = ch_samples[1][i]
+                let mid = (m << 1) | (s & 1)
+                ch_samples[0][i] = (mid + s) >> 1
+                ch_samples[1][i] = (mid - s) >> 1
+                i = i + 1
+            }
+        }
+
+        // Align and verify CRC-16 footer
+        let payload_end = br.aligned_byte_pos()
+        let expected_crc16 = br.read_u32(16)? as u16
+        let actual_crc16 = crc16_flac(br.bytes[frame_start..payload_end])
+        if actual_crc16 != expected_crc16 {
+            return Result.Err(
+                AudioError.ChecksumMismatch(
+                    format("FLAC frame CRC-16 mismatch: got {actual_crc16}, expected {expected_crc16}"),
+                ),
+            )
+        }
+
+        // Normalize signed integer samples to f32 [-1.0, 1.0]
+        let scale: f64 = 1.0 / ((1 as u64 << (bps - 1)) as f64)
+        let mut i: usize = 0
+        while i < block_size {
+            let mut k: usize = 0
+            while k < channels {
+                samples.push(((ch_samples[k][i] as f64) * scale) as f32)
+                k = k + 1
+            }
+            i = i + 1
+        }
+    }
+
+    if info.total_samples > 0 {
+        let max_samples = (info.total_samples as usize) * (frame_ch as usize)
+        while samples.len() > max_samples {
+            let _ = samples.pop()
+        }
+    }
+
+    Result.Ok(
+        AudioBuffer {
+            sample_rate: frame_sr,
+            channels: frame_ch,
+            samples: samples,
+            metadata: metadata,
+        },
+    )
+}

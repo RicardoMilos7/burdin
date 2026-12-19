@@ -1,0 +1,425 @@
+// Raw Win32 WASAPI (`mmdeviceapi.h`, `audioclient.h`, `ksmedia.h`) ABI definitions for Carrot.
+// lint: allow-file(dead_code, non_pascal_case, non_snake_case, non_screaming_case)
+
+use com.GUID
+
+/// `EDataFlow`: audio endpoint rendering direction (`eRender`).
+const E_RENDER: i32 = 0
+/// `EDataFlow`: audio endpoint capture direction (`eCapture`).
+const E_CAPTURE: i32 = 1
+/// `EDataFlow`: both rendering and capture endpoints (`eAll`).
+const E_ALL: i32 = 2
+/// `ERole`: console audio role (`eConsole`).
+const E_CONSOLE: i32 = 0
+/// `ERole`: multimedia audio role (`eMultimedia`).
+const E_MULTIMEDIA: i32 = 1
+/// `ERole`: communications audio role (`eCommunications`).
+const E_COMMUNICATIONS: i32 = 2
+/// Active endpoint state (`DEVICE_STATE_ACTIVE`).
+const DEVICE_STATE_ACTIVE: u32 = 0x00000001
+/// Disabled endpoint state (`DEVICE_STATE_DISABLED`).
+const DEVICE_STATE_DISABLED: u32 = 0x00000002
+/// Not-present endpoint state (`DEVICE_STATE_NOTPRESENT`).
+const DEVICE_STATE_NOTPRESENT: u32 = 0x00000004
+/// Unplugged endpoint state (`DEVICE_STATE_UNPLUGGED`).
+const DEVICE_STATE_UNPLUGGED: u32 = 0x00000008
+/// Shared WASAPI stream mode (`AUDCLNT_SHAREMODE_SHARED`).
+const AUDCLNT_SHAREMODE_SHARED: i32 = 0
+/// Exclusive WASAPI stream mode (`AUDCLNT_SHAREMODE_EXCLUSIVE`).
+const AUDCLNT_SHAREMODE_EXCLUSIVE: i32 = 1
+/// WASAPI stream flag `AUDCLNT_STREAMFLAGS_CROSSPROCESS`.
+const AUDCLNT_STREAMFLAGS_CROSSPROCESS: u32 = 0x00010000
+/// WASAPI stream flag `AUDCLNT_STREAMFLAGS_LOOPBACK`.
+const AUDCLNT_STREAMFLAGS_LOOPBACK: u32 = 0x00020000
+/// WASAPI stream flag `AUDCLNT_STREAMFLAGS_EVENTCALLBACK`.
+const AUDCLNT_STREAMFLAGS_EVENTCALLBACK: u32 = 0x00040000
+/// WASAPI stream flag `AUDCLNT_STREAMFLAGS_NOPERSIST`.
+const AUDCLNT_STREAMFLAGS_NOPERSIST: u32 = 0x00080000
+/// WASAPI stream flag `AUDCLNT_STREAMFLAGS_RATEADJUST`.
+const AUDCLNT_STREAMFLAGS_RATEADJUST: u32 = 0x00100000
+/// WASAPI stream flag `AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY`.
+const AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY: u32 = 0x08000000
+/// WASAPI stream flag `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`.
+const AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM: u32 = 0x80000000
+/// WASAPI buffer flag `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`.
+const AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY: u32 = 0x00000001
+/// WASAPI buffer flag `AUDCLNT_BUFFERFLAGS_SILENT`.
+const AUDCLNT_BUFFERFLAGS_SILENT: u32 = 0x00000002
+/// WASAPI buffer flag `AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR`.
+const AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR: u32 = 0x00000004
+/// WASAPI `REFERENCE_TIME` ticks per second (100-nanosecond intervals).
+const REFTIMES_PER_SEC: i64 = 10000000
+/// WASAPI `REFERENCE_TIME` ticks per millisecond.
+const REFTIMES_PER_MILLISEC: i64 = 10000
+/// Channel mask constant `SPEAKER_FRONT_LEFT`.
+const SPEAKER_FRONT_LEFT: u32 = 0x1
+/// Channel mask constant `SPEAKER_FRONT_RIGHT`.
+const SPEAKER_FRONT_RIGHT: u32 = 0x2
+/// Channel mask constant `SPEAKER_FRONT_CENTER`.
+const SPEAKER_FRONT_CENTER: u32 = 0x4
+/// Channel mask constant `SPEAKER_LOW_FREQUENCY`.
+const SPEAKER_LOW_FREQUENCY: u32 = 0x8
+/// Channel mask constant `SPEAKER_BACK_LEFT`.
+const SPEAKER_BACK_LEFT: u32 = 0x10
+/// Channel mask constant `SPEAKER_BACK_RIGHT`.
+const SPEAKER_BACK_RIGHT: u32 = 0x20
+/// Channel mask constant `SPEAKER_SIDE_LEFT`.
+const SPEAKER_SIDE_LEFT: u32 = 0x200
+/// Channel mask constant `SPEAKER_SIDE_RIGHT`.
+const SPEAKER_SIDE_RIGHT: u32 = 0x400
+/// WASAPI `HRESULT` `RPC_E_CHANGED_MODE` (`0x80010106`).
+const RPC_E_CHANGED_MODE: i32 = -2147417850
+/// WASAPI `HRESULT` `AUDCLNT_E_DEVICE_INVALIDATED` (`0x88890004`).
+const AUDCLNT_E_DEVICE_INVALIDATED: i32 = -2004287484
+/// WASAPI `HRESULT` `AUDCLNT_E_UNSUPPORTED_FORMAT` (`0x88890008`).
+const AUDCLNT_E_UNSUPPORTED_FORMAT: i32 = -2004287480
+/// Storage access mode `STGM_READ`.
+const STGM_READ: u32 = 0
+/// `VARENUM` tag for UTF-16 null-terminated string pointer (`VT_LPWSTR`).
+const VT_LPWSTR: u16 = 31
+/// `IUnknown` COM vtable slot indices.
+const VTBL_IUNKNOWN_RELEASE: usize = 2
+/// `IMMDeviceEnumerator` COM vtable slot indices (after `IUnknown` slots 0..2).
+const VTBL_IMMDEVICE_ENUM_ENUM_AUDIO_ENDPOINTS: usize = 3
+const VTBL_IMMDEVICE_ENUM_GET_DEFAULT_ENDPOINT: usize = 4
+const VTBL_IMMDEVICE_ENUM_GET_DEVICE: usize = 5
+/// `IMMDeviceCollection` COM vtable slot indices.
+const VTBL_IMMDEVICE_COLL_GET_COUNT: usize = 3
+const VTBL_IMMDEVICE_COLL_ITEM: usize = 4
+/// `IMMDevice` COM vtable slot indices.
+const VTBL_IMMDEVICE_ACTIVATE: usize = 3
+const VTBL_IMMDEVICE_OPEN_PROPERTY_STORE: usize = 4
+const VTBL_IMMDEVICE_GET_ID: usize = 5
+const VTBL_IMMDEVICE_GET_STATE: usize = 6
+/// `IPropertyStore` COM vtable slot indices.
+const VTBL_IPROPERTYSTORE_GET_VALUE: usize = 5
+/// `IAudioClient` COM vtable slot indices.
+const VTBL_IAUDIO_CLIENT_INITIALIZE: usize = 3
+const VTBL_IAUDIO_CLIENT_GET_BUFFER_SIZE: usize = 4
+const VTBL_IAUDIO_CLIENT_GET_STREAM_LATENCY: usize = 5
+const VTBL_IAUDIO_CLIENT_GET_CURRENT_PADDING: usize = 6
+const VTBL_IAUDIO_CLIENT_IS_FORMAT_SUPPORTED: usize = 7
+const VTBL_IAUDIO_CLIENT_GET_MIX_FORMAT: usize = 8
+const VTBL_IAUDIO_CLIENT_GET_DEVICE_PERIOD: usize = 9
+const VTBL_IAUDIO_CLIENT_START: usize = 10
+const VTBL_IAUDIO_CLIENT_STOP: usize = 11
+const VTBL_IAUDIO_CLIENT_RESET: usize = 12
+const VTBL_IAUDIO_CLIENT_SET_EVENT_HANDLE: usize = 13
+const VTBL_IAUDIO_CLIENT_GET_SERVICE: usize = 14
+/// `IAudioRenderClient` COM vtable slot indices.
+const VTBL_IAUDIO_RENDER_GET_BUFFER: usize = 3
+const VTBL_IAUDIO_RENDER_RELEASE_BUFFER: usize = 4
+/// `IAudioCaptureClient` COM vtable slot indices.
+const VTBL_IAUDIO_CAPTURE_GET_BUFFER: usize = 3
+const VTBL_IAUDIO_CAPTURE_RELEASE_BUFFER: usize = 4
+const VTBL_IAUDIO_CAPTURE_GET_NEXT_PACKET_SIZE: usize = 5
+
+/// Platform type alias `REFERENCE_TIME` (100-ns units).
+type REFERENCE_TIME = i64
+
+/// C ABI struct `PROPERTYKEY` from `wtypes.h` (20 bytes, align 4).
+///
+/// ```carrot
+/// use windows.wasapi.PROPERTYKEY
+/// assert(PROPERTYKEY.size() == 20)
+/// ```
+struct PROPERTYKEY : Copy repr(C) {
+    fmtid: GUID,
+    pid: u32,
+}
+
+priv const PROPERTYKEY_SIZE_CHECK: () = if PROPERTYKEY.size() == 20 {} else {
+    panic("`PROPERTYKEY` must have size 20, as in the Windows SDK")
+}
+
+priv const PROPERTYKEY_ALIGN_CHECK: () = if PROPERTYKEY.align() == 4 {} else {
+    panic("`PROPERTYKEY` must have alignment 4, as in the Windows SDK")
+}
+
+/// C ABI layout of `PROPVARIANT` on 64-bit Windows (24 bytes, align 8) for reading `VT_LPWSTR`.
+///
+/// ```carrot
+/// use windows.wasapi.PROPVARIANT_LPWSTR
+/// assert(PROPVARIANT_LPWSTR.size() == 24)
+/// ```
+struct PROPVARIANT_LPWSTR : Copy repr(C) {
+    vt: u16,
+    wReserved1: u16,
+    wReserved2: u16,
+    wReserved3: u16,
+    pwszVal: CPtr<u16>,
+    extra: u64,
+}
+
+priv const PROPVARIANT_LPWSTR_SIZE_CHECK: () = if PROPVARIANT_LPWSTR.size() == 24 {} else {
+    panic("`PROPVARIANT_LPWSTR` must have size 24, as in the Windows SDK")
+}
+
+/// `PKEY_Device_FriendlyName` (`{A45C254E-DF1C-4EFD-8020-67D146A850E0}`, pid `14`).
+///
+/// ```carrot
+/// use windows.wasapi.pkey_device_friendly_name
+/// assert(pkey_device_friendly_name().pid == 14)
+/// ```
+fn pkey_device_friendly_name(): PROPERTYKEY {
+    PROPERTYKEY {
+        fmtid: GUID {
+            Data1: 0xA45C254E,
+            Data2: 0xDF1C,
+            Data3: 0x4EFD,
+            Data4: [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0],
+        },
+        pid: 14,
+    }
+}
+
+/// Reads method pointer `index` from a COM interface object's vtable.
+///
+/// ```carrot
+/// use windows.wasapi.vtable_slot
+/// extern "C" fn stub(_self: CPtr<CVoid>): u32 { 7 }
+/// unsafe {
+///     let mut vtbl: [CPtr<CVoid>; 1] = [stub as CPtr<CVoid>]
+///     let mut obj: CPtr<CPtr<CVoid>> = (&mut vtbl[0]) as CPtr<CPtr<CVoid>>
+///     let slot = vtable_slot((&mut obj) as CPtr<CVoid>, 0) as extern "C" fn(CPtr<CVoid>): u32
+///     assert_eq(slot((&mut obj) as CPtr<CVoid>), 7)
+/// }
+/// ```
+unsafe fn vtable_slot(obj: CPtr<CVoid>, index: usize): CPtr<CVoid> {
+    let vtbl_ptr = obj as CPtr<CPtr<CPtr<CVoid>>>
+    let vtbl = *vtbl_ptr
+    *(vtbl + index)
+}
+
+/// Calls `IUnknown::Release` (vtable slot 2) on a non-null COM interface pointer.
+///
+/// ```carrot
+/// use windows.wasapi.com_release
+/// unsafe {
+///     assert_eq(com_release(CPtr.null()), 0)
+/// }
+/// ```
+unsafe fn com_release(obj: CPtr<CVoid>): u32 {
+    if obj.is_null() {
+        return 0
+    }
+    let release_fn = vtable_slot(obj, VTBL_IUNKNOWN_RELEASE) as extern "C" fn(CPtr<CVoid>): u32
+    release_fn(obj)
+}
+
+extern "C" {
+    /// Raw C binding to `PropVariantClear` (`ole32.dll`).
+    fn PropVariantClear(pvar: CPtr<PROPVARIANT_LPWSTR>): i32
+}
+
+/// Packed 40-byte Win32 `WAVEFORMATEXTENSIBLE` layout matching `pshpack1.h`.
+///
+/// ```carrot
+/// use windows.wasapi.WAVEFORMATEXTENSIBLE_PACKED
+/// assert(WAVEFORMATEXTENSIBLE_PACKED.size() == 40)
+/// ```
+struct WAVEFORMATEXTENSIBLE_PACKED : Copy repr(C) {
+    bytes: [u8; 40],
+}
+
+priv const WAVEFORMATEXTENSIBLE_PACKED_SIZE_CHECK: () = if WAVEFORMATEXTENSIBLE_PACKED.size() == 40 {} else {
+    panic("`WAVEFORMATEXTENSIBLE_PACKED` must have size 40, as in the Windows SDK")
+}
+
+/// `CLSID_MMDeviceEnumerator` (`{BCDE0395-E52F-467C-8E3D-C4579291692E}`).
+///
+/// ```carrot
+/// use windows.wasapi.clsid_mm_device_enumerator
+/// assert(clsid_mm_device_enumerator().Data1 == 0xBCDE0395)
+/// ```
+fn clsid_mm_device_enumerator(): GUID {
+    GUID {
+        Data1: 0xBCDE0395,
+        Data2: 0xE52F,
+        Data3: 0x467C,
+        Data4: [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+    }
+}
+
+/// `IID_IMMDeviceEnumerator` (`{A95664D2-9614-4F35-A746-DE8DB63617E6}`).
+///
+/// ```carrot
+/// use windows.wasapi.iid_imm_device_enumerator
+/// assert(iid_imm_device_enumerator().Data1 == 0xA95664D2)
+/// ```
+fn iid_imm_device_enumerator(): GUID {
+    GUID {
+        Data1: 0xA95664D2,
+        Data2: 0x9614,
+        Data3: 0x4F35,
+        Data4: [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6],
+    }
+}
+
+/// `IID_IMMDeviceCollection` (`{0BD7A1BE-7A1A-44DB-8397-CC5392387B5E}`).
+///
+/// ```carrot
+/// use windows.wasapi.iid_imm_device_collection
+/// assert(iid_imm_device_collection().Data1 == 0x0BD7A1BE)
+/// ```
+fn iid_imm_device_collection(): GUID {
+    GUID {
+        Data1: 0x0BD7A1BE,
+        Data2: 0x7A1A,
+        Data3: 0x44DB,
+        Data4: [0x83, 0x97, 0xCC, 0x53, 0x92, 0x38, 0x7B, 0x5E],
+    }
+}
+
+/// `IID_IMMDevice` (`{D666063F-1587-4E43-81F1-B948E807363F}`).
+///
+/// ```carrot
+/// use windows.wasapi.iid_imm_device
+/// assert(iid_imm_device().Data1 == 0xD666063F)
+/// ```
+fn iid_imm_device(): GUID {
+    GUID {
+        Data1: 0xD666063F,
+        Data2: 0x1587,
+        Data3: 0x4E43,
+        Data4: [0x81, 0xF1, 0xB9, 0x48, 0xE8, 0x07, 0x36, 0x3F],
+    }
+}
+
+/// `IID_IAudioClient` (`{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}`).
+///
+/// ```carrot
+/// use windows.wasapi.iid_iaudio_client
+/// assert(iid_iaudio_client().Data1 == 0x1CB9AD4C)
+/// ```
+fn iid_iaudio_client(): GUID {
+    GUID {
+        Data1: 0x1CB9AD4C,
+        Data2: 0xDBFA,
+        Data3: 0x4C32,
+        Data4: [0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2],
+    }
+}
+
+/// `IID_IAudioRenderClient` (`{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}`).
+///
+/// ```carrot
+/// use windows.wasapi.iid_iaudio_render_client
+/// assert(iid_iaudio_render_client().Data1 == 0xF294ACFC)
+/// ```
+fn iid_iaudio_render_client(): GUID {
+    GUID {
+        Data1: 0xF294ACFC,
+        Data2: 0x3146,
+        Data3: 0x4483,
+        Data4: [0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2],
+    }
+}
+
+/// `IID_IAudioCaptureClient` (`{C8ADBD64-E71E-48A0-A4DE-185C395CD317}`).
+///
+/// ```carrot
+/// use windows.wasapi.iid_iaudio_capture_client
+/// assert(iid_iaudio_capture_client().Data1 == 0xC8ADBD64)
+/// ```
+fn iid_iaudio_capture_client(): GUID {
+    GUID {
+        Data1: 0xC8ADBD64,
+        Data2: 0xE71E,
+        Data3: 0x48A0,
+        Data4: [0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17],
+    }
+}
+
+/// `KSDATAFORMAT_SUBTYPE_PCM` (`{00000001-0000-0010-8000-00aa00389b71}`).
+///
+/// ```carrot
+/// use windows.wasapi.ksdataformat_subtype_pcm
+/// assert(ksdataformat_subtype_pcm().Data1 == 1)
+/// ```
+fn ksdataformat_subtype_pcm(): GUID {
+    GUID {
+        Data1: 0x00000001,
+        Data2: 0x0000,
+        Data3: 0x0010,
+        Data4: [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71],
+    }
+}
+
+/// `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` (`{00000003-0000-0010-8000-00aa00389b71}`).
+///
+/// ```carrot
+/// use windows.wasapi.ksdataformat_subtype_ieee_float
+/// assert(ksdataformat_subtype_ieee_float().Data1 == 3)
+/// ```
+fn ksdataformat_subtype_ieee_float(): GUID {
+    GUID {
+        Data1: 0x00000003,
+        Data2: 0x0000,
+        Data3: 0x0010,
+        Data4: [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71],
+    }
+}
+
+/// Encodes a 40-byte packed `WAVEFORMATEXTENSIBLE` descriptor with little-endian fields.
+///
+/// ```carrot
+/// use windows.wasapi.{encode_waveformatextensible, ksdataformat_subtype_ieee_float}
+/// let ext = encode_waveformatextensible(2, 48000, 32, 32, 3, ksdataformat_subtype_ieee_float())
+/// assert(ext.bytes[0] == 0xFE && ext.bytes[1] == 0xFF)
+/// ```
+fn encode_waveformatextensible(
+    channels: u16,
+    samples_per_sec: u32,
+    container_bits: u16,
+    valid_bits: u16,
+    channel_mask: u32,
+    sub_format: GUID,
+): WAVEFORMATEXTENSIBLE_PACKED {
+    let block_align: u16 = channels * (container_bits / 8)
+    let avg_bytes: u32 = samples_per_sec * (block_align as u32)
+    let mut b: [u8; 40] = [0; 40]
+    // WAVE_FORMAT_EXTENSIBLE = 0xFFFE
+    b[0] = 0xFE
+    b[1] = 0xFF
+    b[2] = (channels & 0xFF) as u8
+    b[3] = ((channels >> 8) & 0xFF) as u8
+    b[4] = (samples_per_sec & 0xFF) as u8
+    b[5] = ((samples_per_sec >> 8) & 0xFF) as u8
+    b[6] = ((samples_per_sec >> 16) & 0xFF) as u8
+    b[7] = ((samples_per_sec >> 24) & 0xFF) as u8
+    b[8] = (avg_bytes & 0xFF) as u8
+    b[9] = ((avg_bytes >> 8) & 0xFF) as u8
+    b[10] = ((avg_bytes >> 16) & 0xFF) as u8
+    b[11] = ((avg_bytes >> 24) & 0xFF) as u8
+    b[12] = (block_align & 0xFF) as u8
+    b[13] = ((block_align >> 8) & 0xFF) as u8
+    b[14] = (container_bits & 0xFF) as u8
+    b[15] = ((container_bits >> 8) & 0xFF) as u8
+    // cbSize = 22
+    b[16] = 22
+    b[17] = 0
+    // Samples.wValidBitsPerSample
+    b[18] = (valid_bits & 0xFF) as u8
+    b[19] = ((valid_bits >> 8) & 0xFF) as u8
+    // dwChannelMask
+    b[20] = (channel_mask & 0xFF) as u8
+    b[21] = ((channel_mask >> 8) & 0xFF) as u8
+    b[22] = ((channel_mask >> 16) & 0xFF) as u8
+    b[23] = ((channel_mask >> 24) & 0xFF) as u8
+    // SubFormat GUID (little-endian Data1/2/3 + raw Data4)
+    b[24] = (sub_format.Data1 & 0xFF) as u8
+    b[25] = ((sub_format.Data1 >> 8) & 0xFF) as u8
+    b[26] = ((sub_format.Data1 >> 16) & 0xFF) as u8
+    b[27] = ((sub_format.Data1 >> 24) & 0xFF) as u8
+    b[28] = (sub_format.Data2 & 0xFF) as u8
+    b[29] = ((sub_format.Data2 >> 8) & 0xFF) as u8
+    b[30] = (sub_format.Data3 & 0xFF) as u8
+    b[31] = ((sub_format.Data3 >> 8) & 0xFF) as u8
+    let mut i: usize = 0
+    while i < 8 {
+        b[32 + i] = sub_format.Data4[i]
+        i = i + 1
+    }
+    WAVEFORMATEXTENSIBLE_PACKED { bytes: b }
+}

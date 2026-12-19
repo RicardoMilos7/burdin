@@ -1,0 +1,114 @@
+// Raw Linux ALSA (`libasound` / `alsa/pcm.h`) C ABI bindings for Carrot.
+// lint: allow-file(dead_code, non_pascal_case, non_snake_case, non_screaming_case)
+
+/// ALSA stream direction: playback.
+const SND_PCM_STREAM_PLAYBACK: i32 = 0
+/// ALSA stream direction: capture.
+const SND_PCM_STREAM_CAPTURE: i32 = 1
+/// ALSA open flag: non-blocking mode.
+const SND_PCM_NONBLOCK: i32 = 0x0001
+/// ALSA open flag: async notification mode.
+const SND_PCM_ASYNC: i32 = 0x0002
+/// ALSA access mode: interleaved read/write.
+const SND_PCM_ACCESS_RW_INTERLEAVED: i32 = 3
+/// ALSA access mode: non-interleaved read/write.
+const SND_PCM_ACCESS_RW_NONINTERLEAVED: i32 = 4
+/// ALSA PCM format: signed 8-bit.
+const SND_PCM_FORMAT_S8: i32 = 0
+/// ALSA PCM format: unsigned 8-bit.
+const SND_PCM_FORMAT_U8: i32 = 1
+/// ALSA PCM format: signed 16-bit little-endian.
+const SND_PCM_FORMAT_S16_LE: i32 = 2
+/// ALSA PCM format: signed 16-bit big-endian.
+const SND_PCM_FORMAT_S16_BE: i32 = 3
+/// ALSA PCM format: signed 24-bit little-endian (in 32-bit container).
+const SND_PCM_FORMAT_S24_LE: i32 = 6
+/// ALSA PCM format: signed 32-bit little-endian.
+const SND_PCM_FORMAT_S32_LE: i32 = 10
+/// ALSA PCM format: IEEE float 32-bit little-endian.
+const SND_PCM_FORMAT_FLOAT_LE: i32 = 14
+/// ALSA PCM format: IEEE float 64-bit little-endian.
+const SND_PCM_FORMAT_FLOAT64_LE: i32 = 16
+/// ALSA PCM format: packed 24-bit signed little-endian (3 bytes).
+const SND_PCM_FORMAT_S24_3LE: i32 = 32
+/// ALSA PCM state constants (`snd_pcm_state_t`).
+const SND_PCM_STATE_OPEN: i32 = 0
+const SND_PCM_STATE_SETUP: i32 = 1
+const SND_PCM_STATE_PREPARED: i32 = 2
+const SND_PCM_STATE_RUNNING: i32 = 3
+const SND_PCM_STATE_XRUN: i32 = 4
+const SND_PCM_STATE_DRAINING: i32 = 5
+const SND_PCM_STATE_PAUSED: i32 = 6
+const SND_PCM_STATE_SUSPENDED: i32 = 7
+const SND_PCM_STATE_DISCONNECTED: i32 = 8
+/// ALSA negative error codes (`<errno.h>` negated on Linux).
+const SND_ERR_EPIPE: i64 = -32
+const SND_ERR_ESTRPIPE: i64 = -86
+const SND_ERR_EAGAIN: i64 = -11
+const SND_ERR_EBADFD: i64 = -77
+
+/// Returns the ALSA sample format byte width, or `0` if unknown.
+///
+/// ```carrot
+/// use linux.alsa.{SND_PCM_FORMAT_FLOAT_LE, snd_pcm_format_bytes}
+/// assert(snd_pcm_format_bytes(SND_PCM_FORMAT_FLOAT_LE) == 4)
+/// ```
+fn snd_pcm_format_bytes(fmt: i32): usize {
+    if fmt == SND_PCM_FORMAT_S8 || fmt == SND_PCM_FORMAT_U8 {
+        return 1
+    }
+    if fmt == SND_PCM_FORMAT_S16_LE || fmt == SND_PCM_FORMAT_S16_BE {
+        return 2
+    }
+    if fmt == SND_PCM_FORMAT_S24_3LE {
+        return 3
+    }
+    if fmt == SND_PCM_FORMAT_S24_LE || fmt == SND_PCM_FORMAT_S32_LE || fmt == SND_PCM_FORMAT_FLOAT_LE {
+        return 4
+    }
+    if fmt == SND_PCM_FORMAT_FLOAT64_LE {
+        return 8
+    }
+    0
+}
+
+extern "C" {
+    /// Raw C binding to `snd_pcm_open`.
+    fn snd_pcm_open(pcm: CPtr<CPtr<CVoid>>, name: CPtr<CChar>, stream: i32, mode: i32): i32
+    /// Raw C binding to `snd_pcm_close`.
+    fn snd_pcm_close(pcm: CPtr<CVoid>): i32
+    /// Raw C binding to `snd_pcm_set_params`.
+    fn snd_pcm_set_params(
+        pcm: CPtr<CVoid>,
+        format: i32,
+        access: i32,
+        channels: u32,
+        rate: u32,
+        soft_resample: i32,
+        latency: u32,
+    ): i32
+    /// Raw C binding to `snd_pcm_prepare`.
+    fn snd_pcm_prepare(pcm: CPtr<CVoid>): i32
+    /// Raw C binding to `snd_pcm_start`.
+    fn snd_pcm_start(pcm: CPtr<CVoid>): i32
+    /// Raw C binding to `snd_pcm_drain`.
+    fn snd_pcm_drain(pcm: CPtr<CVoid>): i32
+    /// Raw C binding to `snd_pcm_drop`.
+    fn snd_pcm_drop(pcm: CPtr<CVoid>): i32
+    /// Raw C binding to `snd_pcm_pause`.
+    fn snd_pcm_pause(pcm: CPtr<CVoid>, enable: i32): i32
+    /// Raw C binding to `snd_pcm_state`.
+    fn snd_pcm_state(pcm: CPtr<CVoid>): i32
+    /// Raw C binding to `snd_pcm_avail_update`.
+    fn snd_pcm_avail_update(pcm: CPtr<CVoid>): i64
+    /// Raw C binding to `snd_pcm_writei`.
+    fn snd_pcm_writei(pcm: CPtr<CVoid>, buffer: CPtr<CVoid>, size: u64): i64
+    /// Raw C binding to `snd_pcm_readi`.
+    fn snd_pcm_readi(pcm: CPtr<CVoid>, buffer: CPtr<CVoid>, size: u64): i64
+    /// Raw C binding to `snd_pcm_recover`.
+    fn snd_pcm_recover(pcm: CPtr<CVoid>, err: i32, silent: i32): i32
+    /// Raw C binding to `snd_pcm_wait`.
+    fn snd_pcm_wait(pcm: CPtr<CVoid>, timeout: i32): i32
+    /// Raw C binding to `snd_strerror`.
+    fn snd_strerror(errnum: i32): CPtr<CChar>
+}

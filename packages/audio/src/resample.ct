@@ -1,0 +1,335 @@
+// Sample-rate conversion: Linear, Cubic (Catmull-Rom), and bandlimited Windowed-Sinc resamplers.
+
+use errors.AudioError
+use types.AudioBuffer
+
+/// Resampling interpolation quality preset.
+enum ResampleQuality : Copy, Clone, Eq, Debug {
+    /// Fast linear interpolation between adjacent frames.
+    Linear,
+    /// Smooth 4-point Catmull-Rom cubic interpolation.
+    Cubic,
+    /// Bandlimited Blackman-windowed sinc interpolation (16-tap half-kernel, anti-aliasing when downsampling).
+    WindowedSinc,
+}
+
+priv fn sinc(x: f64): f64 {
+    if x.abs() < 0.000000001 {
+        return 1.0
+    }
+    let px = f64.PI * x
+    px.sin() / px
+}
+
+priv fn blackman_window(n: f64, half_width: f64): f64 {
+    let t = (n + half_width) / (2.0 * half_width)
+    if t <= 0.0 || t >= 1.0 {
+        return 0.0
+    }
+    let two_pi_t = 2.0 * f64.PI * t
+    0.42 - 0.5 * two_pi_t.cos() + 0.08 * (2.0 * two_pi_t).cos()
+}
+
+priv fn sample_clamped(samples: [f32], ch: usize, frames: usize, idx: i64, channel: usize): f64 {
+    if frames == 0 {
+        return 0.0
+    }
+    let clamped = if idx < 0 { 0 as usize } else if idx >= (frames as i64) { frames - 1 } else { idx as usize }
+    samples[clamped * ch + channel] as f64
+}
+
+priv fn interp_cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64): f64 {
+    let a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3
+    let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3
+    let c = -0.5 * p0 + 0.5 * p2
+    let d = p1
+    ((a * t + b) * t + c) * t + d
+}
+
+/// Resamples an `AudioBuffer` to `target_rate` Hz using the chosen quality preset.
+///
+/// ```carrot
+/// use audio.AudioBuffer
+/// use audio.resample.{ResampleQuality, resample}
+/// let src = AudioBuffer.sine(440.0, 0.1, 48000, 1, 0.5)
+/// let dst = resample(&src, 24000, ResampleQuality.WindowedSinc).unwrap()
+/// assert_eq(dst.sample_rate, 24000)
+/// assert_eq(dst.frame_count(), 2400)
+/// ```
+fn resample(buf: &AudioBuffer, target_rate: u32, quality: ResampleQuality): Result<AudioBuffer, AudioError> {
+    if buf.sample_rate == 0 || target_rate == 0 || target_rate > 1048576 {
+        return Result.Err(AudioError.InvalidParameter(format("invalid target sample rate: {}", target_rate)))
+    }
+    if buf.channels == 0 {
+        return Result.Err(AudioError.InvalidParameter("buffer has zero channels".to_string()))
+    }
+    if buf.sample_rate == target_rate || buf.frame_count() == 0 {
+        let mut copy = (*buf).clone()
+        copy.sample_rate = target_rate
+        return Result.Ok(copy)
+    }
+
+    let src_frames = buf.frame_count()
+    let ch = buf.channels as usize
+    let ratio = (buf.sample_rate as f64) / (target_rate as f64)
+    let dst_frames = (
+        ((src_frames as u128) * (target_rate as u128) + ((buf.sample_rate as u128) / 2)) / (buf.sample_rate as u128)
+    ) as usize
+    let mut out = List<f32>.with_capacity(dst_frames * ch)
+
+    let cutoff: f64 = if target_rate < buf.sample_rate { (target_rate as f64) / (buf.sample_rate as f64) } else { 1.0 }
+    let half_taps: i64 = match quality {
+        ResampleQuality.WindowedSinc => if cutoff < 1.0 {
+            let scaled = (16.0 / cutoff + 0.5) as i64
+            if scaled > 48 {
+                48
+            } else {
+                scaled
+            }
+        } else {
+            16
+        }
+        _ => 2,
+    }
+    let half_w = half_taps as f64
+
+    let src_slice = buf.samples.as_slice()
+    let mut f: usize = 0
+    while f < dst_frames {
+        let pos = (f as f64) * ratio
+        let base = pos.floor() as i64
+        let frac = pos - (base as f64)
+        match quality {
+            ResampleQuality.Linear => {
+                let mut c: usize = 0
+                while c < ch {
+                    let s0 = sample_clamped(src_slice, ch, src_frames, base, c)
+                    let s1 = sample_clamped(src_slice, ch, src_frames, base + 1, c)
+                    out.push((s0 + (s1 - s0) * frac) as f32)
+                    c = c + 1
+                }
+            }
+            ResampleQuality.Cubic => {
+                let mut c: usize = 0
+                while c < ch {
+                    let p0 = sample_clamped(src_slice, ch, src_frames, base - 1, c)
+                    let p1 = sample_clamped(src_slice, ch, src_frames, base, c)
+                    let p2 = sample_clamped(src_slice, ch, src_frames, base + 1, c)
+                    let p3 = sample_clamped(src_slice, ch, src_frames, base + 2, c)
+                    out.push(interp_cubic(p0, p1, p2, p3, frac) as f32)
+                    c = c + 1
+                }
+            }
+            ResampleQuality.WindowedSinc => {
+                // Precompute kernel weights once across all channels for this output frame.
+                let mut c: usize = 0
+                while c < ch {
+                    let mut sum: f64 = 0.0
+                    let mut wsum: f64 = 0.0
+                    let mut k: i64 = -half_taps + 1
+                    while k <= half_taps {
+                        let d = (k as f64) - frac
+                        let w = sinc(d * cutoff) * blackman_window(d, half_w)
+                        sum = sum + sample_clamped(src_slice, ch, src_frames, base + k, c) * w
+                        wsum = wsum + w
+                        k = k + 1
+                    }
+                    let val = if wsum.abs() > 0.000000001 { sum / wsum } else { 0.0 }
+                    out.push(val as f32)
+                    c = c + 1
+                }
+            }
+        }
+        f = f + 1
+    }
+
+    Result.Ok(
+        AudioBuffer {
+            sample_rate: target_rate,
+            channels: buf.channels,
+            samples: out,
+            metadata: buf.metadata.clone(),
+        },
+    )
+}
+
+/// Stateful streaming resampler that maintains phase and overlap history across chunks.
+///
+/// ```carrot
+/// use audio.resample.{ResampleQuality, Resampler}
+/// let mut r = Resampler.new(1, 48000, 24000, ResampleQuality.Linear).unwrap()
+/// let input = List<f32>.from([0.0, 0.25, 0.5, 0.75, 1.0, 0.75, 0.5, 0.25])
+/// let out = r.process(input.as_slice())
+/// assert(out.len() >= 3)
+/// ```
+struct Resampler {
+    channels: u16,
+    src_rate: u32,
+    dst_rate: u32,
+    quality: ResampleQuality,
+    ratio: f64,
+    phase: f64,
+    half_taps: usize,
+    history: List<f32>,
+    history_frames: usize,
+}
+
+Resampler {
+    /// Creates a streaming resampler from `src_rate` Hz to `dst_rate` Hz.
+    fn new(channels: u16, src_rate: u32, dst_rate: u32, quality: ResampleQuality): Result<Resampler, AudioError> {
+        if channels == 0 || channels > 32 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid channel count: {}", channels)))
+        }
+        if src_rate == 0 || dst_rate == 0 {
+            return Result.Err(AudioError.InvalidParameter("sample rates must be non-zero".to_string()))
+        }
+        let half_taps: usize = match quality {
+            ResampleQuality.Linear => 1,
+            ResampleQuality.Cubic => 2,
+            ResampleQuality.WindowedSinc => 16,
+        }
+        let hist_frames = half_taps * 2
+        let mut hist = List<f32>.with_capacity(hist_frames * (channels as usize))
+        let mut i: usize = 0
+        while i < hist_frames * (channels as usize) {
+            hist.push(0.0)
+            i = i + 1
+        }
+        Result.Ok(
+            Resampler {
+                channels: channels,
+                src_rate: src_rate,
+                dst_rate: dst_rate,
+                quality: quality,
+                ratio: (src_rate as f64) / (dst_rate as f64),
+                phase: 0.0,
+                half_taps: half_taps,
+                history: hist,
+                history_frames: hist_frames,
+            },
+        )
+    }
+
+    /// Clears overlap history and resets fractional phase to zero.
+    fn reset(&mut self) {
+        self.phase = 0.0
+        let mut i: usize = 0
+        while i < self.history.len() {
+            self.history[i] = 0.0
+            i = i + 1
+        }
+    }
+
+    /// Processes an interleaved input chunk and returns the resampled interleaved output.
+    fn process(&mut self, input: [f32]): List<f32> {
+        let ch = self.channels as usize
+        let in_frames = input.len() / ch
+        let est = ((in_frames as f64) / self.ratio + 4.0) as usize
+        let mut out = List<f32>.with_capacity(est * ch)
+        let _ = self.process_into(input, &mut out)
+        out
+    }
+
+    /// Appends resampled output frames to `out`, returning the number of frames produced.
+    fn process_into(&mut self, input: [f32], out: &mut List<f32>): usize {
+        let ch = self.channels as usize
+        let in_frames = input.len() / ch
+        if in_frames == 0 {
+            return 0
+        }
+        let hist_f = self.history_frames
+        let total_f = hist_f + in_frames
+        let half = self.half_taps as i64
+        let cutoff: f64 = if self.dst_rate < self.src_rate {
+            (self.dst_rate as f64) / (self.src_rate as f64)
+        } else {
+            1.0
+        }
+        let half_w = half as f64
+        let mut produced: usize = 0
+        let mut pos = self.phase
+        let max_pos = (total_f as f64) - (half as f64) - 1.0
+        let hist_base = hist_f as i64
+        while pos < max_pos {
+            let base = pos.floor() as i64
+            let frac = pos - (base as f64)
+            let mut c: usize = 0
+            while c < ch {
+                let sample = match self.quality {
+                    ResampleQuality.Linear => {
+                        let s0 = self.get_combined(input, ch, hist_f, base, c)
+                        let s1 = self.get_combined(input, ch, hist_f, base + 1, c)
+                        s0 + (s1 - s0) * frac
+                    }
+                    ResampleQuality.Cubic => {
+                        let p0 = self.get_combined(input, ch, hist_f, base - 1, c)
+                        let p1 = self.get_combined(input, ch, hist_f, base, c)
+                        let p2 = self.get_combined(input, ch, hist_f, base + 1, c)
+                        let p3 = self.get_combined(input, ch, hist_f, base + 2, c)
+                        interp_cubic(p0, p1, p2, p3, frac)
+                    }
+                    ResampleQuality.WindowedSinc => {
+                        let mut sum: f64 = 0.0
+                        let mut wsum: f64 = 0.0
+                        let mut k: i64 = -half + 1
+                        while k <= half {
+                            let d = (k as f64) - frac
+                            let w = sinc(d * cutoff) * blackman_window(d, half_w)
+                            sum = sum + self.get_combined(input, ch, hist_f, base + k, c) * w
+                            wsum = wsum + w
+                            k = k + 1
+                        }
+                        if wsum.abs() > 0.000000001 {
+                            sum / wsum
+                        } else {
+                            0.0
+                        }
+                    }
+                }
+                out.push(sample as f32)
+                c = c + 1
+            }
+            produced = produced + 1
+            pos = pos + self.ratio
+        }
+        // Shift the last `hist_f` frames into history and rebase phase.
+        let mut h: usize = 0
+        while h < hist_f {
+            let src_idx = (total_f - hist_f + h) as i64
+            let mut c: usize = 0
+            while c < ch {
+                let v = if src_idx < hist_base {
+                    self.history[(src_idx as usize) * ch + c]
+                } else {
+                    input[((src_idx - hist_base) as usize) * ch + c]
+                }
+                self.history[h * ch + c] = v
+                c = c + 1
+            }
+            h = h + 1
+        }
+        self.phase = pos - (in_frames as f64)
+        if self.phase < (half as f64) - 1.0 && hist_f > 0 {
+            if self.phase < 0.0 {
+                self.phase = 0.0
+            }
+        }
+        produced
+    }
+
+    priv fn get_combined(&self, input: [f32], ch: usize, hist_f: usize, idx: i64, c: usize): f64 {
+        if idx < 0 {
+            return self.history[c] as f64
+        }
+        let ui = idx as usize
+        if ui < hist_f {
+            return self.history[ui * ch + c] as f64
+        }
+        let rel = ui - hist_f
+        let in_frames = input.len() / ch
+        if rel >= in_frames {
+            return input[(in_frames - 1) * ch + c] as f64
+        }
+        input[rel * ch + c] as f64
+    }
+}

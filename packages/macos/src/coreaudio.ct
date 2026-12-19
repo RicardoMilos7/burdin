@@ -1,0 +1,301 @@
+// Raw macOS Core Audio / AudioToolbox C ABI bindings for Carrot.
+// lint: allow-file(dead_code, non_pascal_case, non_snake_case, non_screaming_case)
+
+/// Core Audio FourCC `'lpcm'` (`0x6C70636D`).
+const kAudioFormatLinearPCM: u32 = 0x6C70636D
+/// Core Audio linear PCM format flags.
+const kAudioFormatFlagIsFloat: u32 = 1 << 0
+const kAudioFormatFlagIsBigEndian: u32 = 1 << 1
+const kAudioFormatFlagIsSignedInteger: u32 = 1 << 2
+const kAudioFormatFlagIsPacked: u32 = 1 << 3
+const kAudioFormatFlagIsAlignedHigh: u32 = 1 << 4
+const kAudioFormatFlagIsNonInterleaved: u32 = 1 << 5
+const kAudioFormatFlagsNativeEndian: u32 = 0
+/// Core Audio HAL system object ID (`kAudioObjectSystemObject`).
+const kAudioObjectSystemObject: u32 = 1
+/// Core Audio property scopes.
+const kAudioObjectPropertyScopeGlobal: u32 = 0x676C6F62
+const kAudioObjectPropertyScopeInput: u32 = 0x696E7074
+const kAudioObjectPropertyScopeOutput: u32 = 0x6F757470
+const kAudioObjectPropertyElementMain: u32 = 0
+/// Core Audio hardware property selectors.
+const kAudioHardwarePropertyDevices: u32 = 0x64657623
+const kAudioHardwarePropertyDefaultInputDevice: u32 = 0x64496E20
+const kAudioHardwarePropertyDefaultOutputDevice: u32 = 0x644F7574
+/// Core Audio device property selectors.
+const kAudioDevicePropertyDeviceNameCFString: u32 = 0x6C6E616D
+const kAudioDevicePropertyStreams: u32 = 0x73746D23
+const kAudioDevicePropertyStreamConfiguration: u32 = 0x736C6179
+const kAudioDevicePropertyNominalSampleRate: u32 = 0x6E737274
+const kAudioDevicePropertyAvailableNominalSampleRates: u32 = 0x6E737223
+const kAudioDevicePropertyBufferFrameSize: u32 = 0x6673697A
+/// Core Audio `AudioQueueParameterID` for linear output volume (`kAudioQueueParam_Volume`).
+const kAudioQueueParam_Volume: u32 = 1
+/// Core Audio OSStatus success constant.
+const noErr: i32 = 0
+/// Platform type alias `AudioObjectID`.
+type AudioObjectID = u32
+/// Platform type alias `OSStatus`.
+type OSStatus = i32
+
+/// C ABI struct `AudioStreamBasicDescription` (40 bytes, align 8).
+///
+/// ```carrot
+/// use macos.coreaudio.AudioStreamBasicDescription
+/// assert(AudioStreamBasicDescription.size() == 40)
+/// ```
+struct AudioStreamBasicDescription : Copy repr(C) {
+    mSampleRate: f64,
+    mFormatID: u32,
+    mFormatFlags: u32,
+    mBytesPerPacket: u32,
+    mFramesPerPacket: u32,
+    mBytesPerFrame: u32,
+    mChannelsPerFrame: u32,
+    mBitsPerChannel: u32,
+    mReserved: u32,
+}
+
+priv const ASBD_SIZE_CHECK: () = if AudioStreamBasicDescription.size() == 40 {} else {
+    panic("`AudioStreamBasicDescription` must have size 40, as in CoreAudioTypes.h")
+}
+
+priv const ASBD_ALIGN_CHECK: () = if AudioStreamBasicDescription.align() == 8 {} else {
+    panic("`AudioStreamBasicDescription` must have alignment 8, as in CoreAudioTypes.h")
+}
+
+/// C ABI struct `AudioBuffer` (16 bytes, align 8).
+///
+/// ```carrot
+/// use macos.coreaudio.AudioBuffer
+/// assert(AudioBuffer.size() == 16)
+/// ```
+struct AudioBuffer : Copy repr(C) {
+    mNumberChannels: u32,
+    mDataByteSize: u32,
+    mData: CPtr<CVoid>,
+}
+
+priv const AUDIO_BUFFER_SIZE_CHECK: () = if AudioBuffer.size() == 16 {} else {
+    panic("`AudioBuffer` must have size 16, as in CoreAudioTypes.h")
+}
+
+/// C ABI struct `AudioBufferList` (single-buffer layout: 24 bytes, align 8).
+///
+/// ```carrot
+/// use macos.coreaudio.AudioBufferList
+/// assert(AudioBufferList.size() == 24)
+/// ```
+struct AudioBufferList : Copy repr(C) {
+    mNumberBuffers: u32,
+    mPad: u32,
+    mBuffers: [AudioBuffer; 1],
+}
+
+priv const AUDIO_BUFFER_LIST_SIZE_CHECK: () = if AudioBufferList.size() == 24 {} else {
+    panic("`AudioBufferList` must have size 24, as in CoreAudioTypes.h")
+}
+
+/// C ABI struct `AudioObjectPropertyAddress` (12 bytes, align 4).
+///
+/// ```carrot
+/// use macos.coreaudio.AudioObjectPropertyAddress
+/// assert(AudioObjectPropertyAddress.size() == 12)
+/// ```
+struct AudioObjectPropertyAddress : Copy repr(C) {
+    mSelector: u32,
+    mScope: u32,
+    mElement: u32,
+}
+
+priv const AOPA_SIZE_CHECK: () = if AudioObjectPropertyAddress.size() == 12 {} else {
+    panic("`AudioObjectPropertyAddress` must have size 12, as in AudioHardwareBase.h")
+}
+
+/// C ABI struct `AudioValueRange` (16 bytes, align 8).
+///
+/// ```carrot
+/// use macos.coreaudio.AudioValueRange
+/// assert(AudioValueRange.size() == 16)
+/// ```
+struct AudioValueRange : Copy repr(C) {
+    mMinimum: f64,
+    mMaximum: f64,
+}
+
+priv const AUDIO_VALUE_RANGE_SIZE_CHECK: () = if AudioValueRange.size() == 16 {} else {
+    panic("`AudioValueRange` must have size 16, as in CoreAudioTypes.h")
+}
+
+/// C ABI struct `SMPTETime` (24 bytes, align 4).
+///
+/// ```carrot
+/// use macos.coreaudio.SMPTETime
+/// assert(SMPTETime.size() == 24)
+/// ```
+struct SMPTETime : Copy repr(C) {
+    mSubframes: i16,
+    mSubframeDivisor: i16,
+    mCounter: u32,
+    mType: u32,
+    mFlags: u32,
+    mHours: i16,
+    mMinutes: i16,
+    mSeconds: i16,
+    mFrames: i16,
+}
+
+priv const SMPTE_TIME_SIZE_CHECK: () = if SMPTETime.size() == 24 {} else {
+    panic("`SMPTETime` must have size 24, as in CoreAudioTypes.h")
+}
+
+/// C ABI struct `AudioTimeStamp` (64 bytes, align 8).
+///
+/// ```carrot
+/// use macos.coreaudio.AudioTimeStamp
+/// assert(AudioTimeStamp.size() == 64)
+/// ```
+struct AudioTimeStamp : Copy repr(C) {
+    mSampleTime: f64,
+    mHostTime: u64,
+    mRateScalar: f64,
+    mWordClockTime: u64,
+    mSMPTETime: SMPTETime,
+    mFlags: u32,
+    mReserved: u32,
+}
+
+priv const AUDIO_TIMESTAMP_SIZE_CHECK: () = if AudioTimeStamp.size() == 64 {} else {
+    panic("`AudioTimeStamp` must have size 64, as in CoreAudioTypes.h")
+}
+
+/// C ABI struct `AudioQueueBuffer` (56 bytes, align 8 on 64-bit Darwin).
+///
+/// ```carrot
+/// use macos.coreaudio.AudioQueueBuffer
+/// assert(AudioQueueBuffer.size() == 56)
+/// ```
+struct AudioQueueBuffer : Copy repr(C) {
+    mAudioDataBytesCapacity: u32,
+    mAudioData: CPtr<CVoid>,
+    mAudioDataByteSize: u32,
+    mUserData: CPtr<CVoid>,
+    mPacketDescriptionCapacity: u32,
+    mPacketDescriptions: CPtr<CVoid>,
+    mPacketDescriptionCount: u32,
+}
+
+priv const AUDIO_QUEUE_BUFFER_SIZE_CHECK: () = if AudioQueueBuffer.size() == 56 {} else {
+    panic("`AudioQueueBuffer` must have size 56, as in AudioQueue.h")
+}
+
+/// AudioQueue output buffer callback signature (`AudioQueueOutputCallback`).
+type AudioQueueOutputCallback = extern "C" fn(CPtr<CVoid>, CPtr<CVoid>, CPtr<AudioQueueBuffer>)
+/// AudioQueue input buffer callback signature (`AudioQueueInputCallback`).
+type AudioQueueInputCallback = extern "C" fn(
+    CPtr<CVoid>,
+    CPtr<CVoid>,
+    CPtr<AudioQueueBuffer>,
+    CPtr<AudioTimeStamp>,
+    u32,
+    CPtr<CVoid>,
+)
+
+/// Builds a packed interleaved linear PCM `AudioStreamBasicDescription`.
+///
+/// ```carrot
+/// use macos.coreaudio.{kAudioFormatLinearPCM, lpcm_asbd}
+/// let desc = lpcm_asbd(48000.0, 2, 32, true)
+/// assert(desc.mFormatID == kAudioFormatLinearPCM)
+/// assert(desc.mBytesPerFrame == 8)
+/// ```
+fn lpcm_asbd(sample_rate: f64, channels: u32, bits_per_channel: u32, is_float: bool): AudioStreamBasicDescription {
+    let bytes_per_frame = channels * (bits_per_channel / 8)
+    let flags = if is_float {
+        kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked
+    } else {
+        kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked
+    }
+    AudioStreamBasicDescription {
+        mSampleRate: sample_rate,
+        mFormatID: kAudioFormatLinearPCM,
+        mFormatFlags: flags,
+        mBytesPerPacket: bytes_per_frame,
+        mFramesPerPacket: 1,
+        mBytesPerFrame: bytes_per_frame,
+        mChannelsPerFrame: channels,
+        mBitsPerChannel: bits_per_channel,
+        mReserved: 0,
+    }
+}
+
+extern "C" {
+    /// Raw C binding to `AudioObjectGetPropertyDataSize`.
+    fn AudioObjectGetPropertyDataSize(
+        inObjectID: AudioObjectID,
+        inAddress: CPtr<AudioObjectPropertyAddress>,
+        inQualifierDataSize: u32,
+        inQualifierData: CPtr<CVoid>,
+        outDataSize: CPtr<u32>,
+    ): OSStatus
+    /// Raw C binding to `AudioObjectGetPropertyData`.
+    fn AudioObjectGetPropertyData(
+        inObjectID: AudioObjectID,
+        inAddress: CPtr<AudioObjectPropertyAddress>,
+        inQualifierDataSize: u32,
+        inQualifierData: CPtr<CVoid>,
+        ioDataSize: CPtr<u32>,
+        outData: CPtr<CVoid>,
+    ): OSStatus
+    /// Raw C binding to `AudioObjectHasProperty`.
+    fn AudioObjectHasProperty(inObjectID: AudioObjectID, inAddress: CPtr<AudioObjectPropertyAddress>): u8
+    /// Raw C binding to `AudioQueueNewOutput`.
+    fn AudioQueueNewOutput(
+        inFormat: CPtr<AudioStreamBasicDescription>,
+        inCallbackProc: AudioQueueOutputCallback,
+        inUserData: CPtr<CVoid>,
+        inCallbackRunLoop: CPtr<CVoid>,
+        inCallbackRunLoopMode: CPtr<CVoid>,
+        inFlags: u32,
+        outAQ: CPtr<CPtr<CVoid>>,
+    ): OSStatus
+    /// Raw C binding to `AudioQueueNewInput`.
+    fn AudioQueueNewInput(
+        inFormat: CPtr<AudioStreamBasicDescription>,
+        inCallbackProc: AudioQueueInputCallback,
+        inUserData: CPtr<CVoid>,
+        inCallbackRunLoop: CPtr<CVoid>,
+        inCallbackRunLoopMode: CPtr<CVoid>,
+        inFlags: u32,
+        outAQ: CPtr<CPtr<CVoid>>,
+    ): OSStatus
+    /// Raw C binding to `AudioQueueAllocateBuffer`.
+    fn AudioQueueAllocateBuffer(
+        inAQ: CPtr<CVoid>,
+        inBufferByteSize: u32,
+        outBuffer: CPtr<CPtr<AudioQueueBuffer>>,
+    ): OSStatus
+    /// Raw C binding to `AudioQueueEnqueueBuffer`.
+    fn AudioQueueEnqueueBuffer(
+        inAQ: CPtr<CVoid>,
+        inBuffer: CPtr<AudioQueueBuffer>,
+        inNumPacketDescs: u32,
+        inPacketDescs: CPtr<CVoid>,
+    ): OSStatus
+    /// Raw C binding to `AudioQueueStart`.
+    fn AudioQueueStart(inAQ: CPtr<CVoid>, inStartTime: CPtr<AudioTimeStamp>): OSStatus
+    /// Raw C binding to `AudioQueuePause`.
+    fn AudioQueuePause(inAQ: CPtr<CVoid>): OSStatus
+    /// Raw C binding to `AudioQueueStop`.
+    fn AudioQueueStop(inAQ: CPtr<CVoid>, inImmediate: u8): OSStatus
+    /// Raw C binding to `AudioQueueFlush`.
+    fn AudioQueueFlush(inAQ: CPtr<CVoid>): OSStatus
+    /// Raw C binding to `AudioQueueReset`.
+    fn AudioQueueReset(inAQ: CPtr<CVoid>): OSStatus
+    /// Raw C binding to `AudioQueueDispose`.
+    fn AudioQueueDispose(inAQ: CPtr<CVoid>, inImmediate: u8): OSStatus
+    /// Raw C binding to `AudioQueueSetParameter`.
+    fn AudioQueueSetParameter(inAQ: CPtr<CVoid>, inParamID: u32, inValue: f32): OSStatus
+    /// Raw C binding to `AudioQueueGetParameter`.
+    fn AudioQueueGetParameter(inAQ: CPtr<CVoid>, inParamID: u32, outValue: CPtr<f32>): OSStatus
+}

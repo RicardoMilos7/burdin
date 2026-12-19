@@ -25,14 +25,14 @@ dependencies = []
 name = "linux"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:5df09f945020a51173feeea9ac68a3ce31d538d27e63ad8c459d1ae8e96430e9"
+checksum = "sha256:919345685f4291240ab392e748cc150779b5a5817138fb05550a723e3280c859"
 dependencies = []
 
 [[package]]
 name = "macos"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:213b43c9fcd57aca5e54a293567ff8707f5ff912729f3486ef469fb0ff09ce04"
+checksum = "sha256:c4173f1812e85eee443464cd36a8125d11e84bcfdfbdc95125301f201b0ea1b9"
 dependencies = []
 
 [[package]]
@@ -46,5 +46,5 @@ dependencies = ["linux", "macos", "windows"]
 name = "windows"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:858ddede25d7f15d4ae09f745d7adcb83a65a2fc85d003e292cb27d1e8547a91"
+checksum = "sha256:8838d57c808cf32a83aeed951565e82af3fa1fd612ed8fdf7dfe4da7e07fe57a"
 dependencies = []

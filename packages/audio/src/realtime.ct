@@ -1,0 +1,740 @@
+// Real-time-safe audio callback primitives: zero-allocation RtBuffer, lock-free SPSC RingBuffer,
+// stream configuration, callback context, and atomic stream statistics.
+
+use std.atomic.{AtomicBool, AtomicU32, AtomicUsize}
+use std.marker.{Send, Sync}
+use std.sync.Shared
+
+use errors.AudioError
+use types.SampleFormat
+
+/// Stream I/O direction.
+enum StreamDirection : Copy, Clone, Eq, Debug {
+    Output,
+    Input,
+}
+
+/// Lifecycle state of an audio stream.
+enum StreamState : Copy, Clone, Eq, Debug {
+    Stopped,
+    Running,
+    Paused,
+    Closed,
+}
+
+/// Platform audio backend selector.
+enum BackendKind : Copy, Clone, Eq, Debug {
+    /// Windows Multimedia (`winmm.dll`) waveform I/O (live playback & capture on Windows).
+    WinMm,
+    /// Windows Audio Session API (live event-driven playback, capture, and endpoint discovery).
+    Wasapi,
+    /// macOS Core Audio / AudioToolbox (live `AudioQueue` playback and capture via dynamic framework load).
+    CoreAudio,
+    /// Linux ALSA (live playback and capture via dynamic `libasound.so.2` load and `/proc/asound/pcm` discovery).
+    Alsa,
+    /// Linux PulseAudio / PipeWire native UNIX socket protocol client.
+    PulseAudio,
+    /// Cross-platform headless virtual backend for offline rendering and deterministic testing.
+    Null,
+}
+
+/// Parameters requested when opening an output or input audio stream.
+struct StreamConfig : Clone, Eq, Debug {
+    sample_rate: u32,
+    channels: u16,
+    format: SampleFormat,
+    /// Frames processed per callback invocation (e.g. 256, 512, 1024).
+    buffer_frames: usize,
+    /// Number of queued hardware/ring periods (default 3).
+    period_count: usize,
+    /// Optional device identifier (empty means system default).
+    device_id: Option<String>,
+    /// Optional explicit backend selection (`None` auto-detects the host default).
+    backend: Option<BackendKind>,
+}
+
+StreamConfig {
+    /// Creates a default low-latency stereo configuration (`48000 Hz`, `2 ch`, `F32`, `512` frames, `3` periods).
+    ///
+    /// ```carrot
+    /// use audio.realtime.StreamConfig
+    /// let cfg = StreamConfig.default_output()
+    /// assert_eq(cfg.sample_rate, 48000)
+    /// assert_eq(cfg.channels, 2)
+    /// ```
+    fn default_output(): StreamConfig {
+        StreamConfig {
+            sample_rate: 48000,
+            channels: 2,
+            format: SampleFormat.F32,
+            buffer_frames: 512,
+            period_count: 3,
+            device_id: Option.None,
+            backend: Option.None,
+        }
+    }
+
+    /// Creates a configuration with explicit sample rate, channels, and buffer frame count.
+    ///
+    /// ```carrot
+    /// use audio.realtime.StreamConfig
+    /// let cfg = StreamConfig.new(44100, 1, 256)
+    /// assert_eq(cfg.buffer_frames, 256)
+    /// ```
+    fn new(sample_rate: u32, channels: u16, buffer_frames: usize): StreamConfig {
+        StreamConfig {
+            sample_rate: sample_rate,
+            channels: channels,
+            format: SampleFormat.F32,
+            buffer_frames: buffer_frames,
+            period_count: 3,
+            device_id: Option.None,
+            backend: Option.None,
+        }
+    }
+
+    /// Validates that sample rate, channel count, buffer size, and period count are sane.
+    fn validate(&self): Result<(), AudioError> {
+        if self.sample_rate == 0 || self.sample_rate > 1048576 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid sample rate: {}", self.sample_rate)))
+        }
+        if self.channels == 0 || self.channels > 32 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid channel count: {}", self.channels)))
+        }
+        if self.buffer_frames == 0 || self.buffer_frames > 65536 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid buffer_frames: {}", self.buffer_frames)))
+        }
+        if self.period_count == 0 || self.period_count > 16 {
+            return Result.Err(AudioError.InvalidParameter(format("invalid period_count: {}", self.period_count)))
+        }
+        Result.Ok(())
+    }
+
+    /// Estimated total ring/hardware buffer latency in milliseconds.
+    ///
+    /// ```carrot
+    /// use audio.realtime.StreamConfig
+    /// let cfg = StreamConfig.new(48000, 2, 480)
+    /// assert((cfg.latency_ms() - 30.0).abs() < 0.01)
+    /// ```
+    fn latency_ms(&self): f64 {
+        if self.sample_rate == 0 {
+            return 0.0
+        }
+        ((self.buffer_frames * self.period_count) as f64) * 1000.0 / (self.sample_rate as f64)
+    }
+}
+
+/// Timing metadata passed to an audio callback on every invocation (stack-allocated, Copy).
+struct CallbackContext : Copy, Clone, Debug {
+    sample_rate: u32,
+    channels: u16,
+    frames: usize,
+    frame_position: u64,
+    stream_time_secs: f64,
+    xrun_count: u64,
+}
+
+/// Snapshot of runtime audio stream counters.
+struct StreamStats : Copy, Clone, Debug {
+    frames_processed: u64,
+    callback_count: u64,
+    xrun_count: u64,
+    peak_level: f32,
+    latency_ms: f64,
+}
+
+/// Shared lock-free atomic counters owned by a stream and its audio thread.
+struct StreamCounters {
+    running: AtomicBool,
+    paused: AtomicBool,
+    stop_flag: AtomicBool,
+    frames_processed: AtomicUsize,
+    callback_count: AtomicUsize,
+    xrun_count: AtomicUsize,
+    peak_bits: AtomicU32,
+    volume_bits: AtomicU32,
+}
+
+unsafe StreamCounters : Send {}
+unsafe StreamCounters : Sync {}
+
+StreamCounters {
+    /// Creates zeroed atomic stream counters with unity volume (`1.0`).
+    fn new(): StreamCounters {
+        StreamCounters {
+            running: AtomicBool.new(false),
+            paused: AtomicBool.new(false),
+            stop_flag: AtomicBool.new(false),
+            frames_processed: AtomicUsize.new(0),
+            callback_count: AtomicUsize.new(0),
+            xrun_count: AtomicUsize.new(0),
+            peak_bits: AtomicU32.new(0),
+            volume_bits: AtomicU32.new((1.0 as f32).to_bits()),
+        }
+    }
+
+    /// Snapshots current atomic stats into a `StreamStats` value.
+    fn snapshot(&self, latency_ms: f64): StreamStats {
+        StreamStats {
+            frames_processed: self.frames_processed.load() as u64,
+            callback_count: self.callback_count.load() as u64,
+            xrun_count: self.xrun_count.load() as u64,
+            peak_level: f32.from_bits(self.peak_bits.load()),
+            latency_ms: latency_ms,
+        }
+    }
+
+    /// Updates peak amplitude without locking.
+    fn record_peak(&self, peak: f32) {
+        let cur = f32.from_bits(self.peak_bits.load())
+        if peak > cur {
+            self.peak_bits.store(peak.to_bits())
+        }
+    }
+
+    /// Returns linear stream gain (`0.0..=2.0`).
+    fn volume(&self): f32 {
+        f32.from_bits(self.volume_bits.load())
+    }
+
+    /// Sets linear stream gain (clamped to `[0.0, 2.0]`).
+    fn set_volume(&self, vol: f32) {
+        self.volume_bits.store(vol.clamp(0.0, 2.0).to_bits())
+    }
+}
+
+/// Pre-allocated, fixed-capacity, zero-allocation sample buffer passed into real-time audio callbacks.
+///
+/// No method on `RtBuffer` ever allocates, reallocates, or acquires a lock.
+///
+/// ```carrot
+/// use audio.realtime.RtBuffer
+/// let mut buf = RtBuffer.new(48000, 2, 64)
+/// buf.set_frame(0, 1, 0.5)
+/// assert((buf.get_frame(0, 1) - 0.5).abs() < 0.0001)
+/// ```
+struct RtBuffer {
+    ptr: CPtr<f32>,
+    cap_samples: usize,
+    frames_val: usize,
+    channels_val: u16,
+    sample_rate_val: u32,
+}
+
+unsafe RtBuffer : Send {}
+
+RtBuffer {
+    /// Allocates a zero-initialized `RtBuffer` ONCE before starting the audio thread.
+    fn new(sample_rate: u32, channels: u16, frames: usize): RtBuffer {
+        let total = frames * (channels as usize)
+        let alloc_bytes: usize = if total == 0 { 4 } else { total * 4 }
+        let ptr = unsafe { __alloc(alloc_bytes, 16) as CPtr<f32> }
+        unsafe {
+            let mut i: usize = 0
+            while i < total {
+                *(ptr + i) = 0.0
+                i = i + 1
+            }
+            RtBuffer {
+                ptr: ptr,
+                cap_samples: total,
+                frames_val: frames,
+                channels_val: channels,
+                sample_rate_val: sample_rate,
+            }
+        }
+    }
+
+    /// Sample rate in Hz.
+    fn sample_rate(&self): u32 {
+        self.sample_rate_val
+    }
+
+    /// Channel count per frame.
+    fn channels(&self): u16 {
+        self.channels_val
+    }
+
+    /// Number of multi-channel frames.
+    fn frames(&self): usize {
+        self.frames_val
+    }
+
+    /// Total interleaved sample count (`frames * channels`).
+    fn len(&self): usize {
+        self.frames_val * (self.channels_val as usize)
+    }
+
+    /// Reads interleaved sample `index` (`0.0` if out of bounds).
+    fn get(&self, index: usize): f32 {
+        if index >= self.len() {
+            return 0.0
+        }
+        unsafe { *(self.ptr + index) }
+    }
+
+    /// Writes interleaved sample `index` (no-op if out of bounds).
+    fn set(&mut self, index: usize, value: f32) {
+        if index < self.len() {
+            unsafe { *(self.ptr + index) = value }
+        }
+    }
+
+    /// Reads the sample at `(frame, channel)` (`0.0` if out of bounds).
+    fn get_frame(&self, frame: usize, channel: u16): f32 {
+        if frame >= self.frames_val || channel >= self.channels_val {
+            return 0.0
+        }
+        let idx = frame * (self.channels_val as usize) + (channel as usize)
+        unsafe { *(self.ptr + idx) }
+    }
+
+    /// Writes `value` to `(frame, channel)` (no-op if out of bounds).
+    fn set_frame(&mut self, frame: usize, channel: u16, value: f32) {
+        if frame < self.frames_val && channel < self.channels_val {
+            let idx = frame * (self.channels_val as usize) + (channel as usize)
+            unsafe { *(self.ptr + idx) = value }
+        }
+    }
+
+    /// Sets every sample in the buffer to `0.0` (zero allocation).
+    fn clear(&mut self) {
+        self.fill(0.0)
+    }
+
+    /// Sets every sample in the buffer to `value` (zero allocation).
+    fn fill(&mut self, value: f32) {
+        let n = self.len()
+        unsafe {
+            let mut i: usize = 0
+            while i < n {
+                *(self.ptr + i) = value
+                i = i + 1
+            }
+        }
+    }
+
+    /// Applies linear gain in place (zero allocation).
+    fn apply_gain(&mut self, gain: f32) {
+        let n = self.len()
+        unsafe {
+            let mut i: usize = 0
+            while i < n {
+                *(self.ptr + i) = (*(self.ptr + i)) * gain
+                i = i + 1
+            }
+        }
+    }
+
+    /// Computes peak absolute amplitude across the buffer (zero allocation).
+    fn peak(&self): f32 {
+        let n = self.len()
+        let mut p: f32 = 0.0
+        unsafe {
+            let mut i: usize = 0
+            while i < n {
+                let a = (*(self.ptr + i)).abs()
+                if a > p {
+                    p = a
+                }
+                i = i + 1
+            }
+        }
+        p
+    }
+
+    /// Copies up to `self.len()` samples from `src`, zero-padding any remainder (zero allocation).
+    fn copy_from_slice(&mut self, src: [f32]) {
+        let n = self.len()
+        let copy_n = if src.len() < n { src.len() } else { n }
+        unsafe {
+            let mut i: usize = 0
+            while i < copy_n {
+                *(self.ptr + i) = src[i]
+                i = i + 1
+            }
+            while i < n {
+                *(self.ptr + i) = 0.0
+                i = i + 1
+            }
+        }
+    }
+
+    /// Appends all samples in this buffer to `dst` (caller controls `dst` capacity).
+    fn copy_to_list(&self, dst: &mut List<f32>) {
+        let n = self.len()
+        unsafe {
+            let mut i: usize = 0
+            while i < n {
+                dst.push(*(self.ptr + i))
+                i = i + 1
+            }
+        }
+    }
+
+    /// Raw pointer for zero-copy backend DMA conversion.
+    fn as_ptr(&self): CPtr<f32> {
+        unsafe { self.ptr }
+    }
+}
+
+RtBuffer : Drop {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.ptr.is_null() {
+                let alloc_bytes: usize = if self.cap_samples == 0 { 4 } else { self.cap_samples * 4 }
+                __dealloc(self.ptr as CPtr<u8>, alloc_bytes, 16)
+                self.ptr = CPtr.null()
+            }
+        }
+    }
+}
+
+priv fn next_pow2(n: usize): usize {
+    let mut p: usize = 2
+    while p < n && p < 67108864 {
+        p = p * 2
+    }
+    p
+}
+
+struct RingInner {
+    ptr: CPtr<f32>,
+    cap: usize,
+    mask: usize,
+    head: AtomicUsize, // read cursor (consumer only writes)
+    tail: AtomicUsize, // write cursor (producer only writes)
+}
+
+unsafe RingInner : Send {}
+unsafe RingInner : Sync {}
+
+RingInner : Drop {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.ptr.is_null() {
+                __dealloc(self.ptr as CPtr<u8>, self.cap * 4, 16)
+                self.ptr = CPtr.null()
+            }
+        }
+    }
+}
+
+/// Lock-free single-producer single-consumer (SPSC) ring buffer for real-time audio threads.
+///
+/// Cloning a `RingBuffer` shares the same underlying pre-allocated slab between producer and
+/// consumer threads. Reads and writes never allocate and never take a mutex.
+///
+/// ```carrot
+/// use audio.realtime.RingBuffer
+/// let rb = RingBuffer.new(64)
+/// let input = List<f32>.from([0.25, 0.5, 0.75])
+/// assert_eq(rb.push_slice(input.as_slice()), 3)
+/// assert_eq(rb.available_read(), 3)
+/// assert((rb.pop_one().unwrap() - 0.25).abs() < 0.0001)
+/// ```
+struct RingBuffer : Clone {
+    inner: Shared<RingInner>,
+}
+
+unsafe RingBuffer : Send {}
+unsafe RingBuffer : Sync {}
+
+RingBuffer {
+    /// Creates a lock-free SPSC ring buffer with capacity rounded up to a power of two.
+    fn new(min_capacity: usize): RingBuffer {
+        let cap = next_pow2(if min_capacity < 2 { 2 } else { min_capacity })
+        let ptr = unsafe { __alloc(cap * 4, 16) as CPtr<f32> }
+        unsafe {
+            let mut i: usize = 0
+            while i < cap {
+                *(ptr + i) = 0.0
+                i = i + 1
+            }
+        }
+        unsafe {
+            RingBuffer {
+                inner: Shared.new(
+                    RingInner {
+                        ptr: ptr,
+                        cap: cap,
+                        mask: cap - 1,
+                        head: AtomicUsize.new(0),
+                        tail: AtomicUsize.new(0),
+                    },
+                ),
+            }
+        }
+    }
+
+    /// Total capacity in scalar `f32` samples (power of two).
+    fn capacity(&self): usize {
+        self.inner.get().cap
+    }
+
+    /// Number of samples ready for the consumer to read.
+    fn available_read(&self): usize {
+        let inner = self.inner.get()
+        inner.tail.load().wrapping_sub(inner.head.load())
+    }
+
+    /// Number of free sample slots available for the producer to write.
+    fn available_write(&self): usize {
+        let inner = self.inner.get()
+        let used = inner.tail.load().wrapping_sub(inner.head.load())
+        if used >= inner.cap {
+            0
+        } else {
+            inner.cap - used
+        }
+    }
+
+    /// Clears queued samples by advancing the read cursor to match the write cursor.
+    fn clear(&self) {
+        let inner = self.inner.get()
+        inner.head.store(inner.tail.load())
+    }
+
+    /// Pushes one sample if room is available; returns `false` if full (zero allocation).
+    fn push_one(&self, sample: f32): bool {
+        let inner = self.inner.get()
+        let tail = inner.tail.load()
+        let head = inner.head.load()
+        if tail.wrapping_sub(head) >= inner.cap {
+            return false
+        }
+        unsafe { *(inner.ptr + (tail & inner.mask)) = sample }
+        inner.tail.store(tail.wrapping_add(1))
+        true
+    }
+
+    /// Pops one sample if available; returns `None` if empty (zero allocation).
+    fn pop_one(&self): Option<f32> {
+        let inner = self.inner.get()
+        let head = inner.head.load()
+        let tail = inner.tail.load()
+        if head == tail {
+            return Option.None
+        }
+        let val = unsafe { *(inner.ptr + (head & inner.mask)) }
+        inner.head.store(head.wrapping_add(1))
+        Option.Some(val)
+    }
+
+    /// Pushes as many samples from `src` as fit, returning the number written (zero allocation).
+    fn push_slice(&self, src: [f32]): usize {
+        let inner = self.inner.get()
+        let tail = inner.tail.load()
+        let head = inner.head.load()
+        let used = tail.wrapping_sub(head)
+        let free: usize = if used >= inner.cap { 0 } else { inner.cap - used }
+        let n = if src.len() < free { src.len() } else { free }
+        let mut i: usize = 0
+        while i < n {
+            unsafe { *(inner.ptr + ((tail.wrapping_add(i)) & inner.mask)) = src[i] }
+            i = i + 1
+        }
+        if n > 0 {
+            inner.tail.store(tail.wrapping_add(n))
+        }
+        n
+    }
+
+    /// Pops up to `want` samples into `dst`, zero-padding any shortfall (zero allocation, callback-safe).
+    fn pop_into_ptr(&self, dst: CPtr<f32>, want: usize): usize {
+        let inner = self.inner.get()
+        let head = inner.head.load()
+        let tail = inner.tail.load()
+        let avail = tail.wrapping_sub(head)
+        let n = if avail < want { avail } else { want }
+        let mut i: usize = 0
+        while i < n {
+            unsafe { *(dst + i) = *(inner.ptr + ((head.wrapping_add(i)) & inner.mask)) }
+            i = i + 1
+        }
+        while i < want {
+            unsafe { *(dst + i) = 0.0 }
+            i = i + 1
+        }
+        if n > 0 {
+            inner.head.store(head.wrapping_add(n))
+        }
+        n
+    }
+
+    /// Pushes up to `want` samples from `src` into the ring buffer (zero allocation, callback-safe).
+    fn push_from_ptr(&self, src: CPtr<f32>, want: usize): usize {
+        let inner = self.inner.get()
+        let tail = inner.tail.load()
+        let head = inner.head.load()
+        let used = tail.wrapping_sub(head)
+        let free: usize = if used >= inner.cap { 0 } else { inner.cap - used }
+        let n = if want < free { want } else { free }
+        let mut i: usize = 0
+        while i < n {
+            unsafe { *(inner.ptr + ((tail.wrapping_add(i)) & inner.mask)) = *(src + i) }
+            i = i + 1
+        }
+        if n > 0 {
+            inner.tail.store(tail.wrapping_add(n))
+        }
+        n
+    }
+
+    /// Pops up to `dst.len()` samples into an `RtBuffer`, zero-padding any shortfall (zero allocation).
+    fn pop_into_rt(&self, dst: &mut RtBuffer): usize {
+        self.pop_into_ptr(unsafe { dst.as_ptr() }, dst.len())
+    }
+
+    /// Pushes samples from an `RtBuffer` into the ring buffer (zero allocation).
+    fn push_from_rt(&self, src: &RtBuffer): usize {
+        self.push_from_ptr(unsafe { src.as_ptr() }, src.len())
+    }
+
+    /// Reads up to `max_samples` into a `List<f32>` (caller-side non-RT convenience).
+    fn pop_to_list(&self, max_samples: usize): List<f32> {
+        let inner = self.inner.get()
+        let head = inner.head.load()
+        let tail = inner.tail.load()
+        let avail = tail.wrapping_sub(head)
+        let n = if avail < max_samples { avail } else { max_samples }
+        let mut out = List<f32>.with_capacity(n)
+        let mut i: usize = 0
+        while i < n {
+            out.push(unsafe { *(inner.ptr + ((head.wrapping_add(i)) & inner.mask)) })
+            i = i + 1
+        }
+        if n > 0 {
+            inner.head.store(head.wrapping_add(n))
+        }
+        out
+    }
+}
+
+/// Converts normalized `f32` samples from `src` into packed `dst` bytes in `fmt` with zero heap allocation.
+fn write_rt_to_bytes_ptr(src: CPtr<f32>, sample_count: usize, dst: CPtr<u8>, fmt: SampleFormat, gain: f32) {
+    let mut i: usize = 0
+    while i < sample_count {
+        let raw = unsafe { *(src + i) } * gain
+        let clamped = raw.clamp(-1.0, 1.0)
+        unsafe {
+            match fmt {
+                SampleFormat.U8 => { *(dst + i) = (clamped * 127.0 + 128.0).round().clamp(0.0, 255.0) as u8 }
+                SampleFormat.I16 => {
+                    let v = (clamped * 32767.0).round().clamp(-32768.0, 32767.0) as i32
+                    let u = (v as i16) as u16
+                    let off = i * 2
+                    *(dst + off) = (u & 0xFF) as u8
+                    *(dst + off + 1) = ((u >> 8) & 0xFF) as u8
+                }
+                SampleFormat.I24 => {
+                    let v = ((clamped as f64) * 8388607.0).round().clamp(-8388608.0, 8388607.0) as i32
+                    let u = v as u32
+                    let off = i * 3
+                    *(dst + off) = (u & 0xFF) as u8
+                    *(dst + off + 1) = ((u >> 8) & 0xFF) as u8
+                    *(dst + off + 2) = ((u >> 16) & 0xFF) as u8
+                }
+                SampleFormat.I32 => {
+                    let v = ((clamped as f64) * 2147483647.0).round().clamp(-2147483648.0, 2147483647.0) as i64
+                    let u = (v as i32) as u32
+                    let off = i * 4
+                    *(dst + off) = (u & 0xFF) as u8
+                    *(dst + off + 1) = ((u >> 8) & 0xFF) as u8
+                    *(dst + off + 2) = ((u >> 16) & 0xFF) as u8
+                    *(dst + off + 3) = ((u >> 24) & 0xFF) as u8
+                }
+                SampleFormat.F32 => {
+                    let bits = raw.to_bits()
+                    let off = i * 4
+                    *(dst + off) = (bits & 0xFF) as u8
+                    *(dst + off + 1) = ((bits >> 8) & 0xFF) as u8
+                    *(dst + off + 2) = ((bits >> 16) & 0xFF) as u8
+                    *(dst + off + 3) = ((bits >> 24) & 0xFF) as u8
+                }
+                SampleFormat.F64 => {
+                    let bits = (raw as f64).to_bits()
+                    let off = i * 8
+                    *(dst + off) = (bits & 0xFF) as u8
+                    *(dst + off + 1) = ((bits >> 8) & 0xFF) as u8
+                    *(dst + off + 2) = ((bits >> 16) & 0xFF) as u8
+                    *(dst + off + 3) = ((bits >> 24) & 0xFF) as u8
+                    *(dst + off + 4) = ((bits >> 32) & 0xFF) as u8
+                    *(dst + off + 5) = ((bits >> 40) & 0xFF) as u8
+                    *(dst + off + 6) = ((bits >> 48) & 0xFF) as u8
+                    *(dst + off + 7) = ((bits >> 56) & 0xFF) as u8
+                }
+                SampleFormat.ALaw => {
+                    let v = (clamped * 32767.0).round().clamp(-32768.0, 32767.0) as i16
+                    *(dst + i) = convert.i16_to_alaw(v)
+                }
+                SampleFormat.MuLaw => {
+                    let v = (clamped * 32767.0).round().clamp(-32768.0, 32767.0) as i16
+                    *(dst + i) = convert.i16_to_mulaw(v)
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+/// Converts packed `src` bytes in `fmt` into normalized `f32` samples at `dst` with zero heap allocation.
+fn read_bytes_ptr_to_rt(src: CPtr<u8>, sample_count: usize, dst: CPtr<f32>, fmt: SampleFormat) {
+    let mut i: usize = 0
+    while i < sample_count {
+        let sample: f32 = unsafe {
+            match fmt {
+                SampleFormat.U8 => ((*(src + i) as f32) - 128.0) / 128.0,
+                SampleFormat.I16 => {
+                    let off = i * 2
+                    let u = (*(src + off) as u16) | ((*(src + off + 1) as u16) << 8)
+                    ((u as i16) as f32) / 32768.0
+                }
+                SampleFormat.I24 => {
+                    let off = i * 3
+                    let raw =
+                        (*(src + off) as u32) | ((*(src + off + 1) as u32) << 8) | ((*(src + off + 2) as u32) << 16)
+                    let signed = if (raw & 0x800000) != 0 { (raw as i32) - 16777216 } else { raw as i32 }
+                    (signed as f32) / 8388608.0
+                }
+                SampleFormat.I32 => {
+                    let off = i * 4
+                    let raw =
+                        (*(src + off) as u32) |
+                        ((*(src + off + 1) as u32) << 8) |
+                        ((*(src + off + 2) as u32) << 16) |
+                        ((*(src + off + 3) as u32) << 24)
+                    ((raw as i32) as f64 / 2147483648.0) as f32
+                }
+                SampleFormat.F32 => {
+                    let off = i * 4
+                    let bits =
+                        (*(src + off) as u32) |
+                        ((*(src + off + 1) as u32) << 8) |
+                        ((*(src + off + 2) as u32) << 16) |
+                        ((*(src + off + 3) as u32) << 24)
+                    f32.from_bits(bits)
+                }
+                SampleFormat.F64 => {
+                    let off = i * 8
+                    let lo =
+                        (*(src + off) as u64) |
+                        ((*(src + off + 1) as u64) << 8) |
+                        ((*(src + off + 2) as u64) << 16) |
+                        ((*(src + off + 3) as u64) << 24)
+                    let hi =
+                        (*(src + off + 4) as u64) |
+                        ((*(src + off + 5) as u64) << 8) |
+                        ((*(src + off + 6) as u64) << 16) |
+                        ((*(src + off + 7) as u64) << 24)
+                    f64.from_bits(lo | (hi << 32)) as f32
+                }
+                SampleFormat.ALaw => convert.alaw_to_f32(*(src + i)),
+                SampleFormat.MuLaw => convert.mulaw_to_f32(*(src + i)),
+            }
+        }
+        unsafe { *(dst + i) = sample }
+        i = i + 1
+    }
+}

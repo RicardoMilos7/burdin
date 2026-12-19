@@ -1,0 +1,195 @@
+use audio.{
+    AudioFormat,
+    decode,
+    decode_file,
+    detect_format,
+    dominant_frequency,
+}
+use std.env
+use std.fs
+use std.process
+
+fn parse_u32(s: str): u32 {
+    let mut n: u32 = 0
+    for b in s.as_bytes() {
+        if b >= 48 && b <= 57 {
+            n = n * 10 + ((b - 48) as u32)
+        }
+    }
+    n
+}
+
+fn parse_f64(s: str): f64 {
+    let trimmed = s.trim()
+    let mut int_part: f64 = 0.0
+    let mut frac_part: f64 = 0.0
+    let mut frac_div: f64 = 1.0
+    let mut seen_dot = false
+    for b in trimmed.as_bytes() {
+        if b == 46 {
+            seen_dot = true
+        } else if b >= 48 && b <= 57 {
+            let d = (b - 48) as f64
+            if seen_dot {
+                frac_part = frac_part * 10.0 + d
+                frac_div = frac_div * 10.0
+            } else {
+                int_part = int_part * 10.0 + d
+            }
+        }
+    }
+    int_part + frac_part / frac_div
+}
+
+fn format_name(fmt: AudioFormat): str {
+    match fmt {
+        AudioFormat.Wav => "wav",
+        AudioFormat.Flac => "flac",
+        AudioFormat.OggVorbis => "ogg",
+        AudioFormat.Mp3 => "mp3",
+    }
+}
+
+fn main() {
+    let args = env.args()
+    if args.len() < 2 {
+        eprintln("usage: audio_fixture <tests/audio>")
+        process.exit(2)
+    }
+    let dir = args[1].as_str()
+    let manifest_path = format("{}/expected.tsv", dir)
+    let raw = match fs.read(manifest_path.as_str()) {
+        Result.Ok(b) => b,
+        Result.Err(e) => {
+            eprintln("failed to read expected.tsv: {e}")
+            process.exit(1)
+        }
+    }
+    let text = match String.from_utf8(raw) {
+        Result.Ok(t) => t,
+        Result.Err(e) => {
+            eprintln("invalid UTF-8: {e}")
+            process.exit(1)
+        }
+    }
+
+    let mut cases: u32 = 0
+    let mut failures: u32 = 0
+    for raw_line in text.split("\n") {
+        let trimmed_check = raw_line.trim()
+        if trimmed_check.is_empty() || trimmed_check.starts_with("#") {
+            continue
+        }
+        let mut cols = List<String>.new()
+        for p in raw_line.split("\t") {
+            cols.push(p.trim().to_string())
+        }
+        if cols.len() != 10 {
+            eprintln("malformed row: {trimmed_check}")
+            failures = failures + 1
+            continue
+        }
+        cases = cases + 1
+        let exp_fmt = cols[0].as_str()
+        let file = cols[1].as_str()
+        let exp_sr = parse_u32(cols[2].as_str())
+        let exp_ch = parse_u32(cols[3].as_str()) as u16
+        let min_frames = parse_u32(cols[4].as_str()) as usize
+        let max_frames = parse_u32(cols[5].as_str()) as usize
+        let exp_fl = parse_f64(cols[6].as_str())
+        let exp_fr = parse_f64(cols[7].as_str())
+        let exp_rms = parse_f64(cols[8].as_str())
+        let exp_title = cols[9].as_str()
+
+        let path = format("{}/{}", dir, file)
+        let bytes = match fs.read(path.as_str()) {
+            Result.Ok(b) => b,
+            Result.Err(e) => {
+                println("FAIL {file}: read error {e}")
+                failures = failures + 1
+                continue
+            }
+        }
+        match detect_format(bytes.as_slice()) {
+            Option.Some(f) => {
+                if format_name(f) != exp_fmt {
+                    println("FAIL {file}: format got {} expected {}", format_name(f), exp_fmt)
+                    failures = failures + 1
+                    continue
+                }
+            }
+            Option.None => {
+                println("FAIL {file}: detect_format returned None")
+                failures = failures + 1
+                continue
+            }
+        }
+        let buf = match decode(bytes.as_slice()) {
+            Result.Ok(b) => b,
+            Result.Err(e) => {
+                println("FAIL {file}: decode error: {e}")
+                failures = failures + 1
+                continue
+            }
+        }
+        let _ = decode_file
+        let mut ok = true
+        if buf.sample_rate != exp_sr {
+            println("FAIL {file}: sample_rate got {} expected {}", buf.sample_rate, exp_sr)
+            ok = false
+        }
+        if buf.channels != exp_ch {
+            println("FAIL {file}: channels got {} expected {}", buf.channels, exp_ch)
+            ok = false
+        }
+        let frames = buf.frame_count()
+        if frames < min_frames || frames > max_frames {
+            println("FAIL {file}: frames got {} expected {}..{}", frames, min_frames, max_frames)
+            ok = false
+        }
+        let rms = buf.rms() as f64
+        let rms_tol = if exp_fmt == "wav" || exp_fmt == "flac" { 0.005 } else { 0.01 }
+        if (rms - exp_rms).abs() > rms_tol {
+            println("FAIL {file}: rms got {} expected {} (tol {})", rms, exp_rms, rms_tol)
+            ok = false
+        }
+        if exp_fl > 0.0 {
+            let hz_l = dominant_frequency(&buf, 0)
+            if (hz_l - exp_fl).abs() > 20.0 {
+                println("FAIL {file}: freq_l got {} expected {}", hz_l, exp_fl)
+                ok = false
+            }
+        }
+        if exp_fr > 0.0 && buf.channels >= 2 {
+            let hz_r = dominant_frequency(&buf, 1)
+            if (hz_r - exp_fr).abs() > 20.0 {
+                println("FAIL {file}: freq_r got {} expected {}", hz_r, exp_fr)
+                ok = false
+            }
+        }
+        let hz_l_print = dominant_frequency(&buf, 0)
+        if !exp_title.is_empty() {
+            match buf.metadata.title {
+                Option.Some(t) => {
+                    if t.as_str() != exp_title {
+                        println("FAIL {file}: title got '{}' expected '{}'", t, exp_title)
+                        ok = false
+                    }
+                }
+                Option.None => {
+                    println("FAIL {file}: missing title tag (expected '{}')", exp_title)
+                    ok = false
+                }
+            }
+        }
+        if ok {
+            println("PASS {file}: sr={} ch={} frames={} rms={} hz_l={}", buf.sample_rate, buf.channels, frames, rms, hz_l_print)
+        } else {
+            failures = failures + 1
+        }
+    }
+    println("cases={cases} failures={failures}")
+    if failures > 0 {
+        process.exit(1)
+    }
+}

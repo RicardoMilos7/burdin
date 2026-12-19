@@ -1,0 +1,510 @@
+// Sample-format conversion (U8, I16, I24, I32, F32, F64, A-law, mu-law), TPDF dithering,
+// channel remixing (mono/stereo/quad/5.1/7.1), and interleave/deinterleave utilities.
+
+use errors.AudioError
+use types.{AudioBuffer, SampleFormat}
+
+/// Decodes one G.711 A-law byte to normalized `f32` in `[-1.0, 1.0]`.
+///
+/// ```carrot
+/// use audio.convert.alaw_to_f32
+/// assert(alaw_to_f32(0xD5).abs() < 0.01)
+/// ```
+fn alaw_to_f32(code: u8): f32 {
+    alaw_to_i16(code) as f32 / 32768.0
+}
+
+/// Decodes one G.711 A-law byte to signed 16-bit PCM.
+///
+/// ```carrot
+/// use audio.convert.alaw_to_i16
+/// assert(alaw_to_i16(0xD5) == -8 || alaw_to_i16(0xD5) == 8)
+/// ```
+fn alaw_to_i16(code: u8): i16 {
+    let val = (code ^ 0x55) as i32
+    let mut t = (val & 0x0F) << 4
+    let seg = (val & 0x70) >> 4
+    if seg == 0 {
+        t = t + 8
+    } else if seg == 1 {
+        t = t + 0x108
+    } else {
+        t = t + 0x108
+        t = t << (seg - 1)
+    }
+    if (val & 0x80) != 0 {
+        t as i16
+    } else {
+        (-t) as i16
+    }
+}
+
+/// Encodes one signed 16-bit PCM sample into G.711 A-law.
+///
+/// ```carrot
+/// use audio.convert.{alaw_to_i16, i16_to_alaw}
+/// let code = i16_to_alaw(1000)
+/// assert((alaw_to_i16(code) as i32 - 1000).abs() < 64)
+/// ```
+fn i16_to_alaw(sample: i16): u8 {
+    let mut pcm = sample as i32
+    let mut mask: i32 = 0xD5
+    if pcm >= 0 {
+        mask = 0xD5
+    } else {
+        mask = 0x55
+        pcm = -pcm - 1
+        if pcm < 0 {
+            pcm = 32767
+        }
+    }
+    if pcm > 32767 {
+        pcm = 32767
+    }
+    let mut seg: i32 = 0
+    if pcm >= 16384 {
+        seg = 7
+    } else if pcm >= 8192 {
+        seg = 6
+    } else if pcm >= 4096 {
+        seg = 5
+    } else if pcm >= 2048 {
+        seg = 4
+    } else if pcm >= 1024 {
+        seg = 3
+    } else if pcm >= 512 {
+        seg = 2
+    } else if pcm >= 256 {
+        seg = 1
+    } else {
+        seg = 0
+    }
+    let mant = if seg < 2 { (pcm >> 4) & 0x0F } else { (pcm >> (seg + 3)) & 0x0F }
+    let aval = (seg << 4) | mant
+    (aval ^ mask) as u8
+}
+
+/// Decodes one G.711 mu-law byte to normalized `f32` in `[-1.0, 1.0]`.
+///
+/// ```carrot
+/// use audio.convert.mulaw_to_f32
+/// assert(mulaw_to_f32(0xFF) == 0.0)
+/// ```
+fn mulaw_to_f32(code: u8): f32 {
+    mulaw_to_i16(code) as f32 / 32768.0
+}
+
+/// Decodes one G.711 mu-law byte to signed 16-bit PCM.
+///
+/// ```carrot
+/// use audio.convert.mulaw_to_i16
+/// assert(mulaw_to_i16(0xFF) == 0)
+/// ```
+fn mulaw_to_i16(code: u8): i16 {
+    let val = ((!code) & 0xFF) as i32
+    let mut t = (((val & 0x0F) << 3) + 0x84) << ((val & 0x70) >> 4)
+    t = t - 0x84
+    if (val & 0x80) != 0 {
+        (-t) as i16
+    } else {
+        t as i16
+    }
+}
+
+/// Encodes one signed 16-bit PCM sample into G.711 mu-law.
+///
+/// ```carrot
+/// use audio.convert.{i16_to_mulaw, mulaw_to_i16}
+/// let code = i16_to_mulaw(1000)
+/// assert((mulaw_to_i16(code) as i32 - 1000).abs() < 64)
+/// ```
+fn i16_to_mulaw(sample: i16): u8 {
+    let mut pcm = sample as i32
+    let sign = if pcm < 0 {
+        pcm = -pcm
+        0x80
+    } else {
+        0
+    }
+    if pcm > 32635 {
+        pcm = 32635
+    }
+    pcm = pcm + 0x84
+    let mut exp: i32 = 7
+    let mut mask: i32 = 0x4000
+    while exp > 0 && (pcm & mask) == 0 {
+        exp = exp - 1
+        mask = mask >> 1
+    }
+    let mant = (pcm >> (exp + 3)) & 0x0F
+    let uval = sign | (exp << 4) | mant
+    ((!uval) & 0xFF) as u8
+}
+
+/// Lightweight deterministic xorshift64 PRNG for zero-allocation TPDF dithering.
+struct DitherRng : Copy, Clone, Debug {
+    state: u64,
+}
+
+DitherRng {
+    /// Creates a dither generator seeded with `seed` (zero maps to a non-zero default).
+    ///
+    /// ```carrot
+    /// use audio.convert.DitherRng
+    /// let mut rng = DitherRng.new(12345)
+    /// let d = rng.next_tpdf()
+    /// assert(d >= -1.0 && d <= 1.0)
+    /// ```
+    fn new(seed: u64): DitherRng {
+        DitherRng { state: if seed == 0 { 0x9E3779B97F4A7C15 } else { seed } }
+    }
+
+    priv fn next_u32(&mut self): u32 {
+        let mut x = self.state
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        self.state = x
+        (x >> 32) as u32
+    }
+
+    /// Returns a triangular PDF random value in `[-1.0, 1.0]` with zero mean.
+    fn next_tpdf(&mut self): f32 {
+        let a = (self.next_u32() as f32) / 4294967296.0
+        let b = (self.next_u32() as f32) / 4294967296.0
+        a - b
+    }
+}
+
+/// Decodes one sample from `src[off..]` in format `fmt` into normalized `f32`.
+fn read_sample_f32(src: [u8], off: usize, fmt: SampleFormat): f32 {
+    match fmt {
+        SampleFormat.U8 => ((src[off] as f32) - 128.0) / 128.0,
+        SampleFormat.I16 => {
+            let v = ((src[off] as u16) | ((src[off + 1] as u16) << 8)) as i16
+            (v as f32) / 32768.0
+        }
+        SampleFormat.I24 => {
+            let raw = (src[off] as u32) | ((src[off + 1] as u32) << 8) | ((src[off + 2] as u32) << 16)
+            let signed = if (raw & 0x800000) != 0 { (raw as i32) - 16777216 } else { raw as i32 }
+            (signed as f32) / 8388608.0
+        }
+        SampleFormat.I32 => {
+            let raw =
+                (src[off] as u32) |
+                ((src[off + 1] as u32) << 8) |
+                ((src[off + 2] as u32) << 16) |
+                ((src[off + 3] as u32) << 24)
+            let signed = raw as i32
+            (signed as f64 / 2147483648.0) as f32
+        }
+        SampleFormat.F32 => {
+            let bits =
+                (src[off] as u32) |
+                ((src[off + 1] as u32) << 8) |
+                ((src[off + 2] as u32) << 16) |
+                ((src[off + 3] as u32) << 24)
+            f32.from_bits(bits)
+        }
+        SampleFormat.F64 => {
+            let lo =
+                (src[off] as u64) |
+                ((src[off + 1] as u64) << 8) |
+                ((src[off + 2] as u64) << 16) |
+                ((src[off + 3] as u64) << 24)
+            let hi =
+                (src[off + 4] as u64) |
+                ((src[off + 5] as u64) << 8) |
+                ((src[off + 6] as u64) << 16) |
+                ((src[off + 7] as u64) << 24)
+            f64.from_bits(lo | (hi << 32)) as f32
+        }
+        SampleFormat.ALaw => alaw_to_f32(src[off]),
+        SampleFormat.MuLaw => mulaw_to_f32(src[off]),
+    }
+}
+
+/// Encodes one normalized `f32` sample into `dst` (little-endian) in format `fmt`.
+fn push_sample_f32(dst: &mut List<u8>, sample: f32, fmt: SampleFormat, dither: f32) {
+    let clamped = sample.clamp(-1.0, 1.0)
+    match fmt {
+        SampleFormat.U8 => {
+            let scaled = clamped * 127.0 + 128.0 + dither
+            let v = scaled.round().clamp(0.0, 255.0) as u8
+            dst.push(v)
+        }
+        SampleFormat.I16 => {
+            let scaled = clamped * 32767.0 + dither
+            let v = scaled.round().clamp(-32768.0, 32767.0) as i32
+            let u = (v as i16) as u16
+            dst.push((u & 0xFF) as u8)
+            dst.push(((u >> 8) & 0xFF) as u8)
+        }
+        SampleFormat.I24 => {
+            let scaled = (clamped as f64) * 8388607.0 + (dither as f64)
+            let v = scaled.round().clamp(-8388608.0, 8388607.0) as i32
+            let u = v as u32
+            dst.push((u & 0xFF) as u8)
+            dst.push(((u >> 8) & 0xFF) as u8)
+            dst.push(((u >> 16) & 0xFF) as u8)
+        }
+        SampleFormat.I32 => {
+            let scaled = (clamped as f64) * 2147483647.0 + (dither as f64)
+            let v = scaled.round().clamp(-2147483648.0, 2147483647.0) as i64
+            let u = (v as i32) as u32
+            dst.push((u & 0xFF) as u8)
+            dst.push(((u >> 8) & 0xFF) as u8)
+            dst.push(((u >> 16) & 0xFF) as u8)
+            dst.push(((u >> 24) & 0xFF) as u8)
+        }
+        SampleFormat.F32 => {
+            let bits = sample.to_bits()
+            dst.push((bits & 0xFF) as u8)
+            dst.push(((bits >> 8) & 0xFF) as u8)
+            dst.push(((bits >> 16) & 0xFF) as u8)
+            dst.push(((bits >> 24) & 0xFF) as u8)
+        }
+        SampleFormat.F64 => {
+            let bits = (sample as f64).to_bits()
+            dst.push((bits & 0xFF) as u8)
+            dst.push(((bits >> 8) & 0xFF) as u8)
+            dst.push(((bits >> 16) & 0xFF) as u8)
+            dst.push(((bits >> 24) & 0xFF) as u8)
+            dst.push(((bits >> 32) & 0xFF) as u8)
+            dst.push(((bits >> 40) & 0xFF) as u8)
+            dst.push(((bits >> 48) & 0xFF) as u8)
+            dst.push(((bits >> 56) & 0xFF) as u8)
+        }
+        SampleFormat.ALaw => {
+            let v = (clamped * 32767.0).round().clamp(-32768.0, 32767.0) as i16
+            dst.push(i16_to_alaw(v))
+        }
+        SampleFormat.MuLaw => {
+            let v = (clamped * 32767.0).round().clamp(-32768.0, 32767.0) as i16
+            dst.push(i16_to_mulaw(v))
+        }
+    }
+}
+
+/// Decodes raw interleaved bytes of `fmt` into normalized `f32` samples.
+///
+/// ```carrot
+/// use audio.SampleFormat
+/// use audio.convert.bytes_to_f32
+/// let raw = List<u8>.from([0x00, 0x40])
+/// let out = bytes_to_f32(raw.as_slice(), SampleFormat.I16).unwrap()
+/// assert((out[0] - 0.5).abs() < 0.001)
+/// ```
+fn bytes_to_f32(src: [u8], fmt: SampleFormat): Result<List<f32>, AudioError> {
+    let bps = fmt.bytes_per_sample()
+    if src.len() % bps != 0 {
+        return Result.Err(
+            AudioError.InvalidParameter(
+                format("byte length {} is not a multiple of sample width {}", src.len(), bps),
+            ),
+        )
+    }
+    let count = src.len() / bps
+    let mut out = List<f32>.with_capacity(count)
+    let mut i: usize = 0
+    while i < count {
+        out.push(read_sample_f32(src, i * bps, fmt))
+        i = i + 1
+    }
+    Result.Ok(out)
+}
+
+/// Encodes normalized `f32` samples into raw interleaved bytes of `fmt`, optionally with TPDF dithering.
+///
+/// ```carrot
+/// use audio.SampleFormat
+/// use audio.convert.{bytes_to_f32, f32_to_bytes}
+/// let samples = List<f32>.from([0.5, -0.5])
+/// let raw = f32_to_bytes(samples.as_slice(), SampleFormat.I16, false)
+/// let back = bytes_to_f32(raw.as_slice(), SampleFormat.I16).unwrap()
+/// assert((back[0] - 0.5).abs() < 0.001)
+/// ```
+fn f32_to_bytes(samples: [f32], fmt: SampleFormat, dither: bool): List<u8> {
+    let mut out = List<u8>.with_capacity(samples.len() * fmt.bytes_per_sample())
+    let mut rng = DitherRng.new(0xA5A5A5A55A5A5A5A)
+    let mut i: usize = 0
+    while i < samples.len() {
+        let d = if dither && !fmt.is_float() { rng.next_tpdf() } else { 0.0 }
+        push_sample_f32(&mut out, samples[i], fmt, d)
+        i = i + 1
+    }
+    out
+}
+
+/// Converts raw interleaved bytes directly from `src_fmt` to `dst_fmt`.
+///
+/// ```carrot
+/// use audio.SampleFormat
+/// use audio.convert.convert_format
+/// let raw = List<u8>.from([0x00, 0x40])
+/// let out = convert_format(raw.as_slice(), SampleFormat.I16, SampleFormat.F32, false).unwrap()
+/// assert_eq(out.len(), 4)
+/// ```
+fn convert_format(src: [u8], src_fmt: SampleFormat, dst_fmt: SampleFormat, dither: bool): Result<List<u8>, AudioError> {
+    let floats = bytes_to_f32(src, src_fmt)?
+    Result.Ok(f32_to_bytes(floats.as_slice(), dst_fmt, dither))
+}
+
+/// Converts interleaved samples to per-channel planar buffers.
+///
+/// ```carrot
+/// use audio.convert.deinterleave
+/// let interleaved = List<f32>.from([1.0, 2.0, 3.0, 4.0])
+/// let planes = deinterleave(interleaved.as_slice(), 2)
+/// assert(planes[0][1] == 3.0 && planes[1][0] == 2.0)
+/// ```
+fn deinterleave(samples: [f32], channels: u16): List<List<f32>> {
+    let ch = channels as usize
+    let mut planes = List<List<f32>>.new()
+    if ch == 0 {
+        return planes
+    }
+    let frames = samples.len() / ch
+    let mut c: usize = 0
+    while c < ch {
+        let mut p = List<f32>.with_capacity(frames)
+        let mut f: usize = 0
+        while f < frames {
+            p.push(samples[f * ch + c])
+            f = f + 1
+        }
+        planes.push(p)
+        c = c + 1
+    }
+    planes
+}
+
+/// Interleaves per-channel planar buffers into a single interleaved `List<f32>`.
+///
+/// ```carrot
+/// use audio.convert.interleave
+/// let mut p0 = List<f32>.from([1.0, 3.0])
+/// let mut p1 = List<f32>.from([2.0, 4.0])
+/// let out = interleave(&List<List<f32>>.from([p0, p1])).unwrap()
+/// assert(out[1] == 2.0 && out[2] == 3.0)
+/// ```
+fn interleave(planes: &List<List<f32>>): Result<List<f32>, AudioError> {
+    if planes.is_empty() {
+        return Result.Ok(List<f32>.new())
+    }
+    let frames = planes[0].len()
+    let ch = planes.len()
+    let mut c: usize = 1
+    while c < ch {
+        if planes[c].len() != frames {
+            return Result.Err(AudioError.InvalidParameter("planar channel lengths do not match".to_string()))
+        }
+        c = c + 1
+    }
+    let mut out = List<f32>.with_capacity(frames * ch)
+    let mut f: usize = 0
+    while f < frames {
+        let mut k: usize = 0
+        while k < ch {
+            out.push(planes[k][f])
+            k = k + 1
+        }
+        f = f + 1
+    }
+    Result.Ok(out)
+}
+
+/// Converts an `AudioBuffer` to `target_channels` using ITU-R BS.775 downmix/upmix rules.
+///
+/// Supports Mono, Stereo, Quad, 5.1, 7.1, and arbitrary channel counts.
+///
+/// ```carrot
+/// use audio.AudioBuffer
+/// use audio.convert.remix_channels
+/// let mono = AudioBuffer.from_samples(48000, 1, List<f32>.from([0.6])).unwrap()
+/// let stereo = remix_channels(&mono, 2).unwrap()
+/// assert_eq(stereo.channels, 2)
+/// ```
+fn remix_channels(buf: &AudioBuffer, target_channels: u16): Result<AudioBuffer, AudioError> {
+    if target_channels == 0 || target_channels > 32 {
+        return Result.Err(AudioError.InvalidParameter(format("invalid target channel count: {}", target_channels)))
+    }
+    if buf.channels == target_channels {
+        return Result.Ok((*buf).clone())
+    }
+    let frames = buf.frame_count()
+    let src_ch = buf.channels as usize
+    let dst_ch = target_channels as usize
+    let mut out = List<f32>.with_capacity(frames * dst_ch)
+    let inv_sqrt2: f32 = 0.70710677
+    let mut f: usize = 0
+    while f < frames {
+        let base = f * src_ch
+        if dst_ch == 1 {
+            let mut sum: f32 = 0.0
+            let mut c: usize = 0
+            while c < src_ch {
+                sum = sum + buf.samples[base + c]
+                c = c + 1
+            }
+            out.push(sum / (src_ch as f32))
+        } else if dst_ch == 2 {
+            let (l, r) = if src_ch == 1 {
+                (buf.samples[base], buf.samples[base])
+            } else if src_ch == 4 {
+                (
+                    (buf.samples[base] + buf.samples[base + 2] * inv_sqrt2) * 0.65,
+                    (buf.samples[base + 1] + buf.samples[base + 3] * inv_sqrt2) * 0.65,
+                )
+            } else if src_ch == 6 {
+                // FL, FR, FC, LFE, BL, BR
+                let fc = buf.samples[base + 2] * inv_sqrt2
+                let bl = buf.samples[base + 4] * inv_sqrt2
+                let br = buf.samples[base + 5] * inv_sqrt2
+                (
+                    (buf.samples[base] + fc + bl) * 0.5,
+                    (buf.samples[base + 1] + fc + br) * 0.5,
+                )
+            } else if src_ch == 8 {
+                // FL, FR, FC, LFE, BL, BR, SL, SR
+                let fc = buf.samples[base + 2] * inv_sqrt2
+                let bl = (buf.samples[base + 4] + buf.samples[base + 6]) * 0.5 * inv_sqrt2
+                let br = (buf.samples[base + 5] + buf.samples[base + 7]) * 0.5 * inv_sqrt2
+                (
+                    (buf.samples[base] + fc + bl) * 0.5,
+                    (buf.samples[base + 1] + fc + br) * 0.5,
+                )
+            } else {
+                (buf.samples[base], buf.samples[base + 1])
+            }
+            out.push(l)
+            out.push(r)
+        } else if src_ch == 1 {
+            let s = buf.samples[base]
+            let mut c: usize = 0
+            while c < dst_ch {
+                out.push(s)
+                c = c + 1
+            }
+        } else {
+            let mut c: usize = 0
+            while c < dst_ch {
+                if c < src_ch {
+                    out.push(buf.samples[base + c])
+                } else {
+                    out.push(0.0)
+                }
+                c = c + 1
+            }
+        }
+        f = f + 1
+    }
+    Result.Ok(
+        AudioBuffer {
+            sample_rate: buf.sample_rate,
+            channels: target_channels,
+            samples: out,
+            metadata: buf.metadata.clone(),
+        },
+    )
+}

@@ -1,4 +1,808 @@
-priv use audio.{AudioError, PcmSpec, pcm16}
+use std.target.{Os, os}
+use std.thread
+use std.time.{Duration, sleep}
+
+use linux.pulse.{PA_COMMAND_ERROR, PA_COMMAND_REPLY, PA_INVALID_INDEX, PA_SAMPLE_FLOAT32LE}
+use windows.winmm.{waveInGetNumDevs, waveOutGetNumDevs}
+
+use audio.{
+    AdsrEnvelope,
+    AdsrStage,
+    AudioBuffer,
+    AudioError,
+    AudioFormat,
+    AudioMetadata,
+    AudioSpec,
+    BackendKind,
+    BiquadFilter,
+    BiquadType,
+    CallbackContext,
+    ChannelLayout,
+    DitherRng,
+    InputStream,
+    MemoryPulseTransport,
+    OfflineRenderer,
+    OutputStream,
+    PcmSpec,
+    PulseClient,
+    PulseFrameHeader,
+    ResampleQuality,
+    Resampler,
+    RingBuffer,
+    RtBuffer,
+    SampleFormat,
+    StreamConfig,
+    StreamDirection,
+    StreamState,
+    TagReader,
+    TagWriter,
+    ToneGenerator,
+    Waveform,
+    alaw_to_f32,
+    alaw_to_i16,
+    alsa_format_code,
+    bytes_to_f32,
+    convert_format,
+    crc16_flac,
+    crc32_ogg,
+    crc8_flac,
+    db_to_linear,
+    decode,
+    decode_flac,
+    decode_mp3,
+    decode_ogg_vorbis,
+    decode_wav,
+    default_input_device,
+    default_output_device,
+    deinterleave,
+    demux_ogg,
+    detect_backend,
+    detect_format,
+    dominant_frequency,
+    encode_pulse_packet,
+    encode_wav,
+    encode_wav_with,
+    f32_to_bytes,
+    fft_radix2,
+    i16_to_alaw,
+    i16_to_mulaw,
+    interleave,
+    linear_to_db,
+    list_devices,
+    mulaw_to_f32,
+    mulaw_to_i16,
+    negotiate_alsa_params,
+    negotiate_coreaudio_params,
+    negotiate_wasapi_params,
+    parse_flac_headers,
+    parse_proc_asound_pcm,
+    pcm16,
+    remix_channels,
+    resample,
+    vorbis_imdct,
+}
+
+fn make_reply_frame<F: FnMut(&mut TagWriter)>(tag: u32, payload_fn: F): List<u8> {
+    let mut f = payload_fn
+    let mut tw = TagWriter.new()
+    tw.put_u32(PA_COMMAND_REPLY)
+    tw.put_u32(tag)
+    f(&mut tw)
+    let body = tw.into_bytes()
+    encode_pulse_packet(PA_INVALID_INDEX, body.as_slice())
+}
+
+fn make_error_frame(tag: u32, code: u32): List<u8> {
+    let mut tw = TagWriter.new()
+    tw.put_u32(PA_COMMAND_ERROR)
+    tw.put_u32(tag)
+    tw.put_u32(code)
+    let body = tw.into_bytes()
+    encode_pulse_packet(PA_INVALID_INDEX, body.as_slice())
+}
+
+fn push_all(dst: &mut List<u8>, src: [u8]) {
+    for b in src {
+        dst.push(b)
+    }
+}
+
+test "detect_format recognizes WAV, FLAC, Ogg, MP3, and rejects unknown" {
+    let wav_magic = List<u8>.from([82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69])
+    assert_eq(detect_format(wav_magic.as_slice()), Option.Some(AudioFormat.Wav))?
+
+    let flac_magic = List<u8>.from([102, 76, 97, 67])
+    assert_eq(detect_format(flac_magic.as_slice()), Option.Some(AudioFormat.Flac))?
+
+    let ogg_magic = List<u8>.from([79, 103, 103, 83])
+    assert_eq(detect_format(ogg_magic.as_slice()), Option.Some(AudioFormat.OggVorbis))?
+
+    let mp3_id3 = List<u8>.from([73, 68, 51, 3, 0, 0, 0, 0, 0, 0])
+    assert_eq(detect_format(mp3_id3.as_slice()), Option.Some(AudioFormat.Mp3))?
+
+    let mp3_sync = List<u8>.from([0xFF, 0xFB, 0x90, 0x00])
+    assert_eq(detect_format(mp3_sync.as_slice()), Option.Some(AudioFormat.Mp3))?
+
+    // ID3v2-wrapped FLAC magic
+    let id3_flac = List<u8>.from([73, 68, 51, 3, 0, 0, 0, 0, 0, 0, 102, 76, 97, 67])
+    assert_eq(detect_format(id3_flac.as_slice()), Option.Some(AudioFormat.Flac))?
+
+    let unknown = List<u8>.from([1, 2, 3, 4])
+    assert_eq(detect_format(unknown.as_slice()), Option.None)?
+    assert(decode(unknown.as_slice()).is_err())?
+}
+
+test "AudioSpec validation and duration conversions" {
+    let spec = AudioSpec.new(48000, 2, SampleFormat.I24)
+    assert(spec.validate().is_ok())?
+    assert_eq(spec.frame_bytes(), 6)?
+    assert_eq(spec.byte_rate(), 288000)?
+    let dur = spec.frames_to_duration(24000)
+    assert_eq(dur.as_millis(), 500)?
+    assert_eq(spec.duration_to_frames(dur), 24000)?
+
+    assert(AudioSpec.new(0, 2, SampleFormat.F32).validate().is_err())?
+    assert(AudioSpec.new(48000, 0, SampleFormat.F32).validate().is_err())?
+    assert(AudioSpec.new(48000, 64, SampleFormat.F32).validate().is_err())?
+    assert_eq(ChannelLayout.from_channels(6), ChannelLayout.Surround5_1)?
+    assert_eq(ChannelLayout.Surround5_1.channel_mask(), 0x3F)?
+}
+
+test "AudioMetadata maps standard ID3 and Vorbis comment keys" {
+    let mut m = AudioMetadata.empty()
+    m.insert("TIT2", "Song")
+    m.insert("TPE1", "Artist")
+    m.insert("TALB", "Album")
+    m.insert("TRCK", "3")
+    m.insert("TDRC", "2026")
+    m.insert("TCON", "Electronic")
+    m.insert("COMM", "Notes")
+    m.insert("ENCODER", "carrot")
+    assert_eq(m.get("title"), Option.Some("Song".to_string()))?
+    assert_eq(m.get("artist"), Option.Some("Artist".to_string()))?
+    assert_eq(m.get("album"), Option.Some("Album".to_string()))?
+    assert_eq(m.get("track"), Option.Some("3".to_string()))?
+    assert_eq(m.get("year"), Option.Some("2026".to_string()))?
+    assert_eq(m.get("genre"), Option.Some("Electronic".to_string()))?
+    assert_eq(m.get("comment"), Option.Some("Notes".to_string()))?
+    assert_eq(m.get("ENCODER"), Option.Some("carrot".to_string()))?
+}
+
+test "AudioBuffer utilities, fades, normalization, and mixing" {
+    let mut b = AudioBuffer.sine(440.0, 0.05, 16000, 2, 0.5)
+    assert_eq(b.frame_count(), 800)?
+    assert((b.peak() - 0.5).abs() < 0.01)?
+    assert((b.rms() - 0.35355).abs() < 0.01)?
+    b.normalize(0.9)
+    assert((b.peak() - 0.9).abs() < 0.001)?
+    b.fade_in(100)
+    assert(b.get_sample(0, 0).abs() < 0.001)?
+    b.fade_out(100)
+    assert(b.get_sample(799, 0).abs() < 0.001)?
+
+    let mut target = AudioBuffer.silence(16000, 2, 1000)
+    target.mix_in(&b, 100, 0.5)?
+    assert(target.get_sample(50, 0).abs() < 0.0001)?
+    assert(target.peak() > 0.1)?
+
+    let mono = b.to_mono()
+    assert_eq(mono.channels, 1)?
+    assert_eq(mono.frame_count(), 800)?
+    let st = mono.to_stereo()
+    assert_eq(st.channels, 2)?
+    assert_eq(st.get_sample(10, 0), st.get_sample(10, 1))?
+
+    let rev_src = AudioBuffer.from_samples(16000, 1, List<f32>.from([1.0, 2.0, 3.0]))?
+    let mut rev = rev_src.clone()
+    rev.reverse()
+    assert_eq(rev.samples[0], 3.0)?
+    assert_eq(rev.samples[2], 1.0)?
+    let sliced = rev_src.slice_frames(1, 3)
+    assert_eq(sliced.frame_count(), 2)?
+    assert_eq(sliced.samples[0], 2.0)?
+}
+
+test "SampleFormat conversions, G.711 A-law/mu-law, and TPDF dithering" {
+    let vals = List<f32>.from([-0.9, -0.5, -0.1, 0.0, 0.1, 0.5, 0.9])
+    for fmt in [
+        SampleFormat.U8,
+        SampleFormat.I16,
+        SampleFormat.I24,
+        SampleFormat.I32,
+        SampleFormat.F32,
+        SampleFormat.F64,
+    ] {
+        let raw = f32_to_bytes(vals.as_slice(), fmt, false)
+        let back = bytes_to_f32(raw.as_slice(), fmt)?
+        assert_eq(back.len(), vals.len())?
+        let tol: f32 = if fmt == SampleFormat.U8 { 0.01 } else { 0.001 }
+        let mut i: usize = 0
+        while i < vals.len() {
+            assert((back[i] - vals[i]).abs() < tol)?
+            i = i + 1
+        }
+    }
+
+    // G.711 A-law / mu-law round-trip accuracy
+    for v in [-16000 as i16, -4000, -500, 0, 500, 4000, 16000] {
+        let a = i16_to_alaw(v)
+        let ab = alaw_to_i16(a)
+        assert(((ab as i32) - (v as i32)).abs() <= 600)?
+        assert(alaw_to_f32(a).abs() <= 1.0)?
+        let u = i16_to_mulaw(v)
+        let ub = mulaw_to_i16(u)
+        assert(((ub as i32) - (v as i32)).abs() <= 600)?
+        assert(mulaw_to_f32(u).abs() <= 1.0)?
+    }
+
+    // convert_format F32 -> I16 -> F32 with TPDF dithering
+    let src_bytes = f32_to_bytes(vals.as_slice(), SampleFormat.F32, false)
+    let i16_bytes = convert_format(src_bytes.as_slice(), SampleFormat.F32, SampleFormat.I16, true)?
+    let rt_bytes = convert_format(i16_bytes.as_slice(), SampleFormat.I16, SampleFormat.F32, false)?
+    let rt = bytes_to_f32(rt_bytes.as_slice(), SampleFormat.F32)?
+    assert((rt[5] - 0.5).abs() < 0.001)?
+
+    let mut rng = DitherRng.new(42)
+    let d1 = rng.next_tpdf()
+    let d2 = rng.next_tpdf()
+    assert(d1 >= -1.0 && d1 <= 1.0)?
+    assert(d2 >= -1.0 && d2 <= 1.0)?
+    assert(d1 != d2)?
+}
+
+test "interleave, deinterleave, and ITU-R BS.775 channel remixing" {
+    let interleaved = List<f32>.from([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    let planes = deinterleave(interleaved.as_slice(), 2)
+    assert_eq(planes.len(), 2)?
+    assert_eq(planes[0][1], 3.0)?
+    assert_eq(planes[1][1], 4.0)?
+    let back = interleave(&planes)?
+    assert_eq(back.len(), 6)?
+    assert_eq(back[5], 6.0)?
+
+    let src51 = AudioBuffer.from_samples(48000, 6, List<f32>.from([0.4, 0.2, 0.6, 0.1, 0.2, 0.2]))?
+    let down2 = remix_channels(&src51, 2)?
+    assert_eq(down2.channels, 2)?
+    assert(down2.samples[0] > 0.45 && down2.samples[1] > 0.35)?
+    let down1 = remix_channels(&src51, 1)?
+    assert_eq(down1.channels, 1)?
+    let up6 = remix_channels(&down2, 6)?
+    assert_eq(up6.channels, 6)?
+}
+
+test "resample quality modes and streaming chunk invariance" {
+    let src = AudioBuffer.sine(440.0, 0.05, 44100, 1, 0.5)
+    for q in [ResampleQuality.Linear, ResampleQuality.Cubic, ResampleQuality.WindowedSinc] {
+        let out = resample(&src, 48000, q)?
+        assert_eq(out.sample_rate, 48000)?
+        assert(out.frame_count() >= 2395 && out.frame_count() <= 2410)?
+        let hz = dominant_frequency(&out, 0)
+        assert((hz - 440.0).abs() < 15.0)?
+    }
+
+    // WindowedSinc SNR check on a pure tone resampled 44.1 -> 48 kHz
+    let out_ws = resample(&src, 48000, ResampleQuality.WindowedSinc)?
+    let mut sig: f64 = 0.0
+    let mut err: f64 = 0.0
+    let two_pi = 2.0 * f64.PI
+    let mut i: usize = 200
+    while i + 200 < out_ws.frame_count() {
+        let exp = 0.5 * (two_pi * 440.0 * (i as f64) / 48000.0).sin()
+        let got = out_ws.samples[i] as f64
+        sig = sig + exp * exp
+        err = err + (got - exp) * (got - exp)
+        i = i + 1
+    }
+    let snr_db = 10.0 * (sig / (err + 0.0000000000000001)).log10()
+    assert(snr_db > 40.0)?
+
+    // Streaming Resampler chunk-boundary consistency
+    let mut r_one = Resampler.new(1, 44100, 48000, ResampleQuality.Linear)?
+    let all = r_one.process(src.samples.as_slice())
+    let mut r_chunk = Resampler.new(1, 44100, 48000, ResampleQuality.Linear)?
+    let mut stitched = List<f32>.new()
+    let mut off: usize = 0
+    while off < src.samples.len() {
+        let end = if off + 257 < src.samples.len() { off + 257 } else { src.samples.len() }
+        let _ = r_chunk.process_into(src.samples.as_slice()[off..end], &mut stitched)
+        off = end
+    }
+    assert(((all.len() as i64) - (stitched.len() as i64)).abs() <= 1)?
+    let cmp_len = if all.len() < stitched.len() { all.len() } else { stitched.len() }
+    let mut k: usize = 0
+    while k < cmp_len {
+        assert((all[k] - stitched[k]).abs() < 0.0001)?
+        k = k + 1
+    }
+    r_chunk.reset()
+}
+
+test "DSP helpers: dB conversion, ToneGenerator, BiquadFilter, ADSR, FFT" {
+    assert((db_to_linear(0.0) - 1.0).abs() < 0.0001)?
+    assert((db_to_linear(-20.0) - 0.1).abs() < 0.001)?
+    assert((linear_to_db(0.1) - (-20.0)).abs() < 0.05)?
+
+    let mut tg = ToneGenerator.new(16000.0, 400.0, 0.5, Waveform.Sine)
+    let mut sbuf = List<f32>.new()
+    tg.generate_into(&mut sbuf, 1600, 1)
+    let buf = AudioBuffer.from_samples(16000, 1, sbuf)?
+    assert((dominant_frequency(&buf, 0) - 400.0).abs() < 15.0)?
+
+    // Biquad low-pass attenuates high frequency (4 kHz) vs low frequency (200 Hz)
+    let mut low = AudioBuffer.sine(200.0, 0.05, 16000, 1, 0.5)
+    let mut high = AudioBuffer.sine(4000.0, 0.05, 16000, 1, 0.5)
+    let mut lpf = BiquadFilter.new(16000.0, 1, BiquadType.LowPass, 1000.0, 0.707, 0.0)?
+    lpf.process_buffer(&mut low)
+    lpf.reset()
+    lpf.process_buffer(&mut high)
+    assert(low.rms() > 0.3)?
+    assert(high.rms() < 0.05)?
+
+    // High-pass attenuates low frequency vs high frequency
+    let mut low2 = AudioBuffer.sine(200.0, 0.05, 16000, 1, 0.5)
+    let mut high2 = AudioBuffer.sine(4000.0, 0.05, 16000, 1, 0.5)
+    let mut hpf = BiquadFilter.new(16000.0, 1, BiquadType.HighPass, 1500.0, 0.707, 0.0)?
+    hpf.process_buffer(&mut low2)
+    hpf.reset()
+    hpf.process_buffer(&mut high2)
+    assert(low2.rms() < 0.05)?
+    assert(high2.rms() > 0.3)?
+
+    // ADSR envelope lifecycle
+    let mut env = AdsrEnvelope.new(1000.0, 0.01, 0.01, 0.5, 0.01)
+    assert(!env.is_active())?
+    env.note_on()
+    assert(env.is_active())?
+    let mut i: usize = 0
+    while i < 15 {
+        let _ = env.next_sample()
+        i = i + 1
+    }
+    let mut k: usize = 0
+    while k < 30 {
+        let _ = env.next_sample()
+        k = k + 1
+    }
+    let sus = env.next_sample()
+    assert((sus - 0.5).abs() < 0.05)?
+    env.note_off()
+    let mut r: usize = 0
+    while r < 30 {
+        let _ = env.next_sample()
+        r = r + 1
+    }
+    assert(!env.is_active())?
+    assert_eq(AdsrStage.Idle, AdsrStage.Idle)?
+
+    // FFT forward + inverse round-trip
+    let mut re = List<f64>.from([1.0, 0.5, -0.25, 0.75, -1.0, 0.0, 0.3, -0.4])
+    let orig = re.clone()
+    let mut im = List<f64>.from([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    fft_radix2(&mut re, &mut im, false)?
+    fft_radix2(&mut re, &mut im, true)?
+    let mut j: usize = 0
+    while j < orig.len() {
+        assert((re[j] - orig[j]).abs() < 0.000000001)?
+        assert(im[j].abs() < 0.000000001)?
+        j = j + 1
+    }
+}
+
+test "WAV round-trips across all formats, >2ch extensible, and LIST/INFO tags" {
+    let mut src = AudioBuffer.sine(440.0, 0.02, 16000, 2, 0.5)
+    src.metadata.insert("title", "Roundtrip")
+    src.metadata.insert("artist", "Carrot")
+    for fmt in [
+        SampleFormat.U8,
+        SampleFormat.I16,
+        SampleFormat.I24,
+        SampleFormat.I32,
+        SampleFormat.F32,
+        SampleFormat.F64,
+        SampleFormat.ALaw,
+        SampleFormat.MuLaw,
+    ] {
+        let bytes = encode_wav_with(&src, fmt, false)?
+        let dec = decode_wav(bytes.as_slice())?
+        assert_eq(dec.sample_rate, 16000)?
+        assert_eq(dec.channels, 2)?
+        assert_eq(dec.frame_count(), src.frame_count())?
+        assert_eq(dec.metadata.title, Option.Some("Roundtrip".to_string()))?
+        assert_eq(dec.metadata.artist, Option.Some("Carrot".to_string()))?
+        let tol: f32 = if fmt == SampleFormat.U8 || fmt == SampleFormat.ALaw || fmt == SampleFormat.MuLaw {
+            0.05
+        } else {
+            0.002
+        }
+        assert((dec.rms() - src.rms()).abs() < tol)?
+    }
+
+    // Multi-channel (>2) uses WAVE_FORMAT_EXTENSIBLE
+    let mut ch6 = AudioBuffer.silence(48000, 6, 32)
+    ch6.set_sample(5, 3, 0.25)
+    let w6 = encode_wav(&ch6)?
+    let d6 = decode_wav(w6.as_slice())?
+    assert_eq(d6.channels, 6)?
+    assert_eq(d6.frame_count(), 32)?
+    assert((d6.get_sample(5, 3) - 0.25).abs() < 0.001)?
+}
+
+test "CRC helpers, codec error handling, and Vorbis IMDCT exactness" {
+    let sample = List<u8>.from([1, 2, 3, 4])
+    assert(crc8_flac(sample.as_slice()) != 0)?
+    assert(crc16_flac(sample.as_slice()) != 0)?
+    assert(crc32_ogg(sample.as_slice()) != 0)?
+
+    let bad = List<u8>.from([0, 1, 2, 3, 4, 5, 6, 7])
+    assert(decode_wav(bad.as_slice()).is_err())?
+    assert(decode_flac(bad.as_slice()).is_err())?
+    assert(parse_flac_headers(bad.as_slice()).is_err())?
+    assert(decode_ogg_vorbis(bad.as_slice()).is_err())?
+    assert(decode_mp3(bad.as_slice()).is_err())?
+
+    // Ogg CRC-32 mismatch rejection
+    let mut bad_ogg = List<u8>.new()
+    for b in [
+        79 as u8,
+        103,
+        103,
+        83,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0xDE,
+        0xAD,
+        0xBE,
+        0xEF,
+        1,
+        4,
+        1,
+        2,
+        3,
+        4,
+    ] {
+        bad_ogg.push(b)
+    }
+    assert(demux_ogg(bad_ogg.as_slice()).is_err())?
+
+    // Vorbis IMDCT vs direct definition (< 1e-10 max error)
+    let spec = List<f64>.from([0.5, -0.25, 0.75, 0.1, -0.4, 0.2, 0.05, -0.3])
+    let fast = vorbis_imdct(spec.as_slice())
+    assert_eq(fast.len(), 16)?
+    let n_f: f64 = 16.0
+    let mut n: usize = 0
+    while n < 16 {
+        let mut naive: f64 = 0.0
+        let mut k: usize = 0
+        while k < 8 {
+            let ang = f64.PI / (2.0 * n_f) * (2.0 * (n as f64) + 1.0 + n_f * 0.5) * (2.0 * (k as f64) + 1.0)
+            naive = naive + spec[k] * ang.cos()
+            k = k + 1
+        }
+        assert((fast[n] - naive).abs() < 0.0000000001)?
+        n = n + 1
+    }
+}
+
+test "MP3 ID3v1/v2 parsing on minimal invalid-audio stream" {
+    let mut raw = List<u8>.new()
+    // Empty ID3v2.3 header (10 bytes) + no valid frames -> Err
+    for b in [73 as u8, 68, 51, 3, 0, 0, 0, 0, 0, 0] {
+        raw.push(b)
+    }
+    assert(decode_mp3(raw.as_slice()).is_err())?
+    // Append ID3v1 trailer (128 bytes) — still no audio frames -> Err
+    raw.push(84)
+    raw.push(65)
+    raw.push(71)
+    let mut z: usize = 0
+    while z < 125 {
+        raw.push(0)
+        z = z + 1
+    }
+    assert(decode_mp3(raw.as_slice()).is_err())?
+}
+
+test "RtBuffer operations and lock-free SPSC RingBuffer wraparound and threading" {
+    let mut rt = RtBuffer.new(48000, 2, 16)
+    assert_eq(rt.len(), 32)?
+    rt.fill(0.25)
+    assert((rt.get_frame(3, 1) - 0.25).abs() < 0.0001)?
+    rt.set_frame(3, 1, -0.75)
+    assert((rt.get_frame(3, 1) - (-0.75)).abs() < 0.0001)?
+    assert((rt.peak() - 0.75).abs() < 0.0001)?
+    rt.apply_gain(0.5)
+    assert((rt.peak() - 0.375).abs() < 0.0001)?
+    rt.clear()
+    assert_eq(rt.peak(), 0.0)?
+
+    // Wraparound test
+    let rb = RingBuffer.new(8)
+    assert_eq(rb.capacity(), 8)?
+    assert_eq(rb.push_slice(List<f32>.from([1.0, 2.0, 3.0, 4.0, 5.0]).as_slice()), 5)?
+    let p1 = rb.pop_to_list(4)
+    assert_eq(p1.len(), 4)?
+    assert_eq(p1[3], 4.0)?
+    assert_eq(rb.push_slice(List<f32>.from([6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0]).as_slice()), 7)?
+    assert_eq(rb.available_read(), 8)?
+    assert(!rb.push_one(99.0))?
+    let p2 = rb.pop_to_list(8)
+    assert_eq(p2[0], 5.0)?
+    assert_eq(p2[7], 12.0)?
+    assert(rb.pop_one().is_none())?
+
+    // Multi-thread SPSC transfer
+    let total: usize = 4096
+    let spsc = RingBuffer.new(256)
+    let prod_rb = spsc.clone()
+    let producer = thread.spawn(|| {
+        let mut i: usize = 0
+        while i < total {
+            if prod_rb.push_one(i as f32) {
+                i = i + 1
+            } else {
+                sleep(Duration.from_millis(1))
+            }
+        }
+    })
+    let mut got: usize = 0
+    while got < total {
+        match spsc.pop_one() {
+            Option.Some(v) => {
+                assert((v - (got as f32)).abs() < 0.001)?
+                got = got + 1
+            }
+            Option.None => { sleep(Duration.from_millis(1)) }
+        }
+    }
+    producer.join()
+}
+
+test "OfflineRenderer drives zero-allocation real-time callbacks deterministically" {
+    let mut r = OfflineRenderer.new(StreamConfig.new(48000, 2, 64))?
+    let buf = r.render(8, |out: &mut RtBuffer, ctx: CallbackContext| {
+        assert_eq(ctx.frames, 64)
+        let mut f: usize = 0
+        while f < ctx.frames {
+            let v = ((ctx.frame_position as usize) + f) as f32 * 0.001
+            out.set_frame(f, 0, v)
+            out.set_frame(f, 1, -v)
+            f = f + 1
+        }
+    })
+    assert_eq(buf.frame_count(), 512)?
+    assert_eq(r.frames_rendered(), 512)?
+    assert((buf.get_sample(100, 0) - 0.1).abs() < 0.0001)?
+    assert((buf.get_sample(100, 1) - (-0.1)).abs() < 0.0001)?
+}
+
+test "PulseAudio frame header, TagWriter/TagReader, and scripted client handshake" {
+    let hdr = PulseFrameHeader {
+        length: 128,
+        channel: 7,
+        offset_hi: 0,
+        offset_lo: 64,
+        flags: 0,
+    }
+    let mut enc = List<u8>.new()
+    hdr.encode(&mut enc)
+    let dec = PulseFrameHeader.decode(enc.as_slice())?
+    assert_eq(dec, hdr)?
+
+    let mut tw = TagWriter.new()
+    tw.put_u32(42)
+    tw.put_u8(9)
+    tw.put_bool(true)
+    tw.put_string("hello")
+    tw.put_null_string()
+    let raw = tw.into_bytes()
+    let mut tr = TagReader.new(raw.as_slice())
+    assert_eq(tr.get_u32()?, 42)?
+    assert_eq(tr.get_u8()?, 9)?
+    assert(tr.get_bool()?)?
+    assert_eq(tr.get_opt_string()?, Option.Some("hello".to_string()))?
+    assert_eq(tr.get_opt_string()?, Option.None)?
+
+    // Script replies for: auth(1), set_client_name(2), create_playback_stream(3),
+    // cork_playback(4), flush_playback(5), list_endpoints(6), delete_playback(7), error(8)
+    let mut script = List<u8>.new()
+    push_all(&mut script, make_reply_frame(1, |w: &mut TagWriter| w.put_u32(32)).as_slice())
+    push_all(&mut script, make_reply_frame(2, |w: &mut TagWriter| w.put_u32(99)).as_slice())
+    push_all(
+        &mut script,
+        make_reply_frame(3, |w: &mut TagWriter| {
+            w.put_u32(1)
+            w.put_u32(10)
+            w.put_u32(4096)
+        }).as_slice(),
+    )
+    push_all(&mut script, make_reply_frame(4, |_w: &mut TagWriter| {}).as_slice())
+    push_all(&mut script, make_reply_frame(5, |_w: &mut TagWriter| {}).as_slice())
+    push_all(
+        &mut script,
+        make_reply_frame(6, |w: &mut TagWriter| {
+            w.put_u32(0)
+            w.put_string("alsa_output.default")
+            w.put_string("Built-in Audio")
+            w.put_sample_spec(&AudioSpec.new(48000, 2, SampleFormat.F32))
+        }).as_slice(),
+    )
+    push_all(&mut script, make_reply_frame(7, |_w: &mut TagWriter| {}).as_slice())
+    push_all(&mut script, make_error_frame(8, 3).as_slice())
+
+    let mem = MemoryPulseTransport.new(script)
+    let mut client = PulseClient<MemoryPulseTransport>.new(mem)
+    let cookie = List<u8>.from([0 as u8; 256])
+    assert_eq(client.auth(cookie.as_slice())?, 32)?
+    assert_eq(client.set_client_name("test-app")?, 99)?
+    let handle = client.create_playback_stream(&AudioSpec.new(48000, 2, SampleFormat.F32), &Option.None, "s", 4096)?
+    assert_eq(handle.channel, 1)?
+    assert_eq(handle.index, 10)?
+    let pcm = List<u8>.from([0, 0, 0, 0, 0, 0, 0, 0])
+    client.write_audio(handle.channel, pcm.as_slice())?
+    client.cork_playback(handle.channel, true)?
+    client.flush_playback(handle.channel)?
+    let sinks = client.list_endpoints(false)?
+    assert_eq(sinks.len(), 1)?
+    assert_eq(sinks[0].name.as_str(), "alsa_output.default")?
+    assert_eq(sinks[0].sample_rate, 48000)?
+    assert_eq(sinks[0].channels, 2)?
+    client.delete_playback(handle.channel)?
+    assert(client.delete_playback(handle.channel).is_err())?
+    let _ = PA_SAMPLE_FLOAT32LE
+}
+
+test "Backend discovery, /proc/asound/pcm parsing, and negotiation helpers" {
+    let kind = detect_backend()
+    if os == Os.Windows {
+        assert_eq(kind, BackendKind.Wasapi)?
+        let n_out = unsafe { waveOutGetNumDevs() }
+        let n_in = unsafe { waveInGetNumDevs() }
+        assert(n_out < 1024 && n_in < 1024)?
+    }
+    let devs = list_devices()
+    assert(!devs.is_empty())?
+    let _ = default_output_device()
+    let _ = default_input_device()
+
+    let pcm_text = "00-00: ALC892 Analog : ALC892 Analog : playback 1 : capture 1\n01-03: HDMI 0 : HDMI 0 : playback 1\n"
+    let parsed = parse_proc_asound_pcm(pcm_text)
+    assert_eq(parsed.len(), 3)?
+
+    let cfg = StreamConfig.default_output()
+    assert_eq(alsa_format_code(SampleFormat.I16), 2)?
+    let ap = negotiate_alsa_params(&cfg)?
+    assert_eq(ap.sample_rate, cfg.sample_rate)?
+    let wp = negotiate_wasapi_params(&cfg, false)?
+    assert(wp.buffer_duration_100ns > 0)?
+    let cp = negotiate_coreaudio_params(&cfg, StreamDirection.Output)?
+    assert_eq(cp.asbd.mChannelsPerFrame, 2)?
+
+    // Live WASAPI on Windows (accepts DeviceError on headless hosts without an audio endpoint).
+    if os == Os.Windows {
+        let mut cfg_wasapi = StreamConfig.new(48000, 2, 480)
+        cfg_wasapi.backend = Option.Some(BackendKind.Wasapi)
+        match OutputStream.open_ring(cfg_wasapi, RingBuffer.new(4096)) {
+            Result.Ok(mut stream) => {
+                assert_eq(stream.backend(), BackendKind.Wasapi)?
+                assert_eq(stream.state(), StreamState.Running)?
+                stream.set_volume(0.0)
+                let mut waited_ms = 0
+                while waited_ms < 3000 {
+                    let ready = stream.stats()
+                    if ready.callback_count >= 1 && ready.frames_processed >= 480 {
+                        break
+                    }
+                    sleep(Duration.from_millis(5))
+                    waited_ms = waited_ms + 5
+                }
+                let st = stream.stats()
+                assert(st.callback_count >= 1)?
+                assert(st.frames_processed >= 480)?
+                stream.pause()
+                assert_eq(stream.state(), StreamState.Paused)?
+                stream.resume()
+                assert_eq(stream.state(), StreamState.Running)?
+                stream.stop()
+                assert_eq(stream.state(), StreamState.Closed)?
+            }
+            Result.Err(AudioError.DeviceError(_)) => {}
+            Result.Err(e) => { assert(false, "unexpected WASAPI error: {e}")? }
+        }
+    }
+    if os != Os.MacOs {
+        let mut cfg_ca = StreamConfig.new(48000, 2, 256)
+        cfg_ca.backend = Option.Some(BackendKind.CoreAudio)
+        match OutputStream.open_ring(cfg_ca.clone(), RingBuffer.new(512)) {
+            Result.Err(AudioError.Unsupported(_)) => {}
+            _ => { assert(false, "expected CoreAudio output to return Unsupported off macOS")? }
+        }
+        match InputStream.open_ring(cfg_ca, RingBuffer.new(512)) {
+            Result.Err(AudioError.Unsupported(_)) => {}
+            _ => { assert(false, "expected CoreAudio input to return Unsupported off macOS")? }
+        }
+    }
+    if os != Os.Linux {
+        let mut cfg_alsa = StreamConfig.new(48000, 2, 256)
+        cfg_alsa.backend = Option.Some(BackendKind.Alsa)
+        match OutputStream.open_ring(cfg_alsa.clone(), RingBuffer.new(512)) {
+            Result.Err(AudioError.Unsupported(_)) => {}
+            _ => { assert(false, "expected ALSA output to return Unsupported off Linux")? }
+        }
+        match InputStream.open_ring(cfg_alsa, RingBuffer.new(512)) {
+            Result.Err(AudioError.Unsupported(_)) => {}
+            _ => { assert(false, "expected ALSA input to return Unsupported off Linux")? }
+        }
+    }
+}
+
+test "Null OutputStream and InputStream open_ring lifecycle" {
+    let mut out_cfg = StreamConfig.new(48000, 2, 128)
+    out_cfg.backend = Option.Some(BackendKind.Null)
+    let out_rb = RingBuffer.new(2048)
+    let mut seed = List<f32>.with_capacity(512)
+    let mut s_i: usize = 0
+    while s_i < 512 {
+        seed.push(0.25)
+        s_i = s_i + 1
+    }
+    let _ = out_rb.push_slice(seed.as_slice())
+    let mut out = OutputStream.open_ring(out_cfg, out_rb.clone())?
+    assert_eq(out.backend(), BackendKind.Null)?
+    assert_eq(out.state(), StreamState.Running)?
+    out.set_volume(0.5)
+    assert((out.volume() - 0.5).abs() < 0.001)?
+    let mut waited_out_ms = 0
+    while waited_out_ms < 3000 {
+        let ready = out.stats()
+        if ready.callback_count >= 1 && ready.frames_processed >= 128 {
+            break
+        }
+        sleep(Duration.from_millis(5))
+        waited_out_ms = waited_out_ms + 5
+    }
+    let stats = out.stats()
+    assert(stats.callback_count >= 1)?
+    assert(stats.frames_processed >= 128)?
+    out.pause()
+    assert_eq(out.state(), StreamState.Paused)?
+    out.resume()
+    assert_eq(out.state(), StreamState.Running)?
+    out.stop()
+    assert_eq(out.state(), StreamState.Closed)?
+
+    let mut in_cfg = StreamConfig.new(48000, 1, 128)
+    in_cfg.backend = Option.Some(BackendKind.Null)
+    let in_rb = RingBuffer.new(1024)
+    let mut inp = InputStream.open_ring(in_cfg, in_rb.clone())?
+    assert_eq(inp.backend(), BackendKind.Null)?
+    let mut waited_in_ms = 0
+    while waited_in_ms < 3000 {
+        if inp.stats().callback_count >= 1 && in_rb.available_read() >= 128 {
+            break
+        }
+        sleep(Duration.from_millis(5))
+        waited_in_ms = waited_in_ms + 5
+    }
+    assert(inp.stats().callback_count >= 1)?
+    assert(in_rb.available_read() >= 128)?
+    inp.stop()
+}
 
 test "PCM16 converts a known sine cycle and safely clips overrange and nonfinite samples" {
     let tau = 6.283185307179586

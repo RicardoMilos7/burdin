@@ -1,0 +1,29 @@
+// Error types for audio decoding, encoding, DSP, conversion, and device I/O.
+
+/// Errors returned by audio decoding, encoding, conversion, and playback/capture APIs.
+error enum AudioError : Clone, Eq, Debug {
+    /// Input bytes did not match a supported format or contained malformed data.
+    InvalidData(String) "invalid audio data: {0}",
+    /// Input ended before the header or payload finished.
+    UnexpectedEof(String) "unexpected end of audio data: {0}",
+    /// A valid format variant, feature, or backend operation is not supported.
+    Unsupported(String) "unsupported audio feature: {0}",
+    /// Invalid stream, conversion, or DSP parameter (such as zero sample rate or channels).
+    InvalidParameter(String) "invalid audio parameter: {0}",
+    /// Checksum (CRC-8, CRC-16, or CRC-32) verification failed.
+    ChecksumMismatch(String) "audio checksum mismatch: {0}",
+    /// Audio device could not be found, opened, or configured.
+    DeviceError(String) "audio device error: {0}",
+    /// File or socket I/O error.
+    Io(String) "audio I/O error: {0}",
+    /// Operation attempted in an invalid stream state.
+    InvalidState(String) "invalid audio stream state: {0}",
+    /// The rate or channel count is outside the bounded PCM16 subset (8000–192000 Hz, 1–2 channels).
+    InvalidFormat "PCM16 expects 8000 to 192000 Hz and one or two channels",
+    /// Interleaved PCM16 input does not end on a whole frame.
+    PartialFrame "PCM data must contain whole frames",
+    /// A PCM16 block has more than 16384 frames.
+    BlockTooLarge "PCM block exceeds the 16384-frame limit",
+    /// Offline PCM16 mixing requires two identically shaped blocks.
+    UnequalBlocks "PCM blocks must have the same number of samples",
+}

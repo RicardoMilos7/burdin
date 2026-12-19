@@ -1,0 +1,400 @@
+// Pure-Carrot WAV (RIFF/WAVE) decoder and encoder.
+// Supports PCM 8/16/24/32-bit, IEEE Float 32/64-bit, G.711 A-law/mu-law,
+// WAVE_FORMAT_EXTENSIBLE, and LIST/INFO metadata chunks.
+
+use bits.{read_u16_le, read_u32_le, write_u16_le, write_u32_le}
+use convert.{DitherRng, push_sample_f32, read_sample_f32}
+use errors.AudioError
+use types.{AudioBuffer, AudioMetadata, ChannelLayout, SampleFormat}
+
+priv fn tag_eq(data: [u8], off: usize, a: u8, b: u8, c: u8, d: u8): bool {
+    off + 4 <= data.len() && data[off] == a && data[off + 1] == b && data[off + 2] == c && data[off + 3] == d
+}
+
+priv fn push_fourcc(out: &mut List<u8>, a: u8, b: u8, c: u8, d: u8) {
+    out.push(a)
+    out.push(b)
+    out.push(c)
+    out.push(d)
+}
+
+priv fn cstring_trimmed(data: [u8], off: usize, len: usize): String {
+    let mut end = off + len
+    if end > data.len() {
+        end = data.len()
+    }
+    while end > off && (data[end - 1] == 0 || data[end - 1] == 32) {
+        end = end - 1
+    }
+    let mut bytes = List<u8>.with_capacity(end - off)
+    let mut i = off
+    while i < end {
+        if data[i] == 0 {
+            break
+        }
+        bytes.push(data[i])
+        i = i + 1
+    }
+    match String.from_utf8(bytes) {
+        Result.Ok(s) => s,
+        Result.Err(_) => String.new(),
+    }
+}
+
+priv fn resolve_wav_format(format_tag: u16, bits: u16): Result<SampleFormat, AudioError> {
+    if format_tag == 1 {
+        if bits == 8 {
+            return Result.Ok(SampleFormat.U8)
+        }
+        if bits == 16 {
+            return Result.Ok(SampleFormat.I16)
+        }
+        if bits == 24 {
+            return Result.Ok(SampleFormat.I24)
+        }
+        if bits == 32 {
+            return Result.Ok(SampleFormat.I32)
+        }
+        return Result.Err(AudioError.Unsupported(format("unsupported PCM bit depth: {}", bits)))
+    }
+    if format_tag == 3 {
+        if bits == 32 {
+            return Result.Ok(SampleFormat.F32)
+        }
+        if bits == 64 {
+            return Result.Ok(SampleFormat.F64)
+        }
+        return Result.Err(AudioError.Unsupported(format("unsupported IEEE float bit depth: {}", bits)))
+    }
+    if format_tag == 6 {
+        return Result.Ok(SampleFormat.ALaw)
+    }
+    if format_tag == 7 {
+        return Result.Ok(SampleFormat.MuLaw)
+    }
+    Result.Err(AudioError.Unsupported(format("unsupported WAV format tag: {}", format_tag)))
+}
+
+/// Decodes a WAV file from raw bytes into an `AudioBuffer`.
+///
+/// Supports PCM (8, 16, 24, 32-bit), IEEE float (32, 64-bit), A-law, mu-law,
+/// `WAVE_FORMAT_EXTENSIBLE`, and `LIST`/`INFO` metadata chunks.
+///
+/// ```carrot
+/// use audio.AudioBuffer
+/// use audio.wav.{decode_wav, encode_wav}
+/// let src = AudioBuffer.sine(440.0, 0.01, 16000, 1, 0.5)
+/// let bytes = encode_wav(&src).unwrap()
+/// let decoded = decode_wav(bytes.as_slice()).unwrap()
+/// assert_eq(decoded.sample_rate, 16000)
+/// assert_eq(decoded.frame_count(), src.frame_count())
+/// ```
+fn decode_wav(data: [u8]): Result<AudioBuffer, AudioError> {
+    if data.len() < 12 {
+        return Result.Err(AudioError.UnexpectedEof("WAV header shorter than 12 bytes".to_string()))
+    }
+    // "RIFF" ... "WAVE"
+    if !tag_eq(data, 0, 82, 73, 70, 70) || !tag_eq(data, 8, 87, 65, 86, 69) {
+        return Result.Err(AudioError.InvalidData("missing RIFF/WAVE header".to_string()))
+    }
+
+    let mut pos: usize = 12
+    let mut have_fmt = false
+    let mut have_data = false
+    let mut sample_rate: u32 = 0
+    let mut channels: u16 = 0
+    let mut sample_fmt = SampleFormat.I16
+    let mut block_align: usize = 0
+    let mut data_off: usize = 0
+    let mut data_len: usize = 0
+    let mut metadata = AudioMetadata.empty()
+
+    while pos + 8 <= data.len() {
+        let chunk_size = read_u32_le(data, pos + 4) as usize
+        let body = pos + 8
+        let next_pos = if chunk_size == 0xFFFFFFFF {
+            data.len()
+        } else {
+            let padded = chunk_size + (chunk_size & 1)
+            if body + padded > data.len() && body + chunk_size <= data.len() {
+                body + chunk_size
+            } else {
+                body + padded
+            }
+        }
+        let avail = if body + chunk_size > data.len() || chunk_size == 0xFFFFFFFF {
+            if body <= data.len() {
+                data.len() - body
+            } else {
+                0
+            }
+        } else {
+            chunk_size
+        }
+
+        // "fmt "
+        if tag_eq(data, pos, 102, 109, 116, 32) {
+            if avail < 16 {
+                return Result.Err(AudioError.InvalidData("WAV fmt chunk shorter than 16 bytes".to_string()))
+            }
+            let mut format_tag = read_u16_le(data, body)
+            channels = read_u16_le(data, body + 2)
+            sample_rate = read_u32_le(data, body + 4)
+            block_align = read_u16_le(data, body + 12) as usize
+            let bits = read_u16_le(data, body + 14)
+            if format_tag == 0xFFFE {
+                if avail < 40 {
+                    return Result.Err(
+                        AudioError.InvalidData("WAVE_FORMAT_EXTENSIBLE fmt chunk shorter than 40 bytes".to_string()),
+                    )
+                }
+                format_tag = read_u16_le(data, body + 24)
+            }
+            if channels == 0 || sample_rate == 0 {
+                return Result.Err(AudioError.InvalidData("WAV has zero channels or sample rate".to_string()))
+            }
+            sample_fmt = resolve_wav_format(format_tag, bits)?
+            let expected_align = (channels as usize) * sample_fmt.bytes_per_sample()
+            if block_align == 0 {
+                block_align = expected_align
+            }
+            have_fmt = true
+        } else if tag_eq(data, pos, 100, 97, 116, 97) {
+            // "data"
+            data_off = body
+            data_len = avail
+            have_data = true
+        } else if tag_eq(data, pos, 76, 73, 83, 84) && avail >= 4 && tag_eq(data, body, 73, 78, 70, 79) {
+            // "LIST" / "INFO"
+            let mut ip = body + 4
+            let iend = body + avail
+            while ip + 8 <= iend {
+                let ilen = read_u32_le(data, ip + 4) as usize
+                let ibody = ip + 8
+                if ibody > iend {
+                    break
+                }
+                let actual = if ibody + ilen > iend { iend - ibody } else { ilen }
+                let val = cstring_trimmed(data, ibody, actual)
+                let key_bytes = List<u8>.from([data[ip], data[ip + 1], data[ip + 2], data[ip + 3]])
+                match String.from_utf8(key_bytes) {
+                    Result.Ok(k) => {
+                        if !val.is_empty() {
+                            metadata.insert(k.as_str(), val.as_str())
+                        }
+                    }
+                    Result.Err(_) => {}
+                }
+                ip = ibody + ilen + (ilen & 1)
+            }
+        }
+
+        if next_pos <= pos {
+            break
+        }
+        pos = next_pos
+    }
+
+    if !have_fmt {
+        return Result.Err(AudioError.InvalidData("WAV missing fmt chunk".to_string()))
+    }
+    if !have_data {
+        return Result.Err(AudioError.InvalidData("WAV missing data chunk".to_string()))
+    }
+
+    let bps = sample_fmt.bytes_per_sample()
+    let ch = channels as usize
+    let frame_stride = if block_align >= ch * bps { block_align } else { ch * bps }
+    let frames: usize = if frame_stride == 0 { 0 } else { data_len / frame_stride }
+    let mut samples = List<f32>.with_capacity(frames * ch)
+    let mut f: usize = 0
+    while f < frames {
+        let fbase = data_off + f * frame_stride
+        let mut c: usize = 0
+        while c < ch {
+            samples.push(read_sample_f32(data, fbase + c * bps, sample_fmt))
+            c = c + 1
+        }
+        f = f + 1
+    }
+
+    Result.Ok(
+        AudioBuffer {
+            sample_rate: sample_rate,
+            channels: channels,
+            samples: samples,
+            metadata: metadata,
+        },
+    )
+}
+
+/// Encodes an `AudioBuffer` as a standard 16-bit signed PCM WAV file.
+///
+/// ```carrot
+/// use audio.AudioBuffer
+/// use audio.wav.encode_wav
+/// let buf = AudioBuffer.silence(44100, 2, 100)
+/// let wav = encode_wav(&buf).unwrap()
+/// assert(wav.len() == 44 + 400)
+/// ```
+fn encode_wav(buf: &AudioBuffer): Result<List<u8>, AudioError> {
+    encode_wav_with(buf, SampleFormat.I16, false)
+}
+
+priv fn push_info_subchunk(out: &mut List<u8>, a: u8, b: u8, c: u8, d: u8, text: str) {
+    let bytes = text.as_bytes()
+    let payload_len = bytes.len() + 1
+    push_fourcc(out, a, b, c, d)
+    write_u32_le(out, payload_len as u32)
+    for byte in bytes {
+        out.push(byte)
+    }
+    out.push(0)
+    if (payload_len & 1) != 0 {
+        out.push(0)
+    }
+}
+
+priv fn build_info_chunk(meta: &AudioMetadata): List<u8> {
+    let mut body = List<u8>.new()
+    match meta.title {
+        Option.Some(s) => push_info_subchunk(&mut body, 73, 78, 65, 77, s.as_str()),
+        Option.None => {}
+    }
+    match meta.artist {
+        Option.Some(s) => push_info_subchunk(&mut body, 73, 65, 82, 84, s.as_str()),
+        Option.None => {}
+    }
+    match meta.album {
+        Option.Some(s) => push_info_subchunk(&mut body, 73, 80, 82, 68, s.as_str()),
+        Option.None => {}
+    }
+    match meta.year {
+        Option.Some(s) => push_info_subchunk(&mut body, 73, 67, 82, 68, s.as_str()),
+        Option.None => {}
+    }
+    match meta.genre {
+        Option.Some(s) => push_info_subchunk(&mut body, 73, 71, 78, 82, s.as_str()),
+        Option.None => {}
+    }
+    match meta.comment {
+        Option.Some(s) => push_info_subchunk(&mut body, 73, 67, 77, 84, s.as_str()),
+        Option.None => {}
+    }
+    if body.is_empty() {
+        return body
+    }
+    let mut chunk = List<u8>.with_capacity(12 + body.len())
+    push_fourcc(&mut chunk, 76, 73, 83, 84) // LIST
+    write_u32_le(&mut chunk, (4 + body.len()) as u32)
+    push_fourcc(&mut chunk, 73, 78, 70, 79) // INFO
+    for byte in body {
+        chunk.push(byte)
+    }
+    chunk
+}
+
+/// Encodes an `AudioBuffer` as a WAV file using the requested `SampleFormat` and optional TPDF dithering.
+///
+/// Automatically emits `WAVE_FORMAT_EXTENSIBLE` for >2 channels, `fact` chunks for non-PCM formats,
+/// and `LIST`/`INFO` metadata when standard fields are populated.
+///
+/// ```carrot
+/// use audio.{AudioBuffer, SampleFormat}
+/// use audio.wav.{decode_wav, encode_wav_with}
+/// let buf = AudioBuffer.sine(440.0, 0.01, 48000, 2, 0.25)
+/// let bytes = encode_wav_with(&buf, SampleFormat.F32, false).unwrap()
+/// let dec = decode_wav(bytes.as_slice()).unwrap()
+/// assert((dec.samples[1] - buf.samples[1]).abs() < 0.00001)
+/// ```
+fn encode_wav_with(buf: &AudioBuffer, fmt: SampleFormat, dither: bool): Result<List<u8>, AudioError> {
+    if buf.sample_rate == 0 || buf.channels == 0 || buf.channels > 32 {
+        return Result.Err(AudioError.InvalidParameter("invalid WAV sample rate or channel count".to_string()))
+    }
+    if buf.samples.len() % (buf.channels as usize) != 0 {
+        return Result.Err(AudioError.InvalidParameter("sample count is not a multiple of channels".to_string()))
+    }
+
+    let bps = fmt.bytes_per_sample()
+    let bits = fmt.bits_per_sample()
+    let block_align = (buf.channels as usize) * bps
+    let byte_rate = (buf.sample_rate as usize) * block_align
+    let data_len = buf.samples.len() * bps
+    let base_tag: u16 = match fmt {
+        SampleFormat.F32 => 3,
+        SampleFormat.F64 => 3,
+        SampleFormat.ALaw => 6,
+        SampleFormat.MuLaw => 7,
+        _ => 1,
+    }
+    let use_ext = buf.channels > 2
+    let fmt_body_len: usize = if use_ext { 40 } else { 16 }
+    let need_fact = base_tag != 1 || use_ext
+    let fact_len: usize = if need_fact { 12 } else { 0 }
+    let info_chunk = build_info_chunk(&buf.metadata)
+    let pad_byte: usize = data_len & 1
+    let riff_payload = 4 + (8 + fmt_body_len) + fact_len + info_chunk.len() + (8 + data_len + pad_byte)
+
+    let mut out = List<u8>.with_capacity(8 + riff_payload)
+    push_fourcc(&mut out, 82, 73, 70, 70) // RIFF
+    write_u32_le(&mut out, riff_payload as u32)
+    push_fourcc(&mut out, 87, 65, 86, 69) // WAVE
+
+    // fmt chunk
+    push_fourcc(&mut out, 102, 109, 116, 32)
+    write_u32_le(&mut out, fmt_body_len as u32)
+    if use_ext {
+        write_u16_le(&mut out, 0xFFFE)
+    } else {
+        write_u16_le(&mut out, base_tag)
+    }
+    write_u16_le(&mut out, buf.channels)
+    write_u32_le(&mut out, buf.sample_rate)
+    write_u32_le(&mut out, byte_rate as u32)
+    write_u16_le(&mut out, block_align as u16)
+    write_u16_le(&mut out, bits)
+    if use_ext {
+        write_u16_le(&mut out, 22)
+        write_u16_le(&mut out, bits)
+        let mask = ChannelLayout.from_channels(buf.channels).channel_mask()
+        write_u32_le(&mut out, mask)
+        // KSDATAFORMAT_SUBTYPE_* GUID
+        write_u32_le(&mut out, base_tag as u32)
+        write_u16_le(&mut out, 0x0000)
+        write_u16_le(&mut out, 0x0010)
+        out.push(0x80)
+        out.push(0x00)
+        out.push(0x00)
+        out.push(0xAA)
+        out.push(0x00)
+        out.push(0x38)
+        out.push(0x9B)
+        out.push(0x71)
+    }
+
+    if need_fact {
+        push_fourcc(&mut out, 102, 97, 99, 116) // fact
+        write_u32_le(&mut out, 4)
+        write_u32_le(&mut out, buf.frame_count() as u32)
+    }
+
+    for byte in info_chunk {
+        out.push(byte)
+    }
+
+    // data chunk
+    push_fourcc(&mut out, 100, 97, 116, 97)
+    write_u32_le(&mut out, data_len as u32)
+    let mut rng = DitherRng.new(0xCAFEBABE12345678)
+    let mut i: usize = 0
+    while i < buf.samples.len() {
+        let d = if dither && !fmt.is_float() { rng.next_tpdf() } else { 0.0 }
+        push_sample_f32(&mut out, buf.samples[i], fmt, d)
+        i = i + 1
+    }
+    if pad_byte != 0 {
+        out.push(0)
+    }
+
+    Result.Ok(out)
+}

@@ -1,5 +1,6 @@
 use std.target.{Os, os}
 
+use alsa.{SND_PCM_FORMAT_FLOAT_LE, SND_PCM_FORMAT_S16_LE, SND_PCM_STREAM_PLAYBACK, snd_pcm_format_bytes}
 use errno.{EAGAIN, EINTR, ENOENT, EPERM}
 use files.{
     AT_FDCWD,
@@ -20,6 +21,15 @@ use files.{
     write,
 }
 use memory.{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE, _SC_PAGESIZE, sysconf}
+use pulse.{
+    PA_COMMAND_AUTH,
+    PA_PROTOCOL_VERSION,
+    PA_SAMPLE_FLOAT32LE,
+    PA_STREAM_PLAYBACK,
+    pa_buffer_attr,
+    pa_channel_map,
+    pa_sample_spec,
+}
 use signals.{SIGINT, SIGTERM, sigaction_, sigset_t_linux}
 use sockets.{
     AF_INET,
@@ -52,6 +62,10 @@ test "linux struct layouts" {
     assert(timespec.size() == 16)?
     assert(pthread_mutex_t.size() == 40)?
     assert(pthread_cond_t.size() == 48)?
+    assert(pa_sample_spec.size() == 12)?
+    assert(pa_sample_spec.align() == 4)?
+    assert(pa_buffer_attr.size() == 20)?
+    assert(pa_channel_map.size() == 132)?
 }
 
 test "linux constants" {
@@ -72,6 +86,13 @@ test "linux constants" {
     assert(ENOENT == 2)?
     assert(EINTR == 4)?
     assert(EAGAIN == 11)?
+    assert(SND_PCM_STREAM_PLAYBACK == 0)?
+    assert(SND_PCM_FORMAT_S16_LE == 2)?
+    assert(snd_pcm_format_bytes(SND_PCM_FORMAT_FLOAT_LE) == 4)?
+    assert(PA_PROTOCOL_VERSION == 32)?
+    assert(PA_STREAM_PLAYBACK == 1)?
+    assert(PA_SAMPLE_FLOAT32LE == 5)?
+    assert(PA_COMMAND_AUTH == 8)?
 }
 
 test "linux live syscalls" {

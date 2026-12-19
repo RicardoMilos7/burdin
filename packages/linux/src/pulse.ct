@@ -1,0 +1,172 @@
+// Raw Linux PulseAudio / PipeWire (`libpulse-simple` and native UNIX socket protocol) bindings for Carrot.
+// lint: allow-file(dead_code, non_pascal_case, non_snake_case, non_screaming_case)
+
+/// PulseAudio native protocol version advertised by this client.
+const PA_PROTOCOL_VERSION: u32 = 32
+/// PulseAudio default TCP port when connecting over TCP.
+const PA_NATIVE_DEFAULT_PORT: u16 = 4713
+/// PulseAudio cookie length in bytes.
+const PA_NATIVE_COOKIE_LENGTH: usize = 256
+/// PulseAudio control channel ID in packet descriptors.
+const PA_INVALID_INDEX: u32 = 0xFFFFFFFF
+/// PulseAudio maximum channels per stream.
+const PA_CHANNELS_MAX: usize = 32
+/// PulseAudio stream direction constants (`pa_stream_direction_t`).
+const PA_STREAM_NODIRECTION: i32 = 0
+const PA_STREAM_PLAYBACK: i32 = 1
+const PA_STREAM_RECORD: i32 = 2
+const PA_STREAM_UPLOAD: i32 = 3
+/// PulseAudio sample format constants (`pa_sample_format_t`).
+const PA_SAMPLE_U8: i32 = 0
+const PA_SAMPLE_ALAW: i32 = 1
+const PA_SAMPLE_ULAW: i32 = 2
+const PA_SAMPLE_S16LE: i32 = 3
+const PA_SAMPLE_S16BE: i32 = 4
+const PA_SAMPLE_FLOAT32LE: i32 = 5
+const PA_SAMPLE_FLOAT32BE: i32 = 6
+const PA_SAMPLE_S32LE: i32 = 7
+const PA_SAMPLE_S32BE: i32 = 8
+const PA_SAMPLE_S24LE: i32 = 9
+const PA_SAMPLE_S24BE: i32 = 10
+const PA_SAMPLE_S24_32LE: i32 = 11
+const PA_SAMPLE_S24_32BE: i32 = 12
+const PA_SAMPLE_INVALID: i32 = -1
+/// PulseAudio native protocol command identifiers (`PA_COMMAND_*`).
+const PA_COMMAND_ERROR: u32 = 0
+const PA_COMMAND_TIMEOUT: u32 = 1
+const PA_COMMAND_REPLY: u32 = 2
+const PA_COMMAND_CREATE_PLAYBACK_STREAM: u32 = 3
+const PA_COMMAND_DELETE_PLAYBACK_STREAM: u32 = 4
+const PA_COMMAND_CREATE_RECORD_STREAM: u32 = 5
+const PA_COMMAND_DELETE_RECORD_STREAM: u32 = 6
+const PA_COMMAND_EXIT: u32 = 7
+const PA_COMMAND_AUTH: u32 = 8
+const PA_COMMAND_SET_CLIENT_NAME: u32 = 9
+const PA_COMMAND_LOOKUP_SINK: u32 = 10
+const PA_COMMAND_LOOKUP_SOURCE: u32 = 11
+const PA_COMMAND_DRAIN_PLAYBACK_STREAM: u32 = 12
+const PA_COMMAND_STAT: u32 = 13
+const PA_COMMAND_GET_PLAYBACK_LATENCY: u32 = 14
+const PA_COMMAND_GET_SERVER_INFO: u32 = 20
+const PA_COMMAND_GET_SINK_INFO_LIST: u32 = 21
+const PA_COMMAND_GET_SOURCE_INFO_LIST: u32 = 22
+const PA_COMMAND_CORK_PLAYBACK_STREAM: u32 = 23
+const PA_COMMAND_FLUSH_PLAYBACK_STREAM: u32 = 25
+const PA_COMMAND_CORK_RECORD_STREAM: u32 = 33
+const PA_COMMAND_FLUSH_RECORD_STREAM: u32 = 34
+const PA_COMMAND_REQUEST: u32 = 61
+const PA_COMMAND_OVERFLOW: u32 = 62
+const PA_COMMAND_UNDERFLOW: u32 = 63
+const PA_COMMAND_STARTED: u32 = 86
+/// PulseAudio tagstruct type marker bytes (`PA_TAG_*`).
+const PA_TAG_INVALID: u8 = 0
+const PA_TAG_STRING: u8 = 116
+const PA_TAG_STRING_NULL: u8 = 78
+const PA_TAG_U32: u8 = 76
+const PA_TAG_U8: u8 = 66
+const PA_TAG_U64: u8 = 82
+const PA_TAG_S64: u8 = 114
+const PA_TAG_SAMPLE_SPEC: u8 = 97
+const PA_TAG_ARBITRARY: u8 = 120
+const PA_TAG_BOOLEAN_TRUE: u8 = 49
+const PA_TAG_BOOLEAN_FALSE: u8 = 48
+const PA_TAG_TIMEVAL: u8 = 84
+const PA_TAG_USEC: u8 = 85
+const PA_TAG_CHANNEL_MAP: u8 = 109
+const PA_TAG_CVOLUME: u8 = 118
+const PA_TAG_PROPLIST: u8 = 80
+const PA_TAG_VOLUME: u8 = 86
+/// PulseAudio channel position constants (`PA_CHANNEL_POSITION_*`).
+const PA_CHANNEL_POSITION_INVALID: i32 = -1
+const PA_CHANNEL_POSITION_MONO: i32 = 0
+const PA_CHANNEL_POSITION_FRONT_LEFT: i32 = 1
+const PA_CHANNEL_POSITION_FRONT_RIGHT: i32 = 2
+const PA_CHANNEL_POSITION_FRONT_CENTER: i32 = 3
+const PA_CHANNEL_POSITION_REAR_CENTER: i32 = 4
+const PA_CHANNEL_POSITION_REAR_LEFT: i32 = 5
+const PA_CHANNEL_POSITION_REAR_RIGHT: i32 = 6
+const PA_CHANNEL_POSITION_LFE: i32 = 7
+const PA_CHANNEL_POSITION_SIDE_LEFT: i32 = 10
+const PA_CHANNEL_POSITION_SIDE_RIGHT: i32 = 11
+
+/// C ABI struct `pa_sample_spec` (12 bytes on 64-bit Linux).
+///
+/// ```carrot
+/// use linux.pulse.pa_sample_spec
+/// assert(pa_sample_spec.size() == 12)
+/// ```
+struct pa_sample_spec : Copy repr(C) {
+    format: i32,
+    rate: u32,
+    channels: u8,
+}
+
+priv const PA_SAMPLE_SPEC_SIZE_CHECK: () = if pa_sample_spec.size() == 12 {} else {
+    panic("`pa_sample_spec` must have size 12, as in PulseAudio headers")
+}
+
+priv const PA_SAMPLE_SPEC_ALIGN_CHECK: () = if pa_sample_spec.align() == 4 {} else {
+    panic("`pa_sample_spec` must have alignment 4, as in PulseAudio headers")
+}
+
+/// C ABI struct `pa_buffer_attr` (20 bytes).
+///
+/// ```carrot
+/// use linux.pulse.pa_buffer_attr
+/// assert(pa_buffer_attr.size() == 20)
+/// ```
+struct pa_buffer_attr : Copy repr(C) {
+    maxlength: u32,
+    tlength: u32,
+    prebuf: u32,
+    minreq: u32,
+    fragsize: u32,
+}
+
+priv const PA_BUFFER_ATTR_SIZE_CHECK: () = if pa_buffer_attr.size() == 20 {} else {
+    panic("`pa_buffer_attr` must have size 20, as in PulseAudio headers")
+}
+
+/// C ABI struct `pa_channel_map` (132 bytes).
+///
+/// ```carrot
+/// use linux.pulse.pa_channel_map
+/// assert(pa_channel_map.size() == 132)
+/// ```
+struct pa_channel_map : Copy repr(C) {
+    channels: u8,
+    map: [i32; 32],
+}
+
+priv const PA_CHANNEL_MAP_SIZE_CHECK: () = if pa_channel_map.size() == 132 {} else {
+    panic("`pa_channel_map` must have size 132, as in PulseAudio headers")
+}
+
+extern "C" {
+    /// Raw C binding to `pa_simple_new`.
+    fn pa_simple_new(
+        server: CPtr<CChar>,
+        name: CPtr<CChar>,
+        dir: i32,
+        dev: CPtr<CChar>,
+        stream_name: CPtr<CChar>,
+        ss: CPtr<pa_sample_spec>,
+        map: CPtr<pa_channel_map>,
+        attr: CPtr<pa_buffer_attr>,
+        error_: CPtr<i32>,
+    ): CPtr<CVoid>
+    /// Raw C binding to `pa_simple_free`.
+    fn pa_simple_free(s: CPtr<CVoid>)
+    /// Raw C binding to `pa_simple_write`.
+    fn pa_simple_write(s: CPtr<CVoid>, data: CPtr<CVoid>, bytes: usize, error_: CPtr<i32>): i32
+    /// Raw C binding to `pa_simple_drain`.
+    fn pa_simple_drain(s: CPtr<CVoid>, error_: CPtr<i32>): i32
+    /// Raw C binding to `pa_simple_read`.
+    fn pa_simple_read(s: CPtr<CVoid>, data: CPtr<CVoid>, bytes: usize, error_: CPtr<i32>): i32
+    /// Raw C binding to `pa_simple_get_latency`.
+    fn pa_simple_get_latency(s: CPtr<CVoid>, error_: CPtr<i32>): u64
+    /// Raw C binding to `pa_simple_flush`.
+    fn pa_simple_flush(s: CPtr<CVoid>, error_: CPtr<i32>): i32
+    /// Raw C binding to `pa_strerror`.
+    fn pa_strerror(error_: i32): CPtr<CChar>
+}
