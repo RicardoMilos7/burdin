@@ -74,6 +74,8 @@ pub fn check(program: &tir::Program, modules: &[Module], sources: &SourceMap, ta
         closures: vec![false; program.closures.len()],
         types: HashSet::new(),
         emitted: HashSet::new(),
+        browser_os: Vec::new(),
+        process_spans: HashSet::new(),
         locals: &[],
         bindings: Vec::new(),
         origin: None,
@@ -109,6 +111,13 @@ pub fn check(program: &tir::Program, modules: &[Module], sources: &SourceMap, ta
             walk.local(id);
         }
     }
+    // A native process helper may also touch the host environment or current directory. At the same
+    // originating call span, the process error already identifies the unsupported operation.
+    for span in std::mem::take(&mut walk.browser_os) {
+        if !walk.process_spans.contains(&span) {
+            walk.emit(Feature::BrowserOsService, span);
+        }
+    }
 }
 
 struct Walk<'a> {
@@ -122,6 +131,8 @@ struct Walk<'a> {
     closures: Vec<bool>,
     types: HashSet<(bool, usize)>,
     emitted: HashSet<(Feature, FileId, u32)>,
+    browser_os: Vec<Span>,
+    process_spans: HashSet<Span>,
     locals: &'a [tir::Local],
     bindings: Vec<tir::LocalId>,
     /// For operations reached through the standard library, prefer its nearest user-side call site.
@@ -135,6 +146,17 @@ impl Walk<'_> {
 
     fn report(&mut self, feature: Feature, span: Span) {
         let span = self.origin.unwrap_or(span);
+        if feature == Feature::BrowserOsService {
+            self.browser_os.push(span);
+            return;
+        }
+        if feature == Feature::Process && self.target == "wasm32-unknown-unknown" {
+            self.process_spans.insert(span);
+        }
+        self.emit(feature, span);
+    }
+
+    fn emit(&mut self, feature: Feature, span: Span) {
         // A constructor and the implicit drop of its result can reach the same unavailable service. Report one
         // capability error per source line instead of multiple diagnostics for the same operation.
         let line = if (span.file.0 as usize) < self.sources.len() {
