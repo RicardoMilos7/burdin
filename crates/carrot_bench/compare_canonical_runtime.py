@@ -87,6 +87,11 @@ def main():
             "inner ♠\0leaf\n♠\0leaf".encode("utf-8"),
             runtime_modes,
         ),
+        "local_small_result": (
+            (fixtures / "local_small_result.ct").read_text(encoding="utf-8"),
+            b"construct ok\nzero\nnegative\n",
+            runtime_modes,
+        ),
     }
     for case, (program, expected, modes) in cases.items():
         reports[case] = compare(driver, program, expected, modes)

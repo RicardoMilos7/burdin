@@ -205,3 +205,24 @@ Nine rotating warm edit-and-run trials on one pinned Linux x64 CPU gave
 **80.80 ms LLVM vs. 47.94 ms canonical Cranelift AOT** (−41.2% paired).
 Peak RSS was 87.3 vs. 88.0 MiB. This is coverage of a new source fixture,
 not a new speedup for programs previously supported by Cranelift.
+
+## Small checked Result values
+
+The explicit canonical-runtime AOT path supports the standard Copy
+`Result<(), i32>` as an owned immutable local or a private Cranelift return
+value. Construction evaluates each payload once. An exhaustive unguarded
+`Ok`/`Err` match preserves the tag even for `Err(0)` and keeps signed payloads
+intact. This private representation is not the LLVM or C aggregate ABI.
+Parameters, mutable storage, borrowing, drop glue, and `AnyError` are outside
+this preview; `carrot test --jit` is still not implemented.
+
+The Linux differential checks compare both outcomes with LLVM, including the
+Unit payload's side effect, and reject larger and borrowed Result forms before
+execution. The same positive fixture is in the existing native Mac and Windows
+CI harnesses; no native result is claimed here.
+
+Nine alternating warm edit-and-run pairs on a pinned Linux x64 CPU gave medians
+**81.91 ms LLVM vs. 47.18 ms canonical Cranelift AOT** (−41.0% paired).
+Peak RSS was 87.8 vs. 88.2 MiB. This is coverage of a new source fixture, not a
+general aggregate-memory or runtime speedup. The benchmark command above now
+includes the small Result case.

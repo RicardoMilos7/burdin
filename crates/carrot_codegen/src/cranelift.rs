@@ -92,9 +92,10 @@ fn validate_for_runtime(
         if !f.body_checked || f.symbolic || f.exported || program.signatures[id].track_caller {
             return Err(format!("Cranelift cannot yet compile function `{}`", f.name));
         }
-        scalar(&f.ret)?;
+        value_type(program, &f.ret, canonical_runtime)?;
         for &param in &f.params {
-            // Fixed arrays in this milestone are local storage, not first-class ABI values or parameters.
+            // Parameter passing follows checked address conventions. Keep this first Result rung
+            // to local storage and private Cranelift return values, without changing any parameter ABI.
             scalar(&f.locals[param.0].ty)?;
         }
         let mut array_bytes = 0;
@@ -109,10 +110,14 @@ fn validate_for_runtime(
                     return Err("Cranelift local arrays exceed 16 KiB in one function; use LLVM".into());
                 }
             } else {
-                scalar(&local.ty)?;
+                if canonical_runtime && is_small_result(program, &local.ty) && !is_small_result_slot(local) {
+                    return Err("Cranelift Result storage must be owned and immutable".into());
+                }
+                value_type(program, &local.ty, canonical_runtime)?;
             }
         }
-        let mut v = Validation { locals: &f.locals, pending: &mut pending, options, canonical_runtime, error: None };
+        let mut v =
+            Validation { program, locals: &f.locals, pending: &mut pending, options, canonical_runtime, error: None };
         tir::visit::Visit::block(&mut v, &f.body);
         if let Some(error) = v.error {
             return Err(format!("Cranelift in `{}`: {error}; use LLVM for this program", f.name));
@@ -180,6 +185,34 @@ fn scalar(ty: &Ty) -> Result<Option<ir::Type>, String> {
     })
 }
 
+/// The canonical AOT preview supports this one Copy sum by private representation, not the
+/// platform ABI or LLVM aggregate layout. Validate the language item and its materialized fields.
+fn is_small_result(program: &Program, ty: &Ty) -> bool {
+    let Ty::Enum(reference) = ty else { return false };
+    let def = &program.enums[reference.id];
+    let [ok, err] = def.variants.as_slice() else { return false };
+    let [ok_payload] = ok.fields.as_slice() else { return false };
+    let [err_payload] = err.fields.as_slice() else { return false };
+    def.lang == Some(tir::LangItem::Result)
+        && def.derives.copy
+        && def.drop_method.is_none()
+        && ok.shape == tir::VariantShape::Tuple
+        && err.shape == tir::VariantShape::Tuple
+        && ok_payload.ty == Ty::Unit
+        && err_payload.ty == Ty::Int(tir::IntTy::I32)
+}
+
+fn is_small_result_slot(local: &tir::Local) -> bool {
+    !local.by_ref
+        && !local.ref_param
+        && !local.mutable
+        && matches!(local.kind, tir::LocalKind::Owned | tir::LocalKind::OwnParam | tir::LocalKind::Scrutinee)
+}
+
+fn value_type(program: &Program, ty: &Ty, canonical: bool) -> Result<Option<ir::Type>, String> {
+    if canonical && is_small_result(program, ty) { Ok(Some(types::I64)) } else { scalar(ty) }
+}
+
 /// Local arrays share the scalar's natural alignment and stride. No aggregate convention crosses an ABI;
 /// there are no destructors, pointers or references in the cells.
 fn array_layout(ty: &Ty) -> Result<(ir::Type, u32), String> {
@@ -240,6 +273,7 @@ fn is_literal_str_local(locals: &[tir::Local], id: tir::LocalId) -> bool {
 }
 
 struct Validation<'a> {
+    program: &'a Program,
     locals: &'a [tir::Local],
     pending: &'a mut VecDeque<usize>,
     options: &'a CraneliftOptions,
@@ -248,6 +282,40 @@ struct Validation<'a> {
 }
 
 impl Validation<'_> {
+    fn small_result(&self, ty: &Ty) -> bool {
+        self.canonical_runtime && is_small_result(self.program, ty)
+    }
+
+    fn result_match(&mut self, value: &Expr, arms: &[tir::Arm]) -> bool {
+        let [first, second] = arms else { return false };
+        if first.guard.is_some() || second.guard.is_some() {
+            return false;
+        }
+        let (Pat::Variant(a, _), Pat::Variant(b, _)) = (&first.pat, &second.pat) else { return false };
+        if !matches!((*a, *b), (0, 1) | (1, 0)) {
+            return false;
+        }
+        for arm in arms {
+            let Pat::Variant(index, fields) = &arm.pat else { unreachable!() };
+            match (*index, fields.as_slice()) {
+                (0 | 1, [Pat::Wild]) => {}
+                (1, [Pat::Binding(id, tir::BindMode::Move | tir::BindMode::Copy)])
+                    if self.locals.get(id.0).is_some_and(|local| {
+                        local.ty == Ty::Int(tir::IntTy::I32)
+                            && local.kind == tir::LocalKind::Owned
+                            && !local.by_ref
+                            && !local.ref_param
+                    }) => {}
+                _ => return false,
+            }
+        }
+        tir::visit::Visit::expr(self, value);
+        for arm in arms {
+            tir::visit::Visit::expr(self, &arm.body);
+        }
+        true
+    }
+
     fn is_literal_str_view(&self, e: &Expr) -> bool {
         e.ty == Ty::Str
             && (matches!(e.kind, K::Str(_))
@@ -267,6 +335,15 @@ impl tir::visit::Visit for Validation<'_> {
                         {
                             self.error = Some("Cranelift str views must be immutable locals initialized from a literal or another such local".into());
                         }
+                    } else if self.small_result(&init.ty) {
+                        if !matches!(pattern, Pat::Binding(id, tir::BindMode::Move | tir::BindMode::Copy)
+                            if self.locals.get(id.0).is_some_and(|local| local.ty == init.ty && is_small_result_slot(local)))
+                            || otherwise.is_some()
+                        {
+                            self.error = Some("Cranelift Result requires a simple owned immutable binding".into());
+                            return;
+                        }
+                        self.expr(init);
                     } else if let Ty::Array(element, _) = &init.ty {
                         let item_count = array_layout(&init.ty).map(|(_, count)| count as usize);
                         match (pattern, &init.kind, otherwise, item_count) {
@@ -368,8 +445,53 @@ impl tir::visit::Visit for Validation<'_> {
             }
             return;
         }
-        if let Err(error) = scalar(&e.ty) {
+        if let K::Match(value, arms) = &e.kind
+            && self.small_result(&value.ty)
+        {
+            if scalar(&e.ty).is_err() || !self.result_match(value, arms) {
+                self.error = Some("Cranelift Result match requires unguarded Ok/Err arms with simple owned bindings and a scalar result".into());
+            }
+            return;
+        }
+        if self.small_result(&e.ty) {
+            match &e.kind {
+                K::Variant(index, items) => {
+                    let expected = match index {
+                        0 => Ty::Unit,
+                        1 => Ty::Int(tir::IntTy::I32),
+                        _ => {
+                            self.error = Some("unsupported Result variant".into());
+                            return;
+                        }
+                    };
+                    if let [(0, payload)] = items.as_slice()
+                        && payload.ty == expected
+                    {
+                        self.expr(payload);
+                    } else {
+                        self.error = Some("unsupported Result payload shape".into());
+                    }
+                    return;
+                }
+                K::Local(_) | K::Call(..) | K::Block(_) | K::If(..) => {}
+                _ => {
+                    self.error = Some("unsupported Cranelift Result value operation".into());
+                    return;
+                }
+            }
+        } else if let Err(error) = scalar(&e.ty) {
             self.error = Some(error);
+            return;
+        }
+        if match &e.kind {
+            K::Assign(a, b) | K::CompoundAssign(_, a, b) | K::Binary(_, a, b) => {
+                self.small_result(&a.ty) || self.small_result(&b.ty)
+            }
+            K::Unary(_, a) => self.small_result(&a.ty),
+            K::Builtin(Builtin::Assertion(_), args) => args.iter().any(|arg| self.small_result(&arg.ty)),
+            _ => false,
+        } {
+            self.error = Some("Cranelift Result is not a scalar operator operand or mutable place".into());
             return;
         }
         match &e.kind {
@@ -675,7 +797,7 @@ pub unsafe fn run_jit(program: &Program, sources: &SourceMap, options: &Cranelif
     Ok(status)
 }
 
-fn signature<M: Module>(module: &M, f: &Function) -> Result<ir::Signature, String> {
+fn signature<M: Module>(module: &M, program: &Program, f: &Function, canonical: bool) -> Result<ir::Signature, String> {
     let mut sig = module.make_signature();
     for id in &f.params {
         let local = &f.locals[id.0];
@@ -685,7 +807,7 @@ fn signature<M: Module>(module: &M, f: &Function) -> Result<ir::Signature, Strin
             sig.params.push(AbiParam::new(ty));
         }
     }
-    if let Some(ty) = scalar(&f.ret)? {
+    if let Some(ty) = value_type(program, &f.ret, canonical)? {
         sig.returns.push(AbiParam::new(ty));
     }
     Ok(sig)
@@ -754,7 +876,7 @@ fn compile<M: Module>(
                 .declare_function(
                     &format!("carrot.{}", program.functions[id].name),
                     Linkage::Local,
-                    &signature(module, &program.functions[id])?,
+                    &signature(module, program, &program.functions[id], canonical_runtime)?,
                 )
                 .map_err(|e| e.to_string())?,
         );
@@ -764,7 +886,7 @@ fn compile<M: Module>(
     let mut data_index = 0;
     for &id in ids {
         let f = &program.functions[id];
-        context.func.signature = signature(module, f)?;
+        context.func.signature = signature(module, program, f, canonical_runtime)?;
         let mut builder = FunctionBuilder::new(&mut context.func, &mut front);
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
@@ -789,7 +911,7 @@ fn compile<M: Module>(
                 if literal_str_views.is_empty() {
                     literal_str_views.resize(f.locals.len(), None);
                 }
-            } else if let Some(ty) = scalar(&local.ty)? {
+            } else if let Some(ty) = value_type(program, &local.ty, canonical_runtime)? {
                 locals[i] = Some(scalar_slot(&mut builder, ptr, ty));
             }
         }
@@ -1116,6 +1238,47 @@ impl<M: Module> Emitter<'_, '_, M> {
         }
     }
 
+    fn result_match(&mut self, value: &Expr, arms: &[tir::Arm], result: &Ty) -> Result<Option<Value>, String> {
+        let packed = self.expr(value)?;
+        if self.ended {
+            return Ok(None);
+        }
+        let packed = packed.ok_or("Cranelift Result scrutinee has no value")?;
+        let tag = self.builder.ins().ushr_imm(packed, 32);
+        let is_error = self.builder.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, tag, 0);
+        let cases = [self.builder.create_block(), self.builder.create_block()];
+        let done = self.builder.create_block();
+        if let Some(ty) = scalar(result)? {
+            self.builder.append_block_param(done, ty);
+        }
+        self.builder.ins().brif(is_error, cases[1], &[], cases[0], &[]);
+        let mut joins = false;
+        for arm in arms {
+            let Pat::Variant(index @ 0..=1, ref fields) = arm.pat else {
+                return Err("invalid Cranelift Result arm after validation".into());
+            };
+            self.builder.switch_to_block(cases[index]);
+            self.ended = false;
+            if let [Pat::Binding(id, _)] = fields.as_slice() {
+                let payload = self.builder.ins().ireduce(types::I32, packed);
+                let storage = self.locals[id.0].ok_or("Cranelift Result payload has no storage")?;
+                self.builder.ins().store(MemFlags::trusted(), payload, storage, 0);
+            }
+            let value = self.expr(&arm.body)?;
+            if !self.ended {
+                self.builder.ins().jump(done, &value.into_iter().map(Into::into).collect::<Vec<_>>());
+                joins = true;
+            }
+        }
+        self.ended = !joins;
+        if joins {
+            self.builder.switch_to_block(done);
+            Ok(self.builder.block_params(done).first().copied())
+        } else {
+            Ok(None)
+        }
+    }
+
     fn value(&mut self, e: &Expr) -> Result<Value, String> {
         self.expr(e)?.ok_or_else(|| "Cranelift expected a scalar value".into())
     }
@@ -1130,8 +1293,26 @@ impl<M: Module> Emitter<'_, '_, M> {
                 _ => self.builder.ins().f64const(*v),
             }),
             K::Local(id) => {
-                scalar(&e.ty)?.map(|ty| self.builder.ins().load(ty, MemFlags::trusted(), self.locals[id.0].unwrap(), 0))
+                let canonical = matches!(self.runtime, RuntimeCalls::Canonical { .. });
+                value_type(self.program, &e.ty, canonical)?
+                    .map(|ty| self.builder.ins().load(ty, MemFlags::trusted(), self.locals[id.0].unwrap(), 0))
             }
+            K::Variant(index, items) => {
+                let [(0, payload)] = items.as_slice() else { return Err("invalid Cranelift Result payload".into()) };
+                let value = self.expr(payload)?;
+                if self.ended {
+                    return Ok(None);
+                }
+                Some(match index {
+                    0 => self.builder.ins().iconst(types::I64, 0),
+                    1 => {
+                        let bits = self.builder.ins().uextend(types::I64, value.ok_or("Result.Err needs i32")?);
+                        self.builder.ins().bor_imm(bits, 1_i64 << 32)
+                    }
+                    _ => return Err("invalid Cranelift Result tag".into()),
+                })
+            }
+            K::Match(value, arms) => self.result_match(value, arms, &e.ty)?,
             K::Index(..) => {
                 let address = self.address(e)?;
                 let ty = scalar(&e.ty)?.ok_or("Cranelift expected a scalar array element")?;
@@ -1258,7 +1439,8 @@ impl<M: Module> Emitter<'_, '_, M> {
                 let then_block = self.builder.create_block();
                 let else_block = self.builder.create_block();
                 let end = self.builder.create_block();
-                if let Some(ty) = scalar(&e.ty)? {
+                let canonical = matches!(self.runtime, RuntimeCalls::Canonical { .. });
+                if let Some(ty) = value_type(self.program, &e.ty, canonical)? {
                     self.builder.append_block_param(end, ty);
                 }
                 self.builder.ins().brif(condition, then_block, &[], else_block, &[]);

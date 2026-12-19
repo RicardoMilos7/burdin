@@ -443,3 +443,51 @@ fn main() {
     let diagnostics = String::from_utf8_lossy(&canonical.stderr);
     assert!(diagnostics.contains("unsupported experimental Cranelift type `str`"), "{diagnostics}");
 }
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+fn canonical_runtime_small_result_layout_matches_llvm() {
+    let source = include_str!("dev_backend_cases/local_small_result.ct");
+    let tmp = fixture(source);
+    let name = "small standard Result";
+    let expected = b"construct ok\nzero\nnegative\n";
+    let llvm = verbose_run(&tmp, LLVM.1);
+    assert_result(name, LLVM.0, &llvm, 0, expected);
+    let canonical = output(tmp.driver().env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1").args([
+        "run",
+        "--backend",
+        "cranelift",
+        "--offline",
+        "-v",
+        "main.ct",
+    ]));
+    assert_result(name, "canonical Cranelift AOT", &canonical, 0, expected);
+    assert!(String::from_utf8_lossy(&canonical.stderr).contains("private canonical-runtime AOT probe"));
+    for (mode, flag, _) in [AOT, JIT] {
+        let rejected = verbose_run(&tmp, flag);
+        assert_result(name, mode, &rejected, 1, b"");
+        assert_backend(name, mode, &rejected, None);
+    }
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+fn canonical_runtime_small_result_rejects_other_payloads_and_borrows() {
+    for source in [
+        "fn main() { let value: Result<()> = Result.Ok(()); println(\"ordinary\") }",
+        "fn inspect(value: &Result<(), i32>) { println(\"ordinary\") }\nfn main() { let value: Result<(), i32> = Result.Err(8); inspect(&value) }",
+    ] {
+        let tmp = fixture(source);
+        let name = "unsupported Result layout or convention";
+        let llvm = verbose_run(&tmp, LLVM.1);
+        assert_result(name, LLVM.0, &llvm, 0, b"ordinary\n");
+        let canonical = output(tmp.driver().env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1").args([
+            "run",
+            "--backend",
+            "cranelift",
+            "--offline",
+            "main.ct",
+        ]));
+        assert_result(name, "canonical Cranelift AOT", &canonical, 1, b"");
+    }
+}
