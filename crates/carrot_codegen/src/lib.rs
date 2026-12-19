@@ -39,6 +39,7 @@ mod partition;
 mod platform;
 mod profrt;
 mod runtime;
+mod runtime_abi;
 mod split;
 mod taskrt;
 

@@ -418,7 +418,6 @@ pub(crate) fn define_main<'ctx>(
     module: &Module<'ctx>,
     program_main: FunctionValue<'ctx>,
     statics: Option<FunctionValue<'ctx>>,
-    windows: bool,
     sanitized: bool,
 ) -> GenResult<()> {
     let i32_ty = cx.i32_type();
@@ -426,7 +425,7 @@ pub(crate) fn define_main<'ctx>(
     let f = module.add_function("main", i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
     let b = cx.create_builder();
     b.position_at_end(cx.append_basic_block(f, "entry"));
-    prepare_main(&b, module, f, statics, windows, sanitized)?;
+    prepare_main(&b, module, f, statics, sanitized)?;
     b.build_call(program_main, &[], "").map_err(llvm_err)?;
     b.build_return(Some(&i32_ty.const_zero())).map_err(llvm_err)?;
     Ok(())
@@ -511,7 +510,6 @@ pub(crate) fn define_fuzz_entry<'ctx>(
     target: FunctionValue<'ctx>,
     usize_ty: IntType<'ctx>,
     statics: Option<FunctionValue<'ctx>>,
-    windows: bool,
     sanitized: bool,
 ) -> GenResult<()> {
     let i32_ty = cx.i32_type();
@@ -524,7 +522,7 @@ pub(crate) fn define_fuzz_entry<'ctx>(
     let argv_ptr = init.get_nth_param(1).expect("argv").into_pointer_value();
     let argc = b.build_load(i32_ty, argc_ptr, "argc").map_err(llvm_err)?.into_int_value();
     let argv = b.build_load(ptr_ty, argv_ptr, "argv").map_err(llvm_err)?.into_pointer_value();
-    prepare_process(&b, module, argc, argv, windows, sanitized)?;
+    prepare_process(&b, module, argc, argv, sanitized)?;
     // The statics store their values once, before the first input (`spec/globals.md`, GL1).
     if let Some(init) = statics {
         b.build_call(init, &[], "").map_err(llvm_err)?;
@@ -659,7 +657,7 @@ pub(crate) fn define_test_main<'ctx>(
     let f = module.add_function("main", i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
     let b = cx.create_builder();
     b.position_at_end(cx.append_basic_block(f, "entry"));
-    prepare_main(&b, module, f, statics, windows, sanitized)?;
+    prepare_main(&b, module, f, statics, sanitized)?;
 
     let argc = f.get_nth_param(0).expect("main has argc").into_int_value();
     let argv = f.get_nth_param(1).expect("main has argv").into_pointer_value();
@@ -815,7 +813,6 @@ pub(crate) fn define_bench_main<'ctx>(
     benches: &[FunctionValue<'ctx>],
     rt: &Runtime<'ctx>,
     statics: Option<FunctionValue<'ctx>>,
-    windows: bool,
     sanitized: bool,
 ) -> GenResult<()> {
     let (i32_ty, i64_ty, ptr_ty, void_ty) =
@@ -825,7 +822,7 @@ pub(crate) fn define_bench_main<'ctx>(
     let f = module.add_function("main", i32_ty.fn_type(&[i32_ty.into(), ptr_ty.into()], false), None);
     let b = cx.create_builder();
     b.position_at_end(cx.append_basic_block(f, "entry"));
-    prepare_main(&b, module, f, statics, windows, sanitized)?;
+    prepare_main(&b, module, f, statics, sanitized)?;
     let argc = f.get_nth_param(0).expect("main has argc").into_int_value();
     let argv = f.get_nth_param(1).expect("main has argv").into_pointer_value();
     let has_mode =
@@ -1196,18 +1193,17 @@ fn bench_print_num<'ctx>(
     Ok(())
 }
 
-/// Saves `argc`/`argv` for `env.args()` and switches the standard handles to binary mode on Windows.
+/// Prepares native entry before running the program’s static initializer.
 fn prepare_main<'ctx>(
     b: &Builder<'ctx>,
     module: &Module<'ctx>,
     f: FunctionValue<'ctx>,
     statics: Option<FunctionValue<'ctx>>,
-    windows: bool,
     sanitized: bool,
 ) -> GenResult<()> {
     let argc = f.get_nth_param(0).expect("main has argc").into_int_value();
     let argv = f.get_nth_param(1).expect("main has argv").into_pointer_value();
-    prepare_process(b, module, argc, argv, windows, sanitized)?;
+    prepare_process(b, module, argc, argv, sanitized)?;
     // The statics store their values before `main` runs (`spec/globals.md`, GL1).
     if let Some(init) = statics {
         b.build_call(init, &[], "").map_err(llvm_err)?;
@@ -1215,19 +1211,26 @@ fn prepare_main<'ctx>(
     Ok(())
 }
 
-/// What every entry point does before Carrot code runs: records the arguments, makes output binary-safe on
-/// Windows, chooses the output buffering, registers the flush at exit, and installs the stack guard.
-fn prepare_process<'ctx>(
+/// Emits the runtime-owned process ABI. The first std archive member owns it exactly like the buffer and the
+/// other runtime definitions. Entry shims need not know the layout or linkage of any of that private storage.
+fn define_prepare_process_io<'ctx>(
+    cx: &'ctx Context,
     b: &Builder<'ctx>,
     module: &Module<'ctx>,
-    argc: IntValue<'ctx>,
-    argv: PointerValue<'ctx>,
     windows: bool,
-    sanitized: bool,
 ) -> GenResult<()> {
-    let cx = b.get_insert_block().expect("positioned").get_context();
+    use crate::runtime_abi::{PREPARE_PROCESS_IO, Parameter};
     let i32_ty = cx.i32_type();
     let ptr_ty = cx.ptr_type(AddressSpace::default());
+    let params = PREPARE_PROCESS_IO.params.map(|p| match p {
+        Parameter::I32 => i32_ty.into(),
+        Parameter::Ptr => ptr_ty.into(),
+    });
+    let f =
+        module.add_function(PREPARE_PROCESS_IO.name, cx.void_type().fn_type(&params, false), Some(Linkage::Internal));
+    b.position_at_end(cx.append_basic_block(f, "entry"));
+    let argc = f.get_nth_param(0).expect("process I/O has argc").into_int_value();
+    let argv = f.get_nth_param(1).expect("process I/O has argv").into_pointer_value();
     if let Some(global) = module.get_global("carrot_rt_argc") {
         b.build_store(global.as_pointer_value(), argc).map_err(llvm_err)?;
     }
@@ -1266,6 +1269,26 @@ fn prepare_process<'ctx>(
         let atexit = libc(module, "atexit", i32_ty.fn_type(&[ptr_ty.into()], false));
         b.build_call(atexit, &[flush.as_global_value().as_pointer_value().into()], "").map_err(llvm_err)?;
     }
+    b.build_return(None).map_err(llvm_err)?;
+    Ok(())
+}
+
+/// What native entry points do before initializing statics. Profiling hooks and sanitizer-dependent stack guard
+/// installation belong to this particular object, and retain their ordering after the shared I/O setup.
+fn prepare_process<'ctx>(
+    b: &Builder<'ctx>,
+    module: &Module<'ctx>,
+    argc: IntValue<'ctx>,
+    argv: PointerValue<'ctx>,
+    sanitized: bool,
+) -> GenResult<()> {
+    let cx = b.get_insert_block().expect("positioned").get_context();
+    let i32_ty = cx.i32_type();
+    let ptr_ty = cx.ptr_type(AddressSpace::default());
+    let setup = module
+        .get_function(crate::runtime_abi::PREPARE_PROCESS_IO.name)
+        .expect("runtime generation defines process I/O before entry lowering");
+    b.build_call(setup, &[argc.into(), argv.into()], "").map_err(llvm_err)?;
     if let Some(prof_flush) = module.get_function("carrot_rt_prof_flush") {
         let atexit = libc(module, "atexit", i32_ty.fn_type(&[ptr_ty.into()], false));
         b.build_call(atexit, &[prof_flush.as_global_value().as_pointer_value().into()], "").map_err(llvm_err)?;
@@ -1450,6 +1473,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let argv = self.module.add_global(self.ptr_ty, None, "carrot_rt_argv");
         argv.set_initializer(&self.ptr_ty.const_null());
         argv.set_linkage(Linkage::Internal);
+        define_prepare_process_io(self.cx, &self.b, self.module, self.windows)?;
         // The standard-input block buffer, shared by every read of standard input, and the last read error's
         // OS code, which the failure path of `__stdin_read` and `__stdin_read_until` reports through `__stdin_error`. The file operations keep
         // their last error code the same way, for `__file_error`.
@@ -10714,6 +10738,67 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_io_is_owned_by_runtime_and_called_before_entry_local_hooks() {
+        use inkwell::values::AnyValue;
+
+        for windows in [false, true] {
+            for sanitized in [false, true] {
+                let cx = Context::create();
+                let module = cx.create_module("process-test");
+                let i32_ty = cx.i32_type();
+                let ptr = cx.ptr_type(AddressSpace::default());
+                let line = cx.bool_type();
+                module.add_global(i32_ty, None, "carrot_rt_argc");
+                module.add_global(ptr, None, "carrot_rt_argv");
+                module.add_global(line, None, "carrot_rt_out_line_buffered");
+                let void = cx.void_type().fn_type(&[], false);
+                for name in [
+                    "carrot_rt_flush_locked",
+                    "carrot_rt_prof_flush",
+                    "carrot_rt_cpu_prof_stop",
+                    "carrot_rt_cpu_prof_start",
+                    "carrot_rt_install_stack_guard",
+                ] {
+                    module.add_function(name, void, None);
+                }
+                define_prepare_process_io(&cx, &cx.create_builder(), &module, windows).unwrap();
+                let setup = module.get_function(crate::runtime_abi::PREPARE_PROCESS_IO.name).unwrap();
+                assert_eq!(setup.get_linkage(), Linkage::Internal);
+                assert_eq!(setup.get_type(), cx.void_type().fn_type(&[i32_ty.into(), ptr.into()], false));
+                let io = setup.print_to_string().to_string();
+                assert!(io.contains("@carrot_rt_argc") && io.contains("@carrot_rt_argv"), "{io}");
+                assert!(io.contains("@carrot_rt_out_line_buffered"), "{io}");
+                assert!(io.contains("@atexit(ptr @carrot_rt_flush_locked)"), "{io}");
+                assert_eq!(io.matches("@_setmode(").count(), if windows { 3 } else { 0 }, "{io}");
+                assert!(!io.contains("prof_") && !io.contains("stack_guard"), "{io}");
+
+                let app = module.add_function("test_app", void, None);
+                let statics = module.add_function("test_statics", void, None);
+                define_main(&cx, &module, app, Some(statics), sanitized).unwrap();
+                module.verify().unwrap();
+                let entry = module.get_function("main").unwrap().print_to_string().to_string();
+                let mut expected = vec![
+                    "@carrot_rt_prepare_process_io(",
+                    "@carrot_rt_prof_flush)",
+                    "@carrot_rt_cpu_prof_stop)",
+                    "@carrot_rt_cpu_prof_start(",
+                ];
+                if !sanitized {
+                    expected.push("@carrot_rt_install_stack_guard(");
+                } else {
+                    assert!(!entry.contains("@carrot_rt_install_stack_guard("), "{entry}");
+                }
+                expected.extend(["@test_statics(", "@test_app("]);
+                let mut remainder = entry.as_str();
+                for call in expected {
+                    let (_, right) = remainder.split_once(call).unwrap_or_else(|| panic!("missing {call}: {entry}"));
+                    remainder = right;
+                }
+            }
+        }
+    }
 
     /// Darwin's arm64 ABI passes unnamed arguments on the stack, so `open`'s mode argument only reaches the C
     /// library when the declaration is variadic. The Windows CRT's `_wopen` is variadic too.

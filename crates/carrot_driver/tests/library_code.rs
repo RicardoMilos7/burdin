@@ -206,6 +206,36 @@ fn the_archive_is_made_once_and_gives_the_same_program() {
 }
 
 #[test]
+fn native_entry_passes_args_and_flushes_output_inline_and_from_std_archive() {
+    let dir = TempDir::new("process-io-abi");
+    dir.write(
+        "main.ct",
+        r#"
+use std.env
+fn main() {
+    let args = env.args()
+    println("argc={args.len()}")
+    print(args[1].as_str())
+    print("|")
+    print(args[2].as_str())
+    eprint("stderr")
+}
+"#,
+    );
+    let exe = dir.0.join(if cfg!(windows) { "process-io.exe" } else { "process-io" });
+    for inline in [true, false] {
+        let output = dir.carrot(&["build", "--backend", "llvm", "-v", "main.ct", "-o", exe.to_str().unwrap()], inline);
+        let log = text(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert_eq!(log.contains("phase library code `std`:"), !inline, "{log}");
+        let run = Command::new(&exe).args(["first arg", "second"]).output().expect("run process I/O fixture");
+        assert!(run.status.success(), "{}", text(&run.stderr));
+        assert_eq!(run.stdout, b"argc=3\nfirst arg|second");
+        assert_eq!(run.stderr, b"stderr");
+    }
+}
+
+#[test]
 fn debug_and_release_share_checked_libraries_but_not_error_traces() {
     // Exercise both orders: a library first checked without traces must retain every location for a later build.
     for release_first in [false, true] {
