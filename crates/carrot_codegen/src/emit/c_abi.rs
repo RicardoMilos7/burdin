@@ -379,6 +379,10 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let export =
             self.module.get_function(&name).unwrap_or_else(|| self.module.add_function(&name, abi.function, None));
         self.c_declaration_attrs(export, &params, &f.ret, false);
+        let browser = self.triple == "wasm32-unknown-unknown";
+        if browser && let Some(public_name) = name.strip_prefix("carrot.js.export.") {
+            crate::browserrt::export(self.cx, export, public_name);
+        }
         if self.library_owned.get(id).copied().unwrap_or(false) || export.count_basic_blocks() > 0 {
             return Ok(export);
         }
@@ -402,6 +406,11 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             index += n;
         }
         let call = b.build_call(self.functions[id], &args, "").map_err(llvm_err)?;
+        if browser && name.starts_with("carrot.js.export.") {
+            // Console writes made by a host callback may not end in a newline.
+            let flush = self.module.get_function("carrot_rt_flush_locked").expect("runtime flush exists");
+            b.build_call(flush, &[], "").map_err(llvm_err)?;
+        }
         let Some(value) = call.try_as_basic_value().basic() else {
             b.build_return(None).map_err(llvm_err)?;
             return Ok(export);

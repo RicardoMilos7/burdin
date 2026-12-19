@@ -31,6 +31,7 @@
 #[cfg(feature = "cranelift")]
 pub mod cranelift;
 
+mod browserrt;
 mod cache;
 mod emit;
 mod legalize;
@@ -431,7 +432,9 @@ pub fn emit_object_timed(
     // The dialect is read when the target machine builds its assembly printer, so it is set first.
     set_asm_syntax(opts.asm_syntax)?;
 
-    if let Some(plan) = partition::plan(program, opts) {
+    if !carrot_tir::target::current().is_browser()
+        && let Some(plan) = partition::plan(program, opts)
+    {
         return partition::emit(program, sources, module_name, object, opts, &plan);
     }
 
@@ -599,7 +602,10 @@ pub(crate) fn prepare_module(
     module
         .run_passes(cleanup, &machine, inkwell::passes::PassBuilderOptions::create())
         .map_err(|e| e.to_string_lossy().to_string())?;
-    let single = opts.bitcode
+    // The browser's heap provider and attributed exports stay together in the first
+    // implementation; splitting them needs a separate symbol-ownership policy.
+    let single = carrot_tir::target::current().is_browser()
+        || opts.bitcode
         || opts.sanitize.instruments()
         || opts.instrument
         || opts.profile_cpu

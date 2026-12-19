@@ -147,6 +147,32 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     .map_err(llvm_err)?;
                 return Ok(Some(self.builder.build_load(self.string_ty, out, "").map_err(llvm_err)?));
             }
+            Builtin::Browser(op) => {
+                if self.triple != "wasm32-unknown-unknown" {
+                    return Err("browser host imports are only available on the browser target".into());
+                }
+                let i32_ty = self.cx.i32_type();
+                let ptr = self.cx.ptr_type(inkwell::AddressSpace::default());
+                let (name, params): (&str, Vec<BasicMetadataTypeEnum<'ctx>>) = match op {
+                    tir::BrowserOp::Call => ("call", vec![ptr.into(), i32_ty.into(), ptr.into(), i32_ty.into()]),
+                    tir::BrowserOp::Poll => ("poll", vec![i32_ty.into()]),
+                    tir::BrowserOp::ResultLen => ("result_len", vec![i32_ty.into()]),
+                    tir::BrowserOp::ResultRead => ("result_read", vec![i32_ty.into(), ptr.into(), i32_ty.into()]),
+                    tir::BrowserOp::Drop => ("drop", vec![i32_ty.into()]),
+                };
+                let host = crate::browserrt::import(self.cx, self.module, name, i32_ty.fn_type(&params, false));
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    let value = self.expr_mode(arg, Mode::Use)?;
+                    values.push(self.need(value, &arg.ty).into());
+                }
+                return Ok(self
+                    .builder
+                    .build_call(host, &values, "host.result")
+                    .map_err(llvm_err)?
+                    .try_as_basic_value()
+                    .basic());
+            }
             Builtin::FloatStr => {
                 let v = self.expr_mode(&args[0], Mode::Use)?.expect("a float has a value").into_float_value();
                 let prec = self.expr_mode(&args[1], Mode::Use)?.expect("an integer has a value").into_int_value();
