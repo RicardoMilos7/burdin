@@ -96,9 +96,13 @@ Five native targets are built, each on a hosted runner of the same architecture 
 Each job runs `target/carrot_test_driver build_release --target <triple> --out dist`, which
 
 1. builds the compiler, the toolchain manager, and `carrot-lsp` with `cargo build --release --locked -p carrot_driver
-   -p carrot_toolchain -p carrot_lsp` and the pinned toolchain;
+   -p carrot_toolchain -p carrot_lsp` and the pinned toolchain; native `x86_64-unknown-linux-gnu`
+   additionally includes the experimental backend via `--features carrot_driver/cranelift`;
+   no other release target gains this feature;
 2. checks that the binary's `--version` reports the planned version, channel, and target;
-3. smoke-tests `carrot build`, `carrot run`, and `carrot test` on a small program;
+3. smoke-tests `carrot build`, `carrot run`, and `carrot test` on a small program; the Linux x86-64
+   binary also runs it with `--backend=cranelift` and `--jit`; packaging the alternative backend does not
+   change which backend handles optimized Carrot program builds;
 4. compiles `std` and then every official package with the compiler it packages, for development builds, release
    builds, and tests, so a fresh installation does not (`spec/ctlib.md`, CL17): a program that uses them all is built
    with `CARROT_MAKE_BUNDLE=1`, which takes a few minutes and about 4 GB of memory;

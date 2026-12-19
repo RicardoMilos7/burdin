@@ -23,6 +23,113 @@ impl Backend {
     }
 }
 
+/// Whether the caller may try default AOT selection. Keep the scripts and their existing cache on LLVM;
+/// the file cache mixes the policy into its content key before knowing whether this program qualifies.
+pub(crate) fn automatic_requested(args: &Args, options: &CompileOptions) -> bool {
+    cfg!(all(feature = "cranelift", target_os = "linux", target_arch = "x86_64"))
+        && matches!(args.command.as_str(), "build" | "run")
+        && args.backend.is_none()
+        && !args.jit
+        && !args.release
+        && options.profile.name == "dev"
+        && !options.profile.opt_level.optimized()
+        && options.profile.packages.is_empty()
+        && args.target.extension().is_some_and(|extension| extension == "ct")
+        && args.target.is_file()
+        && matches!(args.scope, crate::workspace::Scope::Standalone)
+        && args.bin_target.is_none()
+        && !args.bins
+        && !args.lib_only
+        && !args.tests
+        && !args.all_targets
+        && args.example.is_none()
+        && !args.examples
+        && args.cross.is_none()
+        && !options.debug
+        && !options.profile.debug
+        && !options.profile_alloc
+        && !options.profile_cpu
+        && !options.strip
+        && !options.lto
+        && !options.pgo_generate
+        && options.pgo_use.is_none()
+        && !options.sanitize.instruments()
+        && !options.sanitize.needs_runtime()
+        && options.emit.is_none()
+        && options.emit_ir.is_none()
+        && options.emit_deps.is_none()
+        && args.timings.is_none()
+        && options.const_steps.is_none()
+        && args.link_libs.is_empty()
+        && args.program_args.is_empty()
+        && ["CARROT_CODEGEN_UNITS", "CARROT_WHOLE_MODULE", "CARROT_VERIFY_IR"]
+            .iter()
+            .all(|name| std::env::var_os(name).is_none())
+}
+
+/// Reuses the normal checked frontend. `false` means the caller can still compile that same TIR with LLVM;
+/// no program has run, and no requested output has been touched. Once object emission succeeds, link/copy
+/// failures are ordinary build errors, not a reason to run a second linker or program.
+#[cfg(all(feature = "cranelift", target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn try_automatic(
+    program: &carrot_tir::Program,
+    sources: &carrot_diag::SourceMap,
+    loaded: &crate::package::Workspace,
+    output: &std::path::Path,
+    options: &CompileOptions,
+) -> Result<bool, ExitCode> {
+    let entry = &loaded.packages[loaded.entry_package];
+    let entry_file =
+        loaded.packages[..loaded.entry_package].iter().map(|p| p.modules.len()).sum::<usize>() + loaded.entry_module;
+    if entry.dir.is_some()
+        || entry.modules.len() != 1
+        || !program.build_inputs.is_empty()
+        || loaded.packages.iter().any(|package| !package.link_libs.is_empty())
+        || crate::scripts::is_script(&sources.get(carrot_diag::FileId(entry_file as u32)).text)
+    {
+        return Ok(false);
+    }
+    let Ok(work) = crate::TempDir::new() else { return Ok(false) };
+    let obj = work.path.join("program.o");
+    let opts = carrot_codegen::cranelift::CraneliftOptions {
+        overflow_checks: options.profile.overflow_checks,
+        debug_assertions: options.profile.debug_assertions,
+    };
+    let started = std::time::Instant::now();
+    if let Err(reason) = carrot_codegen::cranelift::emit_automatic_object(program, sources, &obj, &opts) {
+        if options.verbose {
+            eprintln!("codegen backend: LLVM (Cranelift not selected: {reason})");
+        }
+        return Ok(false);
+    }
+    if options.verbose {
+        eprintln!("codegen backend: Cranelift (automatic)");
+        eprintln!("phase codegen: {}", crate::format_ms(started.elapsed()));
+    }
+    let exe = work.path.join("program");
+    let started = std::time::Instant::now();
+    crate::link(&[obj], &exe, &[], &crate::LinkOptions::program(options)).map_err(|message| {
+        eprintln!("error: {message}");
+        ExitCode::from(2)
+    })?;
+    if options.verbose {
+        eprintln!("phase link: {}", crate::format_ms(started.elapsed()));
+    }
+    crate::copy_executable(&exe, output)?;
+    Ok(true)
+}
+
+#[cfg(not(all(feature = "cranelift", target_os = "linux", target_arch = "x86_64")))]
+pub(crate) fn try_automatic(
+    _program: &carrot_tir::Program,
+    _sources: &carrot_diag::SourceMap,
+    _loaded: &crate::package::Workspace,
+    _output: &std::path::Path,
+    _options: &CompileOptions,
+) -> Result<bool, ExitCode> {
+    Ok(false)
+}
+
 pub(crate) fn dispatch(args: &Args, options: &CompileOptions, argv: &[String], child: bool) -> ExitCode {
     if child && !args.jit {
         return cli::usage_error("run", "the JIT child requires `--jit`");

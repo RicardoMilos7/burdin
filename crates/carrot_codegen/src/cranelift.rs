@@ -224,6 +224,87 @@ impl tir::visit::Visit for Validation<'_> {
     }
 }
 
+/// A separate gate preserves existing runtime semantics for automatic AOT use. A program outside this gate
+/// can still explicitly use the experimental backend; the driver otherwise feeds the same TIR to LLVM.
+fn check_automatic(program: &Program, options: &CraneliftOptions, ids: &[usize]) -> Result<(), String> {
+    let root = program.main.expect("validated program entry").0;
+    let main = &program.functions[root].body;
+    let final_expr = main.tail.as_deref().or_else(|| match main.stmts.last()? {
+        Stmt::Expr(e) => Some(e),
+        Stmt::Let(..) => None,
+    });
+    let mut calls = std::collections::BTreeMap::new();
+    for &id in ids {
+        let f = &program.functions[id];
+        let mut check = Automatic {
+            options,
+            final_expr: if id == root { final_expr } else { None },
+            nodes: 0,
+            calls: Vec::new(),
+            declined: false,
+        };
+        tir::visit::Visit::block(&mut check, &f.body);
+        if check.declined || f.locals.len() > 128 {
+            return Err("LLVM preserves this program's runtime behaviour".into());
+        }
+        calls.insert(id, check.calls);
+    }
+    // Bound generated call-stack depth as well as local count and per-function expression count. Recursive
+    // or very deep acyclic call chains need LLVM's stack-overflow handling.
+    fn bounded(
+        function: usize,
+        remaining: usize,
+        calls: &std::collections::BTreeMap<usize, Vec<usize>>,
+        checked: &mut BTreeSet<(usize, usize)>,
+    ) -> bool {
+        remaining > 0
+            && (!checked.insert((function, remaining))
+                || calls[&function].iter().all(|&callee| bounded(callee, remaining - 1, calls, checked)))
+    }
+    if !bounded(root, 32, &calls, &mut BTreeSet::new()) {
+        return Err("LLVM preserves recursive or deep calls".into());
+    }
+    Ok(())
+}
+
+struct Automatic<'a> {
+    options: &'a CraneliftOptions,
+    final_expr: Option<&'a Expr>,
+    nodes: usize,
+    calls: Vec<usize>,
+    declined: bool,
+}
+impl tir::visit::Visit for Automatic<'_> {
+    fn expr(&mut self, e: &Expr) {
+        if self.declined {
+            return;
+        }
+        self.nodes += 1;
+        self.declined = self.nodes > 256
+            || match &e.kind {
+                // Checked integer operations whose failure paths differ take LLVM, even if a particular input
+                // would happen not to overflow. Bitwise/comparison operations and floating point remain eligible.
+                K::Binary(op, a, _) | K::CompoundAssign(op, a, _) if matches!(a.ty, Ty::Int(_)) => match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => self.options.overflow_checks,
+                    BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr => true,
+                    _ => false,
+                },
+                K::Unary(UnOp::Neg, a) if matches!(a.ty, Ty::Int(_)) => self.options.overflow_checks,
+                K::Builtin(Builtin::Println, _) => !self.final_expr.is_some_and(|last| std::ptr::eq(last, e)),
+                K::Builtin(Builtin::Assertion(kind), _) if kind.is_debug() && !self.options.debug_assertions => return,
+                K::Builtin(..) => true,
+                K::Call(id, ..) => {
+                    self.calls.push(id.0);
+                    false
+                }
+                _ => false,
+            };
+        if !self.declined {
+            tir::visit::walk_expr(self, e);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Output {
     Object,
@@ -241,7 +322,11 @@ fn native_isa(output: Output) -> Result<cranelift_codegen::isa::OwnedTargetIsa, 
     };
     flags.set("is_pic", is_pic).map_err(|e| e.to_string())?;
     flags.set("use_colocated_libcalls", "false").map_err(|e| e.to_string())?;
-    cranelift_native::builder().map_err(str::to_string)?.finish(settings::Flags::new(flags)).map_err(|e| e.to_string())
+    // A cached or copied object must not assume this machine's optional SIMD features. JIT code never leaves it.
+    cranelift_native::builder_with_options(matches!(output, Output::Jit))
+        .map_err(str::to_string)?
+        .finish(settings::Flags::new(flags))
+        .map_err(|e| e.to_string())
 }
 
 /// Emits a real Cranelift object (not LLVM fallback). No object is written if validation/lowering fails.
@@ -252,10 +337,34 @@ pub fn emit_object(
     options: &CraneliftOptions,
 ) -> Result<(), String> {
     let ids = validate(program, options)?;
+    emit_validated_object(program, sources, output, options, &ids)
+}
+
+/// The default may select Cranelift only where its current runtime subset cannot change observable behaviour.
+/// Unlike `emit_object`, this excludes possible arithmetic/explicit panics, deep or recursive calls, and all
+/// output except one terminal literal line, since stdout buffering and panic backtraces otherwise differ.
+pub fn emit_automatic_object(
+    program: &Program,
+    sources: &SourceMap,
+    output: &Path,
+    options: &CraneliftOptions,
+) -> Result<(), String> {
+    let ids = validate(program, options)?;
+    check_automatic(program, options, &ids)?;
+    emit_validated_object(program, sources, output, options, &ids)
+}
+
+fn emit_validated_object(
+    program: &Program,
+    sources: &SourceMap,
+    output: &Path,
+    options: &CraneliftOptions,
+    ids: &[usize],
+) -> Result<(), String> {
     let builder = ObjectBuilder::new(native_isa(Output::Object)?, "carrot-cranelift", default_libcall_names())
         .map_err(|e| e.to_string())?;
     let mut module = ObjectModule::new(builder);
-    compile(program, sources, options, &ids, &mut module)?;
+    compile(program, sources, options, ids, &mut module)?;
     let bytes = module.finish().emit().map_err(|e| e.to_string())?;
     std::fs::write(output, bytes).map_err(|e| format!("cannot write `{}`: {e}", output.display()))
 }

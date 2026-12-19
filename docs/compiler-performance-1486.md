@@ -3,14 +3,21 @@
 The optional `cranelift` Cargo feature adds native Linux scalar compilation to
 `carrot build --backend cranelift` and `carrot run --backend cranelift`. `carrot run --jit`
 uses Cranelift in a child process without producing an object or invoking the system linker.
-LLVM is still the default, and remains the only release backend.
+LLVM remains the only release backend. On x86-64 Linux, a feature-enabled driver tries Cranelift
+AOT automatically for a conservative subset of standalone dev programs. `--backend llvm`
+always selects LLVM; JIT is never automatic.
 
 This is a checkpoint, not a backend parity claim. It supports a single source file, scalar data and
-references, control flow, direct calls and literal output. Programs outside the checked subset
-are errors, not silent LLVM fallbacks. Package builds, broad runtime and FFI coverage, full panic
+references, control flow, direct calls and literal output. Explicit Cranelift rejects programs outside the checked subset. Automatic selection falls back
+within the same checked frontend and uses a separate executable cache key. It is narrower than
+explicit mode: potentially trapping integer operations, assertions, early or repeated output,
+and deep or recursive calls use LLVM to preserve runtime behaviour. Package builds, broad runtime and FFI coverage, full panic
 backtraces, non-Linux targets, and `carrot test --jit` are not implemented here.
 
-## Measurements
+## Explicit-mode measurements
+
+These measurements predate automatic selection and use checked arithmetic and assertions.
+The conservative automatic policy does not select Cranelift for these exact fixtures.
 
 Linux x86_64, AMD EPYC 9V74, LLVM 23.1.8, Cranelift 0.125.4, Rust 1.100.0. All modes ran on
 the same feature-enabled driver, built in Rust's `ci` profile with CI debug info disabled.
@@ -42,3 +49,45 @@ Seven focused backend tests and three driver integration tests exercised codegen
 reference evaluation order, short writes, unsupported program rejection, and execution of actual
 JIT output without a system C compiler. Full conformance and release-backend replacement were
 not part of this checkpoint.
+
+## Automatic selection on x86-64 Linux
+
+The x86-64 GNU/Linux release packager enables the backend; source builds can enable the same
+behavior with `--features cranelift`. Eligible standalone dev builds then use Cranelift AOT
+automatically. The automatic subset is narrower than the explicit preview: it excludes
+potentially trapping arithmetic, recursion, nonterminal output and other cases with different
+runtime behavior. The ordinary checked front end runs once; a declined program continues
+through LLVM. Use `--backend llvm` to override selection. Release builds and tests still use
+LLVM, and JIT is never automatic.
+
+An eligible workload of 120 bounded bitwise functions and a String/formatting workload that
+must fall back were tested against explicit LLVM in the same binary. Every run matched stdout,
+and the verbose runs confirmed which backend was actually selected. The stronger repeat ran
+nine alternating pairs on one pinned Linux CPU with warm libraries, and two alternating cold
+pairs with fresh Carrot caches. These fixtures differ from the explicit-preview fixtures above.
+
+| Workload and cache state | Explicit LLVM | Automatic mode | Median paired change |
+| --- | ---: | ---: | ---: |
+| Eligible scalar, warm edit-and-run | 84.83 ms | 50.39 ms | -41.4% |
+| Eligible scalar, unchanged file | 11.01 ms | 10.95 ms | -0.2% |
+| LLVM fallback, warm edit-and-run | 79.82 ms | 79.65 ms | -0.2% |
+| LLVM fallback, unchanged file | 11.94 ms | 11.18 ms | -4.7% |
+| Eligible scalar, cold | 10.45 s | 1.23 s | -88.2% |
+| LLVM fallback, cold | 10.11 s | 10.19 s | +0.8% |
+
+All nine eligible warm edited runs improved. The unchanged and fallback timings vary at these
+scales; these tests check that the existing warm cache and LLVM fallback still work, not that
+the fallback got faster. The eligible cold result avoids building the native std archive; it is
+not an isolated codegen comparison. Drivers using a bundled archive won't have the same baseline.
+
+```sh
+taskset -c 2 python3 crates/carrot_bench/compare_automatic_backend.py   target/ci/carrot /tmp/carrot-auto-warm.json --rounds 9
+taskset -c 2 python3 crates/carrot_bench/compare_automatic_backend.py   target/ci/carrot /tmp/carrot-auto-cold.json --rounds 2 --cold-only
+```
+
+All seven focused backend tests and five CLI tests passed, including automatic selection,
+explicit LLVM, same-output fallback, and unchanged-file cache reuse without invoking a
+linker. JIT for `carrot test` and full backend parity remain open.
+The release packager was compiled, the CI and required all-feature offline dependency audits passed,
+and the explicit AOT/JIT smoke source ran on the feature-enabled driver. A complete packaged
+archive and cross-platform release reproducibility run were not performed in this check.

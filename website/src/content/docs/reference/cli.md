@@ -55,8 +55,9 @@ $ carrot run --jit hello.ct
 ```
 
 The JIT runs in a child process and skips system linking. This is a limited dev-mode experiment,
-not the default backend: packages, general runtime and FFI features, and `carrot test --jit` are
-not supported. LLVM remains the default and the release backend.
+not selected automatically. A feature-enabled driver on x86-64 Linux can select Cranelift AOT by default
+for simple standalone dev programs. It uses LLVM when the program needs unsupported runtime behaviour.
+`--backend llvm` pins LLVM, and release builds and tests still use LLVM.
 
 ### Experimental direct library archives
 

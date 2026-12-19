@@ -313,7 +313,11 @@ Tests: `carrot_test_driver check_linker`; the unit tests in `crates/carrot_drive
 A driver built with the optional `cranelift` Cargo feature accepts `--backend cranelift` on
 `carrot build` and `carrot run`. `carrot run --jit` selects Cranelift and executes its machine code
 in a separate child process, without invoking the system linker. Neither flag silently falls back.
-An explicit `--backend llvm`, or no backend flag, uses the existing LLVM behavior. Release builds
+An explicit `--backend llvm` uses LLVM. On x86-64 Linux, a feature-enabled driver tries Cranelift AOT for
+supported single-file dev builds without a backend flag. Scripts, packages, instrumented builds, and programs
+whose runtime behaviour cannot be preserved use LLVM; the fallback reuses the already checked program. The
+standalone run cache distinguishes this automatic policy from explicit LLVM and still skips recompiling an
+unchanged file. JIT is never selected automatically. Release builds
 remain LLVM-only.
 
 The experiment accepts a standalone Carrot source file and the unoptimized native Linux dev profile.

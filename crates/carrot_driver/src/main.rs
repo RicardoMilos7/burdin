@@ -1337,7 +1337,14 @@ fn build_inner(args: &Args, options: &CompileOptions) -> ExitCode {
                 }
             }
         }
-        return match compile(&args.target, Path::new("."), args.output.as_deref(), options) {
+        return match compile_bin_with_policy(
+            &args.target,
+            Path::new("."),
+            args.output.as_deref(),
+            options,
+            None,
+            dev_backend::automatic_requested(args, options),
+        ) {
             Ok(_) => ExitCode::SUCCESS,
             Err(code) => code,
         };
@@ -1574,7 +1581,14 @@ fn run(args: &Args, options: &CompileOptions) -> ExitCode {
         }
     };
     set_one_shot(true);
-    let exe = match compile_bin(&args.target, &dir.path, None, options, args.bin_target.as_deref()) {
+    let exe = match compile_bin_with_policy(
+        &args.target,
+        &dir.path,
+        None,
+        options,
+        args.bin_target.as_deref(),
+        dev_backend::automatic_requested(args, options),
+    ) {
         Ok(compiled) => compiled.exe,
         Err(code) => return code,
     };
@@ -2201,6 +2215,17 @@ pub(crate) fn compile_bin(
     options: &CompileOptions,
     bin: Option<&str>,
 ) -> Result<Compiled, ExitCode> {
+    compile_bin_with_policy(target, output_dir, output, options, bin, false)
+}
+
+fn compile_bin_with_policy(
+    target: &Path,
+    output_dir: &Path,
+    output: Option<&Path>,
+    options: &CompileOptions,
+    bin: Option<&str>,
+    automatic_cranelift: bool,
+) -> Result<Compiled, ExitCode> {
     let record_timings = timings::is_active();
     let unit_start = if record_timings { timings::session_elapsed() } else { std::time::Duration::ZERO };
     let unit_instant = std::time::Instant::now();
@@ -2354,6 +2379,9 @@ pub(crate) fn compile_bin(
                 return Err(ExitCode::from(2));
             }
         }
+        None if automatic_cranelift
+            && rust_libs.is_empty()
+            && dev_backend::try_automatic(&program, &sources, &loaded, &output, options)? => {}
         None => {
             let libraries = library_code::Libraries { checked: &libraries, parsed: &parsed };
             write_executable(
