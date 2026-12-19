@@ -1,0 +1,79 @@
+use std.env
+use std.time.Duration
+
+use kotlin.{CallError, Module}
+
+struct Numbers : Serialize {
+    values: List<i64>,
+}
+
+struct Greeting : Serialize {
+    name: String,
+    excited: bool,
+}
+
+struct Profile : Serialize {
+    name: String,
+    scores: List<i64>,
+    active: bool,
+    alias: Option<String>,
+}
+
+struct ProfileSummary : Deserialize {
+    label: String,
+    total: i64,
+    scores: List<i64>,
+    alias: Option<String>,
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    assert_eq(args.len(), 3)
+    let worker = Module.new(args[1].as_str(), args[2].as_str())?
+    let numbers = Numbers { values: List<i64>.from([9007199254740993, -7, 42]) }
+    assert_eq(worker.invoke<Numbers, i64>("sum", &numbers)?, 9007199254741028)
+    let greeting = Greeting { name: String.from("Carrot λ 🥕"), excited: true }
+    let text = worker.invoke_with_timeout<Greeting, String>("greet", &greeting, Duration.from_secs(10))?
+    assert_eq(text, String.from("Hello, Carrot λ 🥕!"))
+    let profile = Profile {
+        name: String.from("Ada"),
+        scores: List<i64>.from([8, 3, 5]),
+        active: true,
+        alias: Option.None,
+    }
+    let summary = worker.invoke<Profile, ProfileSummary>("summarize", &profile)?
+    assert_eq(summary.label, String.from("active:Ada"))
+    assert_eq(summary.total, 16)
+    assert_eq(summary.scores, List<i64>.from([3, 5, 8]))
+    assert(summary.alias.is_none())
+    let failure = worker.invoke<Numbers, i64>("unknown", &numbers).err().unwrap().downcast<CallError>().unwrap()
+    assert(
+        match failure {
+            CallError.Remote { code } => code == 41,
+            _ => false,
+        },
+    )
+    let malformed = worker.invoke<Greeting, i64>("sum", &greeting).err().unwrap().downcast<CallError>().unwrap()
+    assert(
+        match malformed {
+            CallError.Remote { code } => code == 42,
+            _ => false,
+        },
+    )
+    let wrong = worker.invoke<Numbers, i64>("wrong_type", &numbers).err().unwrap().downcast<CallError>().unwrap()
+    assert(
+        match wrong {
+            CallError.Protocol => true,
+            _ => false,
+        },
+    )
+    let name = worker.invoke<Numbers, i64>("bad;op", &numbers).err().unwrap().downcast<CallError>().unwrap()
+    assert(
+        match name {
+            CallError.InvalidMethod => true,
+            _ => false,
+        },
+    )
+    println("Typed Carrot → Kotlin operation checks passed")
+    Result.Ok(())
+}

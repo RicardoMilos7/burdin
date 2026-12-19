@@ -77,3 +77,57 @@ JVM-option isolation, then exercises the JNI path under `-Xcheck:jni`,
 including bulk bytes, independent sessions, concurrency and close races.
 The shell runner verifies Linux; it does not claim macOS, Windows, or Android
 packaging. No JVM embedding or Gradle download is included.
+
+## Named, typed operations
+
+Use the typed API for normal app values instead of writing byte serialization at
+the call site. A request can be a record, and a response can be a number, string,
+list, record, or other type supported by Carrot's JSON serializers:
+
+```carrot
+use kotlin.Module
+use std.time.Duration
+
+struct Scores : Serialize { values: List<i64> }
+
+fn sum(module: &Module): Result<i64> {
+    let request = Scores { values: List<i64>.from([8, 3, 5]) }
+    module.invoke_with_timeout<Scores, i64>("sum", &request, Duration.from_secs(10))
+}
+```
+
+A typed executable JAR receives `<operation> <request-file> <response-file>`.
+Read exactly one UTF-8 JSON request, write one UTF-8 JSON result and exit zero;
+on application failure exit nonzero without relying on a response file.
+Carrot surfaces a nonzero exit as `CallError.Remote { code }`, an invalid
+operation name as `InvalidMethod`, an invalid reply as `Protocol`, and an
+expired supervised deadline as `TimedOut`. Payloads remain bounded to 1 MiB,
+and typed replies to 64 nested JSON containers. The two-path raw-byte JAR
+protocol and `call` APIs are unchanged.
+
+For the other direction, the JVM-side [Runner source](jvm/src/main/kotlin/carrot/kotlin/Runner.kt)
+uses kotlinx.serialization with an explicit, trusted compiled Carrot runner:
+
+```kotlin
+@kotlinx.serialization.Serializable
+data class AddArgs(val left: Long, val right: Long)
+
+val carrot = carrot.kotlin.Runner(java.nio.file.Path.of("/absolute/path/to/runner"))
+val sum: Long = carrot.invoke<AddArgs, Long>("add", AddArgs(20, 22))
+```
+
+The JVM client maps nonzero statuses to `CallException.Remote`, rejects
+invalid replies, and has a positive, configurable duration in milliseconds;
+its deadline terminates the direct Carrot child, not an arbitrary process
+tree. Supply matching kotlinx.serialization JSON/core JARs locally (the
+fixture was tested with Kotlin 2.2.21 and kotlinx.serialization 1.9.0):
+
+```sh
+export KOTLINX_CORE_JAR=/absolute/path/to/kotlinx-serialization-core-jvm.jar
+export KOTLINX_JSON_JAR=/absolute/path/to/kotlinx-serialization-json-jvm.jar
+bash packages/kotlin/examples/jvm/smoke-typed-linux.sh
+# To additionally verify a runner exposing add, greet, and summarize:
+bash packages/kotlin/examples/jvm/smoke-typed-linux.sh /absolute/path/to/runner
+```
+
+No dependency downloads happen during either smoke script.

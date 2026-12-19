@@ -6,3 +6,12 @@ tasks.register<Exec>("smoke") {
     workingDir = projectDir
     commandLine("bash", "smoke-linux.sh")
 }
+
+tasks.register<Exec>("typedSmoke") {
+    group = "verification"
+    description = "Run typed Kotlin interop using local kotlinx.serialization JARs."
+    workingDir = projectDir
+    commandLine("bash", "smoke-typed-linux.sh")
+    val runner = providers.gradleProperty("carrotRunner").orNull
+    if (runner != null) args(runner)
+}
