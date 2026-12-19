@@ -19,7 +19,14 @@ dependencies = []
 [[package]]
 name = "python"
 version = "0.1.0"
-dependencies = ["tempfile"]
+dependencies = ["subprocess", "tempfile"]
+
+[[package]]
+name = "subprocess"
+version = "0.1.0"
+source = "official"
+checksum = "sha256:b9e5a7a1942fc1df19e37ccaac580338a33849e5bcd1f1a9a546223cdab267da"
+dependencies = []
 
 [[package]]
 name = "tempfile"

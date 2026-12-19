@@ -32,18 +32,27 @@ unsupported results, and invalid UTF-8 have separate errors.
 
 The selected Python module is trusted executable code, not sandboxed input.
 It can use the current user's filesystem, environment, subprocesses and
-network. There is no execution timeout and calls are synchronous; use trusted,
-short-running functions. Interpreter isolation disables user/site startup and
+network. Calls are synchronous. For bounded waits, use `call_with_timeout`
+or `call_text_with_timeout`, passing a `std.time.Duration`. On expiration, the
+adapter reports `PythonError.TimedOut`, terminates the owned subprocess group
+or job, and reaps the direct worker before removing the temporary transfer files.
+This is not containment for processes that escape the group. The original
+`call` and `call_text` methods have no timeout. Interpreter isolation disables
+user/site startup and
 ambient import paths for the entry point; this API doesn't install dependencies,
 evaluate Python expressions or expose live Python object pointers. To convert
 other application types, write a local adapter that translates the agreed
 byte payload. Annotations in the example are ordinary Python annotations;
 there is no automatic ABI derivation from them.
 
-Test the actual adapter with a caller-provided absolute interpreter:
+Run the offline smoke program with a caller-provided absolute interpreter. It
+requires the interpreter to work and fails rather than silently skipping the
+checks. The unit test separately checks configuration and launch errors without
+requiring CPython.
 
 ```sh
-CARROT_TEST_PYTHON="$(command -v python3)" carrot test --offline packages/python
+carrot test --offline packages/python
+carrot run --offline packages/python/examples/inbound_smoke.ct -- "$(command -v python3)"
 ```
 
 ## Python calls Carrot

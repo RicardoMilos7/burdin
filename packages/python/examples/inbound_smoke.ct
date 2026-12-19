@@ -1,0 +1,89 @@
+use std.encoding
+use std.env
+use std.fs
+use std.time.Duration
+
+use tempfile.TempDir
+
+use python.{Function, PythonError}
+
+const MAX_BYTES: usize = 1048576
+
+error enum SmokeError {
+    Usage "pass the absolute path to the CPython executable as the only argument",
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 2 {
+        return Result.Err(SmokeError.Usage)
+    }
+    let interpreter = args[1].as_str()
+    roundtrip(interpreter)?
+    cleanup(interpreter)?
+    println("Python inbound roundtrip, typed failure, timeout and cleanup checks passed")
+    Result.Ok(())
+}
+
+priv fn fixture(dir: &TempDir): String {
+    dir.join("local module.py")
+}
+
+priv fn roundtrip(interpreter: str): Result<()> {
+    let dir = TempDir.new()?
+    let path = fixture(&dir)
+    fs.write(path.as_str(), embed("inbound_fixture.py"))?
+    let f = Function.open(interpreter, path.as_str(), "echo")?
+    assert_eq(f.call([1 as u8, 0, 255][0..3])?, List<u8>.from([1 as u8, 0, 255]))
+    for _ in 0..10 {
+        assert_eq(f.call_text("raíces 🌱\0")?, "raíces 🌱\0".to_string())
+        assert_eq(f.call_text("")?, "".to_string())
+    }
+    let invalid = Function.open(interpreter, path.as_str(), "invalid_utf8")?
+    let err = invalid.call_text("").unwrap_err()
+    assert_eq(err.downcast<PythonError>().unwrap(), PythonError.InvalidUtf8)
+    let mut limit = List<u8>.new()
+    for i in 0..MAX_BYTES {
+        limit.push((i % 256) as u8)
+    }
+    assert_eq(f.call(limit.as_slice())?, limit)
+    limit.push(1)
+    assert_eq(f.call(limit.as_slice()).unwrap_err().downcast<PythonError>().unwrap(), PythonError.Oversize)
+    for (name, expected) in [
+        ("absent", PythonError.MissingCallable),
+        ("raises", PythonError.Raised),
+        ("wrong", PythonError.WrongType),
+        ("__dict__", PythonError.MissingCallable),
+        ("expands", PythonError.Oversize),
+        ("protocol_error", PythonError.Protocol),
+    ] {
+        let result = Function.open(interpreter, path.as_str(), name)?.call("".as_bytes())
+        assert_eq(result.unwrap_err().downcast<PythonError>().unwrap(), expected)
+    }
+    Result.Ok(())
+}
+
+priv fn marker_path(marker: str): Result<String> {
+    let bytes = fs.read(marker)?
+    Result.Ok(encoding.from_utf8(bytes.as_slice())?)
+}
+
+priv fn cleanup(interpreter: str): Result<()> {
+    let dir = TempDir.new()?
+    let path = fixture(&dir)
+    fs.write(path.as_str(), embed("inbound_fixture.py"))?
+    let marker = dir.join("worker-path.txt")
+    let record = Function.open(interpreter, path.as_str(), "record")?
+    assert_eq(record.call_text_with_timeout("ok", Duration.from_secs(10))?, "ok".to_string())
+    assert(!fs.exists(marker_path(marker.as_str())?.as_str()))
+    fs.remove_file(marker.as_str())?
+    let raised = record.call_text("raise").unwrap_err().downcast<PythonError>().unwrap()
+    assert_eq(raised, PythonError.Raised)
+    assert(!fs.exists(marker_path(marker.as_str())?.as_str()))
+    fs.remove_file(marker.as_str())?
+    let expired = record.call_text_with_timeout("timeout", Duration.from_secs(2)).unwrap_err()
+    assert_eq(expired.downcast<PythonError>().unwrap(), PythonError.TimedOut)
+    assert(!fs.exists(marker_path(marker.as_str())?.as_str()))
+    assert_eq(record.call_text("again")?, "again".to_string())
+    Result.Ok(())
+}
