@@ -895,6 +895,43 @@ impl Db {
             carrot_interp::evaluate(&mut program, options, &mut diags);
             self.last.timings.const_eval = const_start.elapsed();
         }
+        let target = carrot_tir::target::current();
+        if target.is_wasm() && !diags.has_errors() {
+            use carrot_check::wasm::Module;
+            let mut modules = vec![Module::Dependency; parsed.len()];
+            for (id, package) in self.layout.packages.iter().enumerate() {
+                for module in &package.modules {
+                    modules[module.file.0 as usize] = if id == self.layout.entry_package {
+                        for item in &parsed[module.file.0 as usize].ast.items {
+                            let span = match item {
+                                ast::Item::Extern(block) => block.abi_span,
+                                ast::Item::ExternFn(func) => func.abi_span,
+                                _ => continue,
+                            };
+                            diags.error(
+                                carrot_diag::Code::WASM_NATIVE_FFI,
+                                span,
+                                format!("native C ABI declarations are not supported on target `{}`", target.triple()),
+                            );
+                        }
+                        Module::Entry
+                    } else if package.name == "std" && package.dir.is_none() {
+                        match module.path.last().map(String::as_str) {
+                            Some("task" | "thread" | "channel" | "parallel" | "concurrency") => Module::Concurrency,
+                            Some("net") => Module::Network,
+                            Some("dylib" | "pty") => Module::NativeService,
+                            Some("reactor") => Module::Reactor,
+                            _ => Module::Std,
+                        }
+                    } else if package.name == "mmap" && package.library == Library::Bundled {
+                        Module::NativeService
+                    } else {
+                        Module::Dependency
+                    };
+                }
+            }
+            carrot_check::wasm::check(&program, &modules, target.triple(), &mut diags);
+        }
         drop(packages);
         self.check_cache.evict(self.budget.bodies);
         let (program, partial) = if syntax_errors { (None, Some(program)) } else { (Some(program), None) };

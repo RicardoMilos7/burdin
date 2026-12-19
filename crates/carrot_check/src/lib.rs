@@ -5,6 +5,7 @@
 mod borrows;
 mod moves;
 mod origins;
+pub mod wasm;
 
 use carrot_diag::{Diagnostic, Diagnostics, Span};
 use carrot_tir::{
