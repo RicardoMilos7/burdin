@@ -4406,11 +4406,11 @@ mod tests {
         let first = &tool.rules[0];
         assert_eq!(first.id, "E0001");
         assert_eq!(first.name, "Syntax error");
-        assert_eq!(first.help_uri.as_deref(), Some("https://ricardomilos7.github.io/burdin/errors/E0001"));
+        assert_eq!(first.help_uri.as_deref(), Some("https://ricardomilos7.github.io/carrot/errors/E0001"));
         assert!(tool.rules.iter().any(|rule| rule.id == "E0215"));
         let lint = tool.rules.iter().find(|rule| rule.id == "L0007").expect("a rule for the lint");
         assert_eq!(lint.name, "unused_variables");
-        assert_eq!(lint.help_uri.as_deref(), Some("https://ricardomilos7.github.io/burdin/lints/L0007"));
+        assert_eq!(lint.help_uri.as_deref(), Some("https://ricardomilos7.github.io/carrot/lints/L0007"));
         assert!(tool.rules.iter().any(|rule| rule.id == "L0000"));
         assert!(tool.rules.iter().all(|rule| rule.id != "E9000"), "E9000 is not in the reference");
     }
@@ -4551,7 +4551,7 @@ mod tests {
         assert!(explain_section("unknown_lint").is_some(), "unknown_lint is explained by name");
         assert_eq!(
             carrot_diag::explain_url("unused_variables").as_deref(),
-            Some("https://ricardomilos7.github.io/burdin/lints/L0007")
+            Some("https://ricardomilos7.github.io/carrot/lints/L0007")
         );
         assert!(explain_section("no_such_lint").is_none());
     }

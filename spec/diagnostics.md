@@ -124,14 +124,16 @@ and `check_check.py` (`a clean check writes an empty SARIF log`, `a failed check
 ## Links to the error reference
 
 **DG12. The URL scheme.** A code's page in the hosted reference is `<root>/errors/<code>` for an `E` code and
-`<root>/lints/<code>` for a lint, where the root is `https://ricardomilos7.github.io/burdin`. The address ends in the
+`<root>/lints/<code>` for a lint, where the root is `https://ricardomilos7.github.io/carrot`. The address ends in the
 code and the scheme does not change between versions; changing the root or the scheme is a deliberate edit of
 `URL_BASE` in `carrot_diag`, `carrot_test_driver check_error_docs`, and `carrot_test_driver check_diagnostics` together. `E9000` has no page,
 and its `url` is `null`. The page serves the entry of `docs/error-codes.md` (or `docs/lints.md`) for that code; publishing
 it is a deployment concern, not part of the compiler. `carrot explain <code>` prints `Online: <url>` under the entry.
 Tests: `check_error_docs.py` (the scheme is documented, `carrot explain` prints the link for every code, every JSON
 diagnostic of every example has `url` equal to `<root>/errors/<code>`), `check_diagnostics.py` (`url` of every
-conformance diagnostic, `helpUri` of every rule), `carrot_diag` `codes_link_to_the_reference_except_those_it_does_not_explain`.
+conformance diagnostic, `helpUri` of every rule, and `E9000`'s null `url`, linkless SARIF rule, and unlinked human
+output), `carrot_diag` `codes_link_to_the_reference_except_those_it_does_not_explain`
+and `e9000_has_no_link_in_json_sarif_or_human_output` (the exact URLs, and `E9000` suppressed in every format).
 
 **DG13. Hyperlinks in human output.** In the human format, when color is on and the terminal supports hyperlinks, the
 code of a diagnostic is an OSC 8 hyperlink to its page: `ESC ] 8 ; ; URL ESC \ CODE ESC ] 8 ; ; ESC \`, around the code
