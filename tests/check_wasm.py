@@ -71,7 +71,7 @@ UNIT_TESTS = (
     ("wasm/test_isolation.ct", "", 2),
 )
 
-REFUSALS = ("channel", "dylib", "mmap", "native_c", "process", "pty", "socket", "task", "thread")
+REFUSALS = ("channel", "dylib", "memory_map", "native_c", "process", "pty", "socket", "task", "thread")
 
 
 def require(ok, message):

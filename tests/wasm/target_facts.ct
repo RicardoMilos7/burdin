@@ -9,10 +9,14 @@ struct LayoutProbe {
 
 fn main() {
     assert_eq(WIDTH, 32 as u32)
-    assert_eq(usize.MAX, 4294967295 as usize)
-    assert_eq(isize.MAX, 2147483647 as isize)
-    assert_eq(isize.MIN, -2147483648 as isize)
-    assert_eq(HIGH, 2147483648 as usize)
+    let unsigned_max: usize = 4294967295
+    let signed_min: isize = -2147483648
+    let signed_max: isize = 2147483647
+    let high_bit: usize = 2147483648
+    assert_eq(usize.MAX, unsigned_max)
+    assert_eq(isize.MAX, signed_max)
+    assert_eq(isize.MIN, signed_min)
+    assert_eq(HIGH, high_bit)
     assert_eq(usize.BITS, 32 as u32)
     assert_eq(isize.BITS, 32 as u32)
     assert_eq((1 as usize).rotate_left(31), HIGH)
@@ -25,7 +29,8 @@ fn main() {
     let signed: [u8; 4] = (-2 as isize).to_be_bytes()
     assert_eq(signed, [255 as u8, 255, 255, 254])
     assert_eq(isize.from_be_bytes(signed), -2 as isize)
-    assert_eq(isize.MIN as i64, -2147483648 as i64)
+    let widened_min: i64 = -2147483648
+    assert_eq(isize.MIN as i64, widened_min)
     assert_eq(usize.size(), 4 as usize)
     assert_eq(isize.align(), 4 as usize)
     assert_eq(CPtr<i32>.size(), 4 as usize)
