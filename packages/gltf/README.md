@@ -24,4 +24,4 @@ hard-coded render coordinates. Tests compare all pixels across the two
 containers, check foreground and background pixels, and round-trip the image
 through PNG. This is an orthographic XY preview, not a 3D renderer.
 
-![Software-rendered glTF fixture: a cyan triangle on a navy background](examples/offscreen/preview.png)
+![Software-rendered glTF fixture: a cyan triangle on a navy background](https://raw.githubusercontent.com/RicardoMilos7/carrot/main/packages/gltf/examples/offscreen/preview.png)
