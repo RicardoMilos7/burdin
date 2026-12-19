@@ -6,13 +6,14 @@
 /// An operating system.
 ///
 /// ```
-/// assert(target.os == Os.Linux || target.os == Os.MacOs || target.os == Os.Windows || target.os == Os.Wasi)
+/// assert(target.os == Os.Linux || target.os == Os.MacOs || target.os == Os.Windows || target.os == Os.Wasi || target.os == Os.Browser)
 /// ```
 enum Os : Copy, Clone, Eq {
     Linux,
     MacOs,
     Windows,
     Wasi,
+    Browser,
 }
 
 /// A processor architecture.
@@ -36,6 +37,7 @@ enum Family : Copy, Clone, Eq {
     Unix,
     Windows,
     Wasi,
+    Browser,
 }
 
 /// The vendor part of the target triple.
@@ -79,6 +81,7 @@ enum Endian : Copy, Clone, Eq {
 ///     Os.MacOs => "macos",
 ///     Os.Windows => "windows",
 ///     Os.Wasi => "wasi",
+///     Os.Browser => "browser",
 /// }
 /// assert(name.len() > 0)
 /// ```
@@ -107,9 +110,10 @@ const family: Family = match os {
     Os.MacOs => Family.Unix,
     Os.Windows => Family.Windows,
     Os.Wasi => Family.Wasi,
+    Os.Browser => Family.Browser,
 }
 
-/// The vendor of the target triple: `Apple` for macOS, `Pc` for Windows, `Unknown` for Linux/WASI.
+/// The vendor of the target triple: `Apple` for macOS, `Pc` for Windows, `Unknown` for Linux and WebAssembly.
 ///
 /// ```
 /// assert(target.vendor != Vendor.Pc || target.os == Os.Windows)
@@ -120,9 +124,10 @@ const vendor: Vendor = match os {
     Os.MacOs => Vendor.Apple,
     Os.Windows => Vendor.Pc,
     Os.Wasi => Vendor.Unknown,
+    Os.Browser => Vendor.Unknown,
 }
 
-/// The environment of the target triple: `Gnu` for Linux, `Msvc` for Windows, `None` for macOS, `Wasi` for WASI.
+/// The environment of the target triple: `Gnu` for Linux, `Msvc` for Windows, `None` for macOS and browser, `Wasi` for WASI.
 ///
 /// ```
 /// assert(target.env != Env.Gnu || target.os == Os.Linux)
@@ -133,12 +138,13 @@ const env: Env = match os {
     Os.MacOs => Env.None,
     Os.Windows => Env.Msvc,
     Os.Wasi => Env.Wasi,
+    Os.Browser => Env.None,
 }
 
 /// The target triple, as `--target` names it (spec/cross-compilation.md, XC1).
 ///
 /// ```
-/// assert(target.triple.starts_with("x86_64-") || target.triple.starts_with("aarch64-") || target.triple == "wasm32-wasi")
+/// assert(target.triple.starts_with("x86_64-") || target.triple.starts_with("aarch64-") || target.triple.starts_with("wasm32-"))
 /// ```
 // lint: allow(non_screaming_case)
 const triple: str = match os {
@@ -146,6 +152,7 @@ const triple: str = match os {
     Os.MacOs => if arch == Arch.Aarch64 { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" }
     Os.Windows => if arch == Arch.Aarch64 { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
     Os.Wasi => "wasm32-wasi",
+    Os.Browser => "wasm32-unknown-unknown",
 }
 
 /// The width of a pointer, and so of `isize` and `usize`, in bits.
@@ -165,7 +172,7 @@ const pointer_width: u32 = if arch == Arch.Wasm32 { 32 } else { 64 }
 // lint: allow(non_screaming_case)
 const endian: Endian = Endian.Little
 
-/// The extension of an executable: `".exe"` on Windows, `".wasm"` on WASI, empty elsewhere.
+/// The extension of an executable: `".exe"` on Windows, `".wasm"` on WebAssembly, empty elsewhere.
 ///
 /// ```
 /// let name = "app{target.exe_suffix}"
@@ -175,6 +182,7 @@ const endian: Endian = Endian.Little
 const exe_suffix: str = match os {
     Os.Windows => ".exe",
     Os.Wasi => ".wasm",
+    Os.Browser => ".wasm",
     _ => "",
 }
 
@@ -185,12 +193,12 @@ const exe_suffix: str = match os {
 /// assert(name.contains("z"))
 /// ```
 // lint: allow(non_screaming_case)
-const dll_prefix: str = if os == Os.Windows || os == Os.Wasi { "" } else { "lib" }
+const dll_prefix: str = if os == Os.Windows || arch == Arch.Wasm32 { "" } else { "lib" }
 
-/// The extension of a dynamic library: `".so"` on Linux, `".dylib"` on macOS, `".dll"` on Windows, empty on WASI.
+/// The extension of a dynamic library: `".so"` on Linux, `".dylib"` on macOS, `".dll"` on Windows, empty on WebAssembly.
 ///
 /// ```
-/// assert(target.os == Os.Wasi || target.dll_suffix.starts_with("."))
+/// assert(target.arch == Arch.Wasm32 || target.dll_suffix.starts_with("."))
 /// ```
 // lint: allow(non_screaming_case)
 const dll_suffix: str = match os {
@@ -198,6 +206,7 @@ const dll_suffix: str = match os {
     Os.MacOs => ".dylib",
     Os.Windows => ".dll",
     Os.Wasi => "",
+    Os.Browser => "",
 }
 
 /// The prefix of a static library's file name: `"lib"` on Unix, empty on Windows.
@@ -239,6 +248,7 @@ priv fn current_os(): Os {
         "windows" => Os.Windows,
         "macos" => Os.MacOs,
         "wasi" => Os.Wasi,
+        "browser" => Os.Browser,
         _ => Os.Linux,
     }
 }

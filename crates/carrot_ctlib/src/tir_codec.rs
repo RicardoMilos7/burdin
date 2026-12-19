@@ -479,6 +479,7 @@ crate::codec_enum!(Os {
     1 => MacOs,
     2 => Windows,
     3 => Wasi,
+    4 => Browser,
 });
 crate::codec_enum!(Arch {
     0 => X86_64,

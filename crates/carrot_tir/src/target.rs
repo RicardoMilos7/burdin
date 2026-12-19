@@ -15,6 +15,7 @@ pub enum Os {
     MacOs,
     Windows,
     Wasi,
+    Browser,
 }
 
 /// A processor architecture a program can be built for.
@@ -34,7 +35,7 @@ pub struct Target {
 
 impl Target {
     /// The supported platforms, with the triple that names each.
-    pub const SUPPORTED: [(Target, &'static str); 7] = [
+    pub const SUPPORTED: [(Target, &'static str); 8] = [
         (Target { os: Os::Linux, arch: Arch::X86_64 }, "x86_64-unknown-linux-gnu"),
         (Target { os: Os::Linux, arch: Arch::Aarch64 }, "aarch64-unknown-linux-gnu"),
         (Target { os: Os::MacOs, arch: Arch::X86_64 }, "x86_64-apple-darwin"),
@@ -42,6 +43,7 @@ impl Target {
         (Target { os: Os::Windows, arch: Arch::X86_64 }, "x86_64-pc-windows-msvc"),
         (Target { os: Os::Windows, arch: Arch::Aarch64 }, "aarch64-pc-windows-msvc"),
         (Target { os: Os::Wasi, arch: Arch::Wasm32 }, "wasm32-wasi"),
+        (Target { os: Os::Browser, arch: Arch::Wasm32 }, "wasm32-unknown-unknown"),
     ];
 
     /// The machine this compiler runs on.
@@ -72,13 +74,14 @@ impl Target {
         Self::SUPPORTED.iter().find(|(target, _)| *target == self).map_or("", |(_, name)| name)
     }
 
-    /// `linux`, `macos`, `windows`, or `wasi`, as `target.os` and `target_os = "..."` spell it.
+    /// `linux`, `macos`, `windows`, `wasi`, or `browser`, as `target.os` and `target_os = "..."` spell it.
     pub fn os_name(self) -> &'static str {
         match self.os {
             Os::Linux => "linux",
             Os::MacOs => "macos",
             Os::Windows => "windows",
             Os::Wasi => "wasi",
+            Os::Browser => "browser",
         }
     }
 
@@ -94,6 +97,11 @@ impl Target {
     /// Whether this build produces WebAssembly rather than a native object.
     pub fn is_wasm(self) -> bool {
         self.arch == Arch::Wasm32
+    }
+
+    /// Whether this build is a freestanding WebAssembly module for a browser or worker.
+    pub fn is_browser(self) -> bool {
+        self.os == Os::Browser
     }
 
     /// The bit width of pointers and `usize` / `isize` in the program.
@@ -151,7 +159,17 @@ mod tests {
         assert_eq!(Target::parse("wasm32-wasip1"), Ok(wasi));
         assert_eq!((wasi.os_name(), wasi.arch_name(), wasi.pointer_width()), ("wasi", "wasm32", 32));
         assert!(wasi.is_wasm());
+        assert!(!wasi.is_browser());
         assert_eq!(Target::host().pointer_width(), 64);
+    }
+
+    #[test]
+    fn browser_is_webassembly_but_not_wasi() {
+        let browser = Target::parse("wasm32-unknown-unknown").unwrap();
+        assert_eq!((browser.os_name(), browser.arch_name(), browser.pointer_width()), ("browser", "wasm32", 32));
+        assert!(browser.is_wasm() && browser.is_browser());
+        assert_eq!(browser.os, Os::Browser);
+        assert!(Target::parse("wasm32-unknown-unknown-wasi").is_err());
     }
 
     #[test]
