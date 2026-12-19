@@ -19,6 +19,59 @@ const I32_MAX = 0x7fff_ffff;
 const encoder = new TextEncoder();
 const utf8 = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
 
+// Exact decimal scaling is only needed for explicit precision and binary32 formatting.
+// Represent the finite magnitude as an integer times a power of two, then round ties to even.
+const floatBits = new DataView(new ArrayBuffer(8));
+const powersOfFive = [1n];
+function powerOfFive(places) {
+    for (let i = powersOfFive.length; i <= places; i++) powersOfFive.push(powersOfFive[i - 1] * 5n);
+    return powersOfFive[places];
+}
+
+function decimalInteger(value, places) {
+    floatBits.setFloat64(0, value);
+    const bits = floatBits.getBigUint64(0);
+    const rawExponent = Number((bits >> 52n) & 0x7ffn);
+    const exponent = (rawExponent || 1) - 1023 - 52 + places;
+    let numerator = (bits & ((1n << 52n) - 1n)) | (rawExponent ? (1n << 52n) : 0n);
+    let denominator = 1n;
+    if (places >= 0) numerator *= powerOfFive(places);
+    else denominator *= powerOfFive(-places);
+    if (exponent >= 0) numerator <<= BigInt(exponent);
+    else denominator <<= BigInt(-exponent);
+    const quotient = numerator / denominator;
+    const remainder = numerator % denominator;
+    const twice = remainder * 2n;
+    return twice > denominator || (twice === denominator && (quotient & 1n)) ? quotient + 1n : quotient;
+}
+
+function floatText(value, precision, single) {
+    if (single) value = Math.fround(value);
+    if (Number.isNaN(value)) return "nan";
+    const sign = value < 0 || Object.is(value, -0) ? "-" : "";
+    const positive = Math.abs(value);
+    if (!Number.isFinite(positive)) return sign + "inf";
+    if (precision >= 0) {
+        const digits = decimalInteger(positive, precision).toString().padStart(precision + 1, "0");
+        if (!precision) return sign + digits;
+        return sign + digits.slice(0, -precision) + "." + digits.slice(-precision);
+    }
+    const shortest = positive.toExponential();
+    if (!single || positive === 0) return sign + shortest;
+    const exponent = Number(shortest.split("e", 2)[1]);
+    for (let precision = 0; precision <= 8; precision++) {
+        let exp = exponent;
+        let digits = decimalInteger(positive, precision - exp).toString();
+        if (digits.length > precision + 1) {
+            digits = digits.slice(0, -1);
+            exp++;
+        }
+        const text = digits[0] + (precision ? "." + digits.slice(1) : "") + "e" + exp;
+        if (Math.fround(Number(text)) === positive) return sign + text;
+    }
+    return sign + shortest;
+}
+
 class GuestExit {
     constructor(code) { this.code = code | 0; }
 }
@@ -164,7 +217,7 @@ export async function instantiate(source = DEFAULT_SOURCE, options = {}) {
         else if (value.byteLength > MAX_BYTES) entry.status = TOO_LARGE;
         else {
             // Copy at settlement; host-owned memory may change after the handler returns.
-            entry.result = Uint8Array.prototype.slice.call(value);
+            entry.result = new Uint8Array(value);
             entry.status = 1;
         }
         entry.wake();
@@ -215,6 +268,25 @@ export async function instantiate(source = DEFAULT_SOURCE, options = {}) {
             return len;
         },
         clock(kind) { return kind === 0 ? Date.now() : performance.now(); },
+        entropy(ptr, len) {
+            const bytes = span(ptr, len);
+            if (bytes === null || typeof globalThis.crypto?.getRandomValues !== "function") return BAD_ARGUMENT;
+            try {
+                for (let offset = 0; offset < len; offset += 65536) {
+                    globalThis.crypto.getRandomValues(bytes.subarray(offset, offset + 65536));
+                }
+                return 0;
+            } catch { return BAD_ARGUMENT; }
+        },
+        format_float(value, precision, single, ptr, capacity) {
+            if (precision < -1 || precision > 100 || capacity < 0) return BAD_ARGUMENT;
+            const text = floatText(value, precision, single !== 0);
+            if (capacity < text.length) return BAD_ARGUMENT;
+            const out = span(ptr, text.length);
+            if (out === null) return BAD_ARGUMENT;
+            for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
+            return text.length;
+        },
         exit(code) { throw new GuestExit(code); },
         call,
         poll(id) { return tasks.get(id)?.status ?? INVALID_HANDLE; },
@@ -269,22 +341,30 @@ export async function instantiate(source = DEFAULT_SOURCE, options = {}) {
             const out = span(ptr, bytes.byteLength);
             if (out === null) throw new RangeError("Carrot Wasm allocation returned an invalid span");
             out.set(bytes);
-            return callback(ptr, bytes.byteLength);
+            const reply = callback(ptr, bytes.byteLength);
+            if (reply != null && typeof reply.then === "function") {
+                throw new TypeError("Carrot withBytes callbacks must finish synchronously");
+            }
+            return reply;
         } finally { invoke("carrot_free", ptr); }
     }
 
     function run(args = [], programName = "carrot") {
         if (started) throw new Error("Carrot Wasm entry point may only run once");
         if (!Array.isArray(args) || args.length > 16384) throw new RangeError("Too many Carrot Wasm arguments");
-        const strings = [programName, ...args].map(value => {
-            if (typeof value !== "string" || value.includes("\0") || value.length > MAX_BYTES) {
-                throw new TypeError("Carrot Wasm argv requires bounded strings without NUL");
+        const tableBytes = (args.length + 2) * 4;
+        const strings = [];
+        let total = tableBytes;
+        for (const value of [programName, ...args]) {
+            if (typeof value !== "string" || value.includes("\0")) {
+                throw new TypeError("Carrot Wasm argv requires strings without NUL");
             }
-            return encoder.encode(value);
-        });
-        const tableBytes = (strings.length + 1) * 4;
-        const total = strings.reduce((size, value) => size + value.length + 1, tableBytes);
-        if (total > MAX_BYTES) throw new RangeError("Carrot Wasm argv is larger than 1 MiB");
+            if (value.length >= MAX_BYTES - total) throw new RangeError("Carrot Wasm argv is larger than 1 MiB");
+            const bytes = encoder.encode(value);
+            total += bytes.length + 1;
+            if (total > MAX_BYTES) throw new RangeError("Carrot Wasm argv is larger than 1 MiB");
+            strings.push(bytes);
+        }
         const argv = new Uint8Array(total); // Reserved final table slot and each string terminator are zero.
         let offset = tableBytes;
         for (const value of strings) {
@@ -312,7 +392,9 @@ export async function instantiate(source = DEFAULT_SOURCE, options = {}) {
         run,
         callExport(name, ...args) {
             // Do not bypass once-only initialization or expose mutable table internals.
-            if (name === "carrot_start") throw new TypeError("Use run() to start a Carrot Wasm session");
+            if (["carrot_start", "carrot_alloc", "carrot_free"].includes(name)) {
+                throw new TypeError("Carrot runtime ABI exports are reserved");
+            }
             return invoke(name, ...args);
         },
         withBytes,
