@@ -40,3 +40,23 @@ At a native boundary, agree on layout, pointer lifetime, and error mapping.
 Borrow buffers only for the documented lifetime. If Carrot allocates a native
 result, use the library's release function rather than freeing it in another
 runtime. See [the C interop guide](/guide/c-bridge/) for those rules in detail.
+
+## Pick a verified starting point
+
+The examples have offline smoke runners for the following **Linux x86-64**
+combinations. These are tested starting points, not a platform support matrix.
+
+| Pair | What the local verification exercises |
+| --- | --- |
+| Python 3.12 and 3.13 | Calls in both directions, explicit local imports, deadlines and cleanup, and the same Limited API wheel on both versions. |
+| Node 22, Node 24, and Bun 1.3 | Calls in both directions, rejected promises, deadlines, exact-size byte buffers, and native result ownership. |
+| .NET 8 | Calls in both directions, deadlines and cleanup, error paths, and Carrot allocations released through explicit disposal or GC. |
+| Swift 6.4 | Actual Swift-to-Carrot and Carrot-to-Swift calls, SwiftPM tests, invalid pointers at the native boundary, and repeated use of one loaded library. |
+| Kotlin 2.2 on JDK 21 | Calls in both directions, deadlines, bounded binary files, JNI exception mapping, and concurrent calls racing close. |
+
+For a process-backed call, use the package's timeout option if the foreign
+code can block. A deadline is not a sandbox or permission boundary. For
+Swift, the synchronous native call runs in the caller's address space;
+use a trusted provider with a bounded lifetime. Native Windows and macOS
+coverage is not established by the Linux tests, and XCFramework assembly
+still needs Xcode verification.
