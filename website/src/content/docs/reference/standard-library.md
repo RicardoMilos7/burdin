@@ -304,6 +304,56 @@ For exact fractions and arbitrary-precision integer and decimal calculations, se
 
 Use [tui](/guide/tui/) for interactive terminal applications. The [package specification](https://github.com/RicardoMilos7/carrot/blob/main/spec/tui.md) describes the layout, rendering and event rules.
 
+### CSV from files and pipes
+
+`csv.from_str` and `csv.Reader` start from the whole text. For a large file or a pipe, use `csv.StreamReader` over any
+`Read`: it keeps one chunk of the source and the record being collected, so memory follows the largest record, not the
+input. The rules are `Reader`'s (quoting, `\n`, `\r\n`, and lone `\r` line endings, blank lines, a byte order mark,
+header names, typed and raw records, and the line and column of an error); the chunk size never changes the records.
+
+A field, a record, and the number of fields each have a limit, checked before the reader holds one more byte
+(`set_limits`; the defaults are 1 MiB, 4 MiB, and 10,000). A read returns `Result<Option<T>, csv.StreamError>`: `None` is
+the end of the input, `StreamError.Data` is text that is not valid CSV, not UTF-8, or does not fit the type,
+`StreamError.Limit` is a limit exceeded, and `StreamError.Io` is the source failing. After a syntax, UTF-8, or limit
+error the input ends.
+
+```carrot
+use csv
+use csv.{StreamError, StreamReader}
+
+struct Sale: Deserialize {
+    item: String
+    qty: u32
+}
+
+fn main() {
+    let source = Cursor.from_text("item,qty\nInk,12\n\"Pen, blue\",3\n")
+    let mut reader = StreamReader.new(source)
+    reader.set_limits(1024, 4096, 16)
+    let mut total: u32 = 0
+    loop {
+        match reader.read<Sale>() {
+            Result.Ok(Option.Some(sale)) => {
+                println("{}: {}", sale.item, sale.qty)
+                total = total + sale.qty
+            }
+            Result.Ok(Option.None) => break,
+            Result.Err(StreamError.Io(e)) => {
+                println("cannot read: {}", e)
+                break
+            }
+            Result.Err(e) => {
+                println("bad input: {}", e)
+                break
+            }
+        }
+    }
+    println("total {}", total)
+}
+```
+
+The package README has the full rules: [csv](https://github.com/RicardoMilos7/carrot/blob/main/packages/csv/README.md).
+
 ### Parsing text and binary data
 
 Use [`parser`](https://github.com/RicardoMilos7/carrot/blob/main/spec/parser.md) to
