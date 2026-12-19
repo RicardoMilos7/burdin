@@ -110,10 +110,10 @@ uses kotlinx.serialization with an explicit, trusted compiled Carrot runner:
 
 ```kotlin
 @kotlinx.serialization.Serializable
-data class AddArgs(val left: Int, val right: Int)
+data class AddArgs(val left: Long, val right: Long)
 
 val carrot = carrot.kotlin.Runner(java.nio.file.Path.of("/absolute/path/to/runner"))
-val sum: Int = carrot.invoke<AddArgs, Int>("add", AddArgs(20, 22))
+val sum: Long = carrot.invoke<AddArgs, Long>("add", AddArgs(20, 22))
 ```
 
 Generate the executable from annotated Carrot functions; the generator
@@ -124,7 +124,7 @@ and result types:
 annotation kotlin on fn
 
 #[kotlin]
-fn add(left: i32, right: i32): i32 { left + right }
+fn add(left: i64, right: i64): i64 { left + right }
 ```
 
 Generate `main.ct` and `bindings.json` with
