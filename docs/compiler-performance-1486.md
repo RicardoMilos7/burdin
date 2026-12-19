@@ -180,8 +180,10 @@ A feature-enabled source build accepts explicit `--backend cranelift` for a
 standalone dev source on native x86-64 or ARM64 macOS. It emits Mach-O using the
 host Darwin calling convention and uses the existing native linker. The bare
 preview has the same restricted source coverage as the Linux bare AOT path.
-Cranelift JIT and the canonical-runtime probe remain Linux-only, and automatic
-selection and release packaging are unchanged.
+Cranelift JIT remains Linux-only, and automatic selection and release packaging are
+unchanged. The separate canonical-runtime AOT probe can be selected explicitly on
+these Mac targets as well. It uses the existing Darwin process runtime for buffered
+output and bounds panics; this does not add native unwind/frame parity.
 
 The existing macOS CI unit job checks that LLVM and explicit Cranelift both
 produce linked native Mach-O executables with equal outputs. The Linux object

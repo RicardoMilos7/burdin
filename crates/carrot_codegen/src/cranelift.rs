@@ -38,8 +38,8 @@ fn native_linux() -> bool {
         && tir::target::current().os == tir::target::Os::Linux
 }
 
-/// The unbundled alternate object path only. This does not select Apple automatically or enable JIT,
-/// richer runtime support, foreign targets, release, or package compilation there.
+/// Enables only explicitly selected native Apple objects. Automatic selection, JIT, release, packages,
+/// and cross compilation remain outside this preview.
 fn native_apple_aot() -> bool {
     cfg!(all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")))
         && !tir::target::is_cross()
@@ -69,8 +69,8 @@ fn validate_for_runtime(
     options: &CraneliftOptions,
     canonical_bounds: bool,
 ) -> Result<Vec<usize>, String> {
-    if !native_linux() && (canonical_bounds || !(native_apple_aot() || native_windows_aot())) {
-        return Err("experimental bare Cranelift AOT requires native Linux, macOS, or Windows MSVC x64".into());
+    if !native_linux() && !native_apple_aot() && !native_windows_aot() {
+        return Err("experimental Cranelift AOT requires native Linux, macOS, or Windows MSVC x64".into());
     }
     if !program.tests.is_empty() || program.fuzz_target.is_some() || !program.benches.is_empty() {
         return Err("Cranelift does not yet support test/bench/fuzz entry points; use LLVM".into());
@@ -551,28 +551,40 @@ pub fn emit_canonical_process_objects(
     support: &Path,
     options: &CraneliftOptions,
 ) -> Result<(), String> {
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))
-        || tir::target::is_cross()
-        || object == support
-    {
+    let linux_gnu_x64 = native_linux() && cfg!(all(target_arch = "x86_64", target_env = "gnu"));
+    if !(linux_gnu_x64 || native_apple_aot() || native_windows_aot()) || object == support {
         return Err(
-            "the private Cranelift runtime probe requires native Linux GNU x86-64 and separate object paths".into()
+            "the private Cranelift runtime probe requires native Linux GNU x86-64, macOS x86-64/ARM64, or Windows MSVC x64 and separate object paths"
+                .into(),
         );
     }
+    let target = tir::target::current();
     let ids = validate_for_runtime(program, options, true)?;
     emit_validated_object(program, sources, object, options, &ids, true)?;
-    emit_runtime_support(support)
+    emit_runtime_support(support, target)
 }
 
-fn emit_runtime_support(path: &Path) -> Result<(), String> {
+fn emit_runtime_support(path: &Path, target: tir::target::Target) -> Result<(), String> {
     use inkwell::{context::Context, passes::PassBuilderOptions, targets::FileType};
     let machine = crate::target_machine(crate::OptLevel::None)?;
     let cx = Context::create();
     let module = cx.create_module("carrot-cranelift-process-runtime");
     let data = machine.get_target_data();
-    module.set_triple(&machine.get_triple());
+    let triple = machine.get_triple();
+    if target.os == tir::target::Os::Windows
+        && !triple
+            .as_str()
+            .to_bytes()
+            .strip_prefix(b"x86_64-pc-windows-msvc")
+            .is_some_and(|version| version.first().is_none_or(u8::is_ascii_digit))
+    {
+        return Err(
+            "the LLVM process-runtime support target does not match the Cranelift Windows MSVC x64 object".into()
+        );
+    }
+    module.set_triple(&triple);
     module.set_data_layout(&data.get_data_layout());
-    crate::runtime::generate_aot_process_support(&cx, &module, cx.ptr_sized_int_type(&data, None))?;
+    crate::runtime::generate_aot_process_support(&cx, &module, cx.ptr_sized_int_type(&data, None), target)?;
     crate::add_unwind_tables(&module, false);
     module.verify().map_err(|e| e.to_string())?;
     module.run_passes("globaldce", &machine, PassBuilderOptions::create()).map_err(|e| e.to_string())?;
@@ -784,8 +796,8 @@ fn compile<M: Module>(
     let block = b.create_block();
     b.append_block_params_for_function_params(block);
     b.switch_to_block(block);
-    if msvc_x64(module) {
-        // Match ordinary Carrot's binary-safe redirected stdin/stdout/stderr contract.
+    if !canonical_runtime && msvc_x64(module) {
+        // Bare mode initializes binary descriptors here; canonical mode uses the shared prepare procedure.
         let mut setmode_sig = module.make_signature();
         setmode_sig.params = vec![AbiParam::new(types::I32), AbiParam::new(types::I32)];
         setmode_sig.returns.push(AbiParam::new(types::I32));

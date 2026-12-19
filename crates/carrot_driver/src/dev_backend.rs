@@ -257,9 +257,10 @@ fn execute(args: &Args, options: &CompileOptions) -> Result<ExitCode, ExitCode> 
         return Ok(ExitCode::from(code as u8));
     }
     let work = crate::TempDir::new().map_err(|error| fail(error.to_string()))?;
-    let obj = work.path.join("program.o");
+    let object_extension = if crate::platform::windows() { "obj" } else { "o" };
+    let obj = work.path.join("program").with_extension(object_extension);
     let (objects, link_options) = if canonical_runtime {
-        let support = work.path.join("process-runtime.o");
+        let support = work.path.join("process-runtime").with_extension(object_extension);
         cranelift::emit_canonical_process_objects(&program, &sources, &obj, &support, &opts).map_err(fail)?;
         if options.verbose {
             eprintln!("codegen backend: Cranelift (private canonical-runtime AOT probe)");

@@ -1,19 +1,23 @@
-//! Native Mac smoke for bare explicit Cranelift AOT. Neither a release test nor evidence for JIT or runtime parity.
+//! Native Mac smoke for explicit Cranelift AOT, including the opt-in canonical process support object.
 #![cfg(all(feature = "cranelift", target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")))]
 
 use std::fs::{self, File};
 use std::io::Read;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 struct Temp(PathBuf);
 
 impl Temp {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("carrot-clif-macos-aot-{}", std::process::id()));
+    fn new(case: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("carrot-clif-macos-aot-{}-{case}", std::process::id()));
         fs::create_dir(&path).expect("create isolated Mac AOT fixture directory");
-        fs::write(path.join("main.ct"), include_str!("dev_backend_cases/scalar_borrows.ct")).expect("write fixture");
         Self(path)
+    }
+
+    fn write(&self, source: &str) {
+        fs::write(self.0.join("main.ct"), source).expect("write fixture");
     }
 
     fn driver(&self) -> Command {
@@ -43,24 +47,39 @@ fn assert_native_macho(executable: &Path) {
     assert_eq!(field(12), 2, "expected MH_EXECUTE, not an object or library");
 }
 
+fn build_and_run(temp: &Temp, backend: &str, canonical: bool) -> Output {
+    let exe = temp.0.join(backend);
+    let mut driver = temp.driver();
+    if canonical {
+        driver.env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1");
+    }
+    let build = driver
+        .args(["build", "--backend", backend, "--offline", "-v", "-j", "1", "main.ct", "-o"])
+        .arg(&exe)
+        .output()
+        .expect("run feature-enabled driver");
+    let log = String::from_utf8_lossy(&build.stderr);
+    assert!(build.status.success(), "{backend} build failed: {log}");
+    let phase = if backend == "llvm" { "phase codegen:" } else { "phase Cranelift codegen:" };
+    assert!(log.lines().any(|line| line.starts_with(phase)), "missing explicit {backend} marker: {log}");
+    let backend_marker = log.lines().find(|line| line.starts_with("codegen backend: "));
+    assert_eq!(
+        backend_marker,
+        canonical.then_some("codegen backend: Cranelift (private canonical-runtime AOT probe)"),
+        "unexpected backend dispatch: {log}"
+    );
+    assert!(!log.contains("JIT"), "unexpected JIT dispatch: {log}");
+    assert!(log.lines().any(|line| line.starts_with("phase link:")), "missing native link: {log}");
+    assert_native_macho(&exe);
+    Command::new(&exe).current_dir(&temp.0).output().expect("execute native Mac program")
+}
+
 #[test]
 fn bare_explicit_aot_builds_and_runs_native_macho() {
-    let temp = Temp::new();
-    for (backend, phase) in [("llvm", "phase codegen:"), ("cranelift", "phase Cranelift codegen:")] {
-        let exe = temp.0.join(backend);
-        let build = temp
-            .driver()
-            .args(["build", "--backend", backend, "--offline", "-v", "-j", "1", "main.ct", "-o"])
-            .arg(&exe)
-            .output()
-            .expect("run feature-enabled driver");
-        let log = String::from_utf8_lossy(&build.stderr);
-        assert!(build.status.success(), "{backend} build failed: {log}");
-        assert!(log.lines().any(|line| line.starts_with(phase)), "missing explicit {backend} marker: {log}");
-        assert!(!log.contains("codegen backend: ") && !log.contains("JIT"), "unexpected backend dispatch: {log}");
-        assert!(log.lines().any(|line| line.starts_with("phase link:")), "missing native link: {log}");
-        assert_native_macho(&exe);
-        let run = Command::new(&exe).output().expect("execute native Mac program");
+    let temp = Temp::new("bare");
+    temp.write(include_str!("dev_backend_cases/scalar_borrows.ct"));
+    for backend in ["llvm", "cranelift"] {
+        let run = build_and_run(&temp, backend, false);
         assert_eq!(run.status.code(), Some(0), "{backend} runtime failure: {}", String::from_utf8_lossy(&run.stderr));
         assert!(run.stderr.is_empty(), "{backend} unexpected runtime stderr: {}", String::from_utf8_lossy(&run.stderr));
         assert_eq!(run.stdout, b"scalar borrows\n", "{backend} runtime stdout");
@@ -69,12 +88,81 @@ fn bare_explicit_aot_builds_and_runs_native_macho() {
     let jit = temp.driver().args(["run", "--jit", "--offline", "main.ct"]).output().expect("check JIT rejection");
     assert!(!jit.status.success() && jit.stdout.is_empty());
     assert!(String::from_utf8_lossy(&jit.stderr).contains("Cranelift JIT requires native Linux"));
-    let canonical = temp
+    let canonical_jit = temp
         .driver()
         .env("CARROT_CRANELIFT_RUNTIME_EXPERIMENT", "1")
-        .args(["build", "--backend", "cranelift", "--offline", "main.ct", "-o", "canonical"])
+        .args(["run", "--jit", "--offline", "main.ct"])
         .output()
-        .expect("check canonical runtime rejection");
-    assert!(!canonical.status.success() && !temp.0.join("canonical").exists());
-    assert!(String::from_utf8_lossy(&canonical.stderr).contains("requires native Linux GNU x86-64"));
+        .expect("check canonical JIT rejection");
+    assert!(!canonical_jit.status.success() && canonical_jit.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&canonical_jit.stderr).contains("canonical-runtime experiment is AOT-only"));
+}
+
+#[test]
+fn canonical_aot_matches_native_process_io_and_bounds() {
+    let temp = Temp::new("canonical");
+    let buffered = r#"
+fn main() {
+    print("first ")
+    println("♠")
+    println("")
+    eprint("err")
+    eprintln("")
+    print("flush on return")
+}
+"#;
+    for (source, stdout, stderr) in [
+        (buffered, "first ♠\n\nflush on return".as_bytes(), b"err\n".as_slice()),
+        (include_str!("dev_backend_cases/dynamic_arrays.ct"), b"dynamic array parity\n", b""),
+    ] {
+        temp.write(source);
+        let llvm = build_and_run(&temp, "llvm", false);
+        let canonical = build_and_run(&temp, "cranelift", true);
+        for (backend, run) in [("llvm", llvm), ("cranelift", canonical)] {
+            assert_eq!(run.status.code(), Some(0), "{backend}: {}", String::from_utf8_lossy(&run.stderr));
+            assert_eq!(run.stdout, stdout, "{backend}");
+            assert_eq!(run.stderr, stderr, "{backend}");
+        }
+    }
+}
+
+#[test]
+fn canonical_aot_matches_native_panic_header_and_flush() {
+    let temp = Temp::new("canonical-panic");
+    let explicit = r#"
+fn main() {
+    print("flush before panic")
+    panic("explicit native panic")
+}
+"#;
+    let bounds = r#"
+fn main() {
+    let data: [u64; 3] = [7, 8, 9]
+    let negative: i64 = -1
+    let index: usize = negative as usize
+    print("flush before panic")
+    let item = data[index]
+    if item == 9 { println("unexpected in-range result") }
+}
+"#;
+    for (source, message) in [
+        (explicit, "panic: explicit native panic"),
+        (bounds, "panic: index out of bounds: the index is 18446744073709551615 but the length is 3"),
+    ] {
+        temp.write(source);
+        let llvm = build_and_run(&temp, "llvm", false);
+        let canonical = build_and_run(&temp, "cranelift", true);
+        const DARWIN_SIGABRT: i32 = 6;
+        assert_eq!(llvm.status.signal(), Some(DARWIN_SIGABRT));
+        assert_eq!(canonical.status.signal(), llvm.status.signal(), "{}", String::from_utf8_lossy(&canonical.stderr));
+        assert_eq!(canonical.stdout, b"flush before panic");
+        assert_eq!(canonical.stdout, llvm.stdout);
+        // Compare the shared diagnostic header and snippet, not unwind/frame behavior in Cranelift code.
+        let llvm = String::from_utf8_lossy(&llvm.stderr);
+        let canonical = String::from_utf8_lossy(&canonical.stderr);
+        let llvm = llvm.split("stack backtrace:").next().unwrap();
+        let canonical = canonical.split("stack backtrace:").next().unwrap();
+        assert!(canonical.contains(message), "{canonical}");
+        assert_eq!(canonical, llvm);
+    }
 }

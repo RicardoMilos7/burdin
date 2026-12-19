@@ -424,29 +424,49 @@ pub(crate) fn define_empty_frame_info<'ctx>(
     Ok(())
 }
 
-/// Define the exact canonical Linux process provider needed by the Cranelift AOT probe, not the language
+/// Define the platform's canonical process provider needed by the Cranelift AOT probe, not the language
 /// program or an independent buffering/panic implementation. Only the typed ABI procedures it needs are linked.
+/// The caller checks that the target is native and matches both object generators.
 #[cfg(feature = "cranelift")]
 pub(crate) fn generate_aot_process_support<'ctx>(
     cx: &'ctx Context,
     module: &Module<'ctx>,
     usize_ty: IntType<'ctx>,
+    target: carrot_tir::target::Target,
 ) -> GenResult<()> {
     use crate::runtime_abi::{INSTALL_STACK_GUARD, PANIC_BOUNDS, PANIC_CONTEXT, PREPARE_PROCESS_IO, PRINT};
+    use carrot_tir::target::{Arch, Os};
     use inkwell::GlobalVisibility;
 
+    let windows = target.os == Os::Windows;
+    if usize_ty.get_bit_width() != 64 || (windows && target.arch != Arch::X86_64) {
+        return Err("the Cranelift process runtime requires a supported 64-bit target".into());
+    }
     let ptr = cx.ptr_type(AddressSpace::default());
     let string = cx.struct_type(&[ptr.into(), usize_ty.into(), usize_ty.into()], false);
-    let mut runtime = Gen::new(cx, module, usize_ty, string, false, false, false, false, false);
+    let mut runtime = Gen::new(
+        cx,
+        module,
+        usize_ty,
+        string,
+        windows,
+        target.os == Os::MacOs,
+        target.arch == Arch::Aarch64,
+        false,
+        false,
+    );
     runtime.define_output_lock()?;
-    let base = runtime.base_helpers()?;
+    // Windows Cranelift COFF does not carry unwind records for nonleaf frames.
+    let base = runtime.base_helpers(!windows)?;
     runtime.define_argument_state()?;
     runtime.print(&base)?;
     runtime.panic_ctx(&base)?;
     runtime.panic_bounds(&base)?;
-    let lookup = module.get_function("carrot_rt_frame_info").ok_or("runtime frame lookup declaration absent")?;
-    define_empty_frame_info(cx, &runtime.b, lookup)?;
-    lookup.set_linkage(Linkage::Internal);
+    if !windows {
+        let lookup = module.get_function("carrot_rt_frame_info").ok_or("runtime frame lookup declaration absent")?;
+        define_empty_frame_info(cx, &runtime.b, lookup)?;
+        lookup.set_linkage(Linkage::Internal);
+    }
     macro_rules! export {
         ($abi:expr) => {{
             let abi = &$abi;
@@ -455,7 +475,10 @@ pub(crate) fn generate_aot_process_support<'ctx>(
                 return Err(format!("wrong runtime ABI signature for {}", abi.name));
             }
             f.set_linkage(Linkage::External);
-            f.as_global_value().set_visibility(GlobalVisibility::Hidden);
+            if !windows {
+                f.as_global_value().set_visibility(GlobalVisibility::Hidden);
+            }
+            // COFF needs ordinary externally linkable symbols; these are not DLL exports.
         }};
     }
     export!(PREPARE_PROCESS_IO);
@@ -1515,7 +1538,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
             lock.set_initializer(&self.i32().const_zero());
             lock.set_linkage(Linkage::Internal);
         }
-        let h0 = self.base_helpers()?;
+        let h0 = self.base_helpers(true)?;
         if self.profile_alloc {
             self.init_alloc_profiler()?;
         }
@@ -1723,7 +1746,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         Ok(())
     }
 
-    fn base_helpers(&mut self) -> GenResult<BaseHelpers<'ctx>> {
+    fn base_helpers(&mut self, walk_stack: bool) -> GenResult<BaseHelpers<'ctx>> {
         let write_all = self.write_all()?;
         let globals = self.output_globals();
         let flush = self.flush(write_all, globals)?;
@@ -1743,7 +1766,7 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
         let write_u64 = self.write_u64(write_all, digits)?;
         let hex_digits = self.hex_digits()?;
         self.write_hex(write_all, hex_digits)?;
-        let print_backtrace = self.print_backtrace()?;
+        let print_backtrace = self.print_backtrace(walk_stack)?;
         let panic_start = self.panic_start(write_all, write_u64, flush)?;
         Ok(BaseHelpers { write_all, flush, die, write_u64, digits, panic_start, print_backtrace, panic_begin })
     }
@@ -2937,10 +2960,12 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
     /// `print_backtrace()`: writes `stack backtrace:` and the frames above the panic runtime to stderr. The first
     /// two frames (this function and `carrot_rt_panic`) are hidden, on Windows by the capture's skip count. A frame the
     /// `-g` table names prints `  #N  at <file>:<line> in <name>`; every other frame prints its raw address.
-    fn print_backtrace(&mut self) -> GenResult<FunctionValue<'ctx>> {
+    fn print_backtrace(&mut self, walk_stack: bool) -> GenResult<FunctionValue<'ctx>> {
         let void = self.cx.void_type();
         let f = self.function("carrot_rt_print_backtrace", void.fn_type(&[], false));
-        if self.windows {
+        if !walk_stack {
+            self.b.build_return(None).map_err(llvm_err)?;
+        } else if self.windows {
             self.print_backtrace_windows(f)?;
         } else {
             self.print_backtrace_unix(f)?;
@@ -10800,6 +10825,67 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "cranelift")]
+    #[test]
+    fn aot_process_support_uses_darwin_libc_and_stack_guard() {
+        use carrot_tir::target::Target;
+        use inkwell::GlobalVisibility;
+        use inkwell::targets::TargetTriple;
+        use inkwell::values::AnyValue;
+
+        for triple in ["x86_64-apple-darwin", "aarch64-apple-darwin"] {
+            let cx = Context::create();
+            let module = cx.create_module("darwin-process-support");
+            module.set_triple(&TargetTriple::create(triple));
+            let word = cx.i64_type();
+            generate_aot_process_support(&cx, &module, word, Target::parse(triple).unwrap()).unwrap();
+            module.verify().unwrap();
+            let write = module.get_function("write").unwrap();
+            let ptr = cx.ptr_type(AddressSpace::default());
+            assert_eq!(write.get_type(), word.fn_type(&[cx.i32_type().into(), ptr.into(), word.into()], false));
+            assert!(module.get_function("pthread_getattr_np").is_none());
+            assert!(module.get_function("_write").is_none());
+            let guard = module.get_function(crate::runtime_abi::INSTALL_STACK_GUARD.name).unwrap();
+            let ir = guard.print_to_string().to_string();
+            assert!(ir.contains("@pthread_get_stackaddr_np(") && ir.contains("@pthread_get_stacksize_np("), "{ir}");
+            assert!(ir.contains("@sigaction(i32 10,"), "Darwin guard must also install SIGBUS: {ir}");
+            assert_eq!(guard.get_linkage(), Linkage::External);
+            assert_eq!(guard.as_global_value().get_visibility(), GlobalVisibility::Hidden);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "cranelift")]
+    fn windows_canonical_process_support_uses_crt_and_stack_guard_without_frame_capture() {
+        let cx = Context::create();
+        let module = cx.create_module("canonical-windows-support");
+        module.set_triple(&inkwell::targets::TargetTriple::create("x86_64-pc-windows-msvc"));
+        generate_aot_process_support(
+            &cx,
+            &module,
+            cx.i64_type(),
+            carrot_tir::target::Target::parse("x86_64-pc-windows-msvc").unwrap(),
+        )
+        .unwrap();
+        module.verify().unwrap();
+        for name in [
+            "_write",
+            "_setmode",
+            "_isatty",
+            "atexit",
+            "_set_abort_behavior",
+            "SetThreadStackGuarantee",
+            "AddVectoredExceptionHandler",
+            "carrot_rt_panic_ctx",
+            "carrot_rt_panic_bounds",
+        ] {
+            assert!(module.get_function(name).is_some(), "missing {name}");
+        }
+        for unsupported in ["RtlCaptureStackBackTrace", "carrot_rt_frame_info", "backtrace", "write", "sigaction"] {
+            assert!(module.get_function(unsupported).is_none(), "unexpected {unsupported}");
+        }
+    }
 
     #[test]
     fn process_io_is_owned_by_runtime_and_called_before_entry_local_hooks() {
