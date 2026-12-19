@@ -2030,6 +2030,45 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             let bits = self.builder.build_bit_cast(values[0].into_float_value(), bits_ty, "bits").map_err(llvm_err)?;
             return Ok(Some(bits));
         }
+        if self.triple == "wasm32-unknown-unknown"
+            && let Some(dispatch) = browser_math_op(op, ft)
+        {
+            // Keep the basic operations that WebAssembly has instructions for in the guest.
+            // Operations lowered by native LLVM to libm instead use the explicit JS capability.
+            let i32_ty = self.cx.i32_type();
+            let f64_ty = self.cx.f64_type();
+            let host = crate::browserrt::import(
+                self.cx,
+                self.module,
+                "math",
+                f64_ty.fn_type(&[i32_ty.into(), f64_ty.into(), f64_ty.into(), f64_ty.into()], false),
+            );
+            let mut args = [f64_ty.const_zero(); 3];
+            for (slot, value) in args.iter_mut().zip(values.iter()) {
+                *slot = match *value {
+                    BasicValueEnum::FloatValue(f) if ft == FloatTy::F32 => {
+                        self.builder.build_float_ext(f, f64_ty, "math.arg.wide").map_err(llvm_err)?
+                    }
+                    BasicValueEnum::FloatValue(f) => f,
+                    BasicValueEnum::IntValue(i) => {
+                        self.builder.build_signed_int_to_float(i, f64_ty, "math.exponent").map_err(llvm_err)?
+                    }
+                    _ => return Err("unsupported browser math operand".into()),
+                };
+            }
+            let value = self
+                .call_value(
+                    host,
+                    &[i32_ty.const_int(dispatch, false).into(), args[0].into(), args[1].into(), args[2].into()],
+                )?
+                .into_float_value();
+            let value = if ft == FloatTy::F32 {
+                self.builder.build_float_trunc(value, self.cx.f32_type(), "math.narrow").map_err(llvm_err)?
+            } else {
+                value
+            };
+            return Ok(Some(value.into()));
+        }
         let call_args: Vec<BasicMetadataValueEnum<'ctx>> = values.iter().map(|v| (*v).into()).collect();
         let math = |base: &str| c_math_name(ft, base);
         let v = match op {
@@ -2223,4 +2262,34 @@ fn c_math_name(ft: FloatTy, base: &str) -> String {
         FloatTy::F32 => format!("{base}f"),
         FloatTy::F64 => base.to_string(),
     }
+}
+
+// Keep this table synchronized with the browser loader's carrot_host.math ABI.
+fn browser_math_op(op: FloatOp, ty: FloatTy) -> Option<u64> {
+    Some(match op {
+        FloatOp::Cbrt => 0,
+        FloatOp::Powi => 1,
+        FloatOp::Powf => 2,
+        FloatOp::Exp => 3,
+        FloatOp::Exp2 => 4,
+        FloatOp::Ln => 5,
+        FloatOp::Log2 => 6,
+        FloatOp::Log10 => 7,
+        FloatOp::Round => 8,
+        FloatOp::RoundTiesEven => 9,
+        FloatOp::Sin => 10,
+        FloatOp::Cos => 11,
+        FloatOp::Tan => 12,
+        FloatOp::Asin => 13,
+        FloatOp::Acos => 14,
+        FloatOp::Atan => 15,
+        FloatOp::Atan2 => 16,
+        FloatOp::Sinh => 17,
+        FloatOp::Cosh => 18,
+        FloatOp::Tanh => 19,
+        FloatOp::Hypot => 20,
+        FloatOp::MulAdd if ty == FloatTy::F32 => 22,
+        FloatOp::MulAdd => 21,
+        _ => return None,
+    })
 }

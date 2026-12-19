@@ -380,7 +380,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             self.module.get_function(&name).unwrap_or_else(|| self.module.add_function(&name, abi.function, None));
         self.c_declaration_attrs(export, &params, &f.ret, false);
         let browser = self.triple == "wasm32-unknown-unknown";
-        if browser && let Some(public_name) = name.strip_prefix("carrot.js.export.") {
+        if browser && let Some(public_name) = name.strip_prefix(carrot_tir::BROWSER_EXPORT_PREFIX) {
             crate::browserrt::export(self.cx, export, public_name);
         }
         if self.library_owned.get(id).copied().unwrap_or(false) || export.count_basic_blocks() > 0 {
@@ -406,7 +406,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
             index += n;
         }
         let call = b.build_call(self.functions[id], &args, "").map_err(llvm_err)?;
-        if browser && name.starts_with("carrot.js.export.") {
+        if browser && name.starts_with(carrot_tir::BROWSER_EXPORT_PREFIX) {
             // Console writes made by a host callback may not end in a newline.
             let flush = self.module.get_function("carrot_rt_flush_locked").expect("runtime flush exists");
             b.build_call(flush, &[], "").map_err(llvm_err)?;
