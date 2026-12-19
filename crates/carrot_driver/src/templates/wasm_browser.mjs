@@ -72,6 +72,44 @@ function floatText(value, precision, single) {
     return sign + shortest;
 }
 
+function roundEven(value) {
+    const magnitude = Math.abs(value);
+    const floor = Math.floor(magnitude);
+    // For infinity and NaN this path returns the unchanged nonfinite input.
+    if (magnitude - floor !== 0.5) return Math.sign(value) * Math.round(magnitude);
+    return Math.sign(value) * (floor + (floor % 2));
+}
+
+function browserMath(op, a, b, c) {
+    switch (op) {
+        case 0: return Math.cbrt(a);
+        case 1: return Math.pow(a, b | 0);
+        case 2:
+            // C libm defines these unit bases even when JavaScript's pow produces NaN.
+            if (a === 1 || (a === -1 && Math.abs(b) === Infinity)) return 1;
+            return Math.pow(a, b);
+        case 3: return Math.exp(a);
+        case 4: return 2 ** a;
+        case 5: return Math.log(a);
+        case 6: return Math.log2(a);
+        case 7: return Math.log10(a);
+        case 8: return Math.sign(a) * Math.round(Math.abs(a));
+        case 9: return roundEven(a);
+        case 10: return Math.sin(a);
+        case 11: return Math.cos(a);
+        case 12: return Math.tan(a);
+        case 13: return Math.asin(a);
+        case 14: return Math.acos(a);
+        case 15: return Math.atan(a);
+        case 16: return Math.atan2(a, b);
+        case 17: return Math.sinh(a);
+        case 18: return Math.cosh(a);
+        case 19: return Math.tanh(a);
+        case 20: return Math.hypot(a, b);
+        default: return NaN;
+    }
+}
+
 class GuestExit {
     constructor(code) { this.code = code | 0; }
 }
@@ -268,6 +306,7 @@ export async function instantiate(source = DEFAULT_SOURCE, options = {}) {
             return len;
         },
         clock(kind) { return kind === 0 ? Date.now() : performance.now(); },
+        math: browserMath,
         entropy(ptr, len) {
             const bytes = span(ptr, len);
             if (bytes === null || typeof globalThis.crypto?.getRandomValues !== "function") return BAD_ARGUMENT;
