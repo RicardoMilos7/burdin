@@ -1,0 +1,176 @@
+//! Call trusted local .NET code with typed records or a bounded binary file protocol.
+use std.fs
+use std.io.IoErrorKind
+use std.path.Path
+use std.rw.Read
+use std.time.Duration
+
+use json
+use subprocess.{Command, Stdio}
+use tempfile.TempDir
+
+const LIMIT: usize = 1048576
+
+error enum InteropError {
+    RelativePath "pass absolute paths to the dotnet executable and built adapter DLL",
+    TooLarge "the interop payload exceeds 1 MiB",
+    BadOperation "use a non-empty operation name of at most 64 bytes",
+    Failed { code: i32 } "the .NET adapter failed with exit status {code}",
+    Terminated "the .NET adapter terminated without an exit status",
+    TimedOut "the .NET adapter exceeded its execution timeout",
+    InvalidResponse "a successful .NET adapter must write a regular response file",
+    EncodeArguments "could not encode C# method arguments as JSON",
+    InvalidReply "the C# method returned an invalid reply or a value of the wrong type",
+    Remote { code: String, message: String } "C# method failed ({code}): {message}",
+}
+
+/// A reusable typed entry point into a trusted local .NET console adapter.
+struct Module {
+    priv dotnet: String,
+    priv assembly: String,
+    priv timeout: Duration,
+}
+
+priv struct Value<T> : Deserialize {
+    value: T,
+}
+
+priv struct RemoteFailure : Deserialize {
+    code: String,
+    message: String,
+}
+
+priv struct Reply<T> : Deserialize {
+    result: Option<Value<T>>,
+    fault: Option<RemoteFailure>,
+}
+
+Module {
+    /// Select a built adapter with absolute paths and a 30-second execution deadline.
+    fn open(dotnet: str, assembly: str): Result<Module> {
+        if !Path.new(dotnet).is_absolute() || !Path.new(assembly).is_absolute() {
+            return Result.Err(InteropError.RelativePath)
+        }
+        Result.Ok(
+            Module { dotnet: dotnet.to_string(), assembly: assembly.to_string(), timeout: Duration.from_secs(30) },
+        )
+    }
+
+    /// Set the execution deadline for subsequent calls on this module.
+    fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout
+    }
+
+    /// Call a registered method by name with a typed argument and result.
+    fn invoke<Args: Serialize, Output: Deserialize>(&self, method: str, args: &Args): Result<Output> {
+        let request = match json.to_string(args) {
+            Result.Ok(text) => text,
+            Result.Err(_) => { return Result.Err(InteropError.EncodeArguments) }
+        }
+        let bytes = call_with_timeout(
+            self.dotnet.as_str(),
+            self.assembly.as_str(),
+            method,
+            request.as_bytes(),
+            self.timeout,
+        )?
+        let text = match String.from_utf8(bytes) {
+            Result.Ok(text) => text,
+            Result.Err(_) => { return Result.Err(InteropError.InvalidReply) }
+        }
+        let reply = match json.from_str<Reply<Output>>(text.as_str()) {
+            Result.Ok(reply) => reply,
+            Result.Err(_) => { return Result.Err(InteropError.InvalidReply) }
+        }
+        match (reply.result, reply.fault) {
+            (Option.Some(value), Option.None) => Result.Ok(value.value),
+            (Option.None, Option.Some(failure)) => Result.Err(
+                InteropError.Remote { code: failure.code, message: failure.message },
+            ),
+            _ => Result.Err(InteropError.InvalidReply),
+        }
+    }
+}
+
+/// Run a trusted compiled console adapter with argv: operation, input path, output path.
+/// These are data arguments, not shell source. The adapter runs with your permissions.
+fn call(dotnet: str, assembly: str, operation: str, input: [u8]): Result<List<u8>> {
+    invoke(dotnet, assembly, operation, input, Option.None)
+}
+
+/// Run the same adapter protocol with an explicit execution timeout.
+/// An expired subprocess is terminated and reaped before removing the temporary files.
+fn call_with_timeout(dotnet: str, assembly: str, operation: str, input: [u8], timeout: Duration): Result<List<u8>> {
+    invoke(dotnet, assembly, operation, input, Option.Some(timeout))
+}
+
+priv fn invoke(dotnet: str, assembly: str, operation: str, input: [u8], timeout: Option<Duration>): Result<List<u8>> {
+    if !Path.new(dotnet).is_absolute() || !Path.new(assembly).is_absolute() {
+        return Result.Err(InteropError.RelativePath)
+    }
+    if operation.len() == 0 || operation.len() > 64 || operation.contains("\0") {
+        return Result.Err(InteropError.BadOperation)
+    }
+    if input.len() > LIMIT {
+        return Result.Err(InteropError.TooLarge)
+    }
+    let dir = TempDir.new()?
+    let src = dir.join("request.bin")
+    let dst = dir.join("response.bin")
+    fs.write(src.as_str(), input)?
+    let mut command = Command.new(dotnet)
+    command.arg(assembly)
+    command.arg(operation)
+    command.arg(src.as_str())
+    command.arg(dst.as_str())
+    command.stdin(Stdio.Null)
+    command.stdout(Stdio.Null)
+    let mut child = command.spawn()?
+    let status = match timeout {
+        Option.Some(limit) => {
+            match child.wait_timeout(limit) {
+                Result.Ok(status) => status,
+                Result.Err(failure) => {
+                    if failure.kind() == IoErrorKind.TimedOut {
+                        return Result.Err(InteropError.TimedOut)
+                    }
+                    return Result.Err(failure)
+                }
+            }
+        }
+        Option.None => child.wait()?,
+    }
+    if !status.success() {
+        match status.code {
+            Option.Some(code) => { return Result.Err(InteropError.Failed { code }) }
+            Option.None => { return Result.Err(InteropError.Terminated) }
+        }
+    }
+    let meta = match fs.metadata(dst.as_str()) {
+        Result.Ok(meta) => meta,
+        Result.Err(failure) => {
+            if failure.kind() == IoErrorKind.NotFound {
+                return Result.Err(InteropError.InvalidResponse)
+            }
+            return Result.Err(failure)
+        }
+    }
+    if !meta.is_file() {
+        return Result.Err(InteropError.InvalidResponse)
+    }
+    if meta.size > LIMIT as u64 {
+        return Result.Err(InteropError.TooLarge)
+    }
+    let mut file = fs.File.open(dst.as_str())?
+    let mut bytes = List<u8>.new()
+    loop {
+        let left = LIMIT + 1 - bytes.len()
+        if left == 0 {
+            return Result.Err(InteropError.TooLarge)
+        }
+        if file.read(&mut bytes, left)? == 0 {
+            break
+        }
+    }
+    Result.Ok(bytes)
+}
