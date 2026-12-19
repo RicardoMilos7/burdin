@@ -1,5 +1,5 @@
 extern "C" {
-    fn abs(value: i32): i32
+    fn abs(value: i32): i32 //~ E0314
 }
 
 fn main() {
