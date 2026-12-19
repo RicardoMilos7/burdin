@@ -1,0 +1,547 @@
+use std.serialize.{DeError, Deserialize, Deserializer, default, rename}
+use std.text.split_char
+
+use json
+
+/// An explicit local resource. The loader never opens paths or contacts a network.
+struct Asset {
+    uri: String,
+    bytes: List<u8>,
+}
+
+struct Triangle : Copy {
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+    color: [f32; 4],
+}
+
+struct Scene {
+    triangles: List<Triangle>,
+}
+
+error enum GltfError {
+    Invalid { message: String } "invalid or unsupported glTF: {message}",
+}
+
+priv fn invalid(message: str): GltfError {
+    GltfError.Invalid { message: message.to_string() }
+}
+
+priv struct Document : Deserialize {
+    asset: Metadata,
+    buffers: List<Buffer>,
+    #[rename("bufferViews")] views: List<View>,
+    accessors: List<Accessor>,
+    meshes: List<Mesh>,
+    nodes: List<Node>,
+    scenes: List<Roots>,
+    #[default] scene: usize,
+    #[default] materials: List<Material>,
+    #[default, rename("extensionsRequired")] required: List<String>,
+}
+
+priv struct Metadata : Deserialize {
+    version: String,
+    #[default] generator: Option<String>,
+    #[default] copyright: Option<String>,
+    #[default, rename("minVersion")] minimum: Option<String>,
+}
+
+priv struct Buffer : Deserialize {
+    #[rename("byteLength")] length: usize,
+    #[default] uri: Option<String>,
+    #[default] name: Option<String>,
+}
+
+priv struct View : Deserialize {
+    buffer: usize,
+    #[rename("byteLength")] length: usize,
+    #[default, rename("byteOffset")] offset: usize,
+    #[default, rename("byteStride")] stride: Option<usize>,
+    #[default] target: Option<usize>,
+    #[default] name: Option<String>,
+}
+
+priv struct Accessor : Deserialize {
+    #[rename("bufferView")] view: usize,
+    #[default, rename("byteOffset")] offset: usize,
+    #[rename("componentType")] component: usize,
+    count: usize,
+    #[rename("type")] kind: String,
+    #[default] normalized: bool,
+    #[default] min: Option<List<f64>>,
+    #[default] max: Option<List<f64>>,
+    #[default] name: Option<String>,
+}
+
+priv struct Mesh : Deserialize {
+    primitives: List<Primitive>,
+    #[default] name: Option<String>,
+}
+
+priv struct Primitive : Deserialize {
+    attributes: Attributes,
+    #[default] indices: Option<usize>,
+    #[default] material: Option<usize>,
+    #[default] mode: Option<usize>,
+}
+
+priv struct Attributes : Deserialize {
+    #[rename("POSITION")] position: usize,
+}
+
+priv struct Roots : Deserialize {
+    nodes: List<usize>,
+    #[default] name: Option<String>,
+}
+
+priv struct Node : Deserialize {
+    #[default] mesh: Option<usize>,
+    #[default] children: List<usize>,
+    #[default] matrix: Option<List<f32>>,
+    #[default] translation: Option<List<f32>>,
+    #[default] rotation: Option<List<f32>>,
+    #[default] scale: Option<List<f32>>,
+    #[default] name: Option<String>,
+}
+
+priv struct Material : Deserialize {
+    #[default, rename("pbrMetallicRoughness")] pbr: Option<Pbr>,
+    #[default] name: Option<String>,
+    #[default, rename("doubleSided")] double_sided: bool,
+}
+
+priv struct Pbr : Deserialize, Clone {
+    #[default, rename("baseColorFactor")] color: Option<List<f32>>,
+    #[default, rename("metallicFactor")] metallic: Option<f32>,
+    #[default, rename("roughnessFactor")] roughness: Option<f32>,
+}
+
+priv fn read32(data: [u8], at: usize): u32 {
+    (data[at] as u32) | ((data[at + 1] as u32) << 8) | ((data[at + 2] as u32) << 16) | ((data[at + 3] as u32) << 24)
+}
+
+priv fn safe_uri(uri: str): bool {
+    if uri.len() == 0 || uri.len() > 1024 {
+        return false
+    }
+    let bytes = uri.as_bytes()
+    for b in bytes {
+        if !(
+            b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 45 || b == 95 || b == 46 || b == 47
+        ) {
+            return false
+        }
+    }
+    let mut parts = uri.split_char('/')
+    while let Option.Some(part) = parts.next() {
+        if part == "" || part == "." || part == ".." {
+            return false
+        }
+    }
+    true
+}
+
+/// Loads one static glTF or GLB scene, limited to 1 MiB JSON, 32 MiB resolved buffers and 100,000 triangles.
+/// URI slots only look up caller-supplied bytes by a checked, relative ASCII path.
+fn load(data: [u8], assets: &List<Asset>): Result<Scene, GltfError> {
+    let mut json_bytes = data
+    let mut bin = data[0..0]
+    if data.len() >= 4 && read32(data, 0) == 0x46546c67 {
+        if data.len() < 20
+            || data.len() > 34 * 1024 * 1024
+            || read32(data, 4) != 2
+            || read32(data, 8) as usize != data.len() {
+            return Result.Err(invalid("GLB header or length"))
+        }
+        let length = read32(data, 12) as usize
+        if length == 0 || length % 4 != 0 || length > data.len() - 20 || read32(data, 16) != 0x4e4f534a {
+            return Result.Err(invalid("GLB JSON chunk"))
+        }
+        let end = 20 + length
+        json_bytes = data[20..end]
+        if end != data.len() {
+            if data.len() - end < 8 || read32(data, end + 4) != 0x004e4942 {
+                return Result.Err(invalid("GLB BIN chunk"))
+            }
+            let length = read32(data, end) as usize
+            if length % 4 != 0 || length != data.len() - end - 8 {
+                return Result.Err(invalid("GLB BIN length or unsupported extra chunk"))
+            }
+            bin = data[end + 8..data.len()]
+        }
+    }
+    if json_bytes.len() > 1024 * 1024 || assets.len() > 128 {
+        return Result.Err(invalid("JSON or asset limit"))
+    }
+    let doc = match str.from_utf8(json_bytes) {
+        Result.Ok(value) => match json.from_str<Document>(value) {
+            Result.Ok(parsed) => parsed,
+            Result.Err(_) => return Result.Err(invalid("JSON schema or unsupported fields")),
+        }
+        Result.Err(_) => return Result.Err(invalid("JSON is not UTF-8")),
+    }
+    if doc.asset.version.as_str() != "2.0"
+        || doc.asset.minimum.is_some() && doc.asset.minimum.clone().unwrap().as_str() != "2.0"
+        || !doc.required.is_empty()
+        || doc.scene >= doc.scenes.len()
+        || doc.nodes.len() > 4096
+        || doc.buffers.len() > 128 {
+        return Result.Err(invalid("version, required extension or scene limit"))
+    }
+    let mut loaded = List<List<u8>>.new()
+    let mut total: usize = 0
+    let mut used_bin = false
+    for i in 0..doc.buffers.len() {
+        let buffer = &doc.buffers[i]
+        if buffer.length == 0 || buffer.length > 32 * 1024 * 1024 - total {
+            return Result.Err(invalid("buffer allocation limit"))
+        }
+        total = total + buffer.length
+        if let Option.Some(uri) = buffer.uri.clone() {
+            if !safe_uri(uri.as_str()) {
+                return Result.Err(invalid("buffer URI is not an allowed relative path"))
+            }
+            let mut found = false
+            for asset in assets.iter() {
+                if asset.uri.as_str() == uri.as_str() {
+                    if found || asset.bytes.len() != buffer.length {
+                        return Result.Err(invalid("ambiguous asset or buffer length mismatch"))
+                    }
+                    loaded.push(asset.bytes.clone())
+                    found = true
+                }
+            }
+            if !found {
+                return Result.Err(invalid("missing declared local asset"))
+            }
+        } else {
+            if i != 0 || bin.len() < buffer.length || bin.len() - buffer.length > 3 {
+                return Result.Err(invalid("missing or wrong-sized BIN chunk"))
+            }
+            for at in buffer.length..bin.len() {
+                if bin[at] != 0 {
+                    return Result.Err(invalid("GLB BIN padding must be zero"))
+                }
+            }
+            used_bin = true
+            loaded.push(bin[0..buffer.length].to_list())
+        }
+    }
+    if !bin.is_empty() && !used_bin {
+        return Result.Err(invalid("unreferenced BIN chunk"))
+    }
+    for view in doc.views.iter() {
+        if view.buffer >= loaded.len() || view.length == 0 {
+            return Result.Err(invalid("buffer view index or length"))
+        }
+        let length = loaded[view.buffer].len()
+        if view.offset > length || view.length > length - view.offset {
+            return Result.Err(invalid("buffer view exceeds buffer"))
+        }
+    }
+    let mut result = Scene { triangles: List<Triangle>.new() }
+    let mut visited = List<bool>.new()
+    for _i in 0..doc.nodes.len() {
+        visited.push(false)
+    }
+    for root in doc.scenes[doc.scene].nodes.iter() {
+        expand_node(&doc, &loaded, root, identity(), &mut visited, &mut result, 0)?
+    }
+    Result.Ok(result)
+}
+
+priv fn identity(): [f32; 16] {
+    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+priv fn multiply(a: [f32; 16], b: [f32; 16]): [f32; 16] {
+    let mut m = identity()
+    for col in (0 as usize)..4 {
+        for row in (0 as usize)..4 {
+            m[col * 4 + row] =
+                a[row] * b[col * 4] +
+                a[4 + row] * b[col * 4 + 1] +
+                a[8 + row] * b[col * 4 + 2] +
+                a[12 + row] * b[col * 4 + 3]
+        }
+    }
+    m
+}
+
+priv fn transform(node: &Node): Result<[f32; 16], GltfError> {
+    let mut m = identity()
+    if let Option.Some(matrix) = node.matrix.clone() {
+        if node.translation.is_some() || node.rotation.is_some() || node.scale.is_some() || matrix.len() != 16 {
+            return Result.Err(invalid("invalid node matrix or conflicting TRS"))
+        }
+        for i in (0 as usize)..16 {
+            m[i] = matrix[i]
+        }
+    } else {
+        if let Option.Some(q) = node.rotation.clone() {
+            if q.len() != 4 {
+                return Result.Err(invalid("rotation length"))
+            }
+            let x = q[0]
+            let y = q[1]
+            let z = q[2]
+            let w = q[3]
+            let length = x * x + y * y + z * z + w * w
+            if !length.is_finite() || length < 0.999 || length > 1.001 {
+                return Result.Err(invalid("rotation must be a unit quaternion"))
+            }
+            m[0] = 1.0 - 2.0 * (y * y + z * z)
+            m[1] = 2.0 * (x * y + z * w)
+            m[2] = 2.0 * (x * z - y * w)
+            m[4] = 2.0 * (x * y - z * w)
+            m[5] = 1.0 - 2.0 * (x * x + z * z)
+            m[6] = 2.0 * (y * z + x * w)
+            m[8] = 2.0 * (x * z + y * w)
+            m[9] = 2.0 * (y * z - x * w)
+            m[10] = 1.0 - 2.0 * (x * x + y * y)
+        }
+        if let Option.Some(s) = node.scale.clone() {
+            if s.len() != 3 {
+                return Result.Err(invalid("scale length"))
+            }
+            for col in (0 as usize)..3 {
+                for row in (0 as usize)..3 {
+                    m[col * 4 + row] = m[col * 4 + row] * s[col]
+                }
+            }
+        }
+        if let Option.Some(t) = node.translation.clone() {
+            if t.len() != 3 {
+                return Result.Err(invalid("translation length"))
+            }
+            for i in (0 as usize)..3 {
+                m[12 + i] = t[i]
+            }
+        }
+    }
+    for i in (0 as usize)..16 {
+        if !m[i].is_finite() {
+            return Result.Err(invalid("non-finite transform"))
+        }
+    }
+    if m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0 || m[15] != 1.0 {
+        return Result.Err(invalid("matrix must be affine"))
+    }
+    Result.Ok(m)
+}
+
+priv struct Span : Copy {
+    buffer: usize,
+    start: usize,
+    stride: usize,
+    count: usize,
+    size: usize,
+}
+
+priv fn span(doc: &Document, index: usize, vertex: bool): Result<Span, GltfError> {
+    if index >= doc.accessors.len() {
+        return Result.Err(invalid("accessor index"))
+    }
+    let a = &doc.accessors[index]
+    if a.view >= doc.views.len() || a.count == 0 || a.normalized {
+        return Result.Err(invalid("accessor view, count or normalization"))
+    }
+    let v = &doc.views[a.view]
+    let mut size: usize = 0
+    let mut alignment: usize = 0
+    if vertex && a.kind.as_str() == "VEC3" && a.component == 5126 {
+        size = 12
+        alignment = 4
+    } else if !vertex && a.kind.as_str() == "SCALAR" {
+        if a.component == 5121 {
+            size = 1
+        }
+        if a.component == 5123 {
+            size = 2
+        }
+        if a.component == 5125 {
+            size = 4
+        }
+        alignment = size
+    }
+    if alignment == 0 {
+        return Result.Err(invalid("accessor component/type"))
+    }
+    let stride = v.stride.unwrap_or(size)
+    if v.stride.is_some() && (!vertex || stride < 4 || stride > 252 || stride % 4 != 0)
+        || stride < size
+        || a.offset % alignment != 0
+        || (v.offset + a.offset % alignment) % alignment != 0 {
+        return Result.Err(invalid("accessor offset/alignment or byte stride"))
+    }
+    if a.offset > v.length || size > v.length - a.offset || a.count - 1 > (v.length - a.offset - size) / stride {
+        return Result.Err(invalid("accessor range"))
+    }
+    Result.Ok(Span { buffer: v.buffer, start: v.offset + a.offset, stride, count: a.count, size })
+}
+
+priv fn read_index(buffers: &List<List<u8>>, s: Span, i: usize): usize {
+    let b = buffers[s.buffer].as_slice()
+    let at = s.start + i * s.stride
+    if s.size == 1 {
+        return b[at] as usize
+    }
+    if s.size == 2 {
+        return (b[at] as usize) | ((b[at + 1] as usize) << 8)
+    }
+    read32(b, at) as usize
+}
+
+priv fn position(buffers: &List<List<u8>>, s: Span, i: usize, m: [f32; 16]): Result<[f32; 3], GltfError> {
+    if i >= s.count {
+        return Result.Err(invalid("vertex index outside POSITION"))
+    }
+    let b = buffers[s.buffer].as_slice()
+    let at = s.start + i * s.stride
+    let x = f32.from_bits(read32(b, at))
+    let y = f32.from_bits(read32(b, at + 4))
+    let z = f32.from_bits(read32(b, at + 8))
+    let p = [
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+    ]
+    if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+        return Result.Err(invalid("non-finite position"))
+    }
+    Result.Ok(p)
+}
+
+priv fn paint(doc: &Document, material: Option<usize>): Result<[f32; 4], GltfError> {
+    let mut color: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+    if let Option.Some(index) = material {
+        if index >= doc.materials.len() {
+            return Result.Err(invalid("material index"))
+        }
+        // The small values are copied out of the selected material, not retained as render state.
+        let mat = &doc.materials[index]
+        if let Option.Some(pbr) = mat.pbr.clone() {
+            if let Option.Some(values) = pbr.color {
+                if values.len() != 4 {
+                    return Result.Err(invalid("base color length"))
+                }
+                for i in (0 as usize)..4 {
+                    let v = values[i]
+                    if !v.is_finite() || v < 0.0 || v > 1.0 {
+                        return Result.Err(invalid("base color range"))
+                    }
+                    color[i] = v
+                }
+            }
+        }
+    }
+    Result.Ok(color)
+}
+
+priv fn expand_node(
+    doc: &Document,
+    buffers: &List<List<u8>>,
+    index: usize,
+    parent: [f32; 16],
+    visited: &mut List<bool>,
+    out: &mut Scene,
+    depth: usize,
+): Result<(), GltfError> {
+    if depth >= 64 || index >= doc.nodes.len() || visited[index] {
+        return Result.Err(invalid("node depth, index, cycle or multiple parents"))
+    }
+    visited[index] = true
+    let node = &doc.nodes[index]
+    let world = multiply(parent, transform(node)?)
+    if let Option.Some(mesh) = node.mesh {
+        if mesh >= doc.meshes.len() {
+            return Result.Err(invalid("mesh index"))
+        }
+        for primitive in doc.meshes[mesh].primitives.iter() {
+            if primitive.mode.unwrap_or(4) != 4 {
+                return Result.Err(invalid("only TRIANGLES mode is supported"))
+            }
+            let verts = span(doc, primitive.attributes.position, true)?
+            let indices = match primitive.indices {
+                Option.Some(i) => Option.Some(span(doc, i, false)?),
+                Option.None => Option.None,
+            }
+            let count = match indices {
+                Option.Some(s) => s.count,
+                Option.None => verts.count,
+            }
+            if count % 3 != 0 || count / 3 > 100000 - out.triangles.len() {
+                return Result.Err(invalid("triangle count or scene budget"))
+            }
+            let color = paint(doc, primitive.material)?
+            for n in 0..count / 3 {
+                let j = n * 3
+                let a = position(buffers, verts, index_at(buffers, indices, j)?, world)?
+                let b = position(buffers, verts, index_at(buffers, indices, j + 1)?, world)?
+                let c = position(buffers, verts, index_at(buffers, indices, j + 2)?, world)?
+                out.triangles.push(Triangle { a, b, c, color })
+            }
+        }
+    }
+    for child in node.children.iter() {
+        expand_node(doc, buffers, child, world, visited, out, depth + 1)?
+    }
+    Result.Ok(())
+}
+
+priv fn index_at(buffers: &List<List<u8>>, indices: Option<Span>, i: usize): Result<usize, GltfError> {
+    match indices {
+        Option.Some(s) => {
+            let index = read_index(buffers, s, i)
+            let reserved: usize = match s.size {
+                1 => 255,
+                2 => 65535,
+                _ => 4294967295,
+            }
+            if index == reserved {
+                return Result.Err(invalid("reserved primitive restart index"))
+            }
+            Result.Ok(index)
+        }
+        Option.None => Result.Ok(i),
+    }
+}
+
+test "relative assets require non-empty ASCII segments and no URI escapes" {
+    assert(safe_uri("subdir/mesh-0.bin"))?
+    for path in [
+        "",
+        "/mesh.bin",
+        "../mesh.bin",
+        "a/../mesh.bin",
+        "a//b.bin",
+        "a/",
+        "file:mesh.bin",
+        "x%2fy",
+        "https://local/x",
+    ] {
+        assert(!safe_uri(path))?
+    }
+}
+
+test "GLB rejects truncated, mismatched and malformed containers" {
+    let assets = List<Asset>.new()
+    assert(load(List<u8>.from([0x67, 0x6c, 0x54, 0x46]).as_slice(), &assets).is_err())?
+    assert(
+        load(
+            List<u8>
+                .from([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0, 20, 0, 0, 0, 4, 0, 0, 0, 0x4a, 0x53, 0x4f, 0x4e])
+                .as_slice(),
+            &assets,
+        ).is_err(),
+    )?
+}
+
+test "unsigned accessor does not accept a primitive restart index" {
+    let bytes = List<List<u8>>.from([List<u8>.from([0, 255])])
+    let indices = Option.Some(Span { buffer: 0, start: 0, stride: 1, count: 2, size: 1 })
+    assert_eq(index_at(&bytes, indices, 0)?, 0)?
+    assert(index_at(&bytes, indices, 1).is_err())?
+}
