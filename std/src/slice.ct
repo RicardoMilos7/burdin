@@ -9,7 +9,7 @@
 use cmp.Ordering
 use iter.Iterator
 
-extern "C" {
+c {
     priv fn memchr(s: CPtr<u8>, c: i32, n: usize): CPtr<u8>
     priv fn memcmp(a: CPtr<u8>, b: CPtr<u8>, n: usize): i32
 }

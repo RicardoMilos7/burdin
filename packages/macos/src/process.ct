@@ -6,7 +6,7 @@ const WNOHANG: i32 = 1
 const WUNTRACED: i32 = 2
 /// Platform constant `WCONTINUED` from `macos.process`.
 const WCONTINUED: i32 = 16
-extern "C" {
+c {
     /// Raw C binding to `getpid`.
     fn getpid(): i32
     /// Raw C binding to `getppid`.

@@ -38,7 +38,7 @@
 
 use geometry.{KIND_LINE, MAX_SHAPES, NAME, OFFSET, SCALE, Segment, Vec2}
 
-extern "C" {
+c {
     fn malloc(size: CSize): CPtr<CVoid>
     fn free(p: CPtr<CVoid>)
 }
@@ -51,7 +51,7 @@ fn main() {
     println("{}", Vec2.size())
     println("{}", Segment.size())
     unsafe {
-        // A `repr(C)` struct is read through a pointer, and a `#[no_mangle]` function is called as it is.
+        // A `: C` struct is read through a pointer, and a `#[no_mangle]` function is called as it is.
         let mut v = Vec2 { x: 3.0, y: 4.0 }
         println("{}", geometry.geometry_length(&mut v as CPtr<Vec2>))
         println("{}", geometry.geometry_native_add(2, 3))

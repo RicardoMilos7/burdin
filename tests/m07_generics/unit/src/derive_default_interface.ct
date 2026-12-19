@@ -13,7 +13,7 @@ interface Marker {}
 
 struct Plain: Clone, Describe, Marker {}
 
-struct Square: Copy, Clone, Describe repr(C) {
+struct Square: C, Copy, Clone, Describe {
     side: i32
 }
 

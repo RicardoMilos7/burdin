@@ -248,7 +248,7 @@ fn raw_handle(hwnd: u64, hinstance: u64): RawWindowHandle {
 priv const CF_UNICODETEXT: u32 = 13
 priv const GMEM_MOVEABLE: u32 = 0x0002
 
-extern "C" {
+c {
     fn OpenClipboard(hwnd_new_owner: CPtr<u8>): i32
     fn CloseClipboard(): i32
     fn EmptyClipboard(): i32
@@ -416,7 +416,7 @@ priv const SWP_NOMOVE: u32 = 0x0002
 priv const SWP_NOZORDER: u32 = 0x0004
 priv const PM_REMOVE: u32 = 0x0001
 
-extern "C" {
+c {
     fn GetModuleHandleW(lp_module_name: CPtr<u16>): CPtr<u8>
     fn CreateWindowExW(
         ex_style: u32,

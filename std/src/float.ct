@@ -38,7 +38,7 @@ error enum ParseFloatError : Eq, Debug {
     Invalid "invalid float",
 }
 
-extern "C" {
+c {
     /// The C library's `strtod`: parses the decimal number at the start of `text`, and stores in `end` where parsing
     /// stopped. Only the parsing helpers in this module call it.
     priv fn strtod(text: CPtr<CChar>, end: CPtr<CPtr<CChar>>): f64

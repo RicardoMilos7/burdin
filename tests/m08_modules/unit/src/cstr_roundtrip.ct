@@ -1,7 +1,7 @@
 // The C bridge words: `CString.from`, `as_ptr`, `CStr.to_string`, and `CPtr.null`. A raw pointer is only
 // used inside `unsafe`.
 
-extern "C" {
+c {
     fn strlen(s: CPtr<CChar>): CSize
 }
 

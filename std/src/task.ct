@@ -7,7 +7,7 @@
 //
 // The scheduler is Carrot code over the runtime's small primitives for threads, locks, and execution contexts
 // (`__thread_start`, `__mutex_*`, `__cond_*`, `__ctx_*`, and the two slots `__tls_*` and `__global_*`). Its records
-// are `repr(C)` structs of integers and raw pointers behind `CPtr`, so nothing in them needs a destructor.
+// are `: C` structs of integers and raw pointers behind `CPtr`, so nothing in them needs a destructor.
 
 use channel.{Channel, TryRecv}
 use int.saturating_add
@@ -22,12 +22,12 @@ use time.{Duration, Instant}
 // The scheduler lives as long as the process, so its records come straight from the C allocator instead of the
 // program's allocator: the leak check of `carrot test` reports what a test left behind, and the scheduler is not part
 // of any test. Task records, results, and stacks are allocated and freed per task and stay checked.
-priv struct Timespec repr(C) {
+priv struct Timespec: C {
     tv_sec: i64,
     tv_nsec: i64,
 }
 
-extern "C" {
+c {
     priv fn calloc(count: usize, size: usize): CPtr<u8>
     // Timed condition-variable wait primitives per OS, selected behind a compile-time `target.os` check.
     priv fn SleepConditionVariableSRW(cv: CPtr<u8>, lock: CPtr<u8>, ms: u32, flags: u32): i32
@@ -90,7 +90,7 @@ priv const FAIRNESS: usize = 61
 
 /// A task's record. A task spawned with a handle has the slot for its result right after the record, in the same
 /// allocation. `next` links the record into a queue.
-priv struct Task repr(C) {
+priv struct Task: C {
     next: CPtr<Task>,
     ctx: CPtr<u8>,
     /// The waiter parked for this task to finish, or null.
@@ -109,7 +109,7 @@ priv struct Task repr(C) {
 }
 
 /// A first-in first-out queue of tasks, with its own lock.
-priv struct Queue repr(C) {
+priv struct Queue: C {
     lock: CPtr<u8>,
     head: CPtr<Task>,
     tail: CPtr<Task>,
@@ -117,7 +117,7 @@ priv struct Queue repr(C) {
 
 /// A worker thread's record. `main_ctx` must stay the first field: the runtime switches to it when a task's body
 /// returns (spec/tasks.md, TK2).
-priv struct Worker repr(C) {
+priv struct Worker: C {
     main_ctx: CPtr<u8>,
     id: usize,
     sched: CPtr<Sched>,
@@ -132,7 +132,7 @@ priv struct Worker repr(C) {
 
 /// The scheduler: the workers, the shared queue, and the locks. `state_lock` guards every task's `done`, `waiter`,
 /// `stored`, `detached`, and `refs`, and every scope's counters. `park_lock` and `park_cv` put idle workers to sleep.
-priv struct Sched repr(C) {
+priv struct Sched: C {
     count: usize,
     workers: CPtr<CPtr<Worker>>,
     shared: CPtr<Queue>,
@@ -153,7 +153,7 @@ priv struct Sched repr(C) {
 }
 
 /// The state of a `scope`: how many of its tasks have not finished, and the task waiting for them.
-priv struct ScopeState repr(C) {
+priv struct ScopeState: C {
     pending: usize,
     waiter: CPtr<Task>,
     cancellation: CPtr<CancellationToken>,
@@ -1220,7 +1220,7 @@ priv fn scope_wait(state: CPtr<ScopeState>) {
 
 /// A blocked task or thread. `task` is the parked task, or null when the waiter is a thread or is not parked.
 /// `notified` is set by whoever wakes it. Both are guarded by `state_lock`.
-priv struct Waiter repr(C) {
+priv struct Waiter: C {
     task: CPtr<u8>,
     notified: usize,
 }

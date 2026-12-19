@@ -3,7 +3,7 @@
 // `tests/m08_modules/unit/src/cptr_operations.ct`, and `p += n` and `p -= n` move the pointer itself by `n` elements,
 // as `p = p + n` does (CA3).
 
-extern "C" {
+c {
     fn malloc(size: CSize): CPtr<CVoid>
     fn free(p: CPtr<CVoid>)
 }

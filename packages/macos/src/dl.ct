@@ -8,7 +8,7 @@ const RTLD_NOW: i32 = 2
 const RTLD_LOCAL: i32 = 4
 /// Platform constant `RTLD_GLOBAL` from `macos.dl`.
 const RTLD_GLOBAL: i32 = 8
-extern "C" {
+c {
     /// Raw C binding to `dlopen`.
     fn dlopen(filename: CPtr<CChar>, flags: i32): CPtr<CVoid>
     /// Raw C binding to `dlsym`.

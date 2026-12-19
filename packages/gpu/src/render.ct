@@ -261,13 +261,13 @@ struct ColorTargetConfig : Copy, Clone, Eq, Debug {
     blend: Option<BlendState>,
 }
 
-priv struct BlendWire : Copy repr(C) {
+priv struct BlendWire: C, Copy {
     src: u32,
     dst: u32,
     op: u32,
 }
 
-priv struct ColorOptionsRaw : Copy repr(C) {
+priv struct ColorOptionsRaw: C, Copy {
     mask: u32,
     enabled: u32,
     rgb: BlendWire,
@@ -391,7 +391,7 @@ enum StencilMode : Copy, Clone, Eq, Debug {
 /// use gpu.{VertexAttribute, VertexFormat}
 /// let _ = VertexAttribute.new(0, VertexFormat.Float32x2, 0)
 /// ```
-struct VertexAttribute : Copy repr(C) {
+struct VertexAttribute: C, Copy {
     priv location: u32,
     priv format: u32,
     priv offset: u64,
@@ -469,7 +469,7 @@ VertexBufferLayout {
     }
 }
 
-priv struct VertexStream : Copy repr(C) {
+priv struct VertexStream: C, Copy {
     stride: u64,
     first: u32,
     count: u32,
@@ -502,7 +502,7 @@ struct RenderConfig {
     attributes: List<VertexAttribute>,
 }
 
-priv struct RenderOptions : Copy repr(C) {
+priv struct RenderOptions: C, Copy {
     color: u32,
     depth: u32,
     write: u32,

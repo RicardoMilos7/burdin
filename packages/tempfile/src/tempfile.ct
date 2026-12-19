@@ -12,7 +12,7 @@ use std.target.{Os, os}
 
 use sys.{create_new, file_error, last_os_error, os_error, rename_windows_noclobber}
 
-extern "C" {
+c {
     // POSIX `mkdir`; the mode is `mode_t` (a 32-bit integer on Linux, 16 bits on macOS, where the value fits).
     priv fn mkdir(path: CPtr<CChar>, mode: u32): i32
     // Linux (glibc 2.28): `rename` that fails with `EEXIST` instead of replacing (`RENAME_NOREPLACE`).

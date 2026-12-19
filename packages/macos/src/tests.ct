@@ -106,7 +106,7 @@ test "macos constants" {
     assert(desc.mBytesPerFrame == 8 && desc.mChannelsPerFrame == 2)?
 }
 
-priv extern "C" fn dummy_aq_output(_user_data: CPtr<CVoid>, _aq: CPtr<CVoid>, _buf: CPtr<AudioQueueBuffer>) {}
+priv c fn dummy_aq_output(_user_data: CPtr<CVoid>, _aq: CPtr<CVoid>, _buf: CPtr<AudioQueueBuffer>) {}
 
 test "coreaudio callback signature" {
     unsafe {

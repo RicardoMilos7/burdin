@@ -26,7 +26,7 @@ priv use desktop_keys.shortcut_wire
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.AccessAction
 
-extern "C" {
+c {
     priv fn carrot_ui_next(wait_ms: i32, fields: CPtr<f64>): u32
     priv fn carrot_ui_event_text(): CPtr<CChar>
     priv fn carrot_ui_event_drop_path(index: usize): CPtr<CChar>

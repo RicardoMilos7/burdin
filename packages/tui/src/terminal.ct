@@ -34,7 +34,7 @@ struct Session {
 // A session can move to another task. Keep a value snapshot, never a pointer to its stack.
 priv static mut SAVED: Option<(ConsoleMode, bool)> = Option.None
 
-extern "C" {
+c {
     priv fn carrot_cleanup_acquire()
     priv fn carrot_cleanup_release()
 }
@@ -135,7 +135,7 @@ priv fn enable(alternate: bool): Result<(), TerminalError> {
 }
 
 // Called before the runtime prints the original panic, including panics in worker tasks.
-extern "C" fn carrot_before_panic() {
+c fn carrot_before_panic() {
     cleanup()
 }
 

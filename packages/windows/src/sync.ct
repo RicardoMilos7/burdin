@@ -6,7 +6,7 @@
 /// use windows.sync.CRITICAL_SECTION
 /// assert(CRITICAL_SECTION.size() > 0)
 /// ```
-struct CRITICAL_SECTION : Copy repr(C) {
+struct CRITICAL_SECTION: C, Copy {
     DebugInfo: CPtr<CVoid>,
     LockCount: i32,
     RecursionCount: i32,
@@ -20,7 +20,7 @@ priv const CRITICAL_SECTION_SIZE_CHECK: () = if CRITICAL_SECTION.size() == 40 {}
 priv const CRITICAL_SECTION_ALIGN_CHECK: () = if CRITICAL_SECTION.align() == 8 {} else {
     panic("`CRITICAL_SECTION` must have alignment 8, as in the C header")
 }
-extern "C" {
+c {
     /// Raw C binding to `CreateMutexW`.
     fn CreateMutexW(lpMutexAttributes: CPtr<CVoid>, bInitialOwner: i32, lpName: CPtr<u16>): i64
     /// Raw C binding to `ReleaseMutex`.

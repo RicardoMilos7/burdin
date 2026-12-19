@@ -9,7 +9,7 @@ struct Point {
     y: i32,
 }
 
-extern "C" {
+c {
     fn takes_string(s: String): usize //~ E0162
     fn returns_string(): String //~ E0162
     fn takes_point(p: Point): i32 //~ E0162

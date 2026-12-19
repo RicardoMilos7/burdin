@@ -5,7 +5,7 @@
 
 // An out-parameter through `CPtr<CPtr<CChar>>`: `strtoll` writes the end of the parsed number (issue #76).
 
-extern "C" {
+c {
     fn strtoll(s: CPtr<CChar>, end: CPtr<CPtr<CChar>>, base: i32): i64
 }
 

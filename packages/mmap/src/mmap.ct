@@ -8,7 +8,7 @@ use std.target.{Os, os}
 
 use sys.{file_error, last_os_error, os_error, os_handle}
 
-extern "C" {
+c {
     // POSIX.
     priv fn mmap(addr: CPtr<u8>, len: usize, prot: i32, flags: i32, fd: i32, offset: i64): CPtr<u8>
     priv fn munmap(addr: CPtr<u8>, len: usize): i32

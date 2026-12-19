@@ -7,7 +7,7 @@ priv use platform_access.AccessAction
 priv use platform_bridge.{AccessProjection, AccessStatus, project_accessibility}
 priv use retained.Tree
 
-extern "C" {
+c {
     priv fn carrot_ui_native_access_open(backend: i32, first: u64, second: u64, title: CPtr<CChar>): u64
     priv fn carrot_ui_native_access_close(id: u64)
     priv fn carrot_ui_native_access_status(id: u64): i32

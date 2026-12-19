@@ -2,7 +2,7 @@
 
 // Files, the environment, processes, and C are not available at compile time (spec/const-eval.md, CE6).
 
-extern "C" {
+c {
     fn abs(x: i32): i32
 }
 

@@ -8,11 +8,11 @@ struct Point {
     y: i32,
 }
 
-extern "C" fn generic<T>(x: i32) {} //~ E0162
-extern "C" fn variadic(x: i32, ...) {} //~ E0162
-extern "C" fn takes_ref(r: &i32) {} //~ E0162
-extern "C" fn takes_point(p: Point) {} //~ E0162
-extern "C" fn returns_point(): Point { //~ E0162
+c fn generic<T>(x: i32) {} //~ E0162
+c fn variadic(x: i32, ...) {} //~ E0162
+c fn takes_ref(r: &i32) {} //~ E0162
+c fn takes_point(p: Point) {} //~ E0162
+c fn returns_point(): Point { //~ E0162
     Point { x: 1, y: 2 }
 }
 extern "Rust" fn wrong_abi() {} //~ E0162

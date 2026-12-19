@@ -4,7 +4,7 @@ use std.target.{Os, os}
 
 use native.{operation_error, system_error}
 
-priv struct StartupInfoEx repr(C) {
+priv struct StartupInfoEx: C {
     size: u32,
     reserved: usize,
     desktop: usize,
@@ -31,7 +31,7 @@ priv const STARTUP_SIZE: () = if StartupInfoEx.size() != 112 {
     panic("unexpected STARTUPINFOEXW size")
 } else {}
 
-extern "C" {
+c {
     priv fn CreatePipe(input: CPtr<usize>, output: CPtr<usize>, attributes: usize, size: u32): i32
     priv fn CloseHandle(handle: usize): i32
     priv fn GetLastError(): u32

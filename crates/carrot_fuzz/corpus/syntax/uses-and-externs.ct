@@ -1,4 +1,4 @@
-// `use` items, `extern "C"` blocks, and declarations without a body.
+// `use` items, `c` blocks, and declarations without a body.
 use std
 use std.{print, println}
 use std.io as io
@@ -8,7 +8,7 @@ use std.{a,}
 use std as
 use .a
 use a..b
-extern "C" {
+c {
     fn puts(s: str): i32
     priv fn hidden(): ()
     unsafe fn danger(own p: CPtr<i32>): i32
@@ -18,8 +18,8 @@ extern "C" {
 extern {
     fn missing_abi()
 }
-extern "C" { }
-extern "C"
+c { }
+c
 extern "not C" {
     fn f()
 }

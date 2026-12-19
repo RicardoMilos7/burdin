@@ -4,13 +4,13 @@ use std.target.{Os, os}
 
 use native.{operation_error, system_error}
 
-priv struct PollFd repr(C) {
+priv struct PollFd: C {
     fd: i32,
     events: i16,
     ready: i16,
 }
 
-extern "C" {
+c {
     priv fn fcntl(fd: i32, action: i32, ...): i32
     priv fn close(fd: i32): i32
     priv fn poll(fds: CPtr<PollFd>, count: usize, milliseconds: i32): i32

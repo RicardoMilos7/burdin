@@ -1,4 +1,4 @@
-// `blocking` is a marker only before `fn` or `unsafe fn` inside an `extern "C"` block (spec/io.md, IO4); everywhere
+// `blocking` is a marker only before `fn` or `unsafe fn` inside an `c` block (spec/io.md, IO4); everywhere
 // else it is an ordinary identifier, so a variable, a parameter, and a field can all be named `blocking`.
 
 struct Gate {

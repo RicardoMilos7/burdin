@@ -4,17 +4,17 @@
 //> 5
 //> true
 
-type Callback = extern "C" fn(i32): i32
+type Callback = c fn(i32): i32
 
-struct Table repr(C) {
+struct Table: C {
     callback: Callback,
 }
 
-extern "C" {
+c {
     fn abs(value: i32): i32
 }
 
-extern "C" fn increment(value: i32): i32 {
+c fn increment(value: i32): i32 {
     value + 1
 }
 

@@ -4,7 +4,7 @@
 // input, so the next redirect starts clean. The file lives under `target/`, which git ignores; the first call writes
 // it, during the warmup.
 
-extern "C" {
+c {
     fn fopen(path: CPtr<CChar>, mode: CPtr<CChar>): CPtr<u8>
     fn fileno(file: CPtr<u8>): i32
     fn fclose(file: CPtr<u8>): i32

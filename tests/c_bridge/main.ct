@@ -5,548 +5,548 @@ use std.env
 use std.target
 use std.task
 use std.thread.{ThreadLocal, foreign_thread_exit}
-struct Bytes1 : Copy repr(C) {
+struct Bytes1: C, Copy {
     data: [u8; 1],
 }
-extern "C" fn callback_1(v: Bytes1): Bytes1 {
+c fn callback_1(v: Bytes1): Bytes1 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes2 : Copy repr(C) {
+struct Bytes2: C, Copy {
     data: [u8; 2],
 }
-extern "C" fn callback_2(v: Bytes2): Bytes2 {
+c fn callback_2(v: Bytes2): Bytes2 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes3 : Copy repr(C) {
+struct Bytes3: C, Copy {
     data: [u8; 3],
 }
-extern "C" fn callback_3(v: Bytes3): Bytes3 {
+c fn callback_3(v: Bytes3): Bytes3 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes4 : Copy repr(C) {
+struct Bytes4: C, Copy {
     data: [u8; 4],
 }
-extern "C" fn callback_4(v: Bytes4): Bytes4 {
+c fn callback_4(v: Bytes4): Bytes4 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes5 : Copy repr(C) {
+struct Bytes5: C, Copy {
     data: [u8; 5],
 }
-extern "C" fn callback_5(v: Bytes5): Bytes5 {
+c fn callback_5(v: Bytes5): Bytes5 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes6 : Copy repr(C) {
+struct Bytes6: C, Copy {
     data: [u8; 6],
 }
-extern "C" fn callback_6(v: Bytes6): Bytes6 {
+c fn callback_6(v: Bytes6): Bytes6 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes7 : Copy repr(C) {
+struct Bytes7: C, Copy {
     data: [u8; 7],
 }
-extern "C" fn callback_7(v: Bytes7): Bytes7 {
+c fn callback_7(v: Bytes7): Bytes7 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes8 : Copy repr(C) {
+struct Bytes8: C, Copy {
     data: [u8; 8],
 }
-extern "C" fn callback_8(v: Bytes8): Bytes8 {
+c fn callback_8(v: Bytes8): Bytes8 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes9 : Copy repr(C) {
+struct Bytes9: C, Copy {
     data: [u8; 9],
 }
-extern "C" fn callback_9(v: Bytes9): Bytes9 {
+c fn callback_9(v: Bytes9): Bytes9 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes10 : Copy repr(C) {
+struct Bytes10: C, Copy {
     data: [u8; 10],
 }
-extern "C" fn callback_10(v: Bytes10): Bytes10 {
+c fn callback_10(v: Bytes10): Bytes10 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes11 : Copy repr(C) {
+struct Bytes11: C, Copy {
     data: [u8; 11],
 }
-extern "C" fn callback_11(v: Bytes11): Bytes11 {
+c fn callback_11(v: Bytes11): Bytes11 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes12 : Copy repr(C) {
+struct Bytes12: C, Copy {
     data: [u8; 12],
 }
-extern "C" fn callback_12(v: Bytes12): Bytes12 {
+c fn callback_12(v: Bytes12): Bytes12 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes13 : Copy repr(C) {
+struct Bytes13: C, Copy {
     data: [u8; 13],
 }
-extern "C" fn callback_13(v: Bytes13): Bytes13 {
+c fn callback_13(v: Bytes13): Bytes13 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes14 : Copy repr(C) {
+struct Bytes14: C, Copy {
     data: [u8; 14],
 }
-extern "C" fn callback_14(v: Bytes14): Bytes14 {
+c fn callback_14(v: Bytes14): Bytes14 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes15 : Copy repr(C) {
+struct Bytes15: C, Copy {
     data: [u8; 15],
 }
-extern "C" fn callback_15(v: Bytes15): Bytes15 {
+c fn callback_15(v: Bytes15): Bytes15 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes16 : Copy repr(C) {
+struct Bytes16: C, Copy {
     data: [u8; 16],
 }
-extern "C" fn callback_16(v: Bytes16): Bytes16 {
+c fn callback_16(v: Bytes16): Bytes16 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes17 : Copy repr(C) {
+struct Bytes17: C, Copy {
     data: [u8; 17],
 }
-extern "C" fn callback_17(v: Bytes17): Bytes17 {
+c fn callback_17(v: Bytes17): Bytes17 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes18 : Copy repr(C) {
+struct Bytes18: C, Copy {
     data: [u8; 18],
 }
-extern "C" fn callback_18(v: Bytes18): Bytes18 {
+c fn callback_18(v: Bytes18): Bytes18 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes19 : Copy repr(C) {
+struct Bytes19: C, Copy {
     data: [u8; 19],
 }
-extern "C" fn callback_19(v: Bytes19): Bytes19 {
+c fn callback_19(v: Bytes19): Bytes19 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes20 : Copy repr(C) {
+struct Bytes20: C, Copy {
     data: [u8; 20],
 }
-extern "C" fn callback_20(v: Bytes20): Bytes20 {
+c fn callback_20(v: Bytes20): Bytes20 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes21 : Copy repr(C) {
+struct Bytes21: C, Copy {
     data: [u8; 21],
 }
-extern "C" fn callback_21(v: Bytes21): Bytes21 {
+c fn callback_21(v: Bytes21): Bytes21 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes22 : Copy repr(C) {
+struct Bytes22: C, Copy {
     data: [u8; 22],
 }
-extern "C" fn callback_22(v: Bytes22): Bytes22 {
+c fn callback_22(v: Bytes22): Bytes22 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes23 : Copy repr(C) {
+struct Bytes23: C, Copy {
     data: [u8; 23],
 }
-extern "C" fn callback_23(v: Bytes23): Bytes23 {
+c fn callback_23(v: Bytes23): Bytes23 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes24 : Copy repr(C) {
+struct Bytes24: C, Copy {
     data: [u8; 24],
 }
-extern "C" fn callback_24(v: Bytes24): Bytes24 {
+c fn callback_24(v: Bytes24): Bytes24 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes25 : Copy repr(C) {
+struct Bytes25: C, Copy {
     data: [u8; 25],
 }
-extern "C" fn callback_25(v: Bytes25): Bytes25 {
+c fn callback_25(v: Bytes25): Bytes25 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes26 : Copy repr(C) {
+struct Bytes26: C, Copy {
     data: [u8; 26],
 }
-extern "C" fn callback_26(v: Bytes26): Bytes26 {
+c fn callback_26(v: Bytes26): Bytes26 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes27 : Copy repr(C) {
+struct Bytes27: C, Copy {
     data: [u8; 27],
 }
-extern "C" fn callback_27(v: Bytes27): Bytes27 {
+c fn callback_27(v: Bytes27): Bytes27 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes28 : Copy repr(C) {
+struct Bytes28: C, Copy {
     data: [u8; 28],
 }
-extern "C" fn callback_28(v: Bytes28): Bytes28 {
+c fn callback_28(v: Bytes28): Bytes28 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes29 : Copy repr(C) {
+struct Bytes29: C, Copy {
     data: [u8; 29],
 }
-extern "C" fn callback_29(v: Bytes29): Bytes29 {
+c fn callback_29(v: Bytes29): Bytes29 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes30 : Copy repr(C) {
+struct Bytes30: C, Copy {
     data: [u8; 30],
 }
-extern "C" fn callback_30(v: Bytes30): Bytes30 {
+c fn callback_30(v: Bytes30): Bytes30 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes31 : Copy repr(C) {
+struct Bytes31: C, Copy {
     data: [u8; 31],
 }
-extern "C" fn callback_31(v: Bytes31): Bytes31 {
+c fn callback_31(v: Bytes31): Bytes31 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes32 : Copy repr(C) {
+struct Bytes32: C, Copy {
     data: [u8; 32],
 }
-extern "C" fn callback_32(v: Bytes32): Bytes32 {
+c fn callback_32(v: Bytes32): Bytes32 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes33 : Copy repr(C) {
+struct Bytes33: C, Copy {
     data: [u8; 33],
 }
-extern "C" fn callback_33(v: Bytes33): Bytes33 {
+c fn callback_33(v: Bytes33): Bytes33 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes34 : Copy repr(C) {
+struct Bytes34: C, Copy {
     data: [u8; 34],
 }
-extern "C" fn callback_34(v: Bytes34): Bytes34 {
+c fn callback_34(v: Bytes34): Bytes34 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes35 : Copy repr(C) {
+struct Bytes35: C, Copy {
     data: [u8; 35],
 }
-extern "C" fn callback_35(v: Bytes35): Bytes35 {
+c fn callback_35(v: Bytes35): Bytes35 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes36 : Copy repr(C) {
+struct Bytes36: C, Copy {
     data: [u8; 36],
 }
-extern "C" fn callback_36(v: Bytes36): Bytes36 {
+c fn callback_36(v: Bytes36): Bytes36 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes37 : Copy repr(C) {
+struct Bytes37: C, Copy {
     data: [u8; 37],
 }
-extern "C" fn callback_37(v: Bytes37): Bytes37 {
+c fn callback_37(v: Bytes37): Bytes37 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes38 : Copy repr(C) {
+struct Bytes38: C, Copy {
     data: [u8; 38],
 }
-extern "C" fn callback_38(v: Bytes38): Bytes38 {
+c fn callback_38(v: Bytes38): Bytes38 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes39 : Copy repr(C) {
+struct Bytes39: C, Copy {
     data: [u8; 39],
 }
-extern "C" fn callback_39(v: Bytes39): Bytes39 {
+c fn callback_39(v: Bytes39): Bytes39 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes40 : Copy repr(C) {
+struct Bytes40: C, Copy {
     data: [u8; 40],
 }
-extern "C" fn callback_40(v: Bytes40): Bytes40 {
+c fn callback_40(v: Bytes40): Bytes40 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes41 : Copy repr(C) {
+struct Bytes41: C, Copy {
     data: [u8; 41],
 }
-extern "C" fn callback_41(v: Bytes41): Bytes41 {
+c fn callback_41(v: Bytes41): Bytes41 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes42 : Copy repr(C) {
+struct Bytes42: C, Copy {
     data: [u8; 42],
 }
-extern "C" fn callback_42(v: Bytes42): Bytes42 {
+c fn callback_42(v: Bytes42): Bytes42 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes43 : Copy repr(C) {
+struct Bytes43: C, Copy {
     data: [u8; 43],
 }
-extern "C" fn callback_43(v: Bytes43): Bytes43 {
+c fn callback_43(v: Bytes43): Bytes43 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes44 : Copy repr(C) {
+struct Bytes44: C, Copy {
     data: [u8; 44],
 }
-extern "C" fn callback_44(v: Bytes44): Bytes44 {
+c fn callback_44(v: Bytes44): Bytes44 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes45 : Copy repr(C) {
+struct Bytes45: C, Copy {
     data: [u8; 45],
 }
-extern "C" fn callback_45(v: Bytes45): Bytes45 {
+c fn callback_45(v: Bytes45): Bytes45 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes46 : Copy repr(C) {
+struct Bytes46: C, Copy {
     data: [u8; 46],
 }
-extern "C" fn callback_46(v: Bytes46): Bytes46 {
+c fn callback_46(v: Bytes46): Bytes46 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes47 : Copy repr(C) {
+struct Bytes47: C, Copy {
     data: [u8; 47],
 }
-extern "C" fn callback_47(v: Bytes47): Bytes47 {
+c fn callback_47(v: Bytes47): Bytes47 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes48 : Copy repr(C) {
+struct Bytes48: C, Copy {
     data: [u8; 48],
 }
-extern "C" fn callback_48(v: Bytes48): Bytes48 {
+c fn callback_48(v: Bytes48): Bytes48 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes49 : Copy repr(C) {
+struct Bytes49: C, Copy {
     data: [u8; 49],
 }
-extern "C" fn callback_49(v: Bytes49): Bytes49 {
+c fn callback_49(v: Bytes49): Bytes49 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes50 : Copy repr(C) {
+struct Bytes50: C, Copy {
     data: [u8; 50],
 }
-extern "C" fn callback_50(v: Bytes50): Bytes50 {
+c fn callback_50(v: Bytes50): Bytes50 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes51 : Copy repr(C) {
+struct Bytes51: C, Copy {
     data: [u8; 51],
 }
-extern "C" fn callback_51(v: Bytes51): Bytes51 {
+c fn callback_51(v: Bytes51): Bytes51 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes52 : Copy repr(C) {
+struct Bytes52: C, Copy {
     data: [u8; 52],
 }
-extern "C" fn callback_52(v: Bytes52): Bytes52 {
+c fn callback_52(v: Bytes52): Bytes52 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes53 : Copy repr(C) {
+struct Bytes53: C, Copy {
     data: [u8; 53],
 }
-extern "C" fn callback_53(v: Bytes53): Bytes53 {
+c fn callback_53(v: Bytes53): Bytes53 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes54 : Copy repr(C) {
+struct Bytes54: C, Copy {
     data: [u8; 54],
 }
-extern "C" fn callback_54(v: Bytes54): Bytes54 {
+c fn callback_54(v: Bytes54): Bytes54 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes55 : Copy repr(C) {
+struct Bytes55: C, Copy {
     data: [u8; 55],
 }
-extern "C" fn callback_55(v: Bytes55): Bytes55 {
+c fn callback_55(v: Bytes55): Bytes55 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes56 : Copy repr(C) {
+struct Bytes56: C, Copy {
     data: [u8; 56],
 }
-extern "C" fn callback_56(v: Bytes56): Bytes56 {
+c fn callback_56(v: Bytes56): Bytes56 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes57 : Copy repr(C) {
+struct Bytes57: C, Copy {
     data: [u8; 57],
 }
-extern "C" fn callback_57(v: Bytes57): Bytes57 {
+c fn callback_57(v: Bytes57): Bytes57 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes58 : Copy repr(C) {
+struct Bytes58: C, Copy {
     data: [u8; 58],
 }
-extern "C" fn callback_58(v: Bytes58): Bytes58 {
+c fn callback_58(v: Bytes58): Bytes58 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes59 : Copy repr(C) {
+struct Bytes59: C, Copy {
     data: [u8; 59],
 }
-extern "C" fn callback_59(v: Bytes59): Bytes59 {
+c fn callback_59(v: Bytes59): Bytes59 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes60 : Copy repr(C) {
+struct Bytes60: C, Copy {
     data: [u8; 60],
 }
-extern "C" fn callback_60(v: Bytes60): Bytes60 {
+c fn callback_60(v: Bytes60): Bytes60 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes61 : Copy repr(C) {
+struct Bytes61: C, Copy {
     data: [u8; 61],
 }
-extern "C" fn callback_61(v: Bytes61): Bytes61 {
+c fn callback_61(v: Bytes61): Bytes61 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes62 : Copy repr(C) {
+struct Bytes62: C, Copy {
     data: [u8; 62],
 }
-extern "C" fn callback_62(v: Bytes62): Bytes62 {
+c fn callback_62(v: Bytes62): Bytes62 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes63 : Copy repr(C) {
+struct Bytes63: C, Copy {
     data: [u8; 63],
 }
-extern "C" fn callback_63(v: Bytes63): Bytes63 {
+c fn callback_63(v: Bytes63): Bytes63 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Bytes64 : Copy repr(C) {
+struct Bytes64: C, Copy {
     data: [u8; 64],
 }
-priv extern "C" fn callback_64(v: Bytes64): Bytes64 {
+priv c fn callback_64(v: Bytes64): Bytes64 {
     let mut out = v
     out.data[0] = out.data[0] + 4
     out
 }
-struct Floats : Copy repr(C) {
+struct Floats: C, Copy {
     data: [f32; 3],
 }
-struct Mixed : Copy repr(C) {
+struct Mixed: C, Copy {
     d: f64,
     i: i32,
 }
-struct Nested : Copy repr(C) {
+struct Nested: C, Copy {
     mixed: Mixed,
     floats: Floats,
     tail: i64,
 }
-union Number repr(C) {
+union Number: C {
     i: u32,
     f: f32,
     wide: u64,
 }
-struct Packed : Copy repr(C, packed) {
+struct Packed: C, Copy repr(packed) {
     tag: u8,
     value: i32,
 }
-extern "C" fn floats_callback(value: Floats): Floats {
+c fn floats_callback(value: Floats): Floats {
     let mut out = value
     out.data[0] = out.data[0] + 1.0
     out
 }
-extern "C" fn mixed_callback(value: Mixed): Mixed {
+c fn mixed_callback(value: Mixed): Mixed {
     Mixed { d: value.d + 0.5, i: value.i + 2 }
 }
-extern "C" fn nested_callback(v: Nested): Nested {
+c fn nested_callback(v: Nested): Nested {
     let mut out = v
     out.mixed.i = out.mixed.i + 2
     out
@@ -564,7 +564,7 @@ struct Context {
     local: ThreadLocal<DropSignal>,
     calls: usize,
 }
-extern "C" fn foreign_callback(userdata: CPtr<CVoid>) {
+c fn foreign_callback(userdata: CPtr<CVoid>) {
     unsafe {
         let state = userdata as CPtr<Context>
         (*state).calls = (*state).calls + 1
@@ -576,15 +576,15 @@ extern "C" fn foreign_callback(userdata: CPtr<CVoid>) {
         print("")
     }
 }
-extern "C" fn foreign_cleanup(_userdata: CPtr<CVoid>) {
+c fn foreign_cleanup(_userdata: CPtr<CVoid>) {
     unsafe { foreign_thread_exit() }
 }
-type ReentrantCallback = extern "C" fn(CPtr<CVoid>, i32): i32
-type Enter = extern "C" fn(ReentrantCallback, CPtr<CVoid>, i32): i32
+type ReentrantCallback = c fn(CPtr<CVoid>, i32): i32
+type Enter = c fn(ReentrantCallback, CPtr<CVoid>, i32): i32
 struct ReentrantState {
     enter: Enter,
 }
-extern "C" fn reentrant_callback(userdata: CPtr<CVoid>, depth: i32): i32 {
+c fn reentrant_callback(userdata: CPtr<CVoid>, depth: i32): i32 {
     unsafe {
         if depth == 0 {
             1
@@ -593,7 +593,7 @@ extern "C" fn reentrant_callback(userdata: CPtr<CVoid>, depth: i32): i32 {
         }
     }
 }
-extern "C" fn panic_callback(_userdata: CPtr<CVoid>) {
+c fn panic_callback(_userdata: CPtr<CVoid>) {
     panic("foreign callback panic")
 }
 fn main() {
@@ -605,9 +605,9 @@ fn main() {
     let library = Library.open(args[1].as_str()).unwrap()
     if args.len() > 2 && args[2].as_str() == "panic" {
         unsafe {
-            let run = library.symbol("run_foreign").unwrap() as extern "C" fn(
-                extern "C" fn(CPtr<CVoid>): (),
-                extern "C" fn(CPtr<CVoid>): (),
+            let run = library.symbol("run_foreign").unwrap() as c fn(
+                c fn(CPtr<CVoid>): (),
+                c fn(CPtr<CVoid>): (),
                 CPtr<CVoid>,
             ): i32
             let _ = run(panic_callback, foreign_cleanup, CPtr.null())
@@ -615,7 +615,7 @@ fn main() {
         panic("a foreign-thread panic returned")
     }
     unsafe {
-        let promoted = library.symbol("promoted").unwrap() as extern "C" fn(i32, ...): f64
+        let promoted = library.symbol("promoted").unwrap() as c fn(i32, ...): f64
         let narrow: i8 = -3
         let small: f32 = 1.5
         assert_eq(promoted(2, narrow, small), 0.5)
@@ -624,9 +624,9 @@ fn main() {
         assert_eq(enter(reentrant_callback, (&state) as CPtr<CVoid>, 4), 5)
     }
     unsafe {
-        let round = library.symbol("round_1").unwrap() as extern "C" fn(Bytes1): Bytes1
-        let apply = library.symbol("apply_1").unwrap() as extern "C" fn(extern "C" fn(Bytes1): Bytes1, Bytes1): Bytes1
-        let size = library.symbol("size_1").unwrap() as extern "C" fn(): u64
+        let round = library.symbol("round_1").unwrap() as c fn(Bytes1): Bytes1
+        let apply = library.symbol("apply_1").unwrap() as c fn(c fn(Bytes1): Bytes1, Bytes1): Bytes1
+        let size = library.symbol("size_1").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes1.size() * 256 + Bytes1.align()) as u64)
         let input = Bytes1 { data: [0; 1] }
         let direct = round(input)
@@ -635,9 +635,9 @@ fn main() {
         let called = apply(callback_1, input)
         assert_eq(called.data[0], 7)
         assert_eq(called.data[0], 7)
-        let round = library.symbol("round_2").unwrap() as extern "C" fn(Bytes2): Bytes2
-        let apply = library.symbol("apply_2").unwrap() as extern "C" fn(extern "C" fn(Bytes2): Bytes2, Bytes2): Bytes2
-        let size = library.symbol("size_2").unwrap() as extern "C" fn(): u64
+        let round = library.symbol("round_2").unwrap() as c fn(Bytes2): Bytes2
+        let apply = library.symbol("apply_2").unwrap() as c fn(c fn(Bytes2): Bytes2, Bytes2): Bytes2
+        let size = library.symbol("size_2").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes2.size() * 256 + Bytes2.align()) as u64)
         let input = Bytes2 { data: [0; 2] }
         let direct = round(input)
@@ -646,9 +646,9 @@ fn main() {
         let called = apply(callback_2, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[1], 2)
-        let round = library.symbol("round_3").unwrap() as extern "C" fn(Bytes3): Bytes3
-        let apply = library.symbol("apply_3").unwrap() as extern "C" fn(extern "C" fn(Bytes3): Bytes3, Bytes3): Bytes3
-        let size = library.symbol("size_3").unwrap() as extern "C" fn(): u64
+        let round = library.symbol("round_3").unwrap() as c fn(Bytes3): Bytes3
+        let apply = library.symbol("apply_3").unwrap() as c fn(c fn(Bytes3): Bytes3, Bytes3): Bytes3
+        let size = library.symbol("size_3").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes3.size() * 256 + Bytes3.align()) as u64)
         let input = Bytes3 { data: [0; 3] }
         let direct = round(input)
@@ -657,9 +657,9 @@ fn main() {
         let called = apply(callback_3, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[2], 2)
-        let round = library.symbol("round_4").unwrap() as extern "C" fn(Bytes4): Bytes4
-        let apply = library.symbol("apply_4").unwrap() as extern "C" fn(extern "C" fn(Bytes4): Bytes4, Bytes4): Bytes4
-        let size = library.symbol("size_4").unwrap() as extern "C" fn(): u64
+        let round = library.symbol("round_4").unwrap() as c fn(Bytes4): Bytes4
+        let apply = library.symbol("apply_4").unwrap() as c fn(c fn(Bytes4): Bytes4, Bytes4): Bytes4
+        let size = library.symbol("size_4").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes4.size() * 256 + Bytes4.align()) as u64)
         let input = Bytes4 { data: [0; 4] }
         let direct = round(input)
@@ -668,9 +668,9 @@ fn main() {
         let called = apply(callback_4, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[3], 2)
-        let round = library.symbol("round_5").unwrap() as extern "C" fn(Bytes5): Bytes5
-        let apply = library.symbol("apply_5").unwrap() as extern "C" fn(extern "C" fn(Bytes5): Bytes5, Bytes5): Bytes5
-        let size = library.symbol("size_5").unwrap() as extern "C" fn(): u64
+        let round = library.symbol("round_5").unwrap() as c fn(Bytes5): Bytes5
+        let apply = library.symbol("apply_5").unwrap() as c fn(c fn(Bytes5): Bytes5, Bytes5): Bytes5
+        let size = library.symbol("size_5").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes5.size() * 256 + Bytes5.align()) as u64)
         let input = Bytes5 { data: [0; 5] }
         let direct = round(input)
@@ -679,9 +679,9 @@ fn main() {
         let called = apply(callback_5, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[4], 2)
-        let round = library.symbol("round_6").unwrap() as extern "C" fn(Bytes6): Bytes6
-        let apply = library.symbol("apply_6").unwrap() as extern "C" fn(extern "C" fn(Bytes6): Bytes6, Bytes6): Bytes6
-        let size = library.symbol("size_6").unwrap() as extern "C" fn(): u64
+        let round = library.symbol("round_6").unwrap() as c fn(Bytes6): Bytes6
+        let apply = library.symbol("apply_6").unwrap() as c fn(c fn(Bytes6): Bytes6, Bytes6): Bytes6
+        let size = library.symbol("size_6").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes6.size() * 256 + Bytes6.align()) as u64)
         let input = Bytes6 { data: [0; 6] }
         let direct = round(input)
@@ -690,9 +690,9 @@ fn main() {
         let called = apply(callback_6, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[5], 2)
-        let round = library.symbol("round_7").unwrap() as extern "C" fn(Bytes7): Bytes7
-        let apply = library.symbol("apply_7").unwrap() as extern "C" fn(extern "C" fn(Bytes7): Bytes7, Bytes7): Bytes7
-        let size = library.symbol("size_7").unwrap() as extern "C" fn(): u64
+        let round = library.symbol("round_7").unwrap() as c fn(Bytes7): Bytes7
+        let apply = library.symbol("apply_7").unwrap() as c fn(c fn(Bytes7): Bytes7, Bytes7): Bytes7
+        let size = library.symbol("size_7").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes7.size() * 256 + Bytes7.align()) as u64)
         let input = Bytes7 { data: [0; 7] }
         let direct = round(input)
@@ -701,9 +701,9 @@ fn main() {
         let called = apply(callback_7, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[6], 2)
-        let round = library.symbol("round_8").unwrap() as extern "C" fn(Bytes8): Bytes8
-        let apply = library.symbol("apply_8").unwrap() as extern "C" fn(extern "C" fn(Bytes8): Bytes8, Bytes8): Bytes8
-        let size = library.symbol("size_8").unwrap() as extern "C" fn(): u64
+        let round = library.symbol("round_8").unwrap() as c fn(Bytes8): Bytes8
+        let apply = library.symbol("apply_8").unwrap() as c fn(c fn(Bytes8): Bytes8, Bytes8): Bytes8
+        let size = library.symbol("size_8").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes8.size() * 256 + Bytes8.align()) as u64)
         let input = Bytes8 { data: [0; 8] }
         let direct = round(input)
@@ -712,9 +712,9 @@ fn main() {
         let called = apply(callback_8, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[7], 2)
-        let round = library.symbol("round_9").unwrap() as extern "C" fn(Bytes9): Bytes9
-        let apply = library.symbol("apply_9").unwrap() as extern "C" fn(extern "C" fn(Bytes9): Bytes9, Bytes9): Bytes9
-        let size = library.symbol("size_9").unwrap() as extern "C" fn(): u64
+        let round = library.symbol("round_9").unwrap() as c fn(Bytes9): Bytes9
+        let apply = library.symbol("apply_9").unwrap() as c fn(c fn(Bytes9): Bytes9, Bytes9): Bytes9
+        let size = library.symbol("size_9").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes9.size() * 256 + Bytes9.align()) as u64)
         let input = Bytes9 { data: [0; 9] }
         let direct = round(input)
@@ -723,12 +723,12 @@ fn main() {
         let called = apply(callback_9, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[8], 2)
-        let round = library.symbol("round_10").unwrap() as extern "C" fn(Bytes10): Bytes10
-        let apply = library.symbol("apply_10").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes10): Bytes10,
+        let round = library.symbol("round_10").unwrap() as c fn(Bytes10): Bytes10
+        let apply = library.symbol("apply_10").unwrap() as c fn(
+            c fn(Bytes10): Bytes10,
             Bytes10,
         ): Bytes10
-        let size = library.symbol("size_10").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_10").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes10.size() * 256 + Bytes10.align()) as u64)
         let input = Bytes10 { data: [0; 10] }
         let direct = round(input)
@@ -737,12 +737,12 @@ fn main() {
         let called = apply(callback_10, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[9], 2)
-        let round = library.symbol("round_11").unwrap() as extern "C" fn(Bytes11): Bytes11
-        let apply = library.symbol("apply_11").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes11): Bytes11,
+        let round = library.symbol("round_11").unwrap() as c fn(Bytes11): Bytes11
+        let apply = library.symbol("apply_11").unwrap() as c fn(
+            c fn(Bytes11): Bytes11,
             Bytes11,
         ): Bytes11
-        let size = library.symbol("size_11").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_11").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes11.size() * 256 + Bytes11.align()) as u64)
         let input = Bytes11 { data: [0; 11] }
         let direct = round(input)
@@ -751,12 +751,12 @@ fn main() {
         let called = apply(callback_11, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[10], 2)
-        let round = library.symbol("round_12").unwrap() as extern "C" fn(Bytes12): Bytes12
-        let apply = library.symbol("apply_12").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes12): Bytes12,
+        let round = library.symbol("round_12").unwrap() as c fn(Bytes12): Bytes12
+        let apply = library.symbol("apply_12").unwrap() as c fn(
+            c fn(Bytes12): Bytes12,
             Bytes12,
         ): Bytes12
-        let size = library.symbol("size_12").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_12").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes12.size() * 256 + Bytes12.align()) as u64)
         let input = Bytes12 { data: [0; 12] }
         let direct = round(input)
@@ -765,12 +765,12 @@ fn main() {
         let called = apply(callback_12, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[11], 2)
-        let round = library.symbol("round_13").unwrap() as extern "C" fn(Bytes13): Bytes13
-        let apply = library.symbol("apply_13").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes13): Bytes13,
+        let round = library.symbol("round_13").unwrap() as c fn(Bytes13): Bytes13
+        let apply = library.symbol("apply_13").unwrap() as c fn(
+            c fn(Bytes13): Bytes13,
             Bytes13,
         ): Bytes13
-        let size = library.symbol("size_13").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_13").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes13.size() * 256 + Bytes13.align()) as u64)
         let input = Bytes13 { data: [0; 13] }
         let direct = round(input)
@@ -779,12 +779,12 @@ fn main() {
         let called = apply(callback_13, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[12], 2)
-        let round = library.symbol("round_14").unwrap() as extern "C" fn(Bytes14): Bytes14
-        let apply = library.symbol("apply_14").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes14): Bytes14,
+        let round = library.symbol("round_14").unwrap() as c fn(Bytes14): Bytes14
+        let apply = library.symbol("apply_14").unwrap() as c fn(
+            c fn(Bytes14): Bytes14,
             Bytes14,
         ): Bytes14
-        let size = library.symbol("size_14").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_14").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes14.size() * 256 + Bytes14.align()) as u64)
         let input = Bytes14 { data: [0; 14] }
         let direct = round(input)
@@ -793,12 +793,12 @@ fn main() {
         let called = apply(callback_14, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[13], 2)
-        let round = library.symbol("round_15").unwrap() as extern "C" fn(Bytes15): Bytes15
-        let apply = library.symbol("apply_15").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes15): Bytes15,
+        let round = library.symbol("round_15").unwrap() as c fn(Bytes15): Bytes15
+        let apply = library.symbol("apply_15").unwrap() as c fn(
+            c fn(Bytes15): Bytes15,
             Bytes15,
         ): Bytes15
-        let size = library.symbol("size_15").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_15").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes15.size() * 256 + Bytes15.align()) as u64)
         let input = Bytes15 { data: [0; 15] }
         let direct = round(input)
@@ -807,12 +807,12 @@ fn main() {
         let called = apply(callback_15, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[14], 2)
-        let round = library.symbol("round_16").unwrap() as extern "C" fn(Bytes16): Bytes16
-        let apply = library.symbol("apply_16").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes16): Bytes16,
+        let round = library.symbol("round_16").unwrap() as c fn(Bytes16): Bytes16
+        let apply = library.symbol("apply_16").unwrap() as c fn(
+            c fn(Bytes16): Bytes16,
             Bytes16,
         ): Bytes16
-        let size = library.symbol("size_16").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_16").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes16.size() * 256 + Bytes16.align()) as u64)
         let input = Bytes16 { data: [0; 16] }
         let direct = round(input)
@@ -821,12 +821,12 @@ fn main() {
         let called = apply(callback_16, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[15], 2)
-        let round = library.symbol("round_17").unwrap() as extern "C" fn(Bytes17): Bytes17
-        let apply = library.symbol("apply_17").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes17): Bytes17,
+        let round = library.symbol("round_17").unwrap() as c fn(Bytes17): Bytes17
+        let apply = library.symbol("apply_17").unwrap() as c fn(
+            c fn(Bytes17): Bytes17,
             Bytes17,
         ): Bytes17
-        let size = library.symbol("size_17").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_17").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes17.size() * 256 + Bytes17.align()) as u64)
         let input = Bytes17 { data: [0; 17] }
         let direct = round(input)
@@ -835,12 +835,12 @@ fn main() {
         let called = apply(callback_17, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[16], 2)
-        let round = library.symbol("round_18").unwrap() as extern "C" fn(Bytes18): Bytes18
-        let apply = library.symbol("apply_18").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes18): Bytes18,
+        let round = library.symbol("round_18").unwrap() as c fn(Bytes18): Bytes18
+        let apply = library.symbol("apply_18").unwrap() as c fn(
+            c fn(Bytes18): Bytes18,
             Bytes18,
         ): Bytes18
-        let size = library.symbol("size_18").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_18").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes18.size() * 256 + Bytes18.align()) as u64)
         let input = Bytes18 { data: [0; 18] }
         let direct = round(input)
@@ -849,12 +849,12 @@ fn main() {
         let called = apply(callback_18, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[17], 2)
-        let round = library.symbol("round_19").unwrap() as extern "C" fn(Bytes19): Bytes19
-        let apply = library.symbol("apply_19").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes19): Bytes19,
+        let round = library.symbol("round_19").unwrap() as c fn(Bytes19): Bytes19
+        let apply = library.symbol("apply_19").unwrap() as c fn(
+            c fn(Bytes19): Bytes19,
             Bytes19,
         ): Bytes19
-        let size = library.symbol("size_19").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_19").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes19.size() * 256 + Bytes19.align()) as u64)
         let input = Bytes19 { data: [0; 19] }
         let direct = round(input)
@@ -863,12 +863,12 @@ fn main() {
         let called = apply(callback_19, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[18], 2)
-        let round = library.symbol("round_20").unwrap() as extern "C" fn(Bytes20): Bytes20
-        let apply = library.symbol("apply_20").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes20): Bytes20,
+        let round = library.symbol("round_20").unwrap() as c fn(Bytes20): Bytes20
+        let apply = library.symbol("apply_20").unwrap() as c fn(
+            c fn(Bytes20): Bytes20,
             Bytes20,
         ): Bytes20
-        let size = library.symbol("size_20").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_20").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes20.size() * 256 + Bytes20.align()) as u64)
         let input = Bytes20 { data: [0; 20] }
         let direct = round(input)
@@ -877,12 +877,12 @@ fn main() {
         let called = apply(callback_20, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[19], 2)
-        let round = library.symbol("round_21").unwrap() as extern "C" fn(Bytes21): Bytes21
-        let apply = library.symbol("apply_21").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes21): Bytes21,
+        let round = library.symbol("round_21").unwrap() as c fn(Bytes21): Bytes21
+        let apply = library.symbol("apply_21").unwrap() as c fn(
+            c fn(Bytes21): Bytes21,
             Bytes21,
         ): Bytes21
-        let size = library.symbol("size_21").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_21").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes21.size() * 256 + Bytes21.align()) as u64)
         let input = Bytes21 { data: [0; 21] }
         let direct = round(input)
@@ -891,12 +891,12 @@ fn main() {
         let called = apply(callback_21, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[20], 2)
-        let round = library.symbol("round_22").unwrap() as extern "C" fn(Bytes22): Bytes22
-        let apply = library.symbol("apply_22").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes22): Bytes22,
+        let round = library.symbol("round_22").unwrap() as c fn(Bytes22): Bytes22
+        let apply = library.symbol("apply_22").unwrap() as c fn(
+            c fn(Bytes22): Bytes22,
             Bytes22,
         ): Bytes22
-        let size = library.symbol("size_22").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_22").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes22.size() * 256 + Bytes22.align()) as u64)
         let input = Bytes22 { data: [0; 22] }
         let direct = round(input)
@@ -905,12 +905,12 @@ fn main() {
         let called = apply(callback_22, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[21], 2)
-        let round = library.symbol("round_23").unwrap() as extern "C" fn(Bytes23): Bytes23
-        let apply = library.symbol("apply_23").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes23): Bytes23,
+        let round = library.symbol("round_23").unwrap() as c fn(Bytes23): Bytes23
+        let apply = library.symbol("apply_23").unwrap() as c fn(
+            c fn(Bytes23): Bytes23,
             Bytes23,
         ): Bytes23
-        let size = library.symbol("size_23").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_23").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes23.size() * 256 + Bytes23.align()) as u64)
         let input = Bytes23 { data: [0; 23] }
         let direct = round(input)
@@ -919,12 +919,12 @@ fn main() {
         let called = apply(callback_23, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[22], 2)
-        let round = library.symbol("round_24").unwrap() as extern "C" fn(Bytes24): Bytes24
-        let apply = library.symbol("apply_24").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes24): Bytes24,
+        let round = library.symbol("round_24").unwrap() as c fn(Bytes24): Bytes24
+        let apply = library.symbol("apply_24").unwrap() as c fn(
+            c fn(Bytes24): Bytes24,
             Bytes24,
         ): Bytes24
-        let size = library.symbol("size_24").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_24").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes24.size() * 256 + Bytes24.align()) as u64)
         let input = Bytes24 { data: [0; 24] }
         let direct = round(input)
@@ -933,12 +933,12 @@ fn main() {
         let called = apply(callback_24, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[23], 2)
-        let round = library.symbol("round_25").unwrap() as extern "C" fn(Bytes25): Bytes25
-        let apply = library.symbol("apply_25").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes25): Bytes25,
+        let round = library.symbol("round_25").unwrap() as c fn(Bytes25): Bytes25
+        let apply = library.symbol("apply_25").unwrap() as c fn(
+            c fn(Bytes25): Bytes25,
             Bytes25,
         ): Bytes25
-        let size = library.symbol("size_25").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_25").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes25.size() * 256 + Bytes25.align()) as u64)
         let input = Bytes25 { data: [0; 25] }
         let direct = round(input)
@@ -947,12 +947,12 @@ fn main() {
         let called = apply(callback_25, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[24], 2)
-        let round = library.symbol("round_26").unwrap() as extern "C" fn(Bytes26): Bytes26
-        let apply = library.symbol("apply_26").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes26): Bytes26,
+        let round = library.symbol("round_26").unwrap() as c fn(Bytes26): Bytes26
+        let apply = library.symbol("apply_26").unwrap() as c fn(
+            c fn(Bytes26): Bytes26,
             Bytes26,
         ): Bytes26
-        let size = library.symbol("size_26").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_26").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes26.size() * 256 + Bytes26.align()) as u64)
         let input = Bytes26 { data: [0; 26] }
         let direct = round(input)
@@ -961,12 +961,12 @@ fn main() {
         let called = apply(callback_26, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[25], 2)
-        let round = library.symbol("round_27").unwrap() as extern "C" fn(Bytes27): Bytes27
-        let apply = library.symbol("apply_27").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes27): Bytes27,
+        let round = library.symbol("round_27").unwrap() as c fn(Bytes27): Bytes27
+        let apply = library.symbol("apply_27").unwrap() as c fn(
+            c fn(Bytes27): Bytes27,
             Bytes27,
         ): Bytes27
-        let size = library.symbol("size_27").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_27").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes27.size() * 256 + Bytes27.align()) as u64)
         let input = Bytes27 { data: [0; 27] }
         let direct = round(input)
@@ -975,12 +975,12 @@ fn main() {
         let called = apply(callback_27, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[26], 2)
-        let round = library.symbol("round_28").unwrap() as extern "C" fn(Bytes28): Bytes28
-        let apply = library.symbol("apply_28").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes28): Bytes28,
+        let round = library.symbol("round_28").unwrap() as c fn(Bytes28): Bytes28
+        let apply = library.symbol("apply_28").unwrap() as c fn(
+            c fn(Bytes28): Bytes28,
             Bytes28,
         ): Bytes28
-        let size = library.symbol("size_28").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_28").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes28.size() * 256 + Bytes28.align()) as u64)
         let input = Bytes28 { data: [0; 28] }
         let direct = round(input)
@@ -989,12 +989,12 @@ fn main() {
         let called = apply(callback_28, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[27], 2)
-        let round = library.symbol("round_29").unwrap() as extern "C" fn(Bytes29): Bytes29
-        let apply = library.symbol("apply_29").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes29): Bytes29,
+        let round = library.symbol("round_29").unwrap() as c fn(Bytes29): Bytes29
+        let apply = library.symbol("apply_29").unwrap() as c fn(
+            c fn(Bytes29): Bytes29,
             Bytes29,
         ): Bytes29
-        let size = library.symbol("size_29").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_29").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes29.size() * 256 + Bytes29.align()) as u64)
         let input = Bytes29 { data: [0; 29] }
         let direct = round(input)
@@ -1003,12 +1003,12 @@ fn main() {
         let called = apply(callback_29, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[28], 2)
-        let round = library.symbol("round_30").unwrap() as extern "C" fn(Bytes30): Bytes30
-        let apply = library.symbol("apply_30").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes30): Bytes30,
+        let round = library.symbol("round_30").unwrap() as c fn(Bytes30): Bytes30
+        let apply = library.symbol("apply_30").unwrap() as c fn(
+            c fn(Bytes30): Bytes30,
             Bytes30,
         ): Bytes30
-        let size = library.symbol("size_30").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_30").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes30.size() * 256 + Bytes30.align()) as u64)
         let input = Bytes30 { data: [0; 30] }
         let direct = round(input)
@@ -1017,12 +1017,12 @@ fn main() {
         let called = apply(callback_30, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[29], 2)
-        let round = library.symbol("round_31").unwrap() as extern "C" fn(Bytes31): Bytes31
-        let apply = library.symbol("apply_31").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes31): Bytes31,
+        let round = library.symbol("round_31").unwrap() as c fn(Bytes31): Bytes31
+        let apply = library.symbol("apply_31").unwrap() as c fn(
+            c fn(Bytes31): Bytes31,
             Bytes31,
         ): Bytes31
-        let size = library.symbol("size_31").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_31").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes31.size() * 256 + Bytes31.align()) as u64)
         let input = Bytes31 { data: [0; 31] }
         let direct = round(input)
@@ -1031,12 +1031,12 @@ fn main() {
         let called = apply(callback_31, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[30], 2)
-        let round = library.symbol("round_32").unwrap() as extern "C" fn(Bytes32): Bytes32
-        let apply = library.symbol("apply_32").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes32): Bytes32,
+        let round = library.symbol("round_32").unwrap() as c fn(Bytes32): Bytes32
+        let apply = library.symbol("apply_32").unwrap() as c fn(
+            c fn(Bytes32): Bytes32,
             Bytes32,
         ): Bytes32
-        let size = library.symbol("size_32").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_32").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes32.size() * 256 + Bytes32.align()) as u64)
         let input = Bytes32 { data: [0; 32] }
         let direct = round(input)
@@ -1045,12 +1045,12 @@ fn main() {
         let called = apply(callback_32, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[31], 2)
-        let round = library.symbol("round_33").unwrap() as extern "C" fn(Bytes33): Bytes33
-        let apply = library.symbol("apply_33").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes33): Bytes33,
+        let round = library.symbol("round_33").unwrap() as c fn(Bytes33): Bytes33
+        let apply = library.symbol("apply_33").unwrap() as c fn(
+            c fn(Bytes33): Bytes33,
             Bytes33,
         ): Bytes33
-        let size = library.symbol("size_33").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_33").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes33.size() * 256 + Bytes33.align()) as u64)
         let input = Bytes33 { data: [0; 33] }
         let direct = round(input)
@@ -1059,12 +1059,12 @@ fn main() {
         let called = apply(callback_33, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[32], 2)
-        let round = library.symbol("round_34").unwrap() as extern "C" fn(Bytes34): Bytes34
-        let apply = library.symbol("apply_34").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes34): Bytes34,
+        let round = library.symbol("round_34").unwrap() as c fn(Bytes34): Bytes34
+        let apply = library.symbol("apply_34").unwrap() as c fn(
+            c fn(Bytes34): Bytes34,
             Bytes34,
         ): Bytes34
-        let size = library.symbol("size_34").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_34").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes34.size() * 256 + Bytes34.align()) as u64)
         let input = Bytes34 { data: [0; 34] }
         let direct = round(input)
@@ -1073,12 +1073,12 @@ fn main() {
         let called = apply(callback_34, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[33], 2)
-        let round = library.symbol("round_35").unwrap() as extern "C" fn(Bytes35): Bytes35
-        let apply = library.symbol("apply_35").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes35): Bytes35,
+        let round = library.symbol("round_35").unwrap() as c fn(Bytes35): Bytes35
+        let apply = library.symbol("apply_35").unwrap() as c fn(
+            c fn(Bytes35): Bytes35,
             Bytes35,
         ): Bytes35
-        let size = library.symbol("size_35").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_35").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes35.size() * 256 + Bytes35.align()) as u64)
         let input = Bytes35 { data: [0; 35] }
         let direct = round(input)
@@ -1087,12 +1087,12 @@ fn main() {
         let called = apply(callback_35, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[34], 2)
-        let round = library.symbol("round_36").unwrap() as extern "C" fn(Bytes36): Bytes36
-        let apply = library.symbol("apply_36").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes36): Bytes36,
+        let round = library.symbol("round_36").unwrap() as c fn(Bytes36): Bytes36
+        let apply = library.symbol("apply_36").unwrap() as c fn(
+            c fn(Bytes36): Bytes36,
             Bytes36,
         ): Bytes36
-        let size = library.symbol("size_36").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_36").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes36.size() * 256 + Bytes36.align()) as u64)
         let input = Bytes36 { data: [0; 36] }
         let direct = round(input)
@@ -1101,12 +1101,12 @@ fn main() {
         let called = apply(callback_36, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[35], 2)
-        let round = library.symbol("round_37").unwrap() as extern "C" fn(Bytes37): Bytes37
-        let apply = library.symbol("apply_37").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes37): Bytes37,
+        let round = library.symbol("round_37").unwrap() as c fn(Bytes37): Bytes37
+        let apply = library.symbol("apply_37").unwrap() as c fn(
+            c fn(Bytes37): Bytes37,
             Bytes37,
         ): Bytes37
-        let size = library.symbol("size_37").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_37").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes37.size() * 256 + Bytes37.align()) as u64)
         let input = Bytes37 { data: [0; 37] }
         let direct = round(input)
@@ -1115,12 +1115,12 @@ fn main() {
         let called = apply(callback_37, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[36], 2)
-        let round = library.symbol("round_38").unwrap() as extern "C" fn(Bytes38): Bytes38
-        let apply = library.symbol("apply_38").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes38): Bytes38,
+        let round = library.symbol("round_38").unwrap() as c fn(Bytes38): Bytes38
+        let apply = library.symbol("apply_38").unwrap() as c fn(
+            c fn(Bytes38): Bytes38,
             Bytes38,
         ): Bytes38
-        let size = library.symbol("size_38").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_38").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes38.size() * 256 + Bytes38.align()) as u64)
         let input = Bytes38 { data: [0; 38] }
         let direct = round(input)
@@ -1129,12 +1129,12 @@ fn main() {
         let called = apply(callback_38, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[37], 2)
-        let round = library.symbol("round_39").unwrap() as extern "C" fn(Bytes39): Bytes39
-        let apply = library.symbol("apply_39").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes39): Bytes39,
+        let round = library.symbol("round_39").unwrap() as c fn(Bytes39): Bytes39
+        let apply = library.symbol("apply_39").unwrap() as c fn(
+            c fn(Bytes39): Bytes39,
             Bytes39,
         ): Bytes39
-        let size = library.symbol("size_39").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_39").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes39.size() * 256 + Bytes39.align()) as u64)
         let input = Bytes39 { data: [0; 39] }
         let direct = round(input)
@@ -1143,12 +1143,12 @@ fn main() {
         let called = apply(callback_39, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[38], 2)
-        let round = library.symbol("round_40").unwrap() as extern "C" fn(Bytes40): Bytes40
-        let apply = library.symbol("apply_40").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes40): Bytes40,
+        let round = library.symbol("round_40").unwrap() as c fn(Bytes40): Bytes40
+        let apply = library.symbol("apply_40").unwrap() as c fn(
+            c fn(Bytes40): Bytes40,
             Bytes40,
         ): Bytes40
-        let size = library.symbol("size_40").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_40").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes40.size() * 256 + Bytes40.align()) as u64)
         let input = Bytes40 { data: [0; 40] }
         let direct = round(input)
@@ -1157,12 +1157,12 @@ fn main() {
         let called = apply(callback_40, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[39], 2)
-        let round = library.symbol("round_41").unwrap() as extern "C" fn(Bytes41): Bytes41
-        let apply = library.symbol("apply_41").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes41): Bytes41,
+        let round = library.symbol("round_41").unwrap() as c fn(Bytes41): Bytes41
+        let apply = library.symbol("apply_41").unwrap() as c fn(
+            c fn(Bytes41): Bytes41,
             Bytes41,
         ): Bytes41
-        let size = library.symbol("size_41").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_41").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes41.size() * 256 + Bytes41.align()) as u64)
         let input = Bytes41 { data: [0; 41] }
         let direct = round(input)
@@ -1171,12 +1171,12 @@ fn main() {
         let called = apply(callback_41, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[40], 2)
-        let round = library.symbol("round_42").unwrap() as extern "C" fn(Bytes42): Bytes42
-        let apply = library.symbol("apply_42").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes42): Bytes42,
+        let round = library.symbol("round_42").unwrap() as c fn(Bytes42): Bytes42
+        let apply = library.symbol("apply_42").unwrap() as c fn(
+            c fn(Bytes42): Bytes42,
             Bytes42,
         ): Bytes42
-        let size = library.symbol("size_42").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_42").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes42.size() * 256 + Bytes42.align()) as u64)
         let input = Bytes42 { data: [0; 42] }
         let direct = round(input)
@@ -1185,12 +1185,12 @@ fn main() {
         let called = apply(callback_42, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[41], 2)
-        let round = library.symbol("round_43").unwrap() as extern "C" fn(Bytes43): Bytes43
-        let apply = library.symbol("apply_43").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes43): Bytes43,
+        let round = library.symbol("round_43").unwrap() as c fn(Bytes43): Bytes43
+        let apply = library.symbol("apply_43").unwrap() as c fn(
+            c fn(Bytes43): Bytes43,
             Bytes43,
         ): Bytes43
-        let size = library.symbol("size_43").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_43").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes43.size() * 256 + Bytes43.align()) as u64)
         let input = Bytes43 { data: [0; 43] }
         let direct = round(input)
@@ -1199,12 +1199,12 @@ fn main() {
         let called = apply(callback_43, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[42], 2)
-        let round = library.symbol("round_44").unwrap() as extern "C" fn(Bytes44): Bytes44
-        let apply = library.symbol("apply_44").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes44): Bytes44,
+        let round = library.symbol("round_44").unwrap() as c fn(Bytes44): Bytes44
+        let apply = library.symbol("apply_44").unwrap() as c fn(
+            c fn(Bytes44): Bytes44,
             Bytes44,
         ): Bytes44
-        let size = library.symbol("size_44").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_44").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes44.size() * 256 + Bytes44.align()) as u64)
         let input = Bytes44 { data: [0; 44] }
         let direct = round(input)
@@ -1213,12 +1213,12 @@ fn main() {
         let called = apply(callback_44, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[43], 2)
-        let round = library.symbol("round_45").unwrap() as extern "C" fn(Bytes45): Bytes45
-        let apply = library.symbol("apply_45").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes45): Bytes45,
+        let round = library.symbol("round_45").unwrap() as c fn(Bytes45): Bytes45
+        let apply = library.symbol("apply_45").unwrap() as c fn(
+            c fn(Bytes45): Bytes45,
             Bytes45,
         ): Bytes45
-        let size = library.symbol("size_45").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_45").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes45.size() * 256 + Bytes45.align()) as u64)
         let input = Bytes45 { data: [0; 45] }
         let direct = round(input)
@@ -1227,12 +1227,12 @@ fn main() {
         let called = apply(callback_45, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[44], 2)
-        let round = library.symbol("round_46").unwrap() as extern "C" fn(Bytes46): Bytes46
-        let apply = library.symbol("apply_46").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes46): Bytes46,
+        let round = library.symbol("round_46").unwrap() as c fn(Bytes46): Bytes46
+        let apply = library.symbol("apply_46").unwrap() as c fn(
+            c fn(Bytes46): Bytes46,
             Bytes46,
         ): Bytes46
-        let size = library.symbol("size_46").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_46").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes46.size() * 256 + Bytes46.align()) as u64)
         let input = Bytes46 { data: [0; 46] }
         let direct = round(input)
@@ -1241,12 +1241,12 @@ fn main() {
         let called = apply(callback_46, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[45], 2)
-        let round = library.symbol("round_47").unwrap() as extern "C" fn(Bytes47): Bytes47
-        let apply = library.symbol("apply_47").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes47): Bytes47,
+        let round = library.symbol("round_47").unwrap() as c fn(Bytes47): Bytes47
+        let apply = library.symbol("apply_47").unwrap() as c fn(
+            c fn(Bytes47): Bytes47,
             Bytes47,
         ): Bytes47
-        let size = library.symbol("size_47").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_47").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes47.size() * 256 + Bytes47.align()) as u64)
         let input = Bytes47 { data: [0; 47] }
         let direct = round(input)
@@ -1255,12 +1255,12 @@ fn main() {
         let called = apply(callback_47, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[46], 2)
-        let round = library.symbol("round_48").unwrap() as extern "C" fn(Bytes48): Bytes48
-        let apply = library.symbol("apply_48").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes48): Bytes48,
+        let round = library.symbol("round_48").unwrap() as c fn(Bytes48): Bytes48
+        let apply = library.symbol("apply_48").unwrap() as c fn(
+            c fn(Bytes48): Bytes48,
             Bytes48,
         ): Bytes48
-        let size = library.symbol("size_48").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_48").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes48.size() * 256 + Bytes48.align()) as u64)
         let input = Bytes48 { data: [0; 48] }
         let direct = round(input)
@@ -1269,12 +1269,12 @@ fn main() {
         let called = apply(callback_48, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[47], 2)
-        let round = library.symbol("round_49").unwrap() as extern "C" fn(Bytes49): Bytes49
-        let apply = library.symbol("apply_49").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes49): Bytes49,
+        let round = library.symbol("round_49").unwrap() as c fn(Bytes49): Bytes49
+        let apply = library.symbol("apply_49").unwrap() as c fn(
+            c fn(Bytes49): Bytes49,
             Bytes49,
         ): Bytes49
-        let size = library.symbol("size_49").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_49").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes49.size() * 256 + Bytes49.align()) as u64)
         let input = Bytes49 { data: [0; 49] }
         let direct = round(input)
@@ -1283,12 +1283,12 @@ fn main() {
         let called = apply(callback_49, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[48], 2)
-        let round = library.symbol("round_50").unwrap() as extern "C" fn(Bytes50): Bytes50
-        let apply = library.symbol("apply_50").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes50): Bytes50,
+        let round = library.symbol("round_50").unwrap() as c fn(Bytes50): Bytes50
+        let apply = library.symbol("apply_50").unwrap() as c fn(
+            c fn(Bytes50): Bytes50,
             Bytes50,
         ): Bytes50
-        let size = library.symbol("size_50").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_50").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes50.size() * 256 + Bytes50.align()) as u64)
         let input = Bytes50 { data: [0; 50] }
         let direct = round(input)
@@ -1297,12 +1297,12 @@ fn main() {
         let called = apply(callback_50, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[49], 2)
-        let round = library.symbol("round_51").unwrap() as extern "C" fn(Bytes51): Bytes51
-        let apply = library.symbol("apply_51").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes51): Bytes51,
+        let round = library.symbol("round_51").unwrap() as c fn(Bytes51): Bytes51
+        let apply = library.symbol("apply_51").unwrap() as c fn(
+            c fn(Bytes51): Bytes51,
             Bytes51,
         ): Bytes51
-        let size = library.symbol("size_51").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_51").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes51.size() * 256 + Bytes51.align()) as u64)
         let input = Bytes51 { data: [0; 51] }
         let direct = round(input)
@@ -1311,12 +1311,12 @@ fn main() {
         let called = apply(callback_51, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[50], 2)
-        let round = library.symbol("round_52").unwrap() as extern "C" fn(Bytes52): Bytes52
-        let apply = library.symbol("apply_52").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes52): Bytes52,
+        let round = library.symbol("round_52").unwrap() as c fn(Bytes52): Bytes52
+        let apply = library.symbol("apply_52").unwrap() as c fn(
+            c fn(Bytes52): Bytes52,
             Bytes52,
         ): Bytes52
-        let size = library.symbol("size_52").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_52").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes52.size() * 256 + Bytes52.align()) as u64)
         let input = Bytes52 { data: [0; 52] }
         let direct = round(input)
@@ -1325,12 +1325,12 @@ fn main() {
         let called = apply(callback_52, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[51], 2)
-        let round = library.symbol("round_53").unwrap() as extern "C" fn(Bytes53): Bytes53
-        let apply = library.symbol("apply_53").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes53): Bytes53,
+        let round = library.symbol("round_53").unwrap() as c fn(Bytes53): Bytes53
+        let apply = library.symbol("apply_53").unwrap() as c fn(
+            c fn(Bytes53): Bytes53,
             Bytes53,
         ): Bytes53
-        let size = library.symbol("size_53").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_53").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes53.size() * 256 + Bytes53.align()) as u64)
         let input = Bytes53 { data: [0; 53] }
         let direct = round(input)
@@ -1339,12 +1339,12 @@ fn main() {
         let called = apply(callback_53, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[52], 2)
-        let round = library.symbol("round_54").unwrap() as extern "C" fn(Bytes54): Bytes54
-        let apply = library.symbol("apply_54").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes54): Bytes54,
+        let round = library.symbol("round_54").unwrap() as c fn(Bytes54): Bytes54
+        let apply = library.symbol("apply_54").unwrap() as c fn(
+            c fn(Bytes54): Bytes54,
             Bytes54,
         ): Bytes54
-        let size = library.symbol("size_54").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_54").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes54.size() * 256 + Bytes54.align()) as u64)
         let input = Bytes54 { data: [0; 54] }
         let direct = round(input)
@@ -1353,12 +1353,12 @@ fn main() {
         let called = apply(callback_54, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[53], 2)
-        let round = library.symbol("round_55").unwrap() as extern "C" fn(Bytes55): Bytes55
-        let apply = library.symbol("apply_55").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes55): Bytes55,
+        let round = library.symbol("round_55").unwrap() as c fn(Bytes55): Bytes55
+        let apply = library.symbol("apply_55").unwrap() as c fn(
+            c fn(Bytes55): Bytes55,
             Bytes55,
         ): Bytes55
-        let size = library.symbol("size_55").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_55").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes55.size() * 256 + Bytes55.align()) as u64)
         let input = Bytes55 { data: [0; 55] }
         let direct = round(input)
@@ -1367,12 +1367,12 @@ fn main() {
         let called = apply(callback_55, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[54], 2)
-        let round = library.symbol("round_56").unwrap() as extern "C" fn(Bytes56): Bytes56
-        let apply = library.symbol("apply_56").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes56): Bytes56,
+        let round = library.symbol("round_56").unwrap() as c fn(Bytes56): Bytes56
+        let apply = library.symbol("apply_56").unwrap() as c fn(
+            c fn(Bytes56): Bytes56,
             Bytes56,
         ): Bytes56
-        let size = library.symbol("size_56").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_56").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes56.size() * 256 + Bytes56.align()) as u64)
         let input = Bytes56 { data: [0; 56] }
         let direct = round(input)
@@ -1381,12 +1381,12 @@ fn main() {
         let called = apply(callback_56, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[55], 2)
-        let round = library.symbol("round_57").unwrap() as extern "C" fn(Bytes57): Bytes57
-        let apply = library.symbol("apply_57").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes57): Bytes57,
+        let round = library.symbol("round_57").unwrap() as c fn(Bytes57): Bytes57
+        let apply = library.symbol("apply_57").unwrap() as c fn(
+            c fn(Bytes57): Bytes57,
             Bytes57,
         ): Bytes57
-        let size = library.symbol("size_57").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_57").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes57.size() * 256 + Bytes57.align()) as u64)
         let input = Bytes57 { data: [0; 57] }
         let direct = round(input)
@@ -1395,12 +1395,12 @@ fn main() {
         let called = apply(callback_57, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[56], 2)
-        let round = library.symbol("round_58").unwrap() as extern "C" fn(Bytes58): Bytes58
-        let apply = library.symbol("apply_58").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes58): Bytes58,
+        let round = library.symbol("round_58").unwrap() as c fn(Bytes58): Bytes58
+        let apply = library.symbol("apply_58").unwrap() as c fn(
+            c fn(Bytes58): Bytes58,
             Bytes58,
         ): Bytes58
-        let size = library.symbol("size_58").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_58").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes58.size() * 256 + Bytes58.align()) as u64)
         let input = Bytes58 { data: [0; 58] }
         let direct = round(input)
@@ -1409,12 +1409,12 @@ fn main() {
         let called = apply(callback_58, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[57], 2)
-        let round = library.symbol("round_59").unwrap() as extern "C" fn(Bytes59): Bytes59
-        let apply = library.symbol("apply_59").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes59): Bytes59,
+        let round = library.symbol("round_59").unwrap() as c fn(Bytes59): Bytes59
+        let apply = library.symbol("apply_59").unwrap() as c fn(
+            c fn(Bytes59): Bytes59,
             Bytes59,
         ): Bytes59
-        let size = library.symbol("size_59").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_59").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes59.size() * 256 + Bytes59.align()) as u64)
         let input = Bytes59 { data: [0; 59] }
         let direct = round(input)
@@ -1423,12 +1423,12 @@ fn main() {
         let called = apply(callback_59, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[58], 2)
-        let round = library.symbol("round_60").unwrap() as extern "C" fn(Bytes60): Bytes60
-        let apply = library.symbol("apply_60").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes60): Bytes60,
+        let round = library.symbol("round_60").unwrap() as c fn(Bytes60): Bytes60
+        let apply = library.symbol("apply_60").unwrap() as c fn(
+            c fn(Bytes60): Bytes60,
             Bytes60,
         ): Bytes60
-        let size = library.symbol("size_60").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_60").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes60.size() * 256 + Bytes60.align()) as u64)
         let input = Bytes60 { data: [0; 60] }
         let direct = round(input)
@@ -1437,12 +1437,12 @@ fn main() {
         let called = apply(callback_60, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[59], 2)
-        let round = library.symbol("round_61").unwrap() as extern "C" fn(Bytes61): Bytes61
-        let apply = library.symbol("apply_61").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes61): Bytes61,
+        let round = library.symbol("round_61").unwrap() as c fn(Bytes61): Bytes61
+        let apply = library.symbol("apply_61").unwrap() as c fn(
+            c fn(Bytes61): Bytes61,
             Bytes61,
         ): Bytes61
-        let size = library.symbol("size_61").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_61").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes61.size() * 256 + Bytes61.align()) as u64)
         let input = Bytes61 { data: [0; 61] }
         let direct = round(input)
@@ -1451,12 +1451,12 @@ fn main() {
         let called = apply(callback_61, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[60], 2)
-        let round = library.symbol("round_62").unwrap() as extern "C" fn(Bytes62): Bytes62
-        let apply = library.symbol("apply_62").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes62): Bytes62,
+        let round = library.symbol("round_62").unwrap() as c fn(Bytes62): Bytes62
+        let apply = library.symbol("apply_62").unwrap() as c fn(
+            c fn(Bytes62): Bytes62,
             Bytes62,
         ): Bytes62
-        let size = library.symbol("size_62").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_62").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes62.size() * 256 + Bytes62.align()) as u64)
         let input = Bytes62 { data: [0; 62] }
         let direct = round(input)
@@ -1465,12 +1465,12 @@ fn main() {
         let called = apply(callback_62, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[61], 2)
-        let round = library.symbol("round_63").unwrap() as extern "C" fn(Bytes63): Bytes63
-        let apply = library.symbol("apply_63").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes63): Bytes63,
+        let round = library.symbol("round_63").unwrap() as c fn(Bytes63): Bytes63
+        let apply = library.symbol("apply_63").unwrap() as c fn(
+            c fn(Bytes63): Bytes63,
             Bytes63,
         ): Bytes63
-        let size = library.symbol("size_63").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_63").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes63.size() * 256 + Bytes63.align()) as u64)
         let input = Bytes63 { data: [0; 63] }
         let direct = round(input)
@@ -1479,12 +1479,12 @@ fn main() {
         let called = apply(callback_63, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[62], 2)
-        let round = library.symbol("round_64").unwrap() as extern "C" fn(Bytes64): Bytes64
-        let apply = library.symbol("apply_64").unwrap() as extern "C" fn(
-            extern "C" fn(Bytes64): Bytes64,
+        let round = library.symbol("round_64").unwrap() as c fn(Bytes64): Bytes64
+        let apply = library.symbol("apply_64").unwrap() as c fn(
+            c fn(Bytes64): Bytes64,
             Bytes64,
         ): Bytes64
-        let size = library.symbol("size_64").unwrap() as extern "C" fn(): u64
+        let size = library.symbol("size_64").unwrap() as c fn(): u64
         assert_eq(size(), (Bytes64.size() * 256 + Bytes64.align()) as u64)
         let input = Bytes64 { data: [0; 64] }
         let direct = round(input)
@@ -1493,38 +1493,38 @@ fn main() {
         let called = apply(callback_64, input)
         assert_eq(called.data[0], 5)
         assert_eq(called.data[63], 2)
-        let apply_floats = library.symbol("apply_floats").unwrap() as extern "C" fn(
-            extern "C" fn(Floats): Floats,
+        let apply_floats = library.symbol("apply_floats").unwrap() as c fn(
+            c fn(Floats): Floats,
             Floats,
         ): Floats
         assert_eq(apply_floats(floats_callback, Floats { data: [1.0, 2.0, 3.0] }).data[0], 2.0)
-        let apply_mixed = library.symbol("apply_mixed").unwrap() as extern "C" fn(
-            extern "C" fn(Mixed): Mixed,
+        let apply_mixed = library.symbol("apply_mixed").unwrap() as c fn(
+            c fn(Mixed): Mixed,
             Mixed,
         ): Mixed
         let callback_result = apply_mixed(mixed_callback, Mixed { d: 1.5, i: 40 })
         assert_eq(callback_result.d, 2.0)
         assert_eq(callback_result.i, 42)
-        let floats = library.symbol("floats").unwrap() as extern "C" fn(Floats): Floats
+        let floats = library.symbol("floats").unwrap() as c fn(Floats): Floats
         assert_eq(floats(Floats { data: [1.0, 2.0, 3.0] }).data[2], 6.0)
-        let mixed = library.symbol("mixed").unwrap() as extern "C" fn(i64, i64, i64, i64, i64, i64, Mixed): Mixed
+        let mixed = library.symbol("mixed").unwrap() as c fn(i64, i64, i64, i64, i64, i64, Mixed): Mixed
         let m = mixed(1, 2, 3, 4, 5, 6, Mixed { d: 1.5, i: 10 })
         assert_eq(m.d, 2.0)
         assert_eq(m.i, 31)
-        let nested = library.symbol("nested").unwrap() as extern "C" fn(extern "C" fn(Nested): Nested, Nested): Nested
+        let nested = library.symbol("nested").unwrap() as c fn(c fn(Nested): Nested, Nested): Nested
         let value = nested(nested_callback, Nested { mixed: m, floats: Floats { data: [1.0, 2.0, 3.0] }, tail: 40 })
         assert_eq(value.mixed.i, 33)
         assert_eq(value.tail, 41)
-        let number = library.symbol("number").unwrap() as extern "C" fn(Number): Number
+        let number = library.symbol("number").unwrap() as c fn(Number): Number
         let n = number(Number { i: 41 })
         assert_eq(n.i, 42)
-        let packed = library.symbol("packed").unwrap() as extern "C" fn(Packed): Packed
+        let packed = library.symbol("packed").unwrap() as c fn(Packed): Packed
         assert_eq(packed(Packed { tag: 2, value: 40 }).value, 42)
-        let layout = library.symbol("packed_layout").unwrap() as extern "C" fn(): u64
+        let layout = library.symbol("packed_layout").unwrap() as c fn(): u64
         assert_eq(layout(), (Packed.size() * 65536 + Packed.align() * 256 + 1) as u64)
-        let run = library.symbol("run_foreign").unwrap() as extern "C" fn(
-            extern "C" fn(CPtr<CVoid>): (),
-            extern "C" fn(CPtr<CVoid>): (),
+        let run = library.symbol("run_foreign").unwrap() as c fn(
+            c fn(CPtr<CVoid>): (),
+            c fn(CPtr<CVoid>): (),
             CPtr<CVoid>,
         ): i32
         let mut state = Context { channel: Channel<usize>.unbounded(), local: ThreadLocal<DropSignal>.new(), calls: 0 }

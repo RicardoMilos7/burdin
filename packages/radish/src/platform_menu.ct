@@ -11,7 +11,7 @@ priv use menu_mark.{MenuMark, MenuMarks}
 priv use platform.{Desktop, checked}
 priv use tree.{Align, Element, Kind, Semantic, button, column}
 
-extern "C" {
+c {
     priv fn carrot_ui_menu_begin(id: u32): i32
     priv fn carrot_ui_menu_section(id: u32, title: CPtr<CChar>): i32
     priv fn carrot_ui_menu_item(id: u32, label: CPtr<CChar>, command: u32, symbol: u32, mods: u32, enabled: i32): i32

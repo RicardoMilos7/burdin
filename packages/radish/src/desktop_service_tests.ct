@@ -30,7 +30,7 @@ priv use render_run.{RenderMode, Runner}
 priv use render_style.Theme
 priv use tree.{Element, text}
 
-extern "C" {
+c {
     priv fn carrot_ui_headless_theme(id: u32, dark: i32): i32
     priv fn carrot_ui_headless_drag(
         id: u32,

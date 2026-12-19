@@ -74,7 +74,7 @@ type LSTATUS = i32
 type ULONG_PTR = u64
 /// Platform type alias `SIZE_T` from `windows/types.h`.
 type SIZE_T = usize
-extern "C" {
+c {
     /// Raw C binding to `GetLastError`.
     fn GetLastError(): DWORD
     /// Raw C binding to `SetLastError`.

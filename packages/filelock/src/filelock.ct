@@ -12,7 +12,7 @@ use std.time.{Duration, sleep}
 
 use sys.{file_error, last_os_error, os_error, os_handle}
 
-extern "C" {
+c {
     // POSIX (BSD) whole-file locks.
     priv fn flock(fd: i32, operation: i32): i32
     // Windows (kernel32). The `OVERLAPPED` is 32 bytes on 64-bit Windows; a zeroed one locks from offset 0.

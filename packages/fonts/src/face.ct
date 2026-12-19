@@ -5,7 +5,7 @@ priv use unicode
 priv use bitmap.empty_bitmap
 priv use fonts.{Bitmap, ColorBitmap, FontDesignMetrics, FontError, FontInfo, FontMetrics, Glyph, GlyphRun, Hinting}
 
-priv struct Info : Copy repr(C) {
+priv struct Info: C, Copy {
     id: u32,
     mask: u32,
     cluster: u32,
@@ -13,7 +13,7 @@ priv struct Info : Copy repr(C) {
     private2: u32,
 }
 
-priv struct Position : Copy repr(C) {
+priv struct Position: C, Copy {
     dx: i32,
     dy: i32,
     x: i32,
@@ -21,14 +21,14 @@ priv struct Position : Copy repr(C) {
     private1: u32,
 }
 
-priv struct Shape : Copy repr(C) {
+priv struct Shape: C, Copy {
     info: CPtr<Info>,
     positions: CPtr<Position>,
     count: usize,
     width: i64,
 }
 
-extern "C" {
+c {
     priv fn carrot_fonts_open_index(
         data: CPtr<u8>,
         len: usize,

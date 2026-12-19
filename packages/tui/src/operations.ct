@@ -79,13 +79,13 @@ fn apply_operation<B: AdvancedBackend>(backend: &mut B, operation: Operation): R
     Result.Ok(true)
 }
 
-priv struct Window repr(C) {
+priv struct Window: C {
     rows: u16,
     columns: u16,
     width: u16,
     height: u16,
 }
-extern "C" {
+c {
     priv fn ioctl(fd: i32, request: usize, ...): i32
 }
 

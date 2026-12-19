@@ -1,5 +1,5 @@
 // A `CPtr<i64>` one byte into an allocation: `--sanitize=undefined` reports the misaligned dereference.
-extern "C" {
+c {
     fn malloc(size: CSize): CPtr<CVoid>
     fn free(p: CPtr<CVoid>)
 }

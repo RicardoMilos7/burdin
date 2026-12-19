@@ -36,7 +36,7 @@ const MS_SYNC: i32 = 4
 const _SC_PAGESIZE: i32 = 30
 /// Platform constant `_SC_NPROCESSORS_ONLN` from `linux/memory.h`.
 const _SC_NPROCESSORS_ONLN: i32 = 84
-extern "C" {
+c {
     /// Raw C binding to `mmap`.
     fn mmap(addr: CPtr<CVoid>, length: usize, prot: i32, flags: i32, fd: i32, offset: i64): CPtr<CVoid>
     /// Raw C binding to `munmap`.

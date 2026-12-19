@@ -1,7 +1,7 @@
 //@ compile-fail
 // A raw C pointer is created, held, and dereferenced only inside `unsafe` (issue #74).
 
-extern "C" {
+c {
     fn strlen(s: CPtr<CChar>): CSize
 }
 

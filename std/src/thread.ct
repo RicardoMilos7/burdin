@@ -4,7 +4,7 @@
 // scheduled by Carrot: it runs in parallel with the code that started it until it returns. Use a thread for work that
 // blocks, such as waiting on a system call, and a task for the rest. The thread's stack is the system's default.
 //
-// The record shared by the thread and its handle is a `repr(C)` struct behind `CPtr`, like the scheduler's.
+// The record shared by the thread and its handle is a `: C` struct behind `CPtr`, like the scheduler's.
 
 use atomic.AtomicUsize
 use channel.Channel
@@ -15,7 +15,7 @@ use time.Duration
 
 /// The state shared by a running thread and its handle. `lock` guards every field after it; `done_cv` wakes the thread
 /// that is joining.
-priv struct ThreadState repr(C) {
+priv struct ThreadState: C {
     lock: CPtr<u8>,
     done_cv: CPtr<u8>,
     done: usize,
@@ -323,7 +323,7 @@ Thread<T> : Drop {
 // ---- scoped OS threads (spec/tasks.md, TK13) --------------------------------------------------------------------
 
 /// The state of a `thread.scope` or `ThreadPool.scope`: how many spawned threads/jobs have not finished yet.
-priv struct ScopeState repr(C) {
+priv struct ScopeState: C {
     lock: CPtr<u8>,
     done_cv: CPtr<u8>,
     pending: usize,
@@ -429,12 +429,12 @@ Scope {
 // ---- persistent OS thread pool (spec/tasks.md, TK14) ------------------------------------------------------------
 
 /// A queued job in a `ThreadPool`. The `Option<FnOnce(): ()>` sits immediately after this header.
-priv struct JobNode repr(C) {
+priv struct JobNode: C {
     next: CPtr<JobNode>,
 }
 
 /// Shared state of a `ThreadPool`. `lock` guards the queue, `closed`, and `alive`.
-priv struct PoolState repr(C) {
+priv struct PoolState: C {
     lock: CPtr<u8>,
     work_cv: CPtr<u8>,
     exit_cv: CPtr<u8>,
@@ -874,12 +874,12 @@ ThreadPool : Drop {
 // ---- thread-local storage (spec/tasks.md, TK15) -----------------------------------------------------------------
 
 /// Per-thread list of live `ThreadLocal` slots on this OS thread, stored in `__tls_user_get()`.
-priv struct TlsThread repr(C) {
+priv struct TlsThread: C {
     head: CPtr<TlsEntry>,
 }
 
 /// Shared state of one `ThreadLocal<T>` instance. Its address uniquely identifies the `ThreadLocal`.
-priv struct TlState repr(C) {
+priv struct TlState: C {
     head: CPtr<TlsEntry>,
 }
 
@@ -898,7 +898,7 @@ priv fn init_empty_list<T>(slot: CPtr<List<T>>) {
 }
 
 /// One thread's slot for one `ThreadLocal<T>`. The `Option<FnOnce(): ()>` dropper sits immediately after this header.
-priv struct TlsEntry repr(C) {
+priv struct TlsEntry: C {
     value: CPtr<u8>,
     in_use: usize,
     owner_thread: CPtr<TlsThread>,

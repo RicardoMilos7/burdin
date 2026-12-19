@@ -123,7 +123,7 @@ type REFERENCE_TIME = i64
 /// use windows.wasapi.PROPERTYKEY
 /// assert(PROPERTYKEY.size() == 20)
 /// ```
-struct PROPERTYKEY : Copy repr(C) {
+struct PROPERTYKEY: C, Copy {
     fmtid: GUID,
     pid: u32,
 }
@@ -142,7 +142,7 @@ priv const PROPERTYKEY_ALIGN_CHECK: () = if PROPERTYKEY.align() == 4 {} else {
 /// use windows.wasapi.PROPVARIANT_LPWSTR
 /// assert(PROPVARIANT_LPWSTR.size() == 24)
 /// ```
-struct PROPVARIANT_LPWSTR : Copy repr(C) {
+struct PROPVARIANT_LPWSTR: C, Copy {
     vt: u16,
     wReserved1: u16,
     wReserved2: u16,
@@ -177,11 +177,11 @@ fn pkey_device_friendly_name(): PROPERTYKEY {
 ///
 /// ```carrot
 /// use windows.wasapi.vtable_slot
-/// extern "C" fn stub(_self: CPtr<CVoid>): u32 { 7 }
+/// c fn stub(_self: CPtr<CVoid>): u32 { 7 }
 /// unsafe {
 ///     let mut vtbl: [CPtr<CVoid>; 1] = [stub as CPtr<CVoid>]
 ///     let mut obj: CPtr<CPtr<CVoid>> = (&mut vtbl[0]) as CPtr<CPtr<CVoid>>
-///     let slot = vtable_slot((&mut obj) as CPtr<CVoid>, 0) as extern "C" fn(CPtr<CVoid>): u32
+///     let slot = vtable_slot((&mut obj) as CPtr<CVoid>, 0) as c fn(CPtr<CVoid>): u32
 ///     assert_eq(slot((&mut obj) as CPtr<CVoid>), 7)
 /// }
 /// ```
@@ -203,11 +203,11 @@ unsafe fn com_release(obj: CPtr<CVoid>): u32 {
     if obj.is_null() {
         return 0
     }
-    let release_fn = vtable_slot(obj, VTBL_IUNKNOWN_RELEASE) as extern "C" fn(CPtr<CVoid>): u32
+    let release_fn = vtable_slot(obj, VTBL_IUNKNOWN_RELEASE) as c fn(CPtr<CVoid>): u32
     release_fn(obj)
 }
 
-extern "C" {
+c {
     /// Raw C binding to `PropVariantClear` (`ole32.dll`).
     fn PropVariantClear(pvar: CPtr<PROPVARIANT_LPWSTR>): i32
 }
@@ -218,7 +218,7 @@ extern "C" {
 /// use windows.wasapi.WAVEFORMATEXTENSIBLE_PACKED
 /// assert(WAVEFORMATEXTENSIBLE_PACKED.size() == 40)
 /// ```
-struct WAVEFORMATEXTENSIBLE_PACKED : Copy repr(C) {
+struct WAVEFORMATEXTENSIBLE_PACKED: C, Copy {
     bytes: [u8; 40],
 }
 

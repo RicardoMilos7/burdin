@@ -1,13 +1,13 @@
 //@ run
-//@ keep-run: standalone extern "C" declarations colliding with runtime libc symbols
+//@ keep-run: standalone c declarations colliding with runtime libc symbols
 //> ok
 
-// User extern "C" declarations may share a C symbol name with an internal
+// User c declarations may share a C symbol name with an internal
 // runtime libc declaration even when the LLVM signature differs (#1364).
 
 use std.target.{Os, os}
 
-extern "C" {
+c {
     fn open(path: CPtr<u8>, flags: i32, mode: u32): i32
     fn fcntl(fd: i32, cmd: i32, arg: i32): i32
     fn bind(sockfd: i32, addr: CPtr<u8>, addrlen: u32): i32

@@ -98,7 +98,7 @@ const EHOSTUNREACH: i32 = 65
 const ENOTEMPTY: i32 = 66
 /// Platform constant `ENOSYS` from `macos/errno.h`.
 const ENOSYS: i32 = 78
-extern "C" {
+c {
     /// Raw C binding to `__error`.
     fn __error(): CPtr<i32>
 }

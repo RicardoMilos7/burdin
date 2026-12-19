@@ -17,7 +17,7 @@ struct TerminalSize : Copy, Clone, Eq, Debug {
     height: usize,
 }
 
-priv struct ScreenInfo repr(C) {
+priv struct ScreenInfo: C {
     buffer_x: i16,
     buffer_y: i16,
     cursor_x: i16,
@@ -31,7 +31,7 @@ priv struct ScreenInfo repr(C) {
     max_y: i16,
 }
 
-extern "C" {
+c {
     priv fn GetStdHandle(kind: u32): isize
     priv fn GetConsoleMode(handle: isize, mode: CPtr<u32>): i32
     priv fn SetConsoleMode(handle: isize, mode: u32): i32

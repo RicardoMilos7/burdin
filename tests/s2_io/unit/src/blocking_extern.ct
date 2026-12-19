@@ -5,7 +5,7 @@
 
 use droplog
 
-extern "C" {
+c {
     blocking fn usleep(usec: u32): i32
     blocking fn Sleep(ms: u32)
 }

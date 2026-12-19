@@ -125,7 +125,7 @@ test "windows live calls" {
     }
 }
 
-priv extern "C" fn fake_com_release(_self: CPtr<CVoid>): u32 {
+priv c fn fake_com_release(_self: CPtr<CVoid>): u32 {
     42
 }
 
@@ -137,7 +137,7 @@ test "wasapi COM vtable helpers" {
             fake_com_release as CPtr<CVoid>,
         ]
         let mut obj: CPtr<CPtr<CVoid>> = (&mut vtbl[0]) as CPtr<CPtr<CVoid>>
-        let slot = vtable_slot((&mut obj) as CPtr<CVoid>, 2) as extern "C" fn(CPtr<CVoid>): u32
+        let slot = vtable_slot((&mut obj) as CPtr<CVoid>, 2) as c fn(CPtr<CVoid>): u32
         assert(slot((&mut obj) as CPtr<CVoid>) == 42)?
         assert(com_release((&mut obj) as CPtr<CVoid>) == 42)?
         assert(com_release(CPtr.null()) == 0)?

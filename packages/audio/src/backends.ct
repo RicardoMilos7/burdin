@@ -2319,7 +2319,7 @@ priv fn wasapi_init_format(config: &StreamConfig, wire_fmt: SampleFormat): Resul
 }
 
 priv unsafe fn wasapi_enum_devices(enumerator: CPtr<CVoid>, flow: i32, out_coll: CPtr<CPtr<CVoid>>): i32 {
-    let f = vtable_slot(enumerator, VTBL_IMMDEVICE_ENUM_ENUM_AUDIO_ENDPOINTS) as extern "C" fn(
+    let f = vtable_slot(enumerator, VTBL_IMMDEVICE_ENUM_ENUM_AUDIO_ENDPOINTS) as c fn(
         CPtr<CVoid>,
         i32,
         u32,
@@ -2329,7 +2329,7 @@ priv unsafe fn wasapi_enum_devices(enumerator: CPtr<CVoid>, flow: i32, out_coll:
 }
 
 priv unsafe fn wasapi_get_default_endpoint(enumerator: CPtr<CVoid>, flow: i32, out_dev: CPtr<CPtr<CVoid>>): i32 {
-    let f = vtable_slot(enumerator, VTBL_IMMDEVICE_ENUM_GET_DEFAULT_ENDPOINT) as extern "C" fn(
+    let f = vtable_slot(enumerator, VTBL_IMMDEVICE_ENUM_GET_DEFAULT_ENDPOINT) as c fn(
         CPtr<CVoid>,
         i32,
         i32,
@@ -2339,7 +2339,7 @@ priv unsafe fn wasapi_get_default_endpoint(enumerator: CPtr<CVoid>, flow: i32, o
 }
 
 priv unsafe fn wasapi_get_device(enumerator: CPtr<CVoid>, id_ptr: CPtr<u16>, out_dev: CPtr<CPtr<CVoid>>): i32 {
-    let f = vtable_slot(enumerator, VTBL_IMMDEVICE_ENUM_GET_DEVICE) as extern "C" fn(
+    let f = vtable_slot(enumerator, VTBL_IMMDEVICE_ENUM_GET_DEVICE) as c fn(
         CPtr<CVoid>,
         CPtr<u16>,
         CPtr<CPtr<CVoid>>,
@@ -2348,17 +2348,17 @@ priv unsafe fn wasapi_get_device(enumerator: CPtr<CVoid>, id_ptr: CPtr<u16>, out
 }
 
 priv unsafe fn wasapi_coll_count(coll: CPtr<CVoid>, out_count: CPtr<u32>): i32 {
-    let f = vtable_slot(coll, VTBL_IMMDEVICE_COLL_GET_COUNT) as extern "C" fn(CPtr<CVoid>, CPtr<u32>): i32
+    let f = vtable_slot(coll, VTBL_IMMDEVICE_COLL_GET_COUNT) as c fn(CPtr<CVoid>, CPtr<u32>): i32
     f(coll, out_count)
 }
 
 priv unsafe fn wasapi_coll_item(coll: CPtr<CVoid>, index: u32, out_dev: CPtr<CPtr<CVoid>>): i32 {
-    let f = vtable_slot(coll, VTBL_IMMDEVICE_COLL_ITEM) as extern "C" fn(CPtr<CVoid>, u32, CPtr<CPtr<CVoid>>): i32
+    let f = vtable_slot(coll, VTBL_IMMDEVICE_COLL_ITEM) as c fn(CPtr<CVoid>, u32, CPtr<CPtr<CVoid>>): i32
     f(coll, index, out_dev)
 }
 
 priv unsafe fn wasapi_device_activate(dev: CPtr<CVoid>, iid: CPtr<GUID>, out_iface: CPtr<CPtr<CVoid>>): i32 {
-    let f = vtable_slot(dev, VTBL_IMMDEVICE_ACTIVATE) as extern "C" fn(
+    let f = vtable_slot(dev, VTBL_IMMDEVICE_ACTIVATE) as c fn(
         CPtr<CVoid>,
         CPtr<GUID>,
         u32,
@@ -2369,7 +2369,7 @@ priv unsafe fn wasapi_device_activate(dev: CPtr<CVoid>, iid: CPtr<GUID>, out_ifa
 }
 
 priv unsafe fn wasapi_device_open_props(dev: CPtr<CVoid>, out_props: CPtr<CPtr<CVoid>>): i32 {
-    let f = vtable_slot(dev, VTBL_IMMDEVICE_OPEN_PROPERTY_STORE) as extern "C" fn(
+    let f = vtable_slot(dev, VTBL_IMMDEVICE_OPEN_PROPERTY_STORE) as c fn(
         CPtr<CVoid>,
         u32,
         CPtr<CPtr<CVoid>>,
@@ -2378,7 +2378,7 @@ priv unsafe fn wasapi_device_open_props(dev: CPtr<CVoid>, out_props: CPtr<CPtr<C
 }
 
 priv unsafe fn wasapi_device_get_id(dev: CPtr<CVoid>, out_id: CPtr<CPtr<u16>>): i32 {
-    let f = vtable_slot(dev, VTBL_IMMDEVICE_GET_ID) as extern "C" fn(CPtr<CVoid>, CPtr<CPtr<u16>>): i32
+    let f = vtable_slot(dev, VTBL_IMMDEVICE_GET_ID) as c fn(CPtr<CVoid>, CPtr<CPtr<u16>>): i32
     f(dev, out_id)
 }
 
@@ -2387,7 +2387,7 @@ priv unsafe fn wasapi_props_get_value(
     key: CPtr<PROPERTYKEY>,
     out_var: CPtr<PROPVARIANT_LPWSTR>,
 ): i32 {
-    let f = vtable_slot(props, VTBL_IPROPERTYSTORE_GET_VALUE) as extern "C" fn(
+    let f = vtable_slot(props, VTBL_IPROPERTYSTORE_GET_VALUE) as c fn(
         CPtr<CVoid>,
         CPtr<PROPERTYKEY>,
         CPtr<PROPVARIANT_LPWSTR>,
@@ -2399,7 +2399,7 @@ priv unsafe fn wasapi_client_initialize(
     client: CPtr<CVoid>,
     params: &WasapiStreamParams,
 ): i32 {
-    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_INITIALIZE) as extern "C" fn(
+    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_INITIALIZE) as c fn(
         CPtr<CVoid>,
         i32,
         u32,
@@ -2420,32 +2420,32 @@ priv unsafe fn wasapi_client_initialize(
 }
 
 priv unsafe fn wasapi_client_get_buffer_size(client: CPtr<CVoid>, out_frames: CPtr<u32>): i32 {
-    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_GET_BUFFER_SIZE) as extern "C" fn(CPtr<CVoid>, CPtr<u32>): i32
+    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_GET_BUFFER_SIZE) as c fn(CPtr<CVoid>, CPtr<u32>): i32
     f(client, out_frames)
 }
 
 priv unsafe fn wasapi_client_get_padding(client: CPtr<CVoid>, out_padding: CPtr<u32>): i32 {
-    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_GET_CURRENT_PADDING) as extern "C" fn(CPtr<CVoid>, CPtr<u32>): i32
+    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_GET_CURRENT_PADDING) as c fn(CPtr<CVoid>, CPtr<u32>): i32
     f(client, out_padding)
 }
 
 priv unsafe fn wasapi_client_start(client: CPtr<CVoid>): i32 {
-    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_START) as extern "C" fn(CPtr<CVoid>): i32
+    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_START) as c fn(CPtr<CVoid>): i32
     f(client)
 }
 
 priv unsafe fn wasapi_client_stop(client: CPtr<CVoid>): i32 {
-    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_STOP) as extern "C" fn(CPtr<CVoid>): i32
+    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_STOP) as c fn(CPtr<CVoid>): i32
     f(client)
 }
 
 priv unsafe fn wasapi_client_set_event(client: CPtr<CVoid>, event: i64): i32 {
-    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_SET_EVENT_HANDLE) as extern "C" fn(CPtr<CVoid>, i64): i32
+    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_SET_EVENT_HANDLE) as c fn(CPtr<CVoid>, i64): i32
     f(client, event)
 }
 
 priv unsafe fn wasapi_client_get_service(client: CPtr<CVoid>, iid: CPtr<GUID>, out_service: CPtr<CPtr<CVoid>>): i32 {
-    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_GET_SERVICE) as extern "C" fn(
+    let f = vtable_slot(client, VTBL_IAUDIO_CLIENT_GET_SERVICE) as c fn(
         CPtr<CVoid>,
         CPtr<GUID>,
         CPtr<CPtr<CVoid>>,
@@ -2454,12 +2454,12 @@ priv unsafe fn wasapi_client_get_service(client: CPtr<CVoid>, iid: CPtr<GUID>, o
 }
 
 priv unsafe fn wasapi_render_get_buffer(render: CPtr<CVoid>, frames: u32, out_data: CPtr<CPtr<u8>>): i32 {
-    let f = vtable_slot(render, VTBL_IAUDIO_RENDER_GET_BUFFER) as extern "C" fn(CPtr<CVoid>, u32, CPtr<CPtr<u8>>): i32
+    let f = vtable_slot(render, VTBL_IAUDIO_RENDER_GET_BUFFER) as c fn(CPtr<CVoid>, u32, CPtr<CPtr<u8>>): i32
     f(render, frames, out_data)
 }
 
 priv unsafe fn wasapi_render_release_buffer(render: CPtr<CVoid>, frames: u32, flags: u32): i32 {
-    let f = vtable_slot(render, VTBL_IAUDIO_RENDER_RELEASE_BUFFER) as extern "C" fn(CPtr<CVoid>, u32, u32): i32
+    let f = vtable_slot(render, VTBL_IAUDIO_RENDER_RELEASE_BUFFER) as c fn(CPtr<CVoid>, u32, u32): i32
     f(render, frames, flags)
 }
 
@@ -2471,7 +2471,7 @@ priv unsafe fn wasapi_capture_get_buffer(
     out_dev_pos: CPtr<u64>,
     out_qpc_pos: CPtr<u64>,
 ): i32 {
-    let f = vtable_slot(capture, VTBL_IAUDIO_CAPTURE_GET_BUFFER) as extern "C" fn(
+    let f = vtable_slot(capture, VTBL_IAUDIO_CAPTURE_GET_BUFFER) as c fn(
         CPtr<CVoid>,
         CPtr<CPtr<u8>>,
         CPtr<u32>,
@@ -2483,12 +2483,12 @@ priv unsafe fn wasapi_capture_get_buffer(
 }
 
 priv unsafe fn wasapi_capture_release_buffer(capture: CPtr<CVoid>, frames: u32): i32 {
-    let f = vtable_slot(capture, VTBL_IAUDIO_CAPTURE_RELEASE_BUFFER) as extern "C" fn(CPtr<CVoid>, u32): i32
+    let f = vtable_slot(capture, VTBL_IAUDIO_CAPTURE_RELEASE_BUFFER) as c fn(CPtr<CVoid>, u32): i32
     f(capture, frames)
 }
 
 priv unsafe fn wasapi_capture_get_next_packet(capture: CPtr<CVoid>, out_frames: CPtr<u32>): i32 {
-    let f = vtable_slot(capture, VTBL_IAUDIO_CAPTURE_GET_NEXT_PACKET_SIZE) as extern "C" fn(CPtr<CVoid>, CPtr<u32>): i32
+    let f = vtable_slot(capture, VTBL_IAUDIO_CAPTURE_GET_NEXT_PACKET_SIZE) as c fn(CPtr<CVoid>, CPtr<u32>): i32
     f(capture, out_frames)
 }
 
@@ -3197,16 +3197,16 @@ priv fn open_wasapi_input_with<S: Send, F: FnMut(&mut S, &RtBuffer, CallbackCont
 // ============================================================================
 
 struct AlsaSyms : Copy {
-    pcm_open: extern "C" fn(CPtr<CPtr<CVoid>>, CPtr<CChar>, i32, i32): i32,
-    pcm_close: extern "C" fn(CPtr<CVoid>): i32,
-    pcm_set_params: extern "C" fn(CPtr<CVoid>, i32, i32, u32, u32, i32, u32): i32,
-    pcm_prepare: extern "C" fn(CPtr<CVoid>): i32,
-    pcm_drop: extern "C" fn(CPtr<CVoid>): i32,
-    pcm_pause: extern "C" fn(CPtr<CVoid>, i32): i32,
-    pcm_writei: extern "C" fn(CPtr<CVoid>, CPtr<CVoid>, u64): i64,
-    pcm_readi: extern "C" fn(CPtr<CVoid>, CPtr<CVoid>, u64): i64,
-    pcm_recover: extern "C" fn(CPtr<CVoid>, i32, i32): i32,
-    strerror: extern "C" fn(i32): CPtr<CChar>,
+    pcm_open: c fn(CPtr<CPtr<CVoid>>, CPtr<CChar>, i32, i32): i32,
+    pcm_close: c fn(CPtr<CVoid>): i32,
+    pcm_set_params: c fn(CPtr<CVoid>, i32, i32, u32, u32, i32, u32): i32,
+    pcm_prepare: c fn(CPtr<CVoid>): i32,
+    pcm_drop: c fn(CPtr<CVoid>): i32,
+    pcm_pause: c fn(CPtr<CVoid>, i32): i32,
+    pcm_writei: c fn(CPtr<CVoid>, CPtr<CVoid>, u64): i64,
+    pcm_readi: c fn(CPtr<CVoid>, CPtr<CVoid>, u64): i64,
+    pcm_recover: c fn(CPtr<CVoid>, i32, i32): i32,
+    strerror: c fn(i32): CPtr<CChar>,
 }
 
 priv fn load_alsa_library(): Result<(Library, AlsaSyms), AudioError> {
@@ -3217,43 +3217,43 @@ priv fn load_alsa_library(): Result<(Library, AlsaSyms), AudioError> {
     unsafe {
         let syms = AlsaSyms {
             pcm_open: match lib.symbol("snd_pcm_open") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CPtr<CVoid>>, CPtr<CChar>, i32, i32): i32,
+                Result.Ok(p) => p as c fn(CPtr<CPtr<CVoid>>, CPtr<CChar>, i32, i32): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             pcm_close: match lib.symbol("snd_pcm_close") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             pcm_set_params: match lib.symbol("snd_pcm_set_params") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>, i32, i32, u32, u32, i32, u32): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>, i32, i32, u32, u32, i32, u32): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             pcm_prepare: match lib.symbol("snd_pcm_prepare") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             pcm_drop: match lib.symbol("snd_pcm_drop") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             pcm_pause: match lib.symbol("snd_pcm_pause") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>, i32): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>, i32): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             pcm_writei: match lib.symbol("snd_pcm_writei") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>, CPtr<CVoid>, u64): i64,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>, CPtr<CVoid>, u64): i64,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             pcm_readi: match lib.symbol("snd_pcm_readi") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>, CPtr<CVoid>, u64): i64,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>, CPtr<CVoid>, u64): i64,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             pcm_recover: match lib.symbol("snd_pcm_recover") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>, i32, i32): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>, i32, i32): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             strerror: match lib.symbol("snd_strerror") {
-                Result.Ok(p) => p as extern "C" fn(i32): CPtr<CChar>,
+                Result.Ok(p) => p as c fn(i32): CPtr<CChar>,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
         }
@@ -3610,7 +3610,7 @@ priv fn open_alsa_input_with<S: Send, F: FnMut(&mut S, &RtBuffer, CallbackContex
 // ============================================================================
 
 struct AudioToolboxSyms : Copy {
-    new_output: extern "C" fn(
+    new_output: c fn(
         CPtr<AudioStreamBasicDescription>,
         AudioQueueOutputCallback,
         CPtr<CVoid>,
@@ -3619,7 +3619,7 @@ struct AudioToolboxSyms : Copy {
         u32,
         CPtr<CPtr<CVoid>>,
     ): i32,
-    new_input: extern "C" fn(
+    new_input: c fn(
         CPtr<AudioStreamBasicDescription>,
         AudioQueueInputCallback,
         CPtr<CVoid>,
@@ -3628,12 +3628,12 @@ struct AudioToolboxSyms : Copy {
         u32,
         CPtr<CPtr<CVoid>>,
     ): i32,
-    alloc_buffer: extern "C" fn(CPtr<CVoid>, u32, CPtr<CPtr<AudioQueueBuffer>>): i32,
-    enqueue_buffer: extern "C" fn(CPtr<CVoid>, CPtr<AudioQueueBuffer>, u32, CPtr<CVoid>): i32,
-    start: extern "C" fn(CPtr<CVoid>, CPtr<AudioTimeStamp>): i32,
-    pause: extern "C" fn(CPtr<CVoid>): i32,
-    stop: extern "C" fn(CPtr<CVoid>, u8): i32,
-    dispose: extern "C" fn(CPtr<CVoid>, u8): i32,
+    alloc_buffer: c fn(CPtr<CVoid>, u32, CPtr<CPtr<AudioQueueBuffer>>): i32,
+    enqueue_buffer: c fn(CPtr<CVoid>, CPtr<AudioQueueBuffer>, u32, CPtr<CVoid>): i32,
+    start: c fn(CPtr<CVoid>, CPtr<AudioTimeStamp>): i32,
+    pause: c fn(CPtr<CVoid>): i32,
+    stop: c fn(CPtr<CVoid>, u8): i32,
+    dispose: c fn(CPtr<CVoid>, u8): i32,
 }
 
 struct AudioQueueState {
@@ -3642,12 +3642,12 @@ struct AudioQueueState {
     sample_format: SampleFormat,
     sample_count: usize,
     period_bytes: usize,
-    enqueue_fn: extern "C" fn(CPtr<CVoid>, CPtr<AudioQueueBuffer>, u32, CPtr<CVoid>): i32,
+    enqueue_fn: c fn(CPtr<CVoid>, CPtr<AudioQueueBuffer>, u32, CPtr<CVoid>): i32,
     stage_ptr: CPtr<f32>,
 }
 
 // Zero-allocation, lock-free, TLS-free C callbacks invoked on Core Audio's real-time thread.
-priv extern "C" fn carrot_audio_aq_output_cb(user_data: CPtr<CVoid>, aq: CPtr<CVoid>, buf: CPtr<AudioQueueBuffer>) {
+priv c fn carrot_audio_aq_output_cb(user_data: CPtr<CVoid>, aq: CPtr<CVoid>, buf: CPtr<AudioQueueBuffer>) {
     unsafe {
         if user_data.is_null() || aq.is_null() || buf.is_null() {
             // Ensure the C callback thunk is emitted in this function's owning codegen unit.
@@ -3679,7 +3679,7 @@ priv extern "C" fn carrot_audio_aq_output_cb(user_data: CPtr<CVoid>, aq: CPtr<CV
     }
 }
 
-priv extern "C" fn carrot_audio_aq_input_cb(
+priv c fn carrot_audio_aq_input_cb(
     user_data: CPtr<CVoid>,
     aq: CPtr<CVoid>,
     buf: CPtr<AudioQueueBuffer>,
@@ -3722,7 +3722,7 @@ priv fn load_audiotoolbox(): Result<(Library, AudioToolboxSyms), AudioError> {
     unsafe {
         let syms = AudioToolboxSyms {
             new_output: match lib.symbol("AudioQueueNewOutput") {
-                Result.Ok(p) => p as extern "C" fn(
+                Result.Ok(p) => p as c fn(
                     CPtr<AudioStreamBasicDescription>,
                     AudioQueueOutputCallback,
                     CPtr<CVoid>,
@@ -3734,7 +3734,7 @@ priv fn load_audiotoolbox(): Result<(Library, AudioToolboxSyms), AudioError> {
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             new_input: match lib.symbol("AudioQueueNewInput") {
-                Result.Ok(p) => p as extern "C" fn(
+                Result.Ok(p) => p as c fn(
                     CPtr<AudioStreamBasicDescription>,
                     AudioQueueInputCallback,
                     CPtr<CVoid>,
@@ -3746,27 +3746,27 @@ priv fn load_audiotoolbox(): Result<(Library, AudioToolboxSyms), AudioError> {
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             alloc_buffer: match lib.symbol("AudioQueueAllocateBuffer") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>, u32, CPtr<CPtr<AudioQueueBuffer>>): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>, u32, CPtr<CPtr<AudioQueueBuffer>>): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             enqueue_buffer: match lib.symbol("AudioQueueEnqueueBuffer") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>, CPtr<AudioQueueBuffer>, u32, CPtr<CVoid>): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>, CPtr<AudioQueueBuffer>, u32, CPtr<CVoid>): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             start: match lib.symbol("AudioQueueStart") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>, CPtr<AudioTimeStamp>): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>, CPtr<AudioTimeStamp>): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             pause: match lib.symbol("AudioQueuePause") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             stop: match lib.symbol("AudioQueueStop") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>, u8): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>, u8): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
             dispose: match lib.symbol("AudioQueueDispose") {
-                Result.Ok(p) => p as extern "C" fn(CPtr<CVoid>, u8): i32,
+                Result.Ok(p) => p as c fn(CPtr<CVoid>, u8): i32,
                 Result.Err(e) => return Result.Err(AudioError.Unsupported(format("{e}"))),
             },
         }
@@ -3794,18 +3794,18 @@ priv fn list_coreaudio_devices(): List<DeviceInfo> {
     let cf_opt = Library.open("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
     unsafe {
         let mut _keep_cf: Option<Library> = Option.None
-        let mut cf_get_cstr: Option<extern "C" fn(CPtr<CVoid>, CPtr<CChar>, i64, u32): u8> = Option.None
-        let mut cf_release: Option<extern "C" fn(CPtr<CVoid>)> = Option.None
+        let mut cf_get_cstr: Option<c fn(CPtr<CVoid>, CPtr<CChar>, i64, u32): u8> = Option.None
+        let mut cf_release: Option<c fn(CPtr<CVoid>)> = Option.None
         match cf_opt {
             Result.Ok(cf) => {
                 match cf.symbol("CFStringGetCString") {
                     Result.Ok(p) => {
-                        cf_get_cstr = Option.Some(p as extern "C" fn(CPtr<CVoid>, CPtr<CChar>, i64, u32): u8)
+                        cf_get_cstr = Option.Some(p as c fn(CPtr<CVoid>, CPtr<CChar>, i64, u32): u8)
                     }
                     Result.Err(_) => {}
                 }
                 match cf.symbol("CFRelease") {
-                    Result.Ok(p) => { cf_release = Option.Some(p as extern "C" fn(CPtr<CVoid>)) }
+                    Result.Ok(p) => { cf_release = Option.Some(p as c fn(CPtr<CVoid>)) }
                     Result.Err(_) => {}
                 }
                 _keep_cf = Option.Some(cf)
@@ -3813,11 +3813,11 @@ priv fn list_coreaudio_devices(): List<DeviceInfo> {
             Result.Err(_) => {}
         }
         let get_size = match ca_lib.symbol("AudioObjectGetPropertyDataSize") {
-            Result.Ok(p) => p as extern "C" fn(u32, CPtr<AudioObjectPropertyAddress>, u32, CPtr<CVoid>, CPtr<u32>): i32,
+            Result.Ok(p) => p as c fn(u32, CPtr<AudioObjectPropertyAddress>, u32, CPtr<CVoid>, CPtr<u32>): i32,
             Result.Err(_) => return out,
         }
         let get_data = match ca_lib.symbol("AudioObjectGetPropertyData") {
-            Result.Ok(p) => p as extern "C" fn(
+            Result.Ok(p) => p as c fn(
                 u32,
                 CPtr<AudioObjectPropertyAddress>,
                 u32,

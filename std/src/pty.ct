@@ -20,21 +20,21 @@ struct WinSize : Copy, Clone, Eq {
     cols: u16,
 }
 
-priv struct RawWinSize repr(C) {
+priv struct RawWinSize: C {
     rows: u16,
     cols: u16,
     pixel_x: u16,
     pixel_y: u16,
 }
 
-priv struct PollFd repr(C) {
+priv struct PollFd: C {
     fd: i32,
     events: i16,
     ready: i16,
 }
 
 // Linux glibc termios on x86_64/aarch64 and Darwin termios on its 64-bit targets.
-priv struct LinuxTermios : Copy, Clone, Eq repr(C) {
+priv struct LinuxTermios: C, Copy, Clone, Eq {
     input: u32,
     output: u32,
     control: u32,
@@ -45,7 +45,7 @@ priv struct LinuxTermios : Copy, Clone, Eq repr(C) {
     output_speed: u32,
 }
 
-priv struct DarwinTermios : Copy, Clone, Eq repr(C) {
+priv struct DarwinTermios: C, Copy, Clone, Eq {
     input: u64,
     output: u64,
     control: u64,
@@ -73,7 +73,7 @@ struct Termios : Copy, Clone, Eq {
     priv inner: TermiosInner,
 }
 
-extern "C" {
+c {
     priv fn grantpt(fd: i32): i32
     priv fn unlockpt(fd: i32): i32
     priv fn ptsname_r(fd: i32, name: CPtr<CChar>, size: usize): i32

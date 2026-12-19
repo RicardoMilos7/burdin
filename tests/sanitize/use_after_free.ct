@@ -1,5 +1,5 @@
 // A C allocation read after `free` (spec/sanitizers.md): `--sanitize=address` reports a heap use after free.
-extern "C" {
+c {
     fn malloc(size: CSize): CPtr<CVoid>
     fn free(p: CPtr<CVoid>)
 }

@@ -12,7 +12,7 @@
 // file symbolic link (what `mklink /D` and `mklink` make) to their targets, and the result is the ordinary drive
 // form, without the `\\?\` prefix the system's final path carries.
 
-extern "C" {
+c {
     fn CreateSymbolicLinkA(path: CPtr<CChar>, target: CPtr<CChar>, flags: u32): u8
 }
 

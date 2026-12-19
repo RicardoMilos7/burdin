@@ -359,7 +359,7 @@ priv fn decode_utf16_bytes(bytes: List<u8>): String {
     out.trim().to_string()
 }
 
-extern "C" {
+c {
     priv fn RegOpenKeyExW(hKey: u64, lpSubKey: CPtr<u16>, ulOptions: u32, samDesired: u32, phkResult: CPtr<u64>): i32
     priv fn RegQueryValueExW(
         hKey: u64,

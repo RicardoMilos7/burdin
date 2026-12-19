@@ -98,7 +98,7 @@ const EHOSTUNREACH: i32 = 113
 const EALREADY: i32 = 114
 /// Platform constant `EINPROGRESS` from `linux/errno.h`.
 const EINPROGRESS: i32 = 115
-extern "C" {
+c {
     /// Raw C binding to `__errno_location`.
     fn __errno_location(): CPtr<i32>
 }

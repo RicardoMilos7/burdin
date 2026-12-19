@@ -3,10 +3,10 @@
 //> 1
 //> 2
 //> 3
-extern "C" {
-    fn qsort(base: CPtr<CVoid>, count: usize, size: usize, compare: extern "C" fn(CPtr<CVoid>, CPtr<CVoid>): i32)
+c {
+    fn qsort(base: CPtr<CVoid>, count: usize, size: usize, compare: c fn(CPtr<CVoid>, CPtr<CVoid>): i32)
 }
-extern "C" fn compare(a: CPtr<CVoid>, b: CPtr<CVoid>): i32 {
+c fn compare(a: CPtr<CVoid>, b: CPtr<CVoid>): i32 {
     unsafe { *(a as CPtr<i32>) - *(b as CPtr<i32>) }
 }
 fn main() {

@@ -7,7 +7,7 @@
 // A symbolic link is listed with its own kind, never its target's (issue #1127): `read_dir_entries` reports
 // `Symlink` for a link to a directory, and `walk` lists the link without walking into it.
 
-extern "C" {
+c {
     fn symlink(target: CPtr<CChar>, path: CPtr<CChar>): i32
 }
 

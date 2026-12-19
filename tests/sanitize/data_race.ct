@@ -1,6 +1,6 @@
 // Two operating-system threads write one C cell with no lock (spec/sanitizers.md). The address travels as a
 // `usize`, which is `Send`; the race is in the `unsafe` code, and `--sanitize=thread` reports it.
-extern "C" {
+c {
     fn malloc(size: CSize): CPtr<CVoid>
     fn free(p: CPtr<CVoid>)
 }

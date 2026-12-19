@@ -78,7 +78,7 @@ const POLLNVAL: i32 = 4
 /// use windows.sockets.WSADATA
 /// assert(WSADATA.size() > 0)
 /// ```
-struct WSADATA : Copy repr(C) {
+struct WSADATA: C, Copy {
     wVersion: u16,
     wHighVersion: u16,
     iMaxSockets: u16,
@@ -99,7 +99,7 @@ priv const WSADATA_ALIGN_CHECK: () = if WSADATA.align() == 8 {} else {
 /// use windows.sockets.SOCKADDR
 /// assert(SOCKADDR.size() > 0)
 /// ```
-struct SOCKADDR : Copy repr(C) {
+struct SOCKADDR: C, Copy {
     sa_family: u16,
     sa_data: [u8; 14],
 }
@@ -115,7 +115,7 @@ priv const SOCKADDR_ALIGN_CHECK: () = if SOCKADDR.align() == 2 {} else {
 /// use windows.sockets.IN_ADDR
 /// assert(IN_ADDR.size() > 0)
 /// ```
-struct IN_ADDR : Copy repr(C) {
+struct IN_ADDR: C, Copy {
     s_addr: u32,
 }
 priv const IN_ADDR_SIZE_CHECK: () = if IN_ADDR.size() == 4 {} else {
@@ -130,7 +130,7 @@ priv const IN_ADDR_ALIGN_CHECK: () = if IN_ADDR.align() == 4 {} else {
 /// use windows.sockets.SOCKADDR_IN
 /// assert(SOCKADDR_IN.size() > 0)
 /// ```
-struct SOCKADDR_IN : Copy repr(C) {
+struct SOCKADDR_IN: C, Copy {
     sin_family: u16,
     sin_port: u16,
     sin_addr: IN_ADDR,
@@ -148,7 +148,7 @@ priv const SOCKADDR_IN_ALIGN_CHECK: () = if SOCKADDR_IN.align() == 4 {} else {
 /// use windows.sockets.IN6_ADDR
 /// assert(IN6_ADDR.size() > 0)
 /// ```
-struct IN6_ADDR : Copy repr(C) {
+struct IN6_ADDR: C, Copy {
     s6_addr: [u8; 16],
 }
 priv const IN6_ADDR_SIZE_CHECK: () = if IN6_ADDR.size() == 16 {} else {
@@ -163,7 +163,7 @@ priv const IN6_ADDR_ALIGN_CHECK: () = if IN6_ADDR.align() == 1 {} else {
 /// use windows.sockets.SOCKADDR_IN6
 /// assert(SOCKADDR_IN6.size() > 0)
 /// ```
-struct SOCKADDR_IN6 : Copy repr(C) {
+struct SOCKADDR_IN6: C, Copy {
     sin6_family: u16,
     sin6_port: u16,
     sin6_flowinfo: u32,
@@ -182,7 +182,7 @@ priv const SOCKADDR_IN6_ALIGN_CHECK: () = if SOCKADDR_IN6.align() == 4 {} else {
 /// use windows.sockets.SOCKADDR_STORAGE
 /// assert(SOCKADDR_STORAGE.size() > 0)
 /// ```
-struct SOCKADDR_STORAGE : Copy repr(C) {
+struct SOCKADDR_STORAGE: C, Copy {
     ss_family: u16,
     __ss_pad1: [u8; 6],
     __ss_align: i64,
@@ -200,7 +200,7 @@ priv const SOCKADDR_STORAGE_ALIGN_CHECK: () = if SOCKADDR_STORAGE.align() == 8 {
 /// use windows.sockets.ADDRINFOA
 /// assert(ADDRINFOA.size() > 0)
 /// ```
-struct ADDRINFOA : Copy repr(C) {
+struct ADDRINFOA: C, Copy {
     ai_flags: i32,
     ai_family: i32,
     ai_socktype: i32,
@@ -222,7 +222,7 @@ priv const ADDRINFOA_ALIGN_CHECK: () = if ADDRINFOA.align() == 8 {} else {
 /// use windows.sockets.WSAPOLLFD
 /// assert(WSAPOLLFD.size() > 0)
 /// ```
-struct WSAPOLLFD : Copy repr(C) {
+struct WSAPOLLFD: C, Copy {
     fd: u64,
     events: i16,
     revents: i16,
@@ -233,7 +233,7 @@ priv const WSAPOLLFD_SIZE_CHECK: () = if WSAPOLLFD.size() == 16 {} else {
 priv const WSAPOLLFD_ALIGN_CHECK: () = if WSAPOLLFD.align() == 8 {} else {
     panic("`WSAPOLLFD` must have alignment 8, as in the C header")
 }
-extern "C" {
+c {
     /// Raw C binding to `WSAStartup`.
     fn WSAStartup(wVersionRequested: u16, lpWSAData: CPtr<WSADATA>): i32
     /// Raw C binding to `WSACleanup`.

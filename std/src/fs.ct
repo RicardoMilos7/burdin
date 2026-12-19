@@ -2345,7 +2345,7 @@ priv enum CopyFailure {
 
 // The operating system's own copy and permission calls. Each is called only on its system, behind a compile-time `if`,
 // so the others are never referenced.
-extern "C" {
+c {
     /// Unix: sets the mode bits of a path. Returns 0 or -1.
     priv fn chmod(path: CPtr<CChar>, mode: u32): i32
     /// Windows CRT: sets the read/write mode of a path. Returns 0 or -1.

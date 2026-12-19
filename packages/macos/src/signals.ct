@@ -64,7 +64,7 @@ type sigset_t = u32
 /// use macos.signals.sigaction_
 /// assert(sigaction_.size() > 0)
 /// ```
-struct sigaction_ : Copy repr(C) {
+struct sigaction_: C, Copy {
     sa_handler: CPtr<CVoid>,
     sa_mask: sigset_t,
     sa_flags: i32,
@@ -75,7 +75,7 @@ priv const SIGACTION__SIZE_CHECK: () = if sigaction_.size() == 16 {} else {
 priv const SIGACTION__ALIGN_CHECK: () = if sigaction_.align() == 8 {} else {
     panic("`sigaction_` must have alignment 8, as in the C header")
 }
-extern "C" {
+c {
     /// Raw C binding to `kill`.
     fn kill(pid: i32, sig: i32): i32
     /// Raw C binding to `raise`.

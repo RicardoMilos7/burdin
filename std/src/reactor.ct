@@ -23,7 +23,7 @@ use time.Duration
 
 // The reactor lives as long as the process, so its record comes straight from the C allocator; timer nodes are
 // per wait and go through the program's allocator, so a test's leak check sees them.
-extern "C" {
+c {
     priv fn calloc(count: usize, size: usize): CPtr<u8>
     /// Unix: the readiness probe `wait_ready` makes before it registers, and the whole wait for `Interest.Both` on
     /// macOS, where it runs on the helper pool. One C symbol has one declaration in a program (E0163), so the entries
@@ -41,7 +41,7 @@ extern "C" {
 
 /// A wait: one task's registration with the reactor. The fields at offsets 0 (`next`) and 24 (`kind`) are read by
 /// the runtime, so the two pointers before `kind` and the field order must not change.
-priv struct Wait repr(C) {
+priv struct Wait: C {
     next: CPtr<Wait>,
     waiter: CPtr<Waiter>,
     /// The descriptor being watched, or -1 for a timer or an offloaded call.
@@ -55,7 +55,7 @@ priv struct Wait repr(C) {
 }
 
 /// One pending deadline, kept in a list sorted by deadline.
-priv struct Timer repr(C) {
+priv struct Timer: C {
     deadline: u64,
     wait: CPtr<Wait>,
     prev: CPtr<Timer>,
@@ -64,7 +64,7 @@ priv struct Timer repr(C) {
 
 /// The process-wide reactor: the runtime's event facility, the timer list, its lock, and the descriptors a
 /// `wait_ready` call is waiting on.
-priv struct Reactor repr(C) {
+priv struct Reactor: C {
     io: CPtr<u8>,
     lock: CPtr<u8>,
     timers: CPtr<Timer>,
@@ -75,7 +75,7 @@ priv struct Reactor repr(C) {
 }
 
 /// One descriptor a `wait_ready` call holds, on that call's stack.
-priv struct FdClaim repr(C) {
+priv struct FdClaim: C {
     fd: i64,
     next: CPtr<FdClaim>,
 }
@@ -499,14 +499,14 @@ struct Ready : Copy, Clone, Eq, Debug {
 }
 
 /// The `pollfd` of Linux and macOS.
-priv struct PollFd repr(C) {
+priv struct PollFd: C {
     fd: i32,
     events: i16,
     revents: i16,
 }
 
 /// The `WSAPOLLFD` of Windows.
-priv struct WsaPollFd repr(C) {
+priv struct WsaPollFd: C {
     fd: i64,
     events: i16,
     revents: i16,
@@ -847,7 +847,7 @@ priv fn bad_descriptor(op: str, fd: RawFd): IoError {
 // Windows task runtime and an `ssize_t` one on Unix, and programs declare `write` with `CPtr<CChar>`. A socket is a
 // file descriptor on Unix, so `writev` and `read` (in the signature the `watch` package uses) reach it there; Windows
 // uses `WSASend` and `WSARecv`.
-extern "C" {
+c {
     priv fn read(fd: i32, buf: CPtr<u8>, count: usize): isize
     priv fn writev(fd: i32, iov: CPtr<IoVec>, count: i32): isize
     priv fn _read(fd: i32, buf: CPtr<u8>, count: u32): i32
@@ -872,13 +872,13 @@ extern "C" {
 }
 
 /// The `struct iovec` of Linux and macOS.
-priv struct IoVec repr(C) {
+priv struct IoVec: C {
     base: CPtr<u8>,
     len: usize,
 }
 
 /// The `WSABUF` of Windows.
-priv struct WsaBuf repr(C) {
+priv struct WsaBuf: C {
     len: u32,
     buf: CPtr<u8>,
 }

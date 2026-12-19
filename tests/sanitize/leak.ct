@@ -1,6 +1,6 @@
 // A C allocation that is never freed (spec/sanitizers.md): `--sanitize=leak` (and `address` on Linux) reports it
 // when the program exits.
-extern "C" {
+c {
     fn malloc(size: CSize): CPtr<CVoid>
 }
 
