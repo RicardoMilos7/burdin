@@ -79,6 +79,8 @@ impl<'t> Sema<'t> {
                 name: name.clone(),
                 fields: Vec::new(),
                 repr_c,
+                is_union: self.tpl.structs[decl].is_union,
+                packed: self.tpl.structs[decl].packed,
                 derives: tir::Derives::default(),
                 drop_method: None,
                 lang: if Some(template) == self.globals.lang_list {

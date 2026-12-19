@@ -1,0 +1,7 @@
+probe_big: void(ptr:sret,ptr)
+probe_exhaust: void(ptr:sret,i64,i64,i64,i64,i64,i64,ptr)
+probe_hfa: void(ptr:sret,ptr)
+probe_hfa_exhaust: void(ptr:sret,double,double,double,double,double,double,double,double,ptr)
+probe_mixed: void(ptr:sret,ptr)
+probe_packed: void(ptr:sret,ptr)
+probe_union: i64(i64)

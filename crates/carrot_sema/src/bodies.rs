@@ -945,6 +945,11 @@ impl<'a> DemandWalker<'a> {
         use tir::ExprKind as K;
         self.note_ty(&e.ty);
         match &e.kind {
+            K::CFunction { id, external } => {
+                if !external {
+                    self.enqueue(tir::FuncId(*id));
+                }
+            }
             K::Call(f, args, _) => {
                 self.enqueue(*f);
                 // A checked conversion may become a plain one in the final program. Record both dependencies,

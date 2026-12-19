@@ -328,7 +328,19 @@ pub(crate) fn layout(p: &Program, ty: &Ty) -> (u64, u64) {
 pub(crate) fn offset(p: &Program, ty: &Ty, index: usize) -> u64 {
     let members: Vec<(u64, u64)> = match ty {
         Ty::Tuple(ts) => ts.iter().map(|t| member(p, t)).collect(),
-        Ty::Struct(a) => p.structs[a.id].fields.iter().map(|f| member(p, &f.ty)).collect(),
+        Ty::Struct(a) => {
+            let r = &p.structs[a.id];
+            if r.is_union {
+                return 0;
+            }
+            r.fields
+                .iter()
+                .map(|f| {
+                    let (n, a) = member(p, &f.ty);
+                    (n, a.min(r.packed.unwrap_or(u64::MAX)))
+                })
+                .collect()
+        }
         _ => return 0,
     };
     let mut at: u64 = 0;
@@ -380,7 +392,24 @@ fn storage(p: &Program, ty: &Ty) -> Option<(u64, u64)> {
             (size * n, align)
         }
         Ty::Tuple(ts) => product(&ts.iter().map(|t| member(p, t)).collect::<Vec<_>>()),
-        Ty::Struct(a) => product(&p.structs[a.id].fields.iter().map(|f| member(p, &f.ty)).collect::<Vec<_>>()),
+        Ty::Struct(a) => {
+            let r = &p.structs[a.id];
+            let fields: Vec<_> = r
+                .fields
+                .iter()
+                .map(|f| {
+                    let (n, a) = member(p, &f.ty);
+                    (n, a.min(r.packed.unwrap_or(u64::MAX)))
+                })
+                .collect();
+            if r.is_union {
+                let size = fields.iter().map(|x| x.0).max().unwrap_or(0);
+                let align = fields.iter().map(|x| x.1).max().unwrap_or(1);
+                (size.next_multiple_of(align), align)
+            } else {
+                product(&fields)
+            }
+        }
         Ty::Enum(a) => {
             let mut size = 0;
             let mut align = 1;

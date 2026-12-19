@@ -51,6 +51,10 @@ pub struct StructDef {
     /// `repr(C)`: the fields keep declaration order and the C ABI's natural padding and alignment, and the struct
     /// may cross an `extern "C"` boundary by value (issues #73 and #490).
     pub repr_c: bool,
+    /// A C union: every member starts at byte zero.
+    pub is_union: bool,
+    /// Maximum member alignment, for a packed C record.
+    pub packed: Option<u64>,
     pub derives: Derives,
     /// The `Drop::drop` method of `Type: Drop { ... }`, called by the drop glue.
     pub drop_method: Option<FuncId>,

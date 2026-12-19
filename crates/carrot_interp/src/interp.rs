@@ -547,6 +547,7 @@ impl<'p, 'c> Interp<'p, 'c> {
                 return Err(impure(&format!("reading the static `{}`", self.p.consts[id.0].name), span));
             }
             K::Call(f, args, order) => self.call(*f, None, args, order, span)?,
+            K::CFunction { .. } => return Err(impure("using a C function pointer", span)),
             K::ExternCall(n, _) => {
                 let name = self.p.externs.get(*n).map(|x| x.symbol.clone()).unwrap_or_default();
                 return Err(impure(&format!("calling the C function `{name}`"), span));

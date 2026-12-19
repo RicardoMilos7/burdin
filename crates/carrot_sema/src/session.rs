@@ -887,6 +887,22 @@ impl<'t> Sema<'t> {
     /// An `extern "C" fn` must use the C ABI: ABI "C", no generics or receiver, `own` parameters only (they are
     /// the by-value ones), no `...`, and only C-ABI types (issues #489 and #490).
     fn check_export_signatures(&self, diags: &mut Diagnostics) {
+        for record in self.globals.structs.iter_from(self.start.strukt).map(|(_, record)| record) {
+            if record.packed.is_none() {
+                continue;
+            }
+            for field in &record.fields {
+                if field.ty != Ty::Error && !self.globals.is_c_abi_field(&field.ty) {
+                    diags
+                        .error(
+                            Code::C_ABI,
+                            field.span,
+                            "a packed C record requires C-compatible fields without Drop (CU2)",
+                        )
+                        .label(field.span, "unsupported packed field");
+                }
+            }
+        }
         for &(func, e) in &self.export_srcs {
             let decl = &e.decl;
             let modern = self.globals.edition_of(self.fn_items[func.0].module) >= crate::Edition::E2027;
@@ -929,7 +945,7 @@ impl<'t> Sema<'t> {
                     .iter()
                     .map(|p| &p.ty)
                     .chain(std::iter::once(&sig.ret))
-                    .find(|ty| **ty != Ty::Unit && **ty != Ty::Error && !crate::resolve::is_c_abi_value(ty));
+                    .find(|ty| **ty != Ty::Unit && **ty != Ty::Error && !self.globals.is_c_abi_value(ty));
                 if let Some(ty) = bad {
                     diags.error(
                         Code::C_ABI,

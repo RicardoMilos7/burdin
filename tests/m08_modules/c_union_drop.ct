@@ -1,0 +1,8 @@
+//@ compile-fail
+union Number repr(C) {
+    integer: i32,
+}
+Number : Drop {
+    fn drop(&mut self) {} //~ E0162
+}
+fn main() {}

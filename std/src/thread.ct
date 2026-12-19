@@ -991,6 +991,19 @@ priv fn tls_cleanup_current_thread() {
     }
 }
 
+/// Releases this foreign thread's `ThreadLocal` values before C terminates the thread (FC2).
+/// Call only after the final callback and with no active thread-local borrows.
+/// Carrot-managed threads perform their own cleanup.
+///
+/// ```
+/// use std.thread
+/// // A foreign thread's final action after all callbacks have returned:
+/// unsafe { thread.foreign_thread_exit() }
+/// ```
+unsafe fn foreign_thread_exit() {
+    tls_cleanup_current_thread()
+}
+
 /// Per-thread storage for values of type `T` (spec/tasks.md, TK15). Each OS thread that accesses a `ThreadLocal<T>`
 /// gets its own independent `T` slot, initialized lazily on first use. Values never migrate between threads and are
 /// dropped when the thread exits (or when the `ThreadLocal<T>` itself is dropped).

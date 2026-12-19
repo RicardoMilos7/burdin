@@ -311,6 +311,11 @@ pub enum ExprKind {
     Call(FuncId, Vec<Expr>, Vec<usize>),
     /// A call to the C function `n` of [`crate::Program::externs`].
     ExternCall(usize, Vec<Expr>),
+    /// The address of a C declaration (`external`) or C ABI definition.
+    CFunction {
+        id: usize,
+        external: bool,
+    },
     Builtin(Builtin, Vec<Expr>),
     /// A built-in method: the receiver comes first in the arguments.
     Method(Method, Vec<Expr>),

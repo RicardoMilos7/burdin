@@ -631,6 +631,7 @@ impl Globals {
             Ty::CPtr(t) => Ty::CPtr(go(t)),
             Ty::Fn { sig, kind, borrowed, send } => Ty::Fn {
                 sig: std::sync::Arc::new(FnSig {
+                    variadic: sig.variadic,
                     params: sig.params.iter().map(|t| self.subst_ty(t, env)).collect(),
                     ret: Box::new(self.subst_ty(&sig.ret, env)),
                 }),
@@ -844,6 +845,7 @@ impl Globals {
     pub(crate) fn bound_fn_sig(&self, index: usize, subst: &[(String, Ty)]) -> FnSig {
         let sig = self.fn_bounds.borrow()[index].clone();
         FnSig {
+            variadic: false,
             params: sig.params.iter().map(|p| self.subst_ty(p, subst)).collect(),
             ret: Box::new(self.subst_ty(&sig.ret, subst)),
         }
@@ -886,10 +888,20 @@ impl Globals {
         diags: &mut Diagnostics,
     ) -> Option<Bound> {
         if let ast::TypeKind::Fn { kind, params, ret } = &ty.kind {
+            if matches!(kind, ast::FnKind::C | ast::FnKind::CVariadic) {
+                diags
+                    .error(
+                        Code::C_ABI,
+                        ty.span,
+                        "a C function-pointer type is a concrete parameter type, not a closure interface bound (CF1)",
+                    )
+                    .label(ty.span, "write this type directly on the parameter");
+                return None;
+            }
             let params: Vec<Ty> =
                 params.iter().map(|p| self.resolve_type_in(p, self_ty, subst, module, diags)).collect();
             let ret = ret.as_ref().map(|r| self.resolve_type_in(r, self_ty, subst, module, diags)).unwrap_or(Ty::Unit);
-            let sig = FnSig { params, ret: Box::new(ret) };
+            let sig = FnSig { variadic: false, params, ret: Box::new(ret) };
             let mut bounds = self.fn_bounds.borrow_mut();
             // A signature that names an instance of a generic type that does not exist yet holds `Error`; it is
             // resolved again once the instance does (`Sema::refresh_fn_bounds`), so it gets an entry of its own.
@@ -1735,7 +1747,7 @@ pub(crate) fn param_ty(name: &str) -> Ty {
 /// The typed-tree capability of a written closure type or bound.
 pub(crate) fn ast_kind(kind: ast::FnKind) -> FnKind {
     match kind {
-        ast::FnKind::Fn => FnKind::Fn,
+        ast::FnKind::C | ast::FnKind::CVariadic | ast::FnKind::Fn => FnKind::Fn,
         ast::FnKind::FnMut => FnKind::FnMut,
         ast::FnKind::FnOnce => FnKind::FnOnce,
     }
@@ -1777,7 +1789,7 @@ mod tests {
 
     fn closure_ty(kind: FnKind, ret: Ty) -> Ty {
         Ty::Fn {
-            sig: std::sync::Arc::new(FnSig { params: vec![i32_()], ret: Box::new(ret) }),
+            sig: std::sync::Arc::new(FnSig { variadic: false, params: vec![i32_()], ret: Box::new(ret) }),
             kind,
             borrowed: false,
             send: tir::FnSend::unknown(),

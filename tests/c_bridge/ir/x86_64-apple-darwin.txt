@@ -1,0 +1,7 @@
+probe_big: void(ptr:sret,ptr:byval)
+probe_exhaust: {i64,double}(i64,i64,i64,i64,i64,i64,ptr:byval)
+probe_hfa: {<2xfloat>,float}(<2xfloat>,float)
+probe_hfa_exhaust: {<2xfloat>,float}(double,double,double,double,double,double,double,double,ptr:byval)
+probe_mixed: {i64,double}(i64,double)
+probe_packed: void(ptr:sret,ptr:byval)
+probe_union: i64(i64)

@@ -610,3 +610,14 @@ expression (`f(a,` and then a `let`) is kept with the arguments read. Each is st
 block's own `}` is dropped with its statement. Tests: `a_dangling_dot_keeps_its_receiver` and
 `an_unclosed_call_is_kept_with_the_arguments_read` (`crates/carrot_syntax/src/parser/mod.rs`). The typed program of such a
 tree is never run; it only answers tool queries (`spec/query.md`, QL10).
+
+### C function-pointer types (CF1)
+
+`CFunctionType = "extern" STRING "fn" "(" [ Type { "," Type } [ "," "..." ] ] ")" [ ":" Type ] ;`
+The ABI string must be `"C"`.
+
+### C record layouts (CU1–CU3)
+
+`UnionItem = [ "priv" ] "union" IDENT "repr" "(" "C" ")" "{" { FieldDecl } "}" ;`
+`union` is contextual at item start. A struct's representation clause may be
+`repr(C, packed)` or `repr(C, packed(N))`.

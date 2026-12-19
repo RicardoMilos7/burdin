@@ -10,6 +10,19 @@ use carrot_syntax::token::TokenKind;
 impl Fmt<'_> {
     pub fn ty(&mut self) -> R<D> {
         match self.kind().clone() {
+            TokenKind::Extern => {
+                let mut parts = vec![self.tok_doc(), space(), self.tok_doc(), space(), self.take(&TokenKind::Fn)?];
+                let params = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| {
+                    if f.at(&TokenKind::DotDotDot) { Ok(f.tok_doc()) } else { f.ty() }
+                })?;
+                parts.push(self.list_doc(params, false));
+                if self.at(&TokenKind::Colon) {
+                    parts.push(self.tok_doc());
+                    parts.push(space());
+                    parts.push(self.ty()?);
+                }
+                Ok(concat(parts))
+            }
             TokenKind::Ident(name) => {
                 let closure = matches!(name.as_str(), "Fn" | "FnMut" | "FnOnce") && self.nth(1) == &TokenKind::LParen;
                 if closure {

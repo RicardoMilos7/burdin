@@ -24,7 +24,7 @@ crate::codec_struct!(Derives {
     hash_method
 });
 crate::codec_struct!(FieldDef { name, ty, span, is_priv });
-crate::codec_struct!(StructDef { name, fields, repr_c, derives, drop_method, lang });
+crate::codec_struct!(StructDef { name, fields, repr_c, is_union, packed, derives, drop_method, lang });
 crate::codec_enum!(VariantShape {
     0 => Unit,
     1 => Tuple,
@@ -548,6 +548,7 @@ crate::codec_enum!(Stmt {
 });
 crate::codec_struct!(Expr { kind, ty, span });
 crate::codec_enum!(ExprKind {
+    200 => CFunction { id, external },
     0 => Unit,
     1 => Bool(f0),
     2 => Int(f0),
@@ -657,7 +658,7 @@ crate::codec_enum!(FnKind {
     1 => FnMut,
     2 => FnOnce,
 });
-crate::codec_struct!(FnSig { params, ret });
+crate::codec_struct!(FnSig { variadic, params, ret });
 crate::codec_struct!(FnSend { ok, why, sync_ok, sync_why });
 crate::codec_enum!(Ty {
     0 => Unit,

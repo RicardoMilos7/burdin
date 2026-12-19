@@ -135,12 +135,40 @@ impl Globals {
                     .as_ref()
                     .map(|r| self.resolve_type_bounded(r, self_ty, subst, bounds, module, diags))
                     .unwrap_or(Ty::Unit);
-                Ty::Fn {
-                    sig: std::sync::Arc::new(carrot_tir::FnSig { params, ret: Box::new(ret) }),
+                let c = matches!(kind, ast::FnKind::C | ast::FnKind::CVariadic);
+                if c {
+                    for p in &params {
+                        if !self.is_c_abi_value(p) {
+                            diags
+                                .error(
+                                    Code::C_ABI,
+                                    ty.span,
+                                    crate::resolve::c_abi_rejection(p, "passed through a C pointer"),
+                                )
+                                .label(ty.span, "invalid C function-pointer parameter");
+                        }
+                    }
+                    if !self.is_c_abi_value(&ret) {
+                        diags
+                            .error(
+                                Code::C_ABI,
+                                ty.span,
+                                crate::resolve::c_abi_rejection(&ret, "returned through a C pointer"),
+                            )
+                            .label(ty.span, "invalid C function-pointer result");
+                    }
+                }
+                let value = Ty::Fn {
+                    sig: std::sync::Arc::new(carrot_tir::FnSig {
+                        variadic: matches!(kind, ast::FnKind::CVariadic),
+                        params,
+                        ret: Box::new(ret),
+                    }),
                     kind: crate::generics::ast_kind(*kind),
                     borrowed: false,
                     send: carrot_tir::FnSend::unknown(),
-                }
+                };
+                if c { Ty::CPtr(Box::new(value)) } else { value }
             }
             ast::TypeKind::Path(segments) if segments.len() == 1 => {
                 self.resolve_path_segment(module, &segments[0], ty.span, self_ty, subst, bounds, diags)

@@ -6,6 +6,7 @@ use std.process
 
 use checks2.{copy_library, tail_text}
 use checks23.{ssr_tree, ssr_tree_eq}
+use checks44.c_bridge_probe
 use harness.{
     Checker,
     find_carrot,
@@ -521,6 +522,9 @@ fn check_sanitizers(_args: &List<String>): i32 {
     let mut checker = Checker.new()
     let work = temp_dir()
     let work_path = work.path().to_string()
+    if platform.as_str() == "linux" {
+        c_bridge_probe(&mut checker, root.as_str(), carrot.as_str(), work_path.as_str(), true)
+    }
     let no_removals = List<String>.new()
     let no_args = List<String>.new()
 

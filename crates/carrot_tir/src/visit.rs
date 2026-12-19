@@ -35,7 +35,8 @@ pub fn walk_block<V: Visit + ?Sized>(v: &mut V, b: &Block) {
 pub fn walk_expr<V: Visit + ?Sized>(v: &mut V, e: &Expr) {
     use ExprKind as K;
     match &e.kind {
-        K::Unit
+        K::CFunction { .. }
+        | K::Unit
         | K::Bool(_)
         | K::Int(_)
         | K::Float(_)
@@ -174,7 +175,8 @@ pub fn walk_block_mut<V: VisitMut + ?Sized>(v: &mut V, b: &mut Block) {
 pub fn walk_expr_mut<V: VisitMut + ?Sized>(v: &mut V, e: &mut Expr) {
     use ExprKind as K;
     match &mut e.kind {
-        K::Unit
+        K::CFunction { .. }
+        | K::Unit
         | K::Bool(_)
         | K::Int(_)
         | K::Float(_)

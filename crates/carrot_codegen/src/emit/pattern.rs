@@ -3,7 +3,7 @@
 use super::{Codegen, GenResult, llvm_err};
 use carrot_tir::{self as tir, Pat, Ty};
 use inkwell::IntPredicate;
-use inkwell::values::{IntValue, PointerValue};
+use inkwell::values::{BasicValue, IntValue, PointerValue};
 
 impl<'ctx, 'a> Codegen<'ctx, 'a> {
     /// Collects the paths, relative to the pattern's root, of bindings that take their value by moving it.
@@ -77,7 +77,9 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         let load_int = |cg: &mut Self| -> GenResult<IntValue<'ctx>> {
             let t = cg.llvm_ty(ty).expect("a literal pattern has a scalar type");
             let ptr = place.expect("a scalar has storage");
-            Ok(cg.builder.build_load(t, ptr, "").map_err(llvm_err)?.into_int_value())
+            let v = cg.builder.build_load(t, ptr, "").map_err(llvm_err)?;
+            v.as_instruction_value().unwrap().set_alignment(1).map_err(|e| e.to_string())?;
+            Ok(v.into_int_value())
         };
         match pat {
             Pat::Wild | Pat::Binding(..) => Ok(yes),
@@ -141,7 +143,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                     if matches!(sub, Pat::Wild | Pat::Binding(..)) {
                         continue;
                     }
-                    let p = self.builder.build_struct_gep(t.into_struct_type(), ptr, i as u32, "").map_err(llvm_err)?;
+                    let p = self.c_field_ptr(t, ptr, ty, i)?;
                     let ok = self.pat_test(sub, Some(p), &tys[i])?;
                     acc = self.builder.build_and(acc, ok, "").map_err(llvm_err)?;
                 }
@@ -298,7 +300,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
                 let (Some(ptr), Some(t)) = (place, self.llvm_ty(ty)) else { return Ok(()) };
                 let tys = self.field_tys(ty);
                 for (i, sub) in subs.iter().enumerate() {
-                    let p = self.builder.build_struct_gep(t.into_struct_type(), ptr, i as u32, "").map_err(llvm_err)?;
+                    let p = self.c_field_ptr(t, ptr, ty, i)?;
                     path.push(i);
                     self.pat_bind(sub, Some(p), &tys[i], base, path)?;
                     path.pop();
@@ -490,6 +492,7 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
     ) -> GenResult<()> {
         if let (Some(slot), Some(ptr), Some(t)) = (self.slots[id.0], place, self.llvm_ty(ty)) {
             let v = self.builder.build_load(t, ptr, "").map_err(llvm_err)?;
+            v.as_instruction_value().unwrap().set_alignment(1).map_err(|e| e.to_string())?;
             self.builder.build_store(slot, v).map_err(llvm_err)?;
         }
         self.set_initialized(id, &[]);

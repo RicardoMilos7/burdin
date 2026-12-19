@@ -290,7 +290,16 @@ mod tests {
     }
 
     fn struct_def(name: &str, fields: Vec<FieldDef>, derives: Derives, drop_method: Option<FuncId>) -> StructDef {
-        StructDef { name: name.into(), fields, repr_c: false, derives, drop_method, lang: None }
+        StructDef {
+            name: name.into(),
+            fields,
+            repr_c: false,
+            is_union: false,
+            packed: None,
+            derives,
+            drop_method,
+            lang: None,
+        }
     }
 
     fn derives(copy: bool, clone: bool) -> Derives {
@@ -380,7 +389,7 @@ mod tests {
     fn closures_own_their_record_and_are_never_copied_or_cloned() {
         let defs = TypeDefs { structs: &[].into(), enums: &[].into() };
         let closure = Ty::Fn {
-            sig: std::sync::Arc::new(crate::ty::FnSig { params: Vec::new(), ret: Box::new(Ty::Unit) }),
+            sig: std::sync::Arc::new(crate::ty::FnSig { variadic: false, params: Vec::new(), ret: Box::new(Ty::Unit) }),
             kind: crate::ty::FnKind::Fn,
             borrowed: false,
             send: crate::ty::FnSend::unknown(),

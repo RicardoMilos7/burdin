@@ -874,6 +874,8 @@ mod tests {
                 .map(|(i, ty)| FieldDef { name: i.to_string(), ty, span: Span::new(FileId(0), 0, 0), is_priv: false })
                 .collect(),
             repr_c: false,
+            is_union: false,
+            packed: None,
             derives: Default::default(),
             drop_method: None,
             lang,

@@ -271,21 +271,35 @@ impl<'a> Collector<'a> {
             Ty::Float(FloatTy::F64) => Ok(CType::Scalar("double")),
             Ty::Bool if position == Position::Field => Ok(CType::Scalar("bool")),
             Ty::CPtr(inner) => match inner.as_ref() {
+                Ty::Fn { sig, .. } => {
+                    let params = sig
+                        .params
+                        .iter()
+                        .map(|p| self.convert(p, Position::Parameter))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let ret =
+                        if *sig.ret == Ty::Unit { CType::Void } else { self.convert(&sig.ret, Position::Parameter)? };
+                    Ok(CType::Function { params, ret: Box::new(ret), variadic: sig.variadic })
+                }
                 Ty::Unit => Ok(CType::Pointer(Box::new(CType::Void))),
                 // `CChar` is `i8`: a pointer to it is C's `char *`, which is what C callers have.
                 Ty::Int(IntTy::I8) => Ok(CType::Pointer(Box::new(CType::Scalar("char")))),
                 Ty::Struct(adt) => {
                     let name = self.declare_struct(adt.id, &adt.name, false)?;
-                    Ok(CType::Pointer(Box::new(CType::Struct(name))))
+                    Ok(CType::Pointer(Box::new(if self.program.structs[adt.id].is_union {
+                        CType::Union(name)
+                    } else {
+                        CType::Struct(name)
+                    })))
                 }
                 other => {
                     let pointee = self.convert(other, Position::Pointee)?;
                     Ok(CType::Pointer(Box::new(pointee)))
                 }
             },
-            Ty::Struct(adt) if position == Position::Field => {
+            Ty::Struct(adt) => {
                 let name = self.declare_struct(adt.id, &adt.name, true)?;
-                Ok(CType::Struct(name))
+                Ok(if self.program.structs[adt.id].is_union { CType::Union(name) } else { CType::Struct(name) })
             }
             // As with pointers, an array of `i8` (`CChar`) is C's `char` array.
             Ty::Array(element, len) if position == Position::Field && **element == Ty::Int(IntTy::I8) => {
@@ -326,7 +340,13 @@ impl<'a> Collector<'a> {
                     "the struct `{name}` is held by value but is not `repr(C)`, so C cannot see its layout"
                 ));
             }
-            self.structs.push(ExportStruct { name: name.clone(), fields: Vec::new(), opaque: true });
+            self.structs.push(ExportStruct {
+                name: name.clone(),
+                fields: Vec::new(),
+                opaque: true,
+                is_union: false,
+                packed: None,
+            });
             return Ok(name);
         }
         let mut fields = Vec::new();
@@ -343,7 +363,13 @@ impl<'a> Collector<'a> {
             let converted = converted.map_err(|why| format!("the field `{}` of `{name}`: {why}", field.name))?;
             fields.push((field.name.clone(), converted));
         }
-        self.structs.push(ExportStruct { name: name.clone(), fields, opaque: false });
+        self.structs.push(ExportStruct {
+            name: name.clone(),
+            fields,
+            opaque: false,
+            is_union: definition.is_union,
+            packed: definition.packed,
+        });
         Ok(name)
     }
 }

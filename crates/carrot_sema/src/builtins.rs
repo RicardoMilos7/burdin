@@ -102,7 +102,7 @@ fn rt_sig(op: RtOp, globals: &Globals) -> Signature {
     let closure = || ParamSig {
         own: true,
         ..plain(Ty::Fn {
-            sig: std::sync::Arc::new(FnSig { params: Vec::new(), ret: Box::new(Ty::Unit) }),
+            sig: std::sync::Arc::new(FnSig { variadic: false, params: Vec::new(), ret: Box::new(Ty::Unit) }),
             kind: FnKind::FnOnce,
             borrowed: false,
             send: carrot_tir::FnSend::unknown(),
@@ -559,6 +559,7 @@ pub(crate) fn method(g: &Globals, name: &str, recv: &Ty) -> Option<(Method, Vec<
         ("__sort_by", Ty::Slice(t)) => {
             let less = Ty::Fn {
                 sig: std::sync::Arc::new(FnSig {
+                    variadic: false,
                     params: vec![
                         Ty::Ref { mutable: false, inner: t.clone() },
                         Ty::Ref { mutable: false, inner: t.clone() },

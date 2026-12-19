@@ -216,7 +216,7 @@ impl Fmt<'_> {
                 | TokenKind::Type
                 | TokenKind::Const
                 | TokenKind::Extern
-        ) || matches!(self.kind(), TokenKind::Ident(w) if w == "static")
+        ) || matches!(self.kind(), TokenKind::Ident(w) if w == "static" || w == "union")
     }
 
     fn at_test_item(&self) -> bool {
@@ -284,6 +284,7 @@ impl Fmt<'_> {
             }
             TokenKind::Fn | TokenKind::Unsafe => self.fn_decl(true, false)?,
             TokenKind::Struct => self.struct_decl()?,
+            TokenKind::Ident(word) if word == "union" => self.struct_decl()?,
             TokenKind::Enum => self.enum_decl(false)?,
             TokenKind::Error => self.enum_decl(true)?,
             TokenKind::Interface => self.interface_decl()?,
@@ -476,7 +477,15 @@ impl Fmt<'_> {
         parts.push(self.derives()?);
         if self.at_word("repr") {
             let kw = self.tok_doc();
-            let list = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| f.ident())?;
+            let list = self.delimited(&TokenKind::LParen, &TokenKind::RParen, |f| {
+                let name = f.ident()?;
+                if f.at(&TokenKind::LParen) {
+                    let args = f.delimited(&TokenKind::LParen, &TokenKind::RParen, |g| Ok(g.expr()?.doc))?;
+                    Ok(concat(vec![name, f.list_doc(args, false)]))
+                } else {
+                    Ok(name)
+                }
+            })?;
             parts.push(space());
             parts.push(kw);
             parts.push(self.list_doc(list, false));

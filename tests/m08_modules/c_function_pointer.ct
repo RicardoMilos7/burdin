@@ -1,0 +1,31 @@
+//@ run
+//@ keep-run: C function pointers cross a native ABI boundary
+//> 42
+//> 5
+//> true
+
+type Callback = extern "C" fn(i32): i32
+
+struct Table repr(C) {
+    callback: Callback,
+}
+
+extern "C" {
+    fn abs(value: i32): i32
+}
+
+extern "C" fn increment(value: i32): i32 {
+    value + 1
+}
+
+fn main() {
+    unsafe {
+        let callback: Callback = increment
+        let table = Table { callback: callback }
+        println(table.callback(41).to_string())
+        let c_function: Callback = abs
+        println(c_function(-5).to_string())
+        let null = CPtr<CVoid>.null() as Callback
+        println((null as CPtr<CVoid>).is_null().to_string())
+    }
+}

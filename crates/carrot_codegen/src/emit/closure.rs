@@ -269,6 +269,13 @@ impl<'ctx, 'a> Codegen<'ctx, 'a> {
         args: &'a [tir::Expr],
         kind: FnKind,
     ) -> GenResult<Option<BasicValueEnum<'ctx>>> {
+        if let Ty::CPtr(inner) = &callee.ty
+            && let Ty::Fn { sig, .. } = &**inner
+        {
+            let pointer = self.expr_mode(callee, Mode::Use)?;
+            let pointer = self.need(pointer, &callee.ty).into_pointer_value();
+            return self.c_call(pointer, &sig.params, &sig.ret, sig.variadic, args);
+        }
         let mode = if kind == FnKind::FnOnce { Mode::Move } else { Mode::Use };
         let callee_v = self.expr_mode(callee, mode)?;
         // An `Fn` or `FnMut` closure that is not a place (`make(4)(4)`) is borrowed by the call and owned by no

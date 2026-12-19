@@ -696,7 +696,11 @@ impl FnCx<'_> {
                 // `value orelse || ...` is a handler: the closure replaces the empty case (`issue #488`).
                 let other = if matches!(default.kind, ast::ExprKind::Closure { .. }) {
                     let expected = Ty::Fn {
-                        sig: std::sync::Arc::new(FnSig { params: Vec::new(), ret: Box::new(inner.clone()) }),
+                        sig: std::sync::Arc::new(FnSig {
+                            variadic: false,
+                            params: Vec::new(),
+                            ret: Box::new(inner.clone()),
+                        }),
                         kind: FnKind::FnOnce,
                         borrowed: false,
                         send: tir::FnSend::unknown(),
@@ -723,7 +727,11 @@ impl FnCx<'_> {
                 // `value orelse |e| ...` is a handler that receives the error (`issue #488`).
                 let other = if matches!(default.kind, ast::ExprKind::Closure { .. }) {
                     let expected = Ty::Fn {
-                        sig: std::sync::Arc::new(FnSig { params: vec![err.clone()], ret: Box::new(ok.clone()) }),
+                        sig: std::sync::Arc::new(FnSig {
+                            variadic: false,
+                            params: vec![err.clone()],
+                            ret: Box::new(ok.clone()),
+                        }),
                         kind: FnKind::FnOnce,
                         borrowed: false,
                         send: tir::FnSend::unknown(),

@@ -50,6 +50,8 @@ impl FnCx<'_> {
                     return mk(tir::ExprKind::Const(c), self.globals.const_tys[c.0].clone(), span);
                 }
                 Some(Global::Static(c)) => return self.static_place(c, span),
+                Some(Global::Extern(e)) => return self.extern_value(e, span),
+                Some(Global::Func(f)) => return self.function_value(f, span),
                 Some(_) => {
                     self.diags.error(
                         Code::TYPE_MISMATCH,
@@ -361,6 +363,11 @@ impl FnCx<'_> {
             return error_expr(span);
         };
         if let Some(base) = base {
+            if matches!(&ty, Ty::Struct(a) if self.globals.structs[a.id].is_union) {
+                self.diags.error(Code::C_ABI, span, "a union cannot use struct update (CU1)");
+                self.expr(base, None);
+                return error_expr(span);
+            }
             if variant.is_some() {
                 // A variant's fields depend on which variant the base holds (SU7).
                 self.diags.error(
@@ -375,7 +382,13 @@ impl FnCx<'_> {
             return self.struct_update(&ty, &defs, checked, base, owner, span);
         }
         let missing: Vec<&str> = defs.iter().zip(&given).filter(|(_, g)| !**g).map(|(d, _)| d.name.as_str()).collect();
-        if !missing.is_empty() {
+        let union = matches!(&ty, Ty::Struct(a) if self.globals.structs[a.id].is_union);
+        if union && checked.len() != 1 {
+            self.diags
+                .error(Code::C_ABI, span, "a union literal initializes exactly one field (CU1)")
+                .label(span, "initialize one union field");
+        }
+        if !union && !missing.is_empty() {
             self.diags.error(
                 Code::TYPE_MISMATCH,
                 span,

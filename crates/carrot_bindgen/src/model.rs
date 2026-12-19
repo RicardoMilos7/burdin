@@ -14,7 +14,11 @@ pub enum Ty {
     Named(String),
     Ptr(Box<Ty>),
     /// A C function pointer. Carrot has no function-pointer type across the C ABI, so it is a `CPtr<CVoid>` (BG6).
-    FnPtr,
+    FnPtr {
+        params: Vec<Ty>,
+        ret: Box<Ty>,
+        variadic: bool,
+    },
     Array(Box<Ty>, u64),
 }
 
@@ -26,7 +30,17 @@ impl Ty {
             Ty::Prim(name) => (*name).to_string(),
             Ty::Named(name) => name.clone(),
             Ty::Ptr(inner) => format!("CPtr<{}>", inner.carrot()),
-            Ty::FnPtr => "CPtr<CVoid>".to_string(),
+            Ty::FnPtr { params, ret, variadic } => {
+                let mut args = params.iter().map(Ty::carrot).collect::<Vec<_>>();
+                if *variadic {
+                    args.push("...".into());
+                }
+                format!(
+                    "extern \"C\" fn({}): {}",
+                    args.join(", "),
+                    if **ret == Ty::Void { "()".into() } else { ret.carrot() }
+                )
+            }
             Ty::Array(element, len) => format!("[{}; {len}]", element.carrot()),
         }
     }
@@ -54,6 +68,8 @@ pub struct Function {
 pub enum Layout {
     /// A `repr(C)` struct with the same fields: Carrot's layout equals C's.
     Natural,
+    /// A C record whose fields use a capped alignment.
+    Packed(u64),
     /// A struct of words with C's size and alignment, for a union or a struct whose layout Carrot cannot spell.
     /// `reason` says why when it is not a union.
     Bytes { reason: Option<String> },
@@ -164,13 +180,19 @@ fn render_function(function: &Function) -> String {
 
 fn render_record(record: &Record, text: &mut String) {
     let name = &record.name;
-    let derives = if record.is_copy { ": Copy" } else { "" };
+    let derives =
+        if record.is_copy && !(record.is_union && matches!(record.layout, Layout::Natural)) { ": Copy" } else { "" };
     match &record.layout {
-        Layout::Natural => {
+        Layout::Natural | Layout::Packed(_) => {
             if let Some(note) = &record.note {
                 text.push_str(&format!("// {note}\n"));
             }
-            text.push_str(&format!("struct {name}{derives} repr(C) {{\n"));
+            let kind = if record.is_union { "union" } else { "struct" };
+            let repr = match record.layout {
+                Layout::Packed(n) => format!("C, packed({n})"),
+                _ => "C".into(),
+            };
+            text.push_str(&format!("{kind} {name}{derives} repr({repr}) {{\n"));
             for field in &record.fields {
                 text.push_str(&format!("    {}: {}\n", field.name, field.ty.carrot()));
             }
@@ -260,7 +282,10 @@ mod tests {
         let text = Ty::Ptr(Box::new(Ty::Prim("CChar"))).carrot();
         assert_eq!(text, "CPtr<CChar>");
         assert_eq!(Ty::Ptr(Box::new(Ty::Void)).carrot(), "CPtr<CVoid>");
-        assert_eq!(Ty::FnPtr.carrot(), "CPtr<CVoid>");
+        assert_eq!(
+            Ty::FnPtr { params: vec![Ty::Prim("i32")], ret: Box::new(Ty::Prim("i32")), variadic: false }.carrot(),
+            "extern \"C\" fn(i32): i32"
+        );
         assert_eq!(Ty::Array(Box::new(Ty::Prim("u8")), 16).carrot(), "[u8; 16]");
         assert_eq!(Ty::Ptr(Box::new(Ty::Named("Node".into()))).carrot(), "CPtr<Node>");
     }

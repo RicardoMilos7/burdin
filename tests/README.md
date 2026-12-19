@@ -426,9 +426,9 @@ unassigned, stale, or owned by a milestone that has shipped.
 | E0150 | Use of a `priv` item from another package |
 | E0160 | `?` used in a function whose return type is not `Option` or `Result` |
 | E0161 | Operation that requires `unsafe` used outside `unsafe` |
-| E0162 | Type or convention not allowed in an `extern "C"` declaration (parameters and results are integers, floats, and `CPtr`) |
+| E0162 | Type or convention not allowed in an `extern "C"` declaration (parameters and results are C-compatible scalars, function pointers, or repr(C) records; also invalid union storage or packed references) |
 | E0163 | Invalid `extern` declaration: a runtime-reserved symbol, a generic function, or a signature that conflicts with an earlier declaration of the symbol |
-| E0164 | Unsupported `repr`: only `repr(C)` exists |
+| E0164 | Unsupported C representation or packing alignment |
 | E0170 | Invalid test attribute: an unknown name, a repeated attribute, a value the attribute does not take, or `should_panic` with `should_fail` |
 | E0171 | A closure whose captures or result would outlive the storage they borrow: a second-class closure used as an owned one, a closure returning a view, or a task of `Scope.spawn` that borrows a local of the scope body or is passed by name |
 | E0172 | An invalid snapshot assertion: an inline snapshot `@"..."` anywhere but the second argument of `assert_snapshot`, or an `assert_snapshot` call that is not a value, an optional inline snapshot, and an optional `display:` given a `bool` literal |
@@ -1111,7 +1111,7 @@ illustrative fragment, the `Drop` declaration with `...`, is marked as such in d
   `.as_ptr()`, `CPtr.null()` (no arguments), and `CStr.to_string(ptr): String`. `struct Name repr(C)` has the C field
   order/padding/alignment and reports it with `Type.size()`/`Type.align()`. `extern "C"` parameters and results are
   integers, floats, and `CPtr`; `...` passes extra C-ABI arguments; `extern "C" fn` exports a Carrot function under
-  its plain symbol. Aggregates cross the ABI only through `CPtr<T>` (by value is E0162), C `_Bool` is declared `u8`,
+  its plain symbol. C-compatible `repr(C)` records cross by value (CA1–CA3), C `_Bool` is declared `u8`,
   and C `char` is `CChar`. Issues #72-#76, #489, #490; [standard library](../spec/stdlib.md);
   `m08_modules/unit/src/cptr_operations.ct`, `m08_modules/c_abi_structs.ct`, `m08_modules/c_out_parameter.ct`, `m08_modules/unit/src/cstring_clone.ct`,
   `export_c_abi`, `extern_signature.ct`, `export_c_abi_invalid.ct`.
@@ -1129,5 +1129,6 @@ These are absences, not deviations; they are listed so the next review does not 
 test currently exercises: release-mode wrapping (the runner can only skip a test in release, not change its
 expectation), out-of-range shift panics, a `main(): Result<()>` (stage 1), bounds panics for `List`/`Map`/slice
 indexing (only arrays are covered), `priv` methods, `match` on `bool` or `char`, struct patterns that omit fields,
-moving through a runtime index (E9000, assigned to Stage 1 in `spec/e9000-audit.md`), C function-pointer types and
-`union` declarations, or passing a `repr(C)` struct by value across the C ABI (E0162).
+moving through a runtime index (E9000, assigned to Stage 1 in `spec/e9000-audit.md`).
+C function pointers, union and packed layouts, aggregate ABI, foreign callbacks, and shared-library loading
+are covered by `tests/c_bridge/` (via `check_bindgen` and Linux `check_sanitizers`) and `m08_modules/c_*`.

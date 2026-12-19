@@ -646,3 +646,16 @@ E0003 IC1, RT4, CL5, CL9 · E0005 MU1, MU2, MU4 · E0100 MV2, MV5, MV8, MV9, CL6
 E0103 MV5 · E0104 MV3 · E0110 EX1 · E0111 RF3, IT1, CL7, SK1, SK3 · E0113 CV2, MU3, MU4, CL6 · E0114 CV2 · E0115 CV2 ·
 E0120 SC2, CL3 · E0121 RT3, RT3a · E0122 RT2 · E0123 RT5, CL3 · E0130 DR8, CP, CL10 · E0141 CL5, CL6 · E0161 US, CL11 ·
 E0171 CL3, CL9, CL11, SK2, SK3.
+
+## C record storage (CU)
+
+CU1. A union's Copy fields overlap completely. Reading any field requires
+unsafe; writes and one-field literals do not read the previous interpretation.
+No union field has a destructor and a union cannot implement Drop.
+
+CU3. A reference into a packed record or a union field is E0162, including nested projections.
+By-value loads and stores use alignment 1 and never form a Carrot reference.
+
+CU1 also covers field reads in union patterns. Destructuring an owned packed
+record copies or moves its fields by value using their byte offsets. Borrowed
+patterns on packed records or unions are E0162; copy the record before matching.

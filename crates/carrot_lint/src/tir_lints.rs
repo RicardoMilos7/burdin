@@ -422,7 +422,8 @@ impl An<'_> {
     fn expr(&mut self, e: &Expr, receiver_of_eager: bool) {
         use ExprKind as K;
         match &e.kind {
-            K::Unit
+            K::CFunction { .. }
+            | K::Unit
             | K::Bool(_)
             | K::Int(_)
             | K::Float(_)
@@ -700,7 +701,8 @@ impl An<'_> {
 fn invariant(e: &Expr, allocates: &mut bool) -> bool {
     use ExprKind as K;
     match &e.kind {
-        K::Unit
+        K::CFunction { .. }
+        | K::Unit
         | K::Bool(_)
         | K::Int(_)
         | K::Float(_)
