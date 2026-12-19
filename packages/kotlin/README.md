@@ -38,7 +38,7 @@ memory, disk, or networking. Don't point it at untrusted JARs.
 
 ## Kotlin → Carrot
 
-See [the JVM fixture](examples/jvm/) for a reusable binding pattern. Load the
+See [the JVM fixture](https://github.com/RicardoMilos7/carrot/tree/main/packages/kotlin/examples/jvm) for a reusable binding pattern. Load the
 locally built adapter at application startup, then let each Kotlin session own
 one native handle:
 
@@ -105,7 +105,7 @@ expired supervised deadline as `TimedOut`. Payloads remain bounded to 1 MiB,
 and typed replies to 64 nested JSON containers. The two-path raw-byte JAR
 protocol and `call` APIs are unchanged.
 
-For the other direction, the JVM-side [Runner source](jvm/src/main/kotlin/carrot/kotlin/Runner.kt)
+For the other direction, the JVM-side [Runner source](https://github.com/RicardoMilos7/carrot/blob/main/packages/kotlin/jvm/src/main/kotlin/carrot/kotlin/Runner.kt)
 uses kotlinx.serialization with an explicit, trusted compiled Carrot runner:
 
 ```kotlin
