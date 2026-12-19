@@ -1,0 +1,12 @@
+// A successful round trip must be confined to the Wasmtime runner's preopened directory.
+use std.fs
+
+fn main() {
+    fs.create_dir("nested").unwrap()
+    fs.write("nested/α.bin", [0 as u8, 255, 13, 10][0..4]).unwrap()
+    fs.rename("nested/α.bin", "nested/final.bin").unwrap()
+    let bytes = fs.read("nested/final.bin").unwrap()
+    assert_eq(bytes, List<u8>.from([0 as u8, 255, 13, 10]))
+    assert(!fs.exists("nested/α.bin"))
+    println("files")
+}

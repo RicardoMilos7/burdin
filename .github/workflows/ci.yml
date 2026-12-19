@@ -367,6 +367,38 @@ jobs:
         if: matrix.part == 'tools-build'
         run: target/carrot_test_driver check_cross
 
+      # WASI preview 1 runtime tests (#836, spec/wasm.md). Pin the release assets
+      # by version and SHA-256 so an upstream change cannot silently alter CI.
+      - name: Install pinned WASI SDK and Wasmtime
+        if: matrix.part == 'tools-build' && runner.arch == 'X64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=wasi-sdk-35.0-x86_64-linux
+          runtime=wasmtime-v51.0.2-x86_64-linux
+          install_dir="$RUNNER_TEMP/carrot-wasi"
+          mkdir -p "$install_dir"
+          cd "$install_dir"
+          curl --fail --location --silent --show-error --retry 5 --output "$sdk.tar.gz" \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/$sdk.tar.gz"
+          curl --fail --location --silent --show-error --retry 5 --output "$runtime.tar.xz" \
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.2/$runtime.tar.xz"
+          printf '%s  %s\n' \
+            92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72 "$sdk.tar.gz" \
+            e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe "$runtime.tar.xz" \
+            | sha256sum --check
+          tar -xzf "$sdk.tar.gz"
+          tar -xJf "$runtime.tar.xz"
+          {
+            echo "CARROT_CC_WASM32_WASI=$install_dir/$sdk/bin/clang"
+            echo "CARROT_SYSROOT_WASM32_WASI=$install_dir/$sdk/share/wasi-sysroot"
+            echo "CARROT_WASI_RUNNER=$install_dir/$runtime/wasmtime"
+          } >> "$GITHUB_ENV"
+
+      - name: Verify native and WASI parity
+        if: matrix.part == 'tools-build' && runner.arch == 'X64'
+        run: python3 tests/check_wasm.py --carrot target/ci/carrot
+
       # `carrot bindgen` through libclang and `carrot bindgen --export` (issues #244-#248, #475, #476, #663):
       # the golden modules, the generated code compiled and run, the wrappers built with the system C compiler,
       # and the header a C library compiles and links against.

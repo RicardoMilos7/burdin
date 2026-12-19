@@ -1,0 +1,6 @@
+use std.thread
+
+fn main() {
+    let worker = thread.spawn(|| 42) //~ E0310
+    let _ = worker
+}

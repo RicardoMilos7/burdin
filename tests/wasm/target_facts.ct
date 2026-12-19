@@ -1,0 +1,30 @@
+// The target facts must be available as constants as well as emitted values.
+const WIDTH: u32 = target.pointer_width
+const HIGH: usize = (1 as usize) << ((WIDTH - 1) as usize)
+
+struct LayoutProbe {
+    word: usize,
+    real: f64,
+}
+
+fn main() {
+    assert_eq(WIDTH, 32 as u32)
+    assert_eq(usize.MAX, 4294967295 as usize)
+    assert_eq(isize.MAX, 2147483647 as isize)
+    assert_eq(isize.MIN, -2147483648 as isize)
+    assert_eq(HIGH, 2147483648 as usize)
+    assert_eq(usize.size(), 4 as usize)
+    assert_eq(isize.align(), 4 as usize)
+    assert_eq(CPtr<i32>.size(), 4 as usize)
+    assert_eq(String.size(), 12 as usize)
+    assert_eq(LayoutProbe.size(), 16 as usize)
+    assert_eq(LayoutProbe.align(), 8 as usize)
+    assert_eq(target.triple, "wasm32-wasi")
+    assert(target.arch == target.Arch.Wasm32)
+    assert(target.os == target.Os.Wasi)
+    assert(target.family == target.Family.Wasi)
+    assert(target.env == target.Env.Wasi)
+    assert_eq(target.exe_suffix, ".wasm")
+    assert(target.endian == target.Endian.Little)
+    println("32-bit WASI")
+}

@@ -1,0 +1,6 @@
+use std.pty.PtyPair
+
+fn main() {
+    let pair = PtyPair.open() //~ E0313
+    let _ = pair
+}

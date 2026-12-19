@@ -1,0 +1,6 @@
+use std.channel.Channel
+
+fn main() {
+    let queue = Channel<i32>.bounded(1) //~ E0310
+    let _ = queue
+}

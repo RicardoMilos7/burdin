@@ -1,0 +1,8 @@
+// The same existing host directory is not implicitly available to the guest.
+use std.fs
+
+fn main() {
+    assert(fs.read("secret.txt").is_err())
+    assert(fs.write("should-not-exist", [42 as u8][0..1]).is_err())
+    println("no implicit preopen")
+}

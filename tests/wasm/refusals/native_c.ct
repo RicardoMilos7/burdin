@@ -1,0 +1,8 @@
+extern "C" {
+    fn abs(value: i32): i32
+}
+
+fn main() {
+    let result = unsafe { abs(-1) } //~ E0314
+    println("{}", result)
+}

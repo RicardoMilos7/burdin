@@ -1,0 +1,6 @@
+use std.net.TcpStream
+
+fn main() {
+    let connection = TcpStream.connect("127.0.0.1:9") //~ E0311
+    let _ = connection
+}

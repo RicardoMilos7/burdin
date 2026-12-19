@@ -1,0 +1,6 @@
+use std.task
+
+fn main() {
+    let worker = task.spawn(|| 42) //~ E0310
+    let _ = worker
+}

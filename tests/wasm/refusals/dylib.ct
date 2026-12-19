@@ -1,0 +1,6 @@
+use std.dylib.Library
+
+fn main() {
+    let library = Library.open("/example/absent.so") //~ E0313
+    let _ = library
+}

@@ -1,0 +1,10 @@
+// Reachability matters: portable code may gate a native service on target facts.
+use std.thread
+
+fn main() {
+    if target.os != target.Os.Wasi {
+        let handle = thread.spawn(|| 42)
+        let _ = handle
+    }
+    println("native branch omitted")
+}

@@ -1,0 +1,16 @@
+// WASI preview 1 monotonic time and entropy, spec/wasm.md.
+use std.random.Random
+use std.time.{Duration, Instant, sleep}
+
+fn main() {
+    let before = Instant.now()
+    sleep(Duration.from_millis(5))
+    assert(Instant.now().duration_since(before) >= Duration.from_millis(5))
+
+    // Two separately seeded streams should not repeat. Do not compare their bytes
+    // with the native run: the OS entropy source is intentionally nondeterministic.
+    let mut first = Random.from_entropy()
+    let mut second = Random.from_entropy()
+    assert((first.next_u64(), first.next_u64()) != (second.next_u64(), second.next_u64()))
+    println("clock and entropy")
+}

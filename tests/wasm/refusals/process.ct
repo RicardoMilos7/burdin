@@ -1,0 +1,7 @@
+use std.process.Command
+
+fn main() {
+    let mut command = Command.new("echo")
+    let captured = command.output() //~ E0312
+    let _ = captured
+}
