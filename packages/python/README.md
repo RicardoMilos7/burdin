@@ -118,6 +118,37 @@ carrot run --offline packages/python/examples/inbound_smoke.ct -- "$(command -v 
 
 ## Python calls Carrot
 
+### Named exports from Carrot
+
+The standard-library Python frontend in `packages/python/runtime/carrot_exports.py`
+binds the named functions in a version-1 Python export schema to its compiled
+Carrot dispatcher. Put that frontend on your Python import path and pass
+absolute paths to the runner and schema generated for a `#[python]` module:
+
+```python
+from carrot_exports import load
+
+carrot = load("/home/me/build/summary_runner", "/home/me/build/summary_exports.json")
+total = carrot.sum_values([5, 7], offset=3)
+```
+
+Calls take ordinary positional and keyword arguments. The frontend exposes the
+schema's parameter names and common Carrot types through `inspect.signature`
+and Python type annotations. Carrot validates argument types while decoding
+the request and returns standard Python numbers, strings, bools, lists, and
+dictionaries. No manually encoded JSON or adapter function is needed to call
+a generated export. Calls use a fresh subprocess with no shell, a 1 MiB JSON
+limit per direction, and a 10-second default timeout that you can override
+with `load(..., timeout=2.0)`. Timeout handling reaps the direct subprocess,
+not arbitrary descendants. Choose a trusted runner, since it executes with
+your own account's permissions.
+
+`python3 packages/python/examples/generated-exports/frontend_smoke.py` tests
+the frontend against a small stand-in dispatcher on a POSIX host. This test
+does not exercise the compiler's annotation generator itself.
+
+### Native extension with the CPython Stable ABI
+
 The Linux example builds a local [CPython Limited API](https://docs.python.org/3/c-api/stable.html)
 wheel tagged `cp310-abi3`. Its C adapter obtains a borrowed byte span using
 the Limited API, calls a small Carrot static library, copies the result to
