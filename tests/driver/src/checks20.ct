@@ -293,6 +293,12 @@ fn check_website(_args: &List<String>): i32 {
         }
     }
 
+    for route in ["errors/E0003", "lints/L0007"] {
+        if !is_file(format("{}/{}/index.html", dist_dir, route).as_str()) {
+            problems.push(format("Missing diagnostic reference route: {}/", route))
+        }
+    }
+
     let tui_rel = "dist/tui/index.html"
     let tui_path = format("{}/{}", site, tui_rel)
     if !is_file(tui_path.as_str()) {

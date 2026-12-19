@@ -10,6 +10,7 @@ struct AddArgs {
     name: Option<String>,
     path: Option<PathBuf>,
     git: Option<String>,
+    subdir: Option<String>,
     references: Vec<GitRef>,
     manifest: Option<PathBuf>,
     /// `--dev`: declare in `[dev-dependencies]` (PKG55).
@@ -45,9 +46,11 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
     };
     let source = match (args.path, args.git) {
         (Some(path), None) => Source::Path(path),
-        (None, Some(url)) => {
-            Source::Git { url, reference: args.references.into_iter().next().unwrap_or(GitRef::DefaultBranch) }
-        }
+        (None, Some(url)) => Source::Git {
+            url,
+            reference: args.references.into_iter().next().unwrap_or(GitRef::DefaultBranch),
+            subdir: args.subdir,
+        },
         (None, None) => unreachable!("parse requires `--path` or `--git`"),
         (Some(_), Some(_)) => unreachable!("parse refuses both sources"),
     };
@@ -95,6 +98,7 @@ fn parse(argv: &[String], official: &[String]) -> Result<Option<AddArgs>, String
             "-h" | "--help" => return Ok(None),
             "--path" => args.path = Some(PathBuf::from(value("a directory")?)),
             "--git" => args.git = Some(value("a repository URL")?),
+            "--subdir" => args.subdir = Some(value("a repository-relative directory")?),
             "--branch" => args.references.push(GitRef::Branch(value("a branch name")?)),
             "--tag" => args.references.push(GitRef::Tag(value("a tag name")?)),
             "--rev" => args.references.push(GitRef::Rev(value("a commit")?)),
@@ -125,6 +129,9 @@ fn parse(argv: &[String], official: &[String]) -> Result<Option<AddArgs>, String
     }
     if !args.references.is_empty() && args.git.is_none() {
         return Err("`--branch`, `--tag`, and `--rev` apply only to `--git`".to_string());
+    }
+    if args.subdir.is_some() && args.git.is_none() {
+        return Err("`--subdir` applies only to `--git`".to_string());
     }
     if args.path.is_none() && args.git.is_none() {
         match &args.name {
@@ -190,6 +197,10 @@ mod tests {
         assert_eq!(args.name.as_deref(), Some("json"));
         assert_eq!(args.git.as_deref(), Some("https://x/json.git"));
         assert_eq!(args.references, [GitRef::Tag("v1".into())]);
+        let args = parse_plain(&["alpha", "--git", "https://x/mono.git", "--tag", "v1", "--subdir", "packages/alpha"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(args.subdir.as_deref(), Some("packages/alpha"));
         let args = parse_plain(&["--path", "../lib", "--manifest-path", "app"]).unwrap().unwrap();
         assert_eq!(args.path, Some(PathBuf::from("../lib")));
         assert_eq!(args.manifest, Some(PathBuf::from("app")));
@@ -240,6 +251,8 @@ mod tests {
         assert!(parse_plain(&["--path", "a", "--git", "b"]).unwrap_err().contains("not both"));
         assert!(parse_plain(&["--git", "b", "--tag", "1", "--rev", "2"]).unwrap_err().contains("at most one"));
         assert!(parse_plain(&["--path", "a", "--branch", "main"]).unwrap_err().contains("only to `--git`"));
+        assert!(parse_plain(&["--path", "a", "--subdir", "sub"]).unwrap_err().contains("only to `--git`"));
+        assert!(parse_plain(&["--git", "b", "--subdir"]).unwrap_err().contains("repository-relative directory"));
         assert!(parse_plain(&["--path"]).unwrap_err().contains("needs a directory"));
         assert!(parse_plain(&["a", "b", "--path", "x"]).unwrap_err().contains("unexpected argument"));
         assert!(parse_plain(&["--bogus"]).unwrap_err().contains("unknown option"));

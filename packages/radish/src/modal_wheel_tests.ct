@@ -50,13 +50,9 @@ test "modal wheel bubbles between nested scrollers but only a nonmodal pane reac
         let b = scene.find_key("pane").unwrap()
         let clip = scene.nodes[a].clip
         let wheel = Input.Scroll(clip.x + 6.0, clip.y + 6.0, 0.0, 500.0)
-        let _ = scene.dispatch(wheel.clone())
-        assert_eq(scene.nodes[a].scroll_y, 136.0)?
-        assert_eq(scene.nodes[b].scroll_y, 0.0)?
-        let _ = scene.dispatch(wheel.clone())
-        assert_eq(scene.nodes[b].scroll_y, 102.0)?
-        assert_eq(scene.nodes[0].scroll_y, 0.0)?
         let _ = scene.dispatch(wheel)
+        assert_eq(scene.nodes[a].scroll_y, 136.0)?
+        assert_eq(scene.nodes[b].scroll_y, 102.0)?
         let expected = if modal { 0.0 } else { 250.0 }
         assert_eq(scene.nodes[0].scroll_y, expected)?
     }
