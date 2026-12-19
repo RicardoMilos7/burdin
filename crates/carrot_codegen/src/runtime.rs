@@ -4483,9 +4483,11 @@ impl<'ctx, 'a> Gen<'ctx, 'a> {
 
         self.b.position_at_end(report);
         self.write_const(h.write_all, 2, b"test leak: ")?;
+        let n = self.b.build_int_z_extend_or_bit_cast(n, self.i64(), "leak.count.wide").map_err(llvm_err)?;
         self.call(h.write_u64, &[i32_ty.const_int(2, false).into(), n.into()])?;
         self.write_const(h.write_all, 2, b" allocation(s) leaked, ")?;
         let b = self.b.build_load(usize_ty, bytes, "").map_err(llvm_err)?.into_int_value();
+        let b = self.b.build_int_z_extend_or_bit_cast(b, self.i64(), "leak.bytes.wide").map_err(llvm_err)?;
         self.call(h.write_u64, &[i32_ty.const_int(2, false).into(), b.into()])?;
         self.write_const(h.write_all, 2, b" byte(s)\n")?;
         // One line per leaked block, with the site the compiler recorded.
