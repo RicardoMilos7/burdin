@@ -1,0 +1,36 @@
+annotation kotlin on fn
+
+error enum ScoreError {
+    BelowZero "scores must not be negative",
+}
+
+#[kotlin]
+fn add(left: i32, right: i32): i32 {
+    left + right
+}
+
+#[kotlin]
+fn greet(name: String): String {
+    format("Hello, {}!", name)
+}
+
+#[kotlin]
+fn summarize(scores: List<i32>): Result<List<i32>, ScoreError> {
+    let mut total: i32 = 0
+    for score in scores.as_slice() {
+        if score < 0 {
+            return Result.Err(ScoreError.BelowZero)
+        }
+        total = total + score
+    }
+    Result.Ok(List<i32>.from([total, scores.len() as i32]))
+}
+
+#[kotlin]
+fn alias(name: Option<String>): Option<String> {
+    name
+}
+
+fn not_exported(): i32 {
+    42
+}

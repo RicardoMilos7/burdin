@@ -110,11 +110,30 @@ uses kotlinx.serialization with an explicit, trusted compiled Carrot runner:
 
 ```kotlin
 @kotlinx.serialization.Serializable
-data class AddArgs(val left: Long, val right: Long)
+data class AddArgs(val left: Int, val right: Int)
 
 val carrot = carrot.kotlin.Runner(java.nio.file.Path.of("/absolute/path/to/runner"))
-val sum: Long = carrot.invoke<AddArgs, Long>("add", AddArgs(20, 22))
+val sum: Int = carrot.invoke<AddArgs, Int>("add", AddArgs(20, 22))
 ```
+
+Generate the executable from annotated Carrot functions; the generator
+exposes only the selected names and writes a binding manifest with their argument
+and result types:
+
+```carrot
+annotation kotlin on fn
+
+#[kotlin]
+fn add(left: i32, right: i32): i32 { left + right }
+```
+
+Generate `main.ct` and `bindings.json` with
+`carrot interop --lang kotlin --module exports --source src/exports.ct --out generated`
+from a package with the annotated functions in `src/exports.ct`. Build the
+generated `main.ct` as the application entry point in that package. The
+argument object keys in Kotlin's DTO match the annotated Carrot parameter
+names. Use the types supported by `carrot interop` for generated exports; the
+separate typed JAR entry point supports any matching Carrot/Kotlin JSON DTO.
 
 The JVM client maps nonzero statuses to `CallException.Remote`, rejects
 invalid replies, and has a positive, configurable duration in milliseconds;
@@ -126,8 +145,8 @@ fixture was tested with Kotlin 2.2.21 and kotlinx.serialization 1.9.0):
 export KOTLINX_CORE_JAR=/absolute/path/to/kotlinx-serialization-core-jvm.jar
 export KOTLINX_JSON_JAR=/absolute/path/to/kotlinx-serialization-json-jvm.jar
 bash packages/kotlin/examples/jvm/smoke-typed-linux.sh
-# To additionally verify a runner exposing add, greet, and summarize:
-bash packages/kotlin/examples/jvm/smoke-typed-linux.sh /absolute/path/to/runner
+# Regenerate an annotation-driven runner and verify both directions:
+bash packages/kotlin/examples/jvm/smoke-annotated-linux.sh
 ```
 
 No dependency downloads happen during either smoke script.

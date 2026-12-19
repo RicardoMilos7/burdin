@@ -53,19 +53,27 @@ class Runner(private val executable: Path, private val timeoutMillis: Long = 10_
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()
-            child.outputStream.close()
             try {
+                child.outputStream.close()
                 if (!child.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) throw CallException.Timeout()
                 val code = child.exitValue()
                 if (code != 0) throw CallException.Remote(code)
             } finally {
                 // Java Process owns the direct child; this does not promise process-tree supervision.
-                if (child.isAlive) child.destroyForcibly()
+                if (child.isAlive) {
+                    child.destroyForcibly()
+                    try {
+                        child.waitFor(1, TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                }
             }
             if (!Files.isRegularFile(reply, NOFOLLOW_LINKS)) throw CallException.Protocol()
             if (Files.size(reply) > LIMIT) throw CallException.Limit()
             val bytes = Files.newInputStream(reply, NOFOLLOW_LINKS).use { it.readNBytes(LIMIT + 1) }
             if (bytes.size > LIMIT) throw CallException.Limit()
+            if (!safeJsonDepth(bytes)) throw CallException.Protocol()
             try {
                 val text = Charsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
@@ -84,4 +92,28 @@ class Runner(private val executable: Path, private val timeoutMillis: Long = 10_
             }
         }
     }
+}
+
+// Preserve container nesting limits even before the serializer sees unknown fields.
+private fun safeJsonDepth(bytes: ByteArray): Boolean {
+    var depth = 0
+    var quoted = false
+    var escaped = false
+    for (byte in bytes) {
+        val token = byte.toInt().toChar()
+        if (quoted) {
+            when {
+                escaped -> escaped = false
+                token == '\\' -> escaped = true
+                token == '"' -> quoted = false
+            }
+        } else {
+            when (token) {
+                '"' -> quoted = true
+                '{', '[' -> if (++depth > 64) return false
+                '}', ']' -> if (--depth < 0) return false
+            }
+        }
+    }
+    return depth == 0 && !quoted
 }

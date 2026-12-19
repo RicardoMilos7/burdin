@@ -15,3 +15,10 @@ tasks.register<Exec>("typedSmoke") {
     val runner = providers.gradleProperty("carrotRunner").orNull
     if (runner != null) args(runner)
 }
+
+tasks.register<Exec>("annotatedSmoke") {
+    group = "verification"
+    description = "Generate and run annotation-driven Kotlin interop with local tools."
+    workingDir = projectDir
+    commandLine("bash", "smoke-annotated-linux.sh")
+}
