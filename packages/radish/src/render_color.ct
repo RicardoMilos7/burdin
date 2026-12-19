@@ -44,18 +44,21 @@ ColorCache {
         ColorCache { limit, tiles: LruCache<u64, ColorTile>.with_limits(512, limit) }
     }
 
-    fn store(&mut self, key: u64, bitmap: ColorBitmap, phase: u32): Option<ColorTile> {
-        let width = bitmap.width + if phase == 0 { 0 } else { 1 }
-        let bytes = width * bitmap.height * 4
+    fn store(&mut self, key: u64, bitmap: ColorBitmap, phase_x: u32, phase_y: u32 = 0): Option<ColorTile> {
+        let width = bitmap.width + if phase_x == 0 { 0 } else { 1 }
+        let height = bitmap.height + if phase_y == 0 { 0 } else { 1 }
+        let bytes = width * height * 4
         if bytes > self.limit {
             return Option.None
         }
         let left = bitmap.left
         let top = bitmap.top
-        let image = if phase == 0 {
-            Image.from_raw(width as u32, bitmap.height as u32, ColorType.Rgba8, bitmap.rgba).unwrap()
+        let image = if phase_x == 0 && phase_y == 0 {
+            Image.from_raw(width as u32, height as u32, ColorType.Rgba8, bitmap.rgba).unwrap()
+        } else if phase_y == 0 {
+            shifted(&bitmap, phase_x)
         } else {
-            shifted(&bitmap, phase)
+            shifted_rows(&bitmap, width, height, phase_x, phase_y)
         }
         let tile = ColorTile { image: Shared.new(image), left, top }
         let _ = self.tiles.put_weighted(key, tile.clone(), bytes)
@@ -84,6 +87,45 @@ priv fn shifted(bitmap: &ColorBitmap, phase: u32): Image {
                     image.data[dst + i] = ((right + left + alpha / 2) / alpha) as u8
                 }
                 image.data[dst + 3] = coverage as u8
+            }
+        }
+    }
+    image
+}
+
+// Apply the same two-axis weights as the coverage shelves, but weight RGB
+// by source alpha before converting to straight RGBA. The unshifted and
+// horizontal-only color paths do not pay for the vertical filter.
+priv fn shifted_rows(bitmap: &ColorBitmap, width: usize, height: usize, phase_x: u32, phase_y: u32): Image {
+    let mut image = Image.new(width as u32, height as u32, ColorType.Rgba8).unwrap()
+    let weights = [(4 - phase_x) * (4 - phase_y), phase_x * (4 - phase_y), (4 - phase_x) * phase_y, phase_x * phase_y]
+    for y in 0..height {
+        for x in 0..width {
+            let mut alpha: u32 = 0
+            let mut red: u32 = 0
+            let mut green: u32 = 0
+            let mut blue: u32 = 0
+            for i in 0..4 {
+                let n = i as usize
+                let dx = n % 2
+                let dy = n / 2
+                let w = weights[n]
+                if w != 0 && dx <= x && dy <= y && x - dx < bitmap.width && y - dy < bitmap.height {
+                    let at = ((y - dy) * bitmap.width + x - dx) * 4
+                    let weighted = w * bitmap.rgba[at + 3] as u32
+                    alpha += weighted
+                    red += weighted * bitmap.rgba[at] as u32
+                    green += weighted * bitmap.rgba[at + 1] as u32
+                    blue += weighted * bitmap.rgba[at + 2] as u32
+                }
+            }
+            let coverage = (alpha + 8) / 16
+            if coverage > 0 {
+                let at = (y * width + x) * 4
+                image.data[at] = ((red + alpha / 2) / alpha) as u8
+                image.data[at + 1] = ((green + alpha / 2) / alpha) as u8
+                image.data[at + 2] = ((blue + alpha / 2) / alpha) as u8
+                image.data[at + 3] = coverage as u8
             }
         }
     }
@@ -135,4 +177,31 @@ test "color tiles also bound entry metadata and refresh LRU order on a hit" {
     assert(cache.tiles.contains_key(&0))?
     assert(!cache.tiles.contains_key(&1))?
     assert(cache.tiles.contains_key(&512))?
+}
+
+priv fn vertical_edge_pair(): ColorBitmap {
+    ColorBitmap {
+        width: 1,
+        height: 2,
+        left: -1,
+        top: 1,
+        rgba: List<u8>.from([255, 0, 0, 128, 0, 0, 255, 255]),
+    }
+}
+
+test "vertical color phases use alpha-weighted RGB and account for the trailing row" {
+    let mut cache = ColorCache.new(12)
+    let tile = cache.store(1, vertical_edge_pair(), 0, 2).unwrap()
+    assert_eq((tile.left, tile.top), (-1, 1))?
+    assert_eq(tile.image.get().height(), 3)?
+    assert_eq(tile.image.get().get_pixel(0, 0).unwrap(), Rgba.new(255, 0, 0, 64))?
+    assert_eq(tile.image.get().get_pixel(0, 1).unwrap(), Rgba.new(85, 0, 170, 192))?
+    assert_eq(tile.image.get().get_pixel(0, 2).unwrap(), Rgba.new(0, 0, 255, 128))?
+    assert_eq(cache.tiles.total_weight(), 12)?
+    let mut tight = ColorCache.new(8)
+    assert(tight.store(1, vertical_edge_pair(), 0, 2).is_none())?
+    assert(tight.tiles.is_empty())?
+    let both = shifted_rows(&vertical_edge_pair(), 2, 3, 2, 2)
+    assert_eq(both.get_pixel(1, 1).unwrap(), Rgba.new(85, 0, 170, 96))?
+    assert_eq(both.get_pixel(1, 2).unwrap(), Rgba.new(0, 0, 255, 64))?
 }

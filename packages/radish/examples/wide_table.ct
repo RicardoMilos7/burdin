@@ -1,0 +1,35 @@
+//! Desktop verification for keyboard/assistive resizing and horizontal table panning.
+use radish.{App, DataTable, Element, TableColumn, TableEvent, TableRow, column, run, text}
+
+priv struct Inventory {
+    table: DataTable,
+}
+
+Inventory : App<TableEvent> {
+    fn view(&self): Element<TableEvent> {
+        column([
+            text<TableEvent>("Tab to a resize grip; arrows resize the column."),
+            self.table.view_in(380.0, |event| event).key("inventory-pan"),
+        ]).padding(12.0).spacing(10.0)
+    }
+
+    fn update(&mut self, message: TableEvent) {
+        let _ = self.table.update(message)
+    }
+}
+
+fn main(): Result<()> {
+    let mut table = DataTable.new(List.from([
+            TableColumn.new("Item", 120.0),
+            TableColumn.new("Supplier", 160.0),
+            TableColumn.new("Warehouse", 180.0),
+            TableColumn.new("Quantity", 120.0),
+        ]), 156.0)
+    let _ = table.push(TableRow.new("tea", ["Tea", "Leaf", "North", "15"]))
+    let _ = table.push(TableRow.new("mugs", ["Mugs", "Clay", "South", "32"]))
+    for i in 0..12 {
+        let name = format("Stock {i}")
+        let _ = table.push(TableRow.new(name.as_str(), [name.as_str(), "Workshop", "North", "8"]))
+    }
+    run<Inventory, TableEvent>(Inventory { table }, "Wide Radish table", 420, 270)
+}

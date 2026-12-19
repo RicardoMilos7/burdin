@@ -2,13 +2,33 @@
 
 priv use std.mem
 
+priv use assets.Assets
 priv use events.Input
+priv use focus_request.{FocusRequest, ScopedFocus}
 priv use retained.Tree
 priv use tree.Element
 
 /// The model owns all durable application data. A view is an owned, passive
 /// description; only update interprets application messages.
+///
+/// ```
+/// # use radish.{App, Element, Program, text}
+/// struct Counter { count: i32 }
+/// Counter : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("Counter") }
+///     fn update(&mut self, amount: i32) { self.count += amount }
+/// }
+/// let mut program = Program<Counter, i32>.new(Counter { count: 0 }, 120.0, 60.0)
+/// program.send(3)
+/// assert_eq(program.model.count, 3)
+/// ```
 interface App<M> {
+    /// Optional app-owned image catalog. Desktop and headless runners install
+    /// it before their first frame; ordinary apps need no catalog or hook.
+    fn initial_assets(&self): Option<&Assets> {
+        Option.None
+    }
+
     fn view(&self): Element<M>
     /// Implement this for a synchronous app, or update_effect for an effectful one.
     fn update(&mut self, message: M) {}
@@ -26,7 +46,31 @@ interface App<M> {
     }
 }
 
-/// A cancellable logical-clock message, independent of OS timer precision.
+/// A queued logical-clock message. `due` is an absolute program time in
+/// milliseconds; a zero `period` means a one-shot timer. Use `Program.after`,
+/// `Program.every` or `Effect` to schedule one, not the queue fields directly.
+///
+/// ```
+/// use radish.{App, Element, Program, Timer, text}
+/// struct Counter { count: i32 }
+/// Counter : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("Pulses: {self.count}") }
+///     fn update(&mut self, value: i32) { self.count += value }
+/// }
+/// let mut program = Program<Counter, i32>.new(Counter { count: 0 }, 120.0, 60.0)
+/// let token = program.every(20, 1)
+/// let timer: &Timer<i32> = &program.timers[0]
+/// assert_eq(timer.id, token)
+/// assert_eq(timer.period, 20)
+/// program.advance(55)
+/// assert_eq(program.model.count, 1) // missed ticks coalesce
+/// assert_eq(program.timers[0].due, 60) // phase is unchanged
+/// program.advance(5)
+/// assert_eq(program.model.count, 2)
+/// assert(program.cancel(token))
+/// program.advance(100)
+/// assert_eq(program.model.count, 2)
+/// ```
 struct Timer<M> {
     id: usize,
     key: Option<String>,
@@ -36,19 +80,123 @@ struct Timer<M> {
     message: M,
 }
 
-/// One non-blocking read of a task or stream.
+/// A logical-clock sample. Elapsed time is measured since installation or
+/// the previous delivery, even when a delayed frame coalesces many ticks.
+///
+/// ```
+/// use radish.FrameTime
+/// let time = FrameTime { now_ms: 500, elapsed_ms: 500, ticks: 50 }
+/// assert_eq(time.elapsed_ms, 500)
+/// ```
+struct FrameTime : Copy, Clone, Eq, Debug {
+    now_ms: u64,
+    elapsed_ms: u64,
+    ticks: u64,
+}
+
+priv struct ClockTimer<M> {
+    id: usize,
+    key: String,
+    scope: String,
+    due: u64,
+    period: u64,
+    last: u64,
+    make: Fn(FrameTime): M,
+}
+
+/// One non-blocking read of a task or stream. `Ready` yields one message,
+/// `Pending` asks the program to try again, and `Closed` retires the source.
+///
+/// ```
+/// use radish.Poll
+/// fn describe(poll: Poll<i32>): str {
+///     match poll {
+///         Poll.Ready(_) => "received",
+///         Poll.Pending => "waiting",
+///         Poll.Closed => "finished",
+///     }
+/// }
+/// assert_eq(describe(Poll.Ready(3)), "received")
+/// assert_eq(describe(Poll.Pending), "waiting")
+/// assert_eq(describe(Poll.Closed), "finished")
+/// ```
 enum Poll<M> {
     Ready(M),
     Pending,
     Closed,
 }
 
-/// A non-blocking producer of application messages.
+/// A producer of application messages polled by the program, not a worker.
+/// Return `Poll.Pending` instead of waiting for work. A stream can be polled
+/// more than once in a frame when messages are ready and budget remains.
+///
+/// ```
+/// use radish.{App, Element, Poll, Program, Source, text}
+/// struct Total { sum: i32 }
+/// Total : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("Total: {self.sum}") }
+///     fn update(&mut self, value: i32) { self.sum += value }
+/// }
+/// struct Numbers { next: i32 }
+/// Numbers : Source<i32> {
+///     fn poll(&mut self): Poll<i32> {
+///         if self.next > 3 { return Poll.Closed }
+///         let value = self.next
+///         self.next += 1
+///         Poll.Ready(value)
+///     }
+/// }
+/// let mut program = Program<Total, i32>.new(Total { sum: 0 }, 120.0, 60.0)
+/// let source: any Source<i32> = Numbers { next: 2 }
+/// let token = program.listen(source)
+/// program.poll_sources(1)
+/// assert_eq(program.model.sum, 2)
+/// program.poll_sources(2)
+/// assert_eq(program.model.sum, 5)
+/// assert(!program.cancel(token))
+/// ```
 interface Source<M> {
     fn poll(&mut self): Poll<M>
 }
 
-/// State of a subscribed task or stream.
+/// One live nonblocking source owned by a program. `once` is true for
+/// requests that retire after the first result and false for streams.
+/// A key replaces earlier work in the same scope; a token identifies a
+/// specific live subscription. Do not poll a queued source yourself.
+///
+/// ```
+/// use radish.{App, Effect, Element, Poll, Program, Source, Subscription, text}
+/// struct ResultModel { value: i32 }
+/// ResultModel : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("Preview: {self.value}") }
+///     fn update(&mut self, value: i32) { self.value = value }
+/// }
+/// struct Preview { pending: bool, value: i32 }
+/// Preview : Source<i32> {
+///     fn poll(&mut self): Poll<i32> {
+///         if self.pending {
+///             self.pending = false
+///             return Poll.Pending
+///         }
+///         Poll.Ready(self.value)
+///     }
+/// }
+/// let mut program = Program<ResultModel, i32>.new(ResultModel { value: 0 }, 120.0, 60.0)
+/// let old: any Source<i32> = Preview { pending: true, value: 4 }
+/// program.submit(Effect<i32>.request("preview", old))
+/// let original = program.subscriptions[0].id
+/// program.poll_sources(1)
+/// assert_eq(program.model.value, 0)
+///
+/// let latest: any Source<i32> = Preview { pending: false, value: 9 }
+/// program.submit(Effect<i32>.request("preview", latest))
+/// let request: &Subscription<i32> = &program.subscriptions[0]
+/// assert(request.once && request.id != original)
+/// assert(!program.cancel(original))
+/// program.poll_sources(1)
+/// assert_eq(program.model.value, 9)
+/// assert(program.subscriptions.is_empty())
+/// ```
 struct Subscription<M> {
     id: usize,
     key: Option<String>,
@@ -57,12 +205,39 @@ struct Subscription<M> {
     source: any Source<M>,
 }
 
+/// A model's request to close its own window (`Close`) or all windows
+/// (`Quit`). The shell still applies its normal close policy. A headless
+/// `Driver` can observe the request without closing anything.
+///
+/// ```
+/// use radish.{App, Driver, Effect, Element, WindowRequest, text}
+/// struct Document {}
+/// Document : App<i32> { fn view(&self): Element<i32> { text<i32>("Draft") } }
+/// let mut driver = Driver<Document, i32>.new(Document {}, 120.0, 60.0)
+/// driver.program.submit(Effect<i32>.close_window())
+/// assert_eq(driver.take_window_request(), Option.Some(WindowRequest.Close))
+/// driver.program.submit(Effect<i32>.batch([
+///     Effect<i32>.quit(),
+///     Effect<i32>.close_window(),
+/// ]))
+/// assert_eq(driver.take_window_request(), Option.Some(WindowRequest.Quit))
+/// assert(driver.take_window_request().is_none())
+/// ```
+enum WindowRequest : Copy, Clone, Eq, Debug {
+    Close,
+    Quit,
+}
+
 priv enum Operation<M> {
     Schedule(Option<String>, u64, u64, M),
+    Clock(String, u64, Fn(FrameTime): M),
     Request(Option<String>, FnOnce(): any Source<M>),
+    Stream(String, FnOnce(): any Source<M>),
     CancelTimer(String),
     CancelTask(String),
     CancelScope,
+    Window(WindowRequest),
+    Focus(FocusRequest),
 }
 
 // A scope is a path of length-prefixed UTF-8 components. Keeping the key
@@ -110,20 +285,49 @@ priv fn map_action<M, N>(action: Operation<M>, route: &Shared<Fn(M): N>): Operat
             let lift = route.get()
             Operation.Schedule(key, delay, period, lift(message))
         }
+        Operation.Clock(key, period, make) => {
+            let owner = (*route).clone()
+            let clock: Fn(FrameTime): N = |sample: FrameTime| {
+                let route = owner.get()
+                route(make(sample))
+            }
+            Operation.Clock(key, period, clock)
+        }
         Operation.Request(key, launch) => {
             let owner = (*route).clone()
             let start: FnOnce(): any Source<N> = || mapped_source(launch(), owner)
             Operation.Request(key, start)
         }
+        Operation.Stream(key, launch) => {
+            let owner = (*route).clone()
+            let start: FnOnce(): any Source<N> = || mapped_source(launch(), owner)
+            Operation.Stream(key, start)
+        }
         Operation.CancelTimer(key) => Operation.CancelTimer(key),
         Operation.CancelTask(key) => Operation.CancelTask(key),
         Operation.CancelScope => Operation.CancelScope,
+        Operation.Window(request) => Operation.Window(request),
+        Operation.Focus(request) => Operation.Focus(request),
     }
 }
 
 /// A typed description of work for the program, not a second update loop.
 /// Constructing an effect never starts a worker. Batches install in order;
 /// messages return later through the same bounded frame and clock as input.
+///
+/// ```
+/// # use radish.{App, Effect, Element, Program, text}
+/// struct Counter { count: i32 }
+/// Counter : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("Counter") }
+///     fn update(&mut self, amount: i32) { self.count += amount }
+/// }
+/// let mut program = Program<Counter, i32>.new(Counter { count: 0 }, 120.0, 60.0)
+/// program.submit(Effect<i32>.after(50, 2))
+/// assert_eq(program.model.count, 0)
+/// program.advance(50)
+/// assert_eq(program.model.count, 2)
+/// ```
 struct Effect<M> {
     priv operations: List<Scoped<M>>,
 }
@@ -138,6 +342,33 @@ Effect<M> {
         let mut effect = Effect<M>.none()
         effect.operations.push(Scoped<M> { scope: String.new(), action: operation })
         effect
+    }
+
+    /// Ask the owning shell to close this window, through its normal guard.
+    fn close_window(): Effect<M> {
+        Effect<M>.one(Operation.Window(WindowRequest.Close))
+    }
+
+    /// Ask the owning shell to close all its windows through their guards.
+    fn quit(): Effect<M> {
+        Effect<M>.one(Operation.Window(WindowRequest.Quit))
+    }
+
+    /// Focus a unique visible or scroll-revealable key after the model's view
+    /// is committed. Resolve only in the active modal scope.
+    fn focus(key: str): Effect<M> {
+        Effect<M>.one(Operation.Focus(FocusRequest.Key(Option.None, key.to_string())))
+    }
+
+    /// Focus a unique descendant of a keyed parent in the active scope.
+    /// Useful when several reusable components share the same local keys.
+    fn focus_in(parent: str, key: str): Effect<M> {
+        Effect<M>.one(Operation.Focus(FocusRequest.Key(Option.Some(parent.to_string()), key.to_string())))
+    }
+
+    /// Clear the current focus after view commit using normal focus-loss rules.
+    fn blur(): Effect<M> {
+        Effect<M>.one(Operation.Focus(FocusRequest.Blur))
     }
 
     /// Install effects in order, including nested batches. Replies may arrive in any order.
@@ -203,6 +434,18 @@ Effect<M> {
         Effect<M>.one(Operation.Schedule(Option.Some(String.from(key)), period, period, message))
     }
 
+    /// Deliver logical time on a periodic timer without replaying missed frames.
+    /// Ticks keep their original phase; elapsed time measures actual logical
+    /// advancement since the prior delivery. Shares keys/cancellation with every.
+    ///
+    /// ```
+    /// use radish.{Effect, FrameTime}
+    /// let clock = Effect<u64>.every_elapsed("playback", 16, |time: FrameTime| time.elapsed_ms)
+    /// ```
+    fn every_elapsed(key: str, milliseconds: u64, make: Fn(FrameTime): M): Effect<M> {
+        Effect<M>.one(Operation.Clock(String.from(key), milliseconds.max(1), make))
+    }
+
     /// Cancel only the named timer. Missing and already-fired keys are harmless.
     fn cancel_timer(key: str): Effect<M> {
         Effect<M>.one(Operation.CancelTimer(String.from(key)))
@@ -213,6 +456,30 @@ Effect<M> {
     fn request(key: str, source: any Source<M>): Effect<M> {
         let launch: FnOnce(): any Source<M> = || source
         Effect<M>.one(Operation.Request(Option.Some(String.from(key)), launch))
+    }
+
+    /// Subscribe to every reply of a nonblocking producer until it closes.
+    /// A key replaces either an older stream or a one-shot request in the same
+    /// scope. cancel_task/cancel_scope retire the source; map lifts each reply.
+    /// Polling uses the ordinary bounded frame budget and never blocks the UI.
+    ///
+    /// ```
+    /// use radish.{Effect, Poll, Source}
+    /// struct Numbers { next: i32 }
+    /// Numbers : Source<i32> {
+    ///     fn poll(&mut self): Poll<i32> {
+    ///         if self.next > 2 { return Poll.Closed }
+    ///         let value = self.next
+    ///         self.next += 1
+    ///         Poll.Ready(value)
+    ///     }
+    /// }
+    /// let source: any Source<i32> = Numbers { next: 0 }
+    /// let effect = Effect<i32>.stream("numbers", source)
+    /// ```
+    fn stream(key: str, source: any Source<M>): Effect<M> {
+        let launch: FnOnce(): any Source<M> = || source
+        Effect<M>.one(Operation.Stream(String.from(key), launch))
     }
 
     /// Suppress delivery. This does not forcibly interrupt a worker or undo its side effects.
@@ -243,15 +510,23 @@ Tree<M> {
             return 0
         }
         let delay = if self.animations.running() { idle.min(16) } else { idle }
-        if self.capture_id == 0 && self.hover_id != 0 {
+        if self.capture_id == 0 && self.tooltip_id != 0 {
             let elapsed = self.now_ms.saturating_sub(self.hover_since)
-            // Resolving a hovered ID may scan the tree. Skip that work after
+            // Resolving a hint target ID may scan the tree. Skip that work after
             // the deadline or when an earlier wake-up is already scheduled.
             if elapsed < self.tooltip_delay && self.tooltip_delay - elapsed < delay && self.hinted_node().is_some() {
                 return self.tooltip_delay - elapsed
             }
         }
         delay
+    }
+
+    // Preference changes can arrive before the first paint or between clocks.
+    priv fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced
+        if reduced && self.animations.running() {
+            self.advance_visual(0)
+        }
     }
 
     priv fn advance_visual(&mut self, milliseconds: u64) {
@@ -268,16 +543,32 @@ Tree<M> {
 }
 
 /// Model, view, scheduled work and frame invalidation for one window.
+///
+/// ```
+/// # use radish.{App, Element, Program, text}
+/// struct Counter { count: i32 }
+/// Counter : App<i32> {
+///     fn view(&self): Element<i32> { text<i32>("{self.count}") }
+///     fn update(&mut self, amount: i32) { self.count += amount }
+/// }
+/// let mut program = Program<Counter, i32>.new(Counter { count: 1 }, 120.0, 60.0)
+/// program.send(4)
+/// let _ = program.frame()
+/// assert_eq(program.model.count, 5)
+/// ```
 struct Program<A: App<M>, M: Clone> {
     model: A,
     tree: Tree<M>,
     view_dirty: bool,
     timers: List<Timer<M>>,
+    priv clocks: List<ClockTimer<M>>,
     subscriptions: List<Subscription<M>>,
     next_token: usize,
     priv timer_cursor: usize,
     priv source_cursor: usize,
     frames: u64,
+    priv window_request: Option<WindowRequest>,
+    priv focus_request: Option<ScopedFocus>,
 }
 
 Program<A, M>
@@ -287,7 +578,12 @@ where
 {
     /// Create the first view immediately so it can be inspected before presentation.
     fn new(model: A, width: f64, height: f64): Program<A, M> {
+        Program<A, M>.with_motion_preference(model, width, height, false)
+    }
+
+    priv fn with_motion_preference(model: A, width: f64, height: f64, reduced_motion: bool): Program<A, M> {
         let mut tree = Tree<M>.new(width, height)
+        tree.reduced_motion = reduced_motion
         let mut owner = model
         let initial = owner.init_effect()
         tree.rebuild(owner.view())
@@ -296,11 +592,14 @@ where
             tree,
             view_dirty: false,
             timers: List<Timer<M>>.new(),
+            clocks: List<ClockTimer<M>>.new(),
             subscriptions: List<Subscription<M>>.new(),
             next_token: 1,
             timer_cursor: 0,
             source_cursor: 0,
             frames: 0,
+            window_request: Option.None,
+            focus_request: Option.None,
         }
         program.submit(initial)
         program
@@ -311,6 +610,23 @@ where
         let effect = self.model.update_effect(message)
         self.view_dirty = true
         self.submit(effect)
+    }
+
+    // A stopped runner keeps its model inspectable, not its effect queue.
+    // Dropping unsubscribes sources and abandons already-started replies.
+    priv fn abandon_work(&mut self) {
+        drop(self.take_work())
+        self.timer_cursor = 0
+        self.source_cursor = 0
+    }
+
+    priv fn has_window_request(&self): bool {
+        self.window_request.is_some()
+    }
+
+    /// Consume the next coalesced window request without closing any host.
+    fn take_window_request(&mut self): Option<WindowRequest> {
+        self.window_request.take()
     }
 
     /// Route input, then interpret synthesized and direct messages in delivery order.
@@ -329,9 +645,24 @@ where
     /// Redraw at most once per presentation opportunity. False means no presentation is necessary.
     fn frame(&mut self): bool {
         self.poll_sources(64)
-        if self.view_dirty {
-            self.tree.rebuild(self.model.view())
-            self.view_dirty = false
+        // Explicit focus requests can close a transient panel without a
+        // physical input event. Settle at most one follow-up rebuild, never
+        // an unbounded reducer/view loop in a presentation opportunity.
+        for _ in 0..2 {
+            let queued = mem.take(&mut self.tree.queued)
+            for message in queued.into_iter() {
+                self.send(message)
+            }
+            let rebuild = self.view_dirty
+            if rebuild {
+                self.tree.rebuild(self.model.view())
+                self.view_dirty = false
+            }
+            if let Option.Some(pending) = self.focus_request.take() {
+                self.tree.apply_focus_request(pending.request)
+            } else if !rebuild {
+                break
+            }
         }
         if !self.tree.dirty {
             return false
@@ -357,19 +688,25 @@ where
     priv fn take_work(&mut self): EffectQueue<M> {
         EffectQueue<M> {
             timers: mem.take(&mut self.timers),
+            clocks: mem.take(&mut self.clocks),
             subscriptions: mem.take(&mut self.subscriptions),
             next_token: self.next_token,
             timer_cursor: self.timer_cursor,
             source_cursor: self.source_cursor,
+            window_request: self.window_request.take(),
+            focus_request: self.focus_request.take(),
         }
     }
 
     priv fn restore_work(&mut self, work: EffectQueue<M>) {
         self.timers = work.timers
+        self.clocks = work.clocks
         self.subscriptions = work.subscriptions
         self.next_token = work.next_token
         self.timer_cursor = work.timer_cursor
         self.source_cursor = work.source_cursor
+        self.window_request = work.window_request
+        self.focus_request = work.focus_request
     }
 
     priv fn schedule(&mut self, delay: u64, period: u64, message: M): usize {
@@ -377,6 +714,18 @@ where
         let id = work.schedule(self.tree.now_ms, delay, period, message, Option.None, String.new())
         self.restore_work(work)
         id
+    }
+
+    /// Current logical UI time in milliseconds, including time between ticks.
+    ///
+    /// ```
+    /// use radish.{App, Program}
+    /// fn milliseconds<A: App<M>, M: Clone>(program: &Program<A, M>): u64 {
+    ///     program.now_ms()
+    /// }
+    /// ```
+    fn now_ms(&self): u64 {
+        self.tree.now_ms
     }
 
     /// Post a one-shot message after the requested interval.
@@ -410,6 +759,12 @@ where
                 return true
             }
         }
+        for i in 0..self.clocks.len() {
+            if self.clocks[i].id == id {
+                let _ = self.clocks.remove(i)
+                return true
+            }
+        }
         for i in 0..self.subscriptions.len() {
             if self.subscriptions[i].id == id {
                 let _ = self.subscriptions.remove(i)
@@ -421,12 +776,19 @@ where
 
     /// Time until the next timer or background poll; never exceed the platform's idle budget.
     fn next_delay_ms(&self, idle_ms: u64): u64 {
-        if self.view_dirty || self.tree.dirty {
+        if self.window_request.is_some()
+            || self.focus_request.is_some()
+            || self.view_dirty
+            || self.tree.dirty
+            || !self.tree.queued.is_empty() {
             return 0
         }
         let mut delay = if self.subscriptions.is_empty() { idle_ms } else { idle_ms.min(16) }
         for timer in self.timers {
             delay = delay.min(timer.due.saturating_sub(self.tree.now_ms))
+        }
+        for clock in self.clocks {
+            delay = delay.min(clock.due.saturating_sub(self.tree.now_ms))
         }
         self.tree.visual_delay_ms(delay)
     }
@@ -434,7 +796,7 @@ where
     /// Advance the deterministic UI clock by a delta. Called by both the OS loop and tests.
     fn advance(&mut self, milliseconds: u64) {
         self.tree.advance_visual(milliseconds)
-        if !self.timers.is_empty() {
+        if !self.timers.is_empty() || !self.clocks.is_empty() {
             let now = self.tree.now_ms
             let mut work = self.take_work()
             let count = work.advance(now, &mut self.model, 64, |owner: &mut A, msg: M| owner.update_effect(msg))
@@ -460,37 +822,60 @@ where
 // child scopes and fair delivery cursors belong to this queue only.
 struct EffectQueue<M> {
     priv timers: List<Timer<M>>,
+    priv clocks: List<ClockTimer<M>>,
     priv subscriptions: List<Subscription<M>>,
     priv next_token: usize,
     priv timer_cursor: usize,
     priv source_cursor: usize,
+    priv window_request: Option<WindowRequest>,
+    priv focus_request: Option<ScopedFocus>,
 }
 
 EffectQueue<M> where M: Clone {
     fn new(): EffectQueue<M> {
         EffectQueue<M> {
             timers: List<Timer<M>>.new(),
+            clocks: List<ClockTimer<M>>.new(),
             subscriptions: List<Subscription<M>>.new(),
             next_token: 1,
             timer_cursor: 0,
             source_cursor: 0,
+            window_request: Option.None,
+            focus_request: Option.None,
         }
     }
 
     fn pending(&self, timers: bool): bool {
         if timers {
-            !self.timers.is_empty()
+            !self.timers.is_empty() || !self.clocks.is_empty()
         } else {
             !self.subscriptions.is_empty()
         }
     }
 
     fn next_delay_ms(&self, now: u64, idle: u64): u64 {
+        if self.window_request.is_some() || self.focus_request.is_some() {
+            return 0
+        }
         let mut delay = if self.subscriptions.is_empty() { idle } else { idle.min(16) }
         for timer in self.timers {
             delay = delay.min(timer.due.saturating_sub(now))
         }
+        for clock in self.clocks {
+            delay = delay.min(clock.due.saturating_sub(now))
+        }
         delay
+    }
+
+    priv fn take_window_request(&mut self): Option<WindowRequest> {
+        self.window_request.take()
+    }
+
+    priv fn take_focus_request(&mut self): Option<FocusRequest> {
+        if let Option.Some(pending) = self.focus_request.take() {
+            return Option.Some(pending.request)
+        }
+        Option.None
     }
 
     fn submit(&mut self, now: u64, effect: Effect<M>) {
@@ -499,15 +884,40 @@ EffectQueue<M> where M: Clone {
                 Operation.Schedule(key, delay, period, message) => {
                     let _ = self.schedule(now, delay, period, message, key, item.scope)
                 }
+                Operation.Clock(key, period, make) => {
+                    let scope = item.scope
+                    let lookup = Option.Some(key.clone())
+                    self.cancel_timer(&lookup, scope.as_str())
+                    let id = self.next_token
+                    self.next_token += 1
+                    self.clocks.push(
+                        ClockTimer<M> { id, key, scope, due: now.saturating_add(period), period, last: now, make },
+                    )
+                }
                 Operation.Request(key, launch) => {
                     if key.is_some() {
                         self.cancel_task(&key, item.scope.as_str())
                     }
                     let _ = self.attach(launch(), key, true, item.scope)
                 }
+                Operation.Stream(key, launch) => {
+                    let key = Option.Some(key)
+                    self.cancel_task(&key, item.scope.as_str())
+                    let _ = self.attach(launch(), key, false, item.scope)
+                }
                 Operation.CancelTimer(key) => { self.cancel_timer(&Option.Some(key), item.scope.as_str()) }
                 Operation.CancelTask(key) => { self.cancel_task(&Option.Some(key), item.scope.as_str()) }
                 Operation.CancelScope => { self.discard_scope(item.scope.as_str()) }
+                Operation.Focus(request) => {
+                    // Use the last requested target for this committed view.
+                    self.focus_request = Option.Some(ScopedFocus { scope: item.scope, request })
+                }
+                Operation.Window(request) => {
+                    // Coalesce identical requests; whole-app quit dominates local close.
+                    if self.window_request != Option.Some(WindowRequest.Quit) {
+                        self.window_request = Option.Some(request)
+                    }
+                }
             }
         }
     }
@@ -515,6 +925,9 @@ EffectQueue<M> where M: Clone {
     // Compact in token order. Cancellation from inside update may remove
     // many siblings of the triggering item; the pump resumes by ascending ID.
     priv fn discard_scope(&mut self, path: str) {
+        if self.focus_request.is_some_and(|pending| pending.scope.as_str().starts_with(path)) {
+            self.focus_request = Option.None
+        }
         let mut kept: usize = 0
         for i in 0..self.timers.len() {
             if !self.timers[i].scope.as_str().starts_with(path) {
@@ -525,6 +938,16 @@ EffectQueue<M> where M: Clone {
             }
         }
         self.timers.truncate(kept)
+        kept = 0
+        for i in 0..self.clocks.len() {
+            if !self.clocks[i].scope.as_str().starts_with(path) {
+                if i != kept {
+                    self.clocks.swap(kept, i)
+                }
+                kept += 1
+            }
+        }
+        self.clocks.truncate(kept)
         kept = 0
         for i in 0..self.subscriptions.len() {
             if !self.subscriptions[i].scope.as_str().starts_with(path) {
@@ -543,6 +966,15 @@ EffectQueue<M> where M: Clone {
             if same {
                 let _ = self.timers.remove(i)
                 return
+            }
+        }
+        if let Option.Some(name) = *key {
+            for i in 0..self.clocks.len() {
+                let same = self.clocks[i].key.as_str() == name.as_str() && self.clocks[i].scope.as_str() == scope
+                if same {
+                    let _ = self.clocks.remove(i)
+                    return
+                }
             }
         }
     }
@@ -589,7 +1021,7 @@ EffectQueue<M> where M: Clone {
         budget: usize,
         update: F,
     ): usize {
-        if budget == 0 || self.timers.is_empty() {
+        if budget == 0 || (self.timers.is_empty() && self.clocks.is_empty()) {
             return 0
         }
         // Only tokens live at entry are eligible this turn. A reply can
@@ -597,11 +1029,120 @@ EffectQueue<M> where M: Clone {
         let cutoff = self.next_token
         let start = self.timer_cursor
         self.timer_cursor = 0
-        let mut left = self.deliver_due(start, cutoff, budget, now, model, &update)
+        let mix_clocks = !self.clocks.is_empty()
+        let mut left = if mix_clocks {
+            self.deliver_time(start, cutoff, budget, now, model, &update)
+        } else {
+            self.deliver_due(start, cutoff, budget, now, model, &update)
+        }
         if left > 0 && start > 0 {
-            left = self.deliver_due(0, start, left, now, model, &update)
+            left = if mix_clocks {
+                self.deliver_time(0, start, left, now, model, &update)
+            } else {
+                self.deliver_due(0, start, left, now, model, &update)
+            }
         }
         budget - left
+    }
+
+    // Lower bounds by token recover independently after update() removes
+    // either list's entries. The old timer path stays unchanged when no elapsed
+    // timers exist; both kinds share the same cutoff, ID order and frame budget.
+    priv fn first_due_timer(&self, start: usize, end: usize, now: u64): Option<usize> {
+        let mut low: usize = 0
+        let mut high = self.timers.len()
+        while low < high {
+            let mid = low + (high - low) / 2
+            if self.timers[mid].id < start {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        while low < self.timers.len() && self.timers[low].id < end {
+            if self.timers[low].due <= now {
+                return Option.Some(low)
+            }
+            low += 1
+        }
+        Option.None
+    }
+    priv fn first_due_clock(&self, start: usize, end: usize, now: u64): Option<usize> {
+        let mut low: usize = 0
+        let mut high = self.clocks.len()
+        while low < high {
+            let mid = low + (high - low) / 2
+            if self.clocks[mid].id < start {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        while low < self.clocks.len() && self.clocks[low].id < end {
+            if self.clocks[low].due <= now {
+                return Option.Some(low)
+            }
+            low += 1
+        }
+        Option.None
+    }
+    priv fn deliver_time<A, F: Fn(&mut A, M): Effect<M>>(
+        &mut self,
+        start: usize,
+        end: usize,
+        budget: usize,
+        now: u64,
+        model: &mut A,
+        update: &F,
+    ): usize {
+        let mut from = start
+        let mut left = budget
+        while left > 0 {
+            let timer = self.first_due_timer(from, end, now)
+            let clock = self.first_due_clock(from, end, now)
+            let timer_id = if let Option.Some(i) = timer { self.timers[i].id } else { end }
+            let clock_id = if let Option.Some(i) = clock { self.clocks[i].id } else { end }
+            if timer_id == end && clock_id == end {
+                break
+            }
+            let id = timer_id.min(clock_id)
+            let message = if timer_id < clock_id {
+                let i = timer.unwrap()
+                let period = self.timers[i].period
+                if period == 0 {
+                    self.timers.remove(i).message
+                } else {
+                    let message = self.timers[i].message.clone()
+                    let next = period - ((now - self.timers[i].due) % period)
+                    self.timers[i].due = now.saturating_add(next)
+                    message
+                }
+            } else {
+                let i = clock.unwrap()
+                let period = self.clocks[i].period
+                let late = now - self.clocks[i].due
+                let sample = FrameTime {
+                    now_ms: now,
+                    elapsed_ms: now.saturating_sub(self.clocks[i].last),
+                    ticks: (late / period).saturating_add(1),
+                }
+                let message = self.clocks[i].make(sample)
+                if now == u64.MAX {
+                    let _ = self.clocks.remove(i)
+                } else {
+                    self.clocks[i].last = now
+                    self.clocks[i].due = now.saturating_add(period - late % period)
+                }
+                message
+            }
+            self.submit(now, update(model, message))
+            from = id + 1
+            left -= 1
+            if left == 0 {
+                self.timer_cursor = from
+            }
+        }
+        left
     }
 
     priv fn deliver_due<A, F: Fn(&mut A, M): Effect<M>>(
@@ -759,6 +1300,24 @@ Receiver<M> : Drop {
     }
 }
 
+Effect<M> where M: Send {
+    /// Subscribe to a dedicated channel using the ordinary app/runner loop.
+    /// Closing drains already queued messages; replacement or cancellation
+    /// closes the channel and discards queued replies, unblocking producers.
+    /// Do not share one channel between independent subscriptions.
+    ///
+    /// ```
+    /// # use std.channel.Channel
+    /// # use radish.Effect
+    /// let channel = Channel<i32>.bounded(8)
+    /// let effect = Effect<i32>.subscribe("updates", channel)
+    /// ```
+    fn subscribe(key: str, channel: Channel<M>): Effect<M> {
+        let source: any Source<M> = Receiver<M> { channel }
+        Effect<M>.stream(key, source)
+    }
+}
+
 Program<A, M>
 where
     A: App<M>,
@@ -777,7 +1336,20 @@ where
     }
 }
 
-/// A memoized derived value, recomputed only when the input is not equal.
+/// Cache a derived value by equality of its input key. Include all inputs
+/// that can change the result in that key. `revisions` starts at one and
+/// counts computations, not calls to `refresh`.
+///
+/// ```
+/// use radish.Derived
+/// let mut area = Derived<i32, i32>.new(3, |side| *side * *side)
+/// assert_eq(area.value, 9)
+/// assert(!area.refresh(3, |_| 0))
+/// assert_eq(area.value, 9)
+/// assert(area.refresh(4, |side| *side * *side))
+/// assert_eq(area.value, 16)
+/// assert_eq(area.revisions, 2)
+/// ```
 struct Derived<K: Eq, V> {
     key: K,
     value: V,

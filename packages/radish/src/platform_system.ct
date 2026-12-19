@@ -7,19 +7,37 @@ priv use window.WindowError
 
 priv use events.{Input, Key}
 priv use platform.{Desktop, checked, last_error}
+priv use platform_menu.valid_label
 priv use render_style.Theme
 priv use retained.Tree
 
 extern "C" {
     priv fn carrot_ui_notify(id: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
+    priv fn carrot_ui_notify_action(id: u32, command: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
     priv fn carrot_ui_preferences(id: u32): i32
     priv fn carrot_ui_set_text(id: u32, text: CPtr<CChar>): i32
     priv fn carrot_ui_text(id: u32): CPtr<CChar>
     priv fn carrot_ui_free(data: CPtr<u8>)
-    priv fn carrot_ui_set_image(id: u32, bytes: CPtr<u8>, size: usize): i32
-    priv fn carrot_ui_image(id: u32, size: CPtr<usize>): CPtr<u8>
+    priv fn carrot_ui_set_image(
+        id: u32,
+        rgba: CPtr<u8>,
+        length: usize,
+        width: i32,
+        height: i32,
+        png: CPtr<u8>,
+        png_length: usize,
+    ): i32
+    priv fn carrot_ui_image(id: u32, info: CPtr<i32>, length: CPtr<usize>): CPtr<u8>
     priv fn carrot_ui_message(id: u32, style: u32, title: CPtr<CChar>, message: CPtr<CChar>): i32
     priv fn carrot_ui_file_dialog(id: u32, request: u32, save: i32, location: CPtr<CChar>): i32
+    priv fn carrot_ui_open_multiple(
+        id: u32,
+        request: u32,
+        location: CPtr<CChar>,
+        data: CPtr<u8>,
+        size: usize,
+        count: usize,
+    ): i32
     priv fn carrot_ui_folder_dialog(id: u32, request: u32, location: CPtr<CChar>): i32
     priv fn carrot_ui_filtered_dialog(
         id: u32,
@@ -31,7 +49,19 @@ extern "C" {
         count: usize,
     ): i32
     priv fn carrot_ui_tray(id: u32, label: CPtr<CChar>, rgba: CPtr<u8>, length: usize, width: i32, height: i32): i32
+    priv fn carrot_ui_set_tray_icon(id: u32, rgba: CPtr<u8>, length: usize, width: i32, height: i32): i32
+    priv fn carrot_ui_set_tray_tooltip(id: u32, tooltip: CPtr<CChar>): i32
     priv fn carrot_ui_tray_item(id: u32, label: CPtr<CChar>, command: u32, enabled: i32): i32
+    priv fn carrot_ui_add_tray_item(
+        id: u32,
+        item: u32,
+        label: CPtr<CChar>,
+        command: u32,
+        enabled: i32,
+        checked: i32,
+    ): i32
+    priv fn carrot_ui_update_tray_item(id: u32, item: u32, label: CPtr<CChar>, enabled: i32, checked: i32): i32
+    priv fn carrot_ui_remove_tray_item(id: u32, item: u32): i32
     priv fn carrot_ui_hide_tray(id: u32)
 }
 
@@ -51,6 +81,10 @@ fn system_theme(host: &Desktop): Theme {
 
 /// Request a system notification. The OS decides whether to display it
 /// under the current application identity, permissions and quiet hours.
+/// On Windows the temporary notification icon is removed when the balloon
+/// ends, is replaced, or its owner closes. A one-minute cleanup timer also
+/// covers shell sessions that do not report the end. This never updates
+/// or removes an app tray created with `show_tray`.
 fn notify(host: &Desktop, title: str, message: str): Result<(), WindowError> {
     valid_text(title)?
     valid_text(message)?
@@ -60,6 +94,31 @@ fn notify(host: &Desktop, title: str, message: str): Result<(), WindowError> {
     let name = CString.from(title)
     let body = CString.from(message)
     checked(unsafe { carrot_ui_notify(host.id().raw as u32, name.as_ptr(), body.as_ptr()) })
+}
+
+/// Windows system notification with one optional click routed as
+/// `DesktopAction.Command(command)` to this host's service callback.
+/// A suppressed, timed-out, hidden, replaced or dismissed balloon emits
+/// nothing. Use distinct command IDs for distinct actions; opening multiple
+/// notifications for one host replaces the previous request. On other
+/// platforms use `notify` for notification without action correlation.
+fn notify_action(host: &Desktop, command: u32, title: str, message: str): Result<(), WindowError> {
+    if command == 0 || command > 65535 {
+        return Result.Err(WindowError.BackendError("Notification command must be in 1..65535".to_string()))
+    }
+    valid_text(title)?
+    valid_text(message)?
+    if title.is_empty() {
+        return Result.Err(WindowError.BackendError("Notification title cannot be empty".to_string()))
+    }
+    if os != Os.Windows {
+        return Result.Err(
+            WindowError.UnsupportedPlatform("Notification activation is only available on Windows".to_string()),
+        )
+    }
+    let name = CString.from(title)
+    let body = CString.from(message)
+    checked(unsafe { carrot_ui_notify_action(host.id().raw as u32, command, name.as_ptr(), body.as_ptr()) })
 }
 
 Tree<M> {
@@ -126,40 +185,60 @@ fn set_clipboard_text(host: &Desktop, text: str): Result<(), WindowError> {
 }
 
 priv fn encode_image(image: &images.Image): Result<List<u8>, WindowError> {
-    let encoded = if os == Os.Windows { images.encode_bmp(image) } else { images.encode_png(image) }
-    match encoded {
+    match images.encode_png(image) {
         Result.Ok(bytes) => Result.Ok(bytes),
         Result.Err(_) => Result.Err(WindowError.ClipboardError("Cannot encode clipboard image".to_string())),
     }
 }
 
-priv fn decode_image(bytes: [u8]): Result<images.Image, WindowError> {
+// The native formats: 1 is a PNG file, and 2 is RGBA8 rows from the top.
+priv fn decode_image(format: i32, width: u32, height: u32, bytes: List<u8>): Result<images.Image, WindowError> {
     let limits = images.Limits.default()
-    let decoded = if os == Os.Windows { images.decode_bmp(bytes, limits) } else { images.decode_png(bytes, limits) }
+    let decoded = match format {
+        1 => images.decode_png(bytes.as_slice(), limits),
+        _ => match limits.check(width, height, 4) {
+            Result.Ok(_) => images.Image.from_raw(width, height, images.ColorType.Rgba8, bytes),
+            Result.Err(reason) => Result.Err(reason),
+        }
+    }
     match decoded {
         Result.Ok(image) => Result.Ok(image),
         Result.Err(_) => Result.Err(WindowError.ClipboardError("Invalid clipboard image".to_string())),
     }
 }
 
-/// Publish a native image (PNG, or BMP/CF_DIB on Windows). The clipboard
-/// provider owns its copy; the model need not retain the source image.
+/// Copy an image to the OS clipboard, with its transparency. Other
+/// applications can ask for it as PNG or as the platform's bitmap format.
+/// The desktop owns its copy; the model need not retain the source image.
 fn set_clipboard_image(host: &Desktop, image: &images.Image): Result<(), WindowError> {
-    let data = encode_image(image)?
-    if data.is_empty() {
+    let pixels = image.to_rgba8()
+    if pixels.data.is_empty() {
         return Result.Err(WindowError.ClipboardError("Empty clipboard image".to_string()))
     }
-    let status = unsafe { carrot_ui_set_image(host.id().raw as u32, (&data[0]) as CPtr<u8>, data.len()) }
+    let data = encode_image(&pixels)?
+    let status = unsafe {
+        carrot_ui_set_image(
+            host.id().raw as u32,
+            (&pixels.data[0]) as CPtr<u8>,
+            pixels.data.len(),
+            pixels.width as i32,
+            pixels.height as i32,
+            (&data[0]) as CPtr<u8>,
+            data.len(),
+        )
+    }
     if status == 0 {
         return Result.Err(WindowError.ClipboardError(last_error()))
     }
     Result.Ok(())
 }
 
-/// Decode a clipboard image with the images package's standard safety limits.
+/// Read the clipboard's image with the images package's standard safety
+/// limits. A clipboard without an image, such as one with text, is an error.
 fn clipboard_image(host: &Desktop): Result<images.Image, WindowError> {
+    let mut info: [i32; 3] = [0; 3]
     let mut length: usize = 0
-    let data = unsafe { carrot_ui_image(host.id().raw as u32, &mut length as CPtr<usize>) }
+    let data = unsafe { carrot_ui_image(host.id().raw as u32, (&mut info[0]) as CPtr<i32>, &mut length as CPtr<usize>) }
     if unsafe { data.is_null() } {
         return Result.Err(WindowError.ClipboardError(last_error()))
     }
@@ -168,7 +247,7 @@ fn clipboard_image(host: &Desktop): Result<images.Image, WindowError> {
         bytes.push(unsafe { *(data + i) })
     }
     unsafe { carrot_ui_free(data) }
-    decode_image(bytes.as_slice())
+    decode_image(info[0], info[1] as u32, info[2] as u32, bytes)
 }
 
 /// Platform message box appearance.
@@ -178,7 +257,9 @@ enum MessageKind : Clone, Copy, Eq, Debug {
     Error,
 }
 
-/// Display a modal information, warning or error dialog.
+/// Display a modal information, warning or error dialog, and return after
+/// the user closes it. The title is at most 1 KiB and the message at most
+/// 64 KiB. A headless desktop records the dialog and answers at once.
 fn show_message(host: &Desktop, title: str, message: str, kind: MessageKind = MessageKind.Information): Result<
     (),
     WindowError,
@@ -188,9 +269,9 @@ fn show_message(host: &Desktop, title: str, message: str, kind: MessageKind = Me
     let name = CString.from(title)
     let body = CString.from(message)
     let style: u32 = match kind {
-        MessageKind.Information => 64,
-        MessageKind.Warning => 32,
-        MessageKind.Error => 16,
+        MessageKind.Information => 0,
+        MessageKind.Warning => 1,
+        MessageKind.Error => 2,
     }
     checked(unsafe { carrot_ui_message(host.id().raw as u32, style, name.as_ptr(), body.as_ptr()) })
 }
@@ -283,8 +364,8 @@ priv fn encode_filters(filters: [FileFilter]): Result<String, WindowError> {
 }
 
 /// Show an asynchronous platform file picker. An answer arrives as
-/// `DesktopAction.File(request, result)` on the same window. SDL uses
-/// the XDG desktop portal first on Linux, falling back to Zenity.
+/// `DesktopAction.File(request, result)` on the same window. Linux
+/// uses the XDG desktop portal.
 fn choose_file(host: &Desktop, request: u32, kind: FileDialog, location: str = ""): Result<(), WindowError> {
     valid_text(location)?
     let start = CString.from(location)
@@ -334,14 +415,43 @@ fn choose_file_filtered(
     )
 }
 
+/// Open a multi-select file chooser. The reply is
+/// `DesktopAction.FileSelection(request, result)` on the same window.
+/// No file is opened by Radish; the returned paths are owned by the app.
+fn choose_files(host: &Desktop, request: u32, location: str = ""): Result<(), WindowError> {
+    let empty: [FileFilter; 0] = []
+    choose_files_filtered(host, request, empty[0..0], location)
+}
+
+/// Open a multi-select chooser with up to 32 labeled filters. An empty
+/// list has no filter. Replies are selected paths in platform order,
+/// cancellation, or failure. An oversized selection fails as a whole
+/// (at most 256 paths and 1 MiB, including path terminators).
+fn choose_files_filtered(
+    host: &Desktop,
+    request: u32,
+    filters: [FileFilter],
+    location: str = "",
+): Result<(), WindowError> {
+    valid_text(location)?
+    let packed = encode_filters(filters)?
+    let bytes = packed.as_bytes()
+    let start = CString.from(location)
+    checked(
+        unsafe {
+            let data: CPtr<u8> = if bytes.is_empty() { CPtr.null() } else { &bytes[0] as CPtr<u8> }
+            carrot_ui_open_multiple(host.id().raw as u32, request, start.as_ptr(), data, bytes.len(), filters.len())
+        },
+    )
+}
+
 /// Ask the platform to select one folder. Call on the desktop thread.
 /// An empty location uses the platform default. The answer arrives as
 /// `DesktopAction.File(request, result)`, just like a file picker.
 /// The result does not guarantee that your app can access the directory.
 ///
-/// `UnsupportedPlatform` means the SDL library has no folder picker
-/// entry point. If SDL starts the request but cannot show a dialog,
-/// it reports `DialogResult.Failed` through the normal event.
+/// `UnsupportedPlatform` means the window backend has no folder picker.
+/// If the request starts but no dialog can be shown, it reports `DialogResult.Failed` through the normal event.
 ///
 /// ```
 /// use radish.{Desktop, choose_folder}
@@ -361,16 +471,21 @@ fn choose_folder(host: &Desktop, request: u32, location: str = ""): Result<(), W
     checked(status)
 }
 
+priv fn validate_tray_icon(icon: &images.Image): Result<(), WindowError> {
+    if icon.width == 0 || icon.height == 0 || icon.width > 1024 || icon.height > 1024 {
+        return Result.Err(WindowError.BackendError("Invalid tray icon dimensions".to_string()))
+    }
+    Result.Ok(())
+}
+
 /// Create or replace this window's system tray or status item. The icon is
 /// copied, and subsequent tray actions arrive as DesktopAction.Command.
 fn show_tray(host: &Desktop, tooltip: str, icon: &images.Image): Result<(), WindowError> {
     valid_text(tooltip)?
-    if icon.width == 0 || icon.height == 0 || icon.width > 1024 || icon.height > 1024 {
-        return Result.Err(WindowError.BackendError("Invalid tray icon dimensions".to_string()))
-    }
+    validate_tray_icon(icon)?
     let image = icon.to_rgba8()
     let tip = CString.from(tooltip)
-    checked(
+    tray_appearance_result(
         unsafe {
             carrot_ui_tray(
                 host.id().raw as u32,
@@ -384,12 +499,129 @@ fn show_tray(host: &Desktop, tooltip: str, icon: &images.Image): Result<(), Wind
     )
 }
 
+priv fn tray_appearance_result(status: i32): Result<(), WindowError> {
+    if status < 0 {
+        return Result.Err(WindowError.UnsupportedPlatform(last_error()))
+    }
+    checked(status)
+}
+
+/// Request a new image for an existing tray on the desktop thread without
+/// recreating it or changing its menu, check marks or command IDs. Ok means
+/// the update was passed to the desktop, not that the desktop displayed the image.
+fn set_tray_icon(host: &Desktop, icon: &images.Image): Result<(), WindowError> {
+    validate_tray_icon(icon)?
+    let image = icon.to_rgba8()
+    tray_appearance_result(
+        unsafe {
+            carrot_ui_set_tray_icon(
+                host.id().raw as u32,
+                (&image.data[0]) as CPtr<u8>,
+                image.data.len(),
+                image.width as i32,
+                image.height as i32,
+            )
+        },
+    )
+}
+
+/// Request a new tooltip for an existing tray on the desktop thread. Some
+/// shells may ignore tooltip updates.
+fn set_tray_tooltip(host: &Desktop, tooltip: str): Result<(), WindowError> {
+    valid_text(tooltip)?
+    let tip = CString.from(tooltip)
+    tray_appearance_result(unsafe { carrot_ui_set_tray_tooltip(host.id().raw as u32, tip.as_ptr()) })
+}
+
 /// Add a menu command to the current tray icon.
 fn tray_item(host: &Desktop, label: str, command: u32, enabled: bool = true): Result<(), WindowError> {
-    valid_text(label)?
+    validate_tray(label, command)?
     let name = CString.from(label)
     let active: i32 = if enabled { 1 } else { 0 }
     checked(unsafe { carrot_ui_tray_item(host.id().raw as u32, name.as_ptr(), command, active) })
+}
+
+priv fn validate_tray(label: str, command: u32): Result<(), WindowError> {
+    if !valid_label(label) || command == 0 || command > 65535 {
+        return Result.Err(
+            WindowError.BackendError("Expected a nonblank menu label and a command ID from 1 to 65535".to_string()),
+        )
+    }
+    Result.Ok(())
+}
+
+priv fn tray_checked(state: Option<bool>): i32 {
+    match state {
+        Option.None => -1,
+        Option.Some(true) => 1,
+        Option.Some(false) => 0,
+    }
+}
+
+/// Add a stable item to this window's tray. Set `checked` to create a
+/// checkbox, or leave it absent for a command. Activations deliver the
+/// command ID through the same `DesktopAction.Command` path as `tray_item`.
+fn add_tray_item(
+    host: &Desktop,
+    item: u32,
+    label: str,
+    command: u32,
+    enabled: bool = true,
+    checked_state: Option<bool> = Option.None,
+): Result<(), WindowError> {
+    validate_tray(label, command)?
+    let name = CString.from(label)
+    let active: i32 = if enabled { 1 } else { 0 }
+    checked(
+        unsafe {
+            carrot_ui_add_tray_item(
+                host.id().raw as u32,
+                item,
+                name.as_ptr(),
+                command,
+                active,
+                tray_checked(checked_state),
+            )
+        },
+    )
+}
+
+/// Change a stable entry without rebuilding the tray. `checked_state: None`
+/// leaves the current check mark unchanged; specifying it on a command is an error.
+fn update_tray_item(
+    host: &Desktop,
+    item: u32,
+    label: str,
+    enabled: bool = true,
+    checked_state: Option<bool> = Option.None,
+): Result<(), WindowError> {
+    validate_tray(label, item)?
+    let name = CString.from(label)
+    let active: i32 = if enabled { 1 } else { 0 }
+    checked(
+        unsafe {
+            carrot_ui_update_tray_item(host.id().raw as u32, item, name.as_ptr(), active, tray_checked(checked_state))
+        },
+    )
+}
+
+/// Remove a stable entry from this window's tray, leaving all others intact.
+fn remove_tray_item(host: &Desktop, item: u32): Result<(), WindowError> {
+    checked(unsafe { carrot_ui_remove_tray_item(host.id().raw as u32, item) })
+}
+
+test "tray item validation matches nonblank menu labels and 16-bit commands" {
+    assert(validate_tray("Preferences", 1).is_ok())?
+    assert(validate_tray("Éditer", 65535).is_ok())?
+    for label in ["", " ", "\u{2003}", "a\t", "a\n", "a\0b"] {
+        assert(validate_tray(label, 1).is_err())?
+    }
+    assert(validate_tray("Close", 0).is_err())?
+    assert(validate_tray("Close", 65536).is_err())?
+    assert_eq(
+        (tray_checked(Option.None), tray_checked(Option.Some(false)), tray_checked(Option.Some(true))),
+        (-1, 0, 1),
+    )?
 }
 
 /// Remove the tray icon early. Window teardown also removes it.
@@ -398,12 +630,14 @@ fn hide_tray(host: &Desktop) {
 }
 
 test "image clipboard codec round trips pixels and rejects non-image data" {
-    let color = images.Rgba.new(18, 30, 42, 255)
+    let color = images.Rgba.new(18, 30, 42, 77)
     let source = images.Image.filled(3, 2, color).unwrap()
     let encoded = encode_image(&source).unwrap()
-    let decoded = decode_image(encoded.as_slice()).unwrap()
-    assert_eq(decoded.to_rgba8(), source)?
-    assert(decode_image("not an image".as_bytes()).is_err())?
+    assert_eq(decode_image(1, 0, 0, encoded).unwrap().to_rgba8(), source)?
+    assert_eq(decode_image(2, 3, 2, source.data.clone()).unwrap(), source)?
+    assert(decode_image(1, 0, 0, List<u8>.from([1, 2, 3, 4])).is_err())?
+    assert(decode_image(2, 4, 2, source.data.clone()).is_err())?
+    assert(decode_image(2, 1000000, 1000000, source.data.clone()).is_err())?
     assert(valid_text("file\0name").is_err())?
 }
 
@@ -443,8 +677,7 @@ test "file filters bound each UTF-8 field and the entire list before native disp
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]
@@ -467,8 +700,7 @@ test "file filters reject a retired host and keep empty-list behavior without sh
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
 ]
 test "folder picker rejects a retired host and rejects an embedded null before dispatch" {

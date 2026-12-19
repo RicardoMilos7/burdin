@@ -2,11 +2,15 @@
 
 priv use std.sync.Shared
 
-priv use animation.Motion
-priv use events.{Input, Key, Modifiers}
+priv use animation.{Entrance, Motion}
+priv use events.{EventHandler, Key, Modifiers}
+priv use menu_mark.MenuMark
+priv use paragraph.ParagraphOptions
 priv use popover.Popover
+priv use render_canvas.WidgetSemantics
 priv use render_list.DisplayList
 priv use render_style.Style
+priv use reveal.{DeferredView, RevealSetting, with_entrance, with_reveal}
 priv use widgets.{Fit, Span}
 
 /// Optional semantic role overrides for compound controls. Selection is expressed
@@ -27,15 +31,42 @@ enum Semantic : Copy, Clone, Eq, Debug {
     SpinButton(i64, i64, i64, i64),
     MenuBar,
     MenuItem,
+    MarkedMenuItem(MenuMark),
+    /// Highlight and mark describe independent state.
+    MarkedComboOption(bool, MenuMark),
+    /// Explicit semantic metadata supplied by a custom widget.
+    Custom(WidgetSemantics),
 }
 
 Element<M> {
     /// Override a compound widget's accessible role and semantic state without
     /// changing how its underlying primitives are painted or laid out.
+    /// A SliderRange view keeps its built-in numeric semantics.
     fn semantic(self, hint: Semantic): Element<M> {
         let mut out = self
-        out.semantic_hint = hint
+        if out.slider_range().is_none() {
+            out.semantic_hint = hint
+        }
         out
+    }
+
+    priv fn command_mark(&self): Option<MenuMark> {
+        if !self.secret {
+            match self.semantic_hint {
+                Semantic.MarkedMenuItem(mark) if self.kind == Kind.Button => return Option.Some(mark),
+                Semantic.MarkedComboOption(_, mark) if self.kind == Kind.Text => return Option.Some(mark),
+                _ => {}
+            }
+        }
+        Option.None
+    }
+
+    priv fn command_gutter(&self): f64 {
+        if self.command_mark().is_some() {
+            22.0
+        } else {
+            0.0
+        }
     }
 }
 
@@ -76,6 +107,7 @@ enum Kind : Copy, Clone, Eq, Debug {
     Canvas,
     Custom,
     Spacer,
+    VectorIcon,
 }
 
 /// Cross-axis positioning. Stretch fills the available cross-axis space.
@@ -236,6 +268,9 @@ struct Element<M> {
     field_error: Option<Shared<String>>,
     placeholder: String,
     secret: bool,
+    priv show_line_numbers: bool,
+    /// A single-line value may reject a whole multi-line insertion instead of joining rows.
+    reject_line_breaks: bool,
     validator: Option<Fn(str): bool>,
     enabled: bool,
     focusable: bool,
@@ -244,10 +279,13 @@ struct Element<M> {
     live: bool,
     /// Opt-in single-line preview for plain, nonselectable labels.
     ellipsis: bool,
+    priv paragraph: Option<ParagraphOptions>,
     value: f64,
     style: Style,
     motion: Motion,
     fit_mode: Fit,
+    asset_icon: bool,
+    priv progress_indeterminate: bool,
     spans: List<Span>,
     border_width: f64,
     border_color: u32,
@@ -268,7 +306,7 @@ struct Element<M> {
     tracks: List<Track>,
     position: Option<(f64, f64)>,
     revision: Option<u64>,
-    deferred: Option<FnOnce(): List<Element<M>>>,
+    deferred: Option<FnOnce(): DeferredView<M>>,
     rtl: bool,
     stop: bool,
     /// Skip this element's own pointer hit box, not its children.
@@ -277,7 +315,7 @@ struct Element<M> {
     paint_handler: Option<Fn(&mut DisplayList, Rect, bool, bool, bool)>,
     /// Stable paint identity only for explicitly memoized custom drawing.
     paint_token: Option<Shared<u8>>,
-    event_handler: Option<Fn(Input): Option<M>>,
+    event_handler: Option<EventHandler<M>>,
     value_handler: Option<Fn(f64): M>,
     input_handler: Option<Fn(String): M>,
     accelerator: Option<(Key, Modifiers)>,
@@ -318,6 +356,8 @@ Element<M> {
             field_error: Option.None,
             placeholder: String.new(),
             secret: false,
+            show_line_numbers: false,
+            reject_line_breaks: false,
             validator: Option.None,
             enabled: true,
             focusable,
@@ -325,10 +365,13 @@ Element<M> {
             selectable: false,
             live: false,
             ellipsis: false,
+            paragraph: Option.None,
             value: 0.0,
             style: Style.new(),
             motion: Motion.None,
             fit_mode: Fit.Fill,
+            asset_icon: false,
+            progress_indeterminate: false,
             spans: List<Span>.new(),
             border_width: 0.0,
             border_color: 0,
@@ -604,6 +647,36 @@ Element<M> {
         out
     }
 
+    /// Reveal this target through its scroll ancestors after reconciliation,
+    /// without changing focus. A positive token requests on mount or change;
+    /// zero disables it. An unchanged token never fights passive wheel browsing.
+    /// Opt in to repeating after viewport/DPI resize for a persistent selection.
+    /// Requests stay inside the active modal and never pan behind a popover.
+    /// Bump an enclosing memo revision when changing a request hidden by memo.
+    /// With lazy children, chain reveal after lazy_children.
+    ///
+    /// ```
+    /// # use radish.{Tree, column, scroll, text}
+    /// let mut tree = Tree<i32>.new(120.0, 40.0)
+    /// tree.rebuild(scroll(column([text<i32>("Earlier").height(80.0), text<i32>("Latest").height(20.0).key("latest").reveal(1)])))
+    /// let target = tree.find_key("latest").unwrap()
+    /// assert_eq(tree.nodes[target].clip.height, 20.0)
+    /// ```
+    fn reveal(self, version: u64 = 1, on_resize: bool = false): Element<M> {
+        self.layout_request(RevealSetting { version, on_resize, selection_focus: false })
+    }
+
+    priv fn layout_request(self, setting: RevealSetting): Element<M> {
+        let mut out = self
+        if setting.version == 0 && out.deferred.is_none() {
+            return out
+        }
+        let earlier = out.deferred.take()
+        let deferred: FnOnce(): DeferredView<M> = || with_reveal(earlier, setting)
+        out.deferred = Option.Some(deferred)
+        out
+    }
+
     /// Mirror this layout and its descendants for right-to-left flow.
     ///
     /// ```
@@ -625,7 +698,7 @@ Element<M> {
     /// # use radish.{Align, Element, Tree, button, column, stack}
     /// let work = button("Work").on_press(1).key("work")
     /// let tools = column([button("Help").on_press(2)]).pointer_children_only()
-    /// let overlay = Element<i32> { key_name: "tools".to_string(), ..tools }
+    /// let overlay = tools.key("tools")
     /// let mut tree = Tree<i32>.new(240.0, 120.0)
     /// tree.rebuild(stack([work, overlay]).align_children(Align.Stretch))
     /// assert_eq(tree.hit_test(180.0, 80.0), tree.find_key("work"))
@@ -715,7 +788,73 @@ fn grid<M, const C: usize, const N: usize>(tracks: [Track; C], items: [Element<M
     group
 }
 
-/// Clip large content to a scrollable viewport.
+/// Stack a dynamic list vertically, with the same defaults as column.
+///
+/// ```
+/// # use radish.{column_of, text}
+/// let view = column_of(List.from([text<i32>("A"), text<i32>("B")]))
+/// assert_eq(view.children.len(), 2)
+/// ```
+fn column_of<M>(items: List<Element<M>>): Element<M> {
+    Element<M>.group(Kind.Column, items)
+}
+
+/// Arrange a dynamic list horizontally, with the same defaults as row.
+///
+/// ```
+/// # use radish.{row_of, text}
+/// let view = row_of(List.from([text<i32>("A"), text<i32>("B")]))
+/// assert_eq(view.children.len(), 2)
+/// ```
+fn row_of<M>(items: List<Element<M>>): Element<M> {
+    Element<M>.group(Kind.Row, items)
+}
+
+/// Layer a dynamic list back to front, with the same defaults as stack.
+///
+/// ```
+/// # use radish.{Element, stack_of}
+/// let view = stack_of(List<Element<i32>>.new())
+/// assert(view.children.is_empty())
+/// ```
+fn stack_of<M>(items: List<Element<M>>): Element<M> {
+    Element<M>.group(Kind.Stack, items)
+}
+
+/// Flow a dynamic list into lines, with the same defaults as wrap.
+///
+/// ```
+/// # use radish.{text, wrap_of}
+/// let view = wrap_of(List.from([text<i32>("A"), text<i32>("B")]))
+/// assert_eq(view.children.len(), 2)
+/// ```
+fn wrap_of<M>(items: List<Element<M>>): Element<M> {
+    Element<M>.group(Kind.Wrap, items)
+}
+
+/// Arrange dynamic tracks and children in a grid, with the same defaults as grid.
+///
+/// ```
+/// # use radish.{Track, grid_of, text}
+/// let view = grid_of(List.from([Track.Auto, Track.Fraction(1.0)]), List.from([text<i32>("A")]))
+/// assert_eq(view.tracks.len(), 2)
+/// ```
+fn grid_of<M>(tracks: List<Track>, items: List<Element<M>>): Element<M> {
+    let mut group = Element<M>.group(Kind.Grid, items)
+    group.tracks = tracks
+    group
+}
+
+/// Clip large content to a scrollable viewport. Overflow shows a themed track
+/// and draggable thumb on each scrollable axis. Clicking its track moves the
+/// thumb without activating controls underneath it. `pointer_children_only()`
+/// leaves the scroll surface itself transparent to pointer input.
+///
+/// With focus inside, Page Up/Down and Home/End move the nearest viewport;
+/// Shift selects horizontal scrolling, and a horizontal-only view uses that
+/// axis without Shift. Focused controls that own these keys, such as text
+/// editors, keep them. A viewport at the edge passes paging to its parent
+/// inside the active modal. Assistive actions can scroll each axis directly.
 ///
 /// ```
 /// # use radish
@@ -840,6 +979,30 @@ fn progress<M>(value: f64, label: str = ""): Element<M> {
     item
 }
 
+/// Progress without an estimated fraction, such as a request that has no
+/// total. Its segmented track is static, including under reduced motion.
+/// Supply an accessible label and optionally a separate visible status.
+/// This control does not start a timer or participate in focus navigation.
+///
+/// ```
+/// use radish.{Tree, accessibility, indeterminate_progress}
+/// let mut tree = Tree<i32>.new(160.0, 32.0)
+/// tree.rebuild(indeterminate_progress<i32>("Loading records"))
+/// assert(accessibility(&tree).nodes[0].number.is_none())
+/// ```
+fn indeterminate_progress<M>(label: str): Element<M> {
+    let mut item = Element<M>.new(Kind.Progress, label)
+    item.progress_indeterminate = true
+    item.skip_self_hit = true
+    item
+}
+
+Element<M> {
+    priv fn is_indeterminate_progress(&self): bool {
+        self.kind == Kind.Progress && self.progress_indeterminate
+    }
+}
+
 /// A flexible empty box.
 ///
 /// ```
@@ -858,6 +1021,21 @@ fn spacer<M>(): Element<M> {
 /// ```
 fn image<M>(resource: str, width: f64, height: f64): Element<M> {
     Element<M>.new(Kind.Image, resource).width(width).height(height)
+}
+
+/// Draw an alpha-mask asset in the current theme's text color. A foreground
+/// Style override can change its ink. Add `named` for a useful accessible name.
+/// Normal `image` remains untinted, and text `icon_button` is unchanged.
+///
+/// ```
+/// # use radish.icon
+/// let status = icon<i32>("sync/status", 18.0, 18.0).named("Sync status")
+/// ```
+fn icon<M>(resource: str, width: f64, height: f64): Element<M> {
+    let mut item = image<M>(resource, width, height)
+    item.asset_icon = true
+    item.fit_mode = Fit.Contain
+    item
 }
 
 Element<M> {
@@ -881,7 +1059,7 @@ Element<M> {
     }
 
     priv fn plain_preview(&self): bool {
-        self.ellipsis && self.kind == Kind.Text && !self.selectable && !self.secret
+        self.ellipsis && self.kind == Kind.Text && !self.selectable && !self.secret && self.paragraph.is_none()
     }
 
     /// Announce label changes through the accessibility bridge.
@@ -900,10 +1078,29 @@ Element<M> {
 }
 
 Element<M> {
-    /// Animate layout or style target changes for this identity. Fresh mounts start at rest.
+    /// Animate layout or style target changes for this identity. Fresh mounts
+    /// start at rest unless explicitly given an entrance with enter_from.
     fn transition(self, motion: Motion): Element<M> {
         let mut out = self
         out.motion = motion
+        out
+    }
+
+    /// Translate a newly mounted keyed subtree from a logical offset. Parent
+    /// layout keeps the final size; paint, pointer hit testing and accessibility
+    /// use the sampled position. Unkeyed elements and anchored popovers and
+    /// their descendants do not enter. Reduced motion snaps to the destination.
+    /// Pass Motion.None to skip the entrance. With lazy children, chain this
+    /// after lazy_children. On removal the node disappears immediately.
+    fn enter_from(self, x: f64, y: f64, motion: Motion): Element<M> {
+        let mut out = self
+        let entrance = Entrance.valid(x, y, motion)
+        if entrance.is_none() && out.deferred.is_none() {
+            return out
+        }
+        let earlier = out.deferred.take()
+        let deferred: FnOnce(): DeferredView<M> = || with_entrance(earlier, entrance)
+        out.deferred = Option.Some(deferred)
         out
     }
 }
@@ -914,7 +1111,12 @@ Element<M> {
     /// The builder replaces eager children and should be free of side effects.
     fn lazy_children(self, version: u64, build: FnOnce(): List<Element<M>>): Element<M> {
         let mut out = self.memo(version)
-        out.deferred = Option.Some(build)
+        let deferred: FnOnce(): DeferredView<M> = || DeferredView<M> {
+            children: Option.Some(build()),
+            reveal: Option.None,
+            entrance: Option.None,
+        }
+        out.deferred = Option.Some(deferred)
         out
     }
 }

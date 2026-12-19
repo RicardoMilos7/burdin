@@ -3,7 +3,7 @@ priv use graphics.{ColorType, Image, Paint, Path, Rgba, compare_images}
 
 priv use render_cpu.Software
 priv use render_list.{DisplayList, Scissor}
-priv use render_text.TextAtlas
+priv use render_text.{TextAtlas, TextPositioning}
 
 test "nested clips and transforms match a stored 4x3 RGBA reference" {
     let mut list = DisplayList.new(4, 3, 0x0000ffff)
@@ -152,44 +152,49 @@ test "bounded vector texture keeps path transform and clip in physical space" {
     assert_eq(img.get_pixel(10, 9).unwrap().a, 0)?
 }
 
-test "the atlas preserves positioned glyphs, shares immutable pages and never mutates old frames" {
-    let mut atlas = TextAtlas.new()
-    let mut frame = DisplayList.new(144, 48, 0)
-    frame.scale(2.0)
-    let width = atlas.text(&mut frame, "Ab A", 0.125, 16.0, 16.0, 0xe8410aff)
-    assert_eq(width, 40.0)?
-    assert_eq(atlas.glyphs(), 3)?
-    assert_eq(frame.len(), 3)?
-    assert_eq(frame.images.len(), 1)?
-    assert_eq(frame.commands[2].x - frame.commands[0].x, 60.0)?
-    assert_eq(frame.commands[0].x - frame.commands[0].x.floor(), 0.25)?
-    let mut next = DisplayList.new(144, 48, 0)
-    next.scale(2.0)
-    let _ = atlas.text(&mut next, "Ab A", 0.125, 16.0, 16.0, 0xe8410aff)
-    assert(Shared<Image>.ptr_eq(&frame.images[0], &next.images[0]))?
-    let mut changed = DisplayList.new(144, 48, 0)
-    changed.scale(2.0)
-    let _ = atlas.text(&mut changed, "Ab C", 0.125, 16.0, 16.0, 0xe8410aff)
-    assert(!Shared<Image>.ptr_eq(&frame.images[0], &changed.images[0]))?
-    let mut cpu = Software.new()
-    cpu.paint(frame)
-    let bytes = cpu.bytes()
-    let mut count: usize = 0
-    let mut i: usize = 0
-    while i < bytes.len() {
-        if bytes[i + 3] > 0 {
-            assert_eq(bytes[i], 232)?
-            assert_eq(bytes[i + 1], 65)?
-            assert_eq(bytes[i + 2], 10)?
-            count += 1
+test "the atlas preserves shaped advances and immutable pages under both horizontal policies" {
+    for policy in [TextPositioning.Snap, TextPositioning.QuarterCoverage] {
+        let mut atlas = TextAtlas.new()
+        atlas.set_text_positioning(policy)
+        let mut frame = DisplayList.new(144, 48, 0)
+        frame.scale(2.0)
+        let width = atlas.text(&mut frame, "Ab A", 0.125, 16.0, 16.0, 0xe8410aff)
+        assert_eq(width, 40.0)?
+        assert_eq(atlas.glyphs(), 3)?
+        assert_eq(frame.len(), 3)?
+        assert_eq(frame.images.len(), 1)?
+        assert_eq(frame.commands[2].x - frame.commands[0].x, 60.0)?
+        // The shaped advance is unchanged; only the default painted origin is now sharp.
+        let fraction = if policy == TextPositioning.Snap { 0.0 } else { 0.25 }
+        assert_eq(frame.commands[0].x - frame.commands[0].x.floor(), fraction)?
+        let mut next = DisplayList.new(144, 48, 0)
+        next.scale(2.0)
+        let _ = atlas.text(&mut next, "Ab A", 0.125, 16.0, 16.0, 0xe8410aff)
+        assert(Shared<Image>.ptr_eq(&frame.images[0], &next.images[0]))?
+        let mut changed = DisplayList.new(144, 48, 0)
+        changed.scale(2.0)
+        let _ = atlas.text(&mut changed, "Ab C", 0.125, 16.0, 16.0, 0xe8410aff)
+        assert(!Shared<Image>.ptr_eq(&frame.images[0], &changed.images[0]))?
+        let mut cpu = Software.new()
+        cpu.paint(frame)
+        let bytes = cpu.bytes().to_list()
+        let mut count: usize = 0
+        let mut i: usize = 0
+        while i < bytes.len() {
+            if bytes[i + 3] > 0 {
+                assert_eq(bytes[i], 232)?
+                assert_eq(bytes[i + 1], 65)?
+                assert_eq(bytes[i + 2], 10)?
+                count += 1
+            }
+            i += 4
         }
-        i += 4
+        assert(count > 30)?
+        cpu.paint(next)
+        assert_eq(cpu.stats.drawn, 0)?
+        cpu.paint(changed)
+        assert(cpu.stats.drawn > 0)?
     }
-    assert(count > 30)?
-    cpu.paint(next)
-    assert_eq(cpu.stats.drawn, 0)?
-    cpu.paint(changed)
-    assert(cpu.stats.drawn > 0)?
 }
 
 test "multiple labels can share one frozen page and clipped lines need no mask" {
@@ -587,8 +592,9 @@ priv fn phase_alpha(atlas: &mut TextAtlas, offset: f64, scale: f64): List<u8> {
     cpu.bytes().to_list()
 }
 
-test "fractional glyphs shift coverage in quarter pixels, including translated and clipped origins" {
+test "explicit legacy quarter coverage retains translated and clipped interpolation" {
     let mut atlas = TextAtlas.new()
+    atlas.set_text_positioning(TextPositioning.QuarterCoverage)
     let baseline = phase_alpha(&mut atlas, 0.0, 1.0)
     for quarter in -3..5 {
         let shifted = phase_alpha(&mut atlas, (quarter as f64) / 4.0, 1.25)

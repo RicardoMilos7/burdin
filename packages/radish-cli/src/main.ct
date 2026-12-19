@@ -1,0 +1,223 @@
+priv use std.process
+
+priv use args.{Arg, Args, Command, Positional, Subcommand}
+
+priv use distribution.{ArchiveBuilt, package_deb, package_stage}
+priv use project_distribution.{package_project, package_project_deb}
+priv use staging.stage_project
+priv use verified.verify_stage
+
+priv struct VerifyArgs : Args, Deserialize {
+    #[Positional(help: "Verified locally; this directory is not modified")] stage: String,
+    #[Arg(long: "sha256", value_name: "DIGEST", help: "Independently saved bundle.json SHA-256")]
+    sha256: Option<String>,
+}
+
+priv struct ArchiveArgs : Args, Deserialize {
+    #[Positional(help: "Existing local stage; this directory is not modified")] stage: String,
+    #[Positional(help: "Existing output directory outside the stage")] output_dir: String,
+    #[Arg(long: "sha256", value_name: "DIGEST", help: "Independently saved bundle.json SHA-256")]
+    sha256: Option<String>,
+}
+
+priv struct DebArgs : Args, Deserialize {
+    #[Positional(help: "Existing verified Linux stage; not modified")] stage: String,
+    #[Positional(help: "Existing output directory outside the stage")] output_dir: String,
+    #[Arg(value_name: "CONTACT", help: "Debian maintainer as Name <email>")] maintainer: String,
+    #[Arg(value_name: "RELATION", help: "Literal Debian dependency; repeatable")] depends: List<String>,
+    #[Arg(long: "sha256", value_name: "DIGEST", help: "Independently saved bundle.json SHA-256")]
+    sha256: Option<String>,
+}
+
+priv struct StageArgs : Args, Deserialize {
+    #[Positional(help: "Local application carrot.toml")] manifest: String,
+    #[Positional(help: "New directory for staging")] output: String,
+    #[Arg(
+        value_name: "TARGET",
+        choices: "linux-x86_64,linux-aarch64,macos-x86_64,macos-aarch64,windows-x86_64,windows-aarch64",
+        help: "Prebuilt app target",
+    )]
+    target: String,
+    #[Arg(value_name: "FILE", help: "Local prebuilt executable (not launched)")] executable: String,
+}
+
+priv enum DistFormat : Deserialize {
+    Archive,
+    Deb,
+}
+
+priv struct DistArgs : Args, Deserialize {
+    #[Positional(help: "Local application carrot.toml")] manifest: String,
+    #[Positional(help: "Existing directory to receive the package")] output_dir: String,
+    #[Arg(
+        value_name: "TARGET",
+        choices: "linux-x86_64,linux-aarch64,macos-x86_64,macos-aarch64,windows-x86_64,windows-aarch64",
+        help: "Prebuilt app target",
+    )]
+    target: String,
+    #[Arg(value_name: "FILE", help: "Local prebuilt executable (not launched)")] executable: String,
+    #[Arg(default: "archive", help: "Portable archive or unsigned Debian package")] format: DistFormat,
+    #[Arg(value_name: "CONTACT", help: "Required Debian maintainer as Name <email>")] maintainer: Option<String>,
+    #[Arg(value_name: "RELATION", help: "Literal Debian dependency; repeatable")] depends: List<String>,
+    #[Arg(long: "sha256", value_name: "DIGEST", help: "Independently saved bundle.json SHA-256")]
+    sha256: Option<String>,
+}
+
+priv enum RadishCommand : Args, Deserialize {
+    #[Command(about: "Check a staged directory without launching the app or its providers")] Verify(VerifyArgs),
+    #[Command(about: "Make a portable archive from a verified local stage")] Archive(ArchiveArgs),
+    #[Command(about: "Make an unsigned Debian package from a verified Linux stage")] Deb(DebArgs),
+    #[Command(about: "Stage a prebuilt desktop app from carrot.toml (Linux host)")] Stage(StageArgs),
+    #[Command(about: "Package a prebuilt desktop app from carrot.toml (Linux host)")] Dist(DistArgs),
+}
+
+#[Command(name: "radish", version: "0.1.0", about: "Offline Radish distribution tools")]
+priv struct RadishCli : Args, Deserialize {
+    #[Subcommand] command: Option<RadishCommand>,
+}
+
+fn main() {
+    let cli = RadishCli.parse_env()
+    match cli.command {
+        Option.None => print("{}", RadishCli.command().help()),
+        Option.Some(RadishCommand.Verify(options)) => verify(options),
+        Option.Some(RadishCommand.Archive(options)) => archive_stage(options),
+        Option.Some(RadishCommand.Deb(options)) => deb_stage(options),
+        Option.Some(RadishCommand.Stage(options)) => stage_local(options),
+        Option.Some(RadishCommand.Dist(options)) => dist_local(options),
+    }
+}
+
+priv fn pin_arg(pin: Option<String>): String {
+    match pin {
+        Option.None => String.new(),
+        Option.Some(value) => {
+            if value.is_empty() {
+                eprintln("radish: --sha256 needs a digest")
+                process.exit(2)
+            }
+            value
+        }
+    }
+}
+
+priv fn verify(options: VerifyArgs) {
+    let pin = pin_arg(options.sha256)
+    match verify_stage(options.stage.as_str(), pin.as_str()) {
+        Result.Ok(stage) => {
+            println("Verified {}: {} files", stage.target, stage.files.len())
+            println("bundle.json SHA-256: {}", stage.manifest_sha256)
+        }
+        Result.Err(reason) => {
+            eprintln("radish: {}", reason)
+            process.exit(1)
+        }
+    }
+}
+
+priv fn print_archive(result: ArchiveBuilt) {
+    println("Packaged: {}", result.path)
+    println("Archive SHA-256: {}", result.archive_sha256)
+    println("bundle.json SHA-256: {}", result.bundle_sha256)
+}
+
+priv fn archive_stage(options: ArchiveArgs) {
+    let pin = pin_arg(options.sha256)
+    match package_stage(options.stage.as_str(), options.output_dir.as_str(), pin.as_str()) {
+        Result.Ok(result) => print_archive(result),
+        Result.Err(reason) => {
+            eprintln("radish: {}", reason)
+            process.exit(1)
+        }
+    }
+}
+
+priv fn stage_local(options: StageArgs) {
+    match stage_project(
+        options.manifest.as_str(),
+        options.output.as_str(),
+        options.target.as_str(),
+        options.executable.as_str(),
+    ) {
+        Result.Ok(stage) => {
+            println("Staged: {}", options.output)
+            println("Entrypoint: {}", stage.entrypoint)
+            println("bundle.json SHA-256: {}", stage.manifest_sha256)
+        }
+        Result.Err(reason) => {
+            eprintln("radish: {}", reason)
+            process.exit(1)
+        }
+    }
+}
+
+priv fn dist_local(options: DistArgs) {
+    let pin = pin_arg(options.sha256)
+    let result = match options.format {
+        DistFormat.Archive => {
+            if options.maintainer.is_some() || !options.depends.is_empty() {
+                eprintln("radish: --maintainer and --depends require --format deb")
+                process.exit(2)
+            }
+            package_project(
+                options.manifest.as_str(),
+                options.output_dir.as_str(),
+                options.target.as_str(),
+                options.executable.as_str(),
+                pin.as_str(),
+            )
+        }
+        DistFormat.Deb => {
+            let maintainer =
+                options.maintainer
+                orelse {
+                    eprintln("radish: --format deb requires --maintainer")
+                    process.exit(2)
+                }
+            package_project_deb(
+                options.manifest.as_str(),
+                options.output_dir.as_str(),
+                options.target.as_str(),
+                options.executable.as_str(),
+                maintainer.as_str(),
+                options.depends.as_slice(),
+                pin.as_str(),
+            )
+        }
+    }
+    match result {
+        Result.Ok(artifact) => {
+            match options.format {
+                DistFormat.Archive => print_archive(artifact),
+                DistFormat.Deb => print_deb(artifact),
+            }
+        }
+        Result.Err(reason) => {
+            eprintln("radish: {}", reason)
+            process.exit(1)
+        }
+    }
+}
+
+priv fn deb_stage(options: DebArgs) {
+    let pin = pin_arg(options.sha256)
+    match package_deb(
+        options.stage.as_str(),
+        options.output_dir.as_str(),
+        options.maintainer.as_str(),
+        options.depends.as_slice(),
+        pin.as_str(),
+    ) {
+        Result.Ok(result) => print_deb(result),
+        Result.Err(reason) => {
+            eprintln("radish: {}", reason)
+            process.exit(1)
+        }
+    }
+}
+
+priv fn print_deb(artifact: ArchiveBuilt) {
+    println("Packaged: {}", artifact.path)
+    println("Debian package SHA-256: {}", artifact.archive_sha256)
+    println("bundle.json SHA-256: {}", artifact.bundle_sha256)
+}

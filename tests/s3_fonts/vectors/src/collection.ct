@@ -1,0 +1,135 @@
+//! Both engines must select the same indexed face; no silent first-face fallback.
+priv use std.env
+priv use std.fs
+
+priv use fonts.{Bitmap, Font, FontError, FontInfo, Hinting}
+priv use tempfile.TempDir
+
+priv fn same(a: &Font, b: &Font, text: str) {
+    let x = a.shape(text)
+    let y = b.shape(text)
+    assert_eq(x.width, y.width)
+    assert_eq(x.ascent, y.ascent)
+    assert_eq(x.descent, y.descent)
+    assert_eq(x.glyphs.len(), y.glyphs.len())
+    for i in 0..x.glyphs.len() {
+        assert_eq(x.glyphs[i].id, y.glyphs[i].id)
+        assert_eq(x.glyphs[i].cluster, y.glyphs[i].cluster)
+        assert_eq(x.glyphs[i].advance, y.glyphs[i].advance)
+        assert_eq(x.glyphs[i].x, y.glyphs[i].x)
+        assert_eq(x.glyphs[i].y, y.glyphs[i].y)
+        let left = a.rasterize(x.glyphs[i].id)
+        let right = b.rasterize(y.glyphs[i].id)
+        same_mask(&left, &right)
+    }
+}
+
+priv fn same_mask(a: &Bitmap, b: &Bitmap) {
+    assert_eq(a.width, b.width)
+    assert_eq(a.height, b.height)
+    assert_eq(a.left, b.left)
+    assert_eq(a.top, b.top)
+    assert_eq(a.coverage, b.coverage)
+}
+
+priv fn saved(): FontInfo {
+    let font = Font.from_bytes_index(embed("data/collection.ttc"), 24.0, 1).unwrap()
+    font.info()
+}
+
+priv fn check_design(font: &Font, cap: f64, x: f64, top: f64) {
+    let design = font.design_metrics()
+    // Old or minimal HarfBuzz builds may not export the optional getter.
+    if design.cap_height.is_none() {
+        assert(design.x_height.is_none())
+        assert(design.strikeout_top.is_none() && design.strikeout_thickness.is_none())
+        return
+    }
+    let scale = 24.0 / 1000.0
+    let quantum = 1.0 / 64.0
+    assert((design.cap_height.unwrap() - cap * scale).abs() <= quantum)
+    assert((design.x_height.unwrap() - x * scale).abs() <= quantum)
+    assert((design.strikeout_top.unwrap() + top * scale).abs() <= quantum)
+    assert((design.strikeout_thickness.unwrap() - 50.0 * scale).abs() <= quantum)
+}
+
+priv fn native() {
+    let latin = Font.from_bytes(embed("data/latin.ttf"), 24.0).unwrap()
+    let arabic = Font.from_bytes(embed("data/arabic.ttf"), 24.0).unwrap()
+    let first = Font.from_bytes_index(embed("data/collection.ttc"), 24.0, 0).unwrap()
+    let second = Font.from_bytes_index(embed("data/collection.ttc"), 24.0, 1).unwrap()
+    same(&first, &latin, "AV fi é")
+    same(&second, &arabic, "سلام")
+    assert(first.has_glyph('A') && !first.has_glyph('س'))
+    assert(second.has_glyph('س') && !second.has_glyph('A'))
+    let a = first.info()
+    let b = saved()
+    assert_eq(a.family_name.as_str(), "Carrot Test Latin")
+    assert_eq(b.family_name.as_str(), "Carrot Test Arabic")
+    assert_eq(a.style_name.as_str(), "Regular")
+    assert_eq(b.style_name.as_str(), "Regular")
+    assert_eq(a.face_count, 2)
+    assert_eq(b.face_count, 2)
+    assert_eq(a.face_index, 0)
+    assert_eq(b.face_index, 1)
+    assert(a.native && b.native)
+    assert_eq(b, second.info())
+    check_design(&first, 714.0, 536.0, 322.0)
+    check_design(&second, 416.0, 374.0, 224.0)
+    for source in [&first, &second] {
+        let metrics = source.metrics()
+        let run = source.shape(" ")
+        assert_eq(metrics.ascent, run.ascent)
+        assert_eq(metrics.descent, run.descent)
+        assert_eq(metrics.ascent + metrics.descent, source.line_height())
+        assert_eq(metrics.line_gap, 0.0)
+        // Both existing Noto subsets have 1000 units/em, an underline center
+        // at -125 and thickness50 as exposed by FreeType (post top edge -100).
+        assert((metrics.underline_position.unwrap() - 3.0).abs() < 0.000000001)
+        assert((metrics.underline_thickness.unwrap() - 1.2).abs() < 0.000000001)
+    }
+    for size in [13.001, 16.125, 24.0, 32.123] {
+        let font = Font.from_bytes_index(embed("data/collection.ttc"), size, 1).unwrap()
+        let effective = (size * 64.0).round() / 64.0
+        let metrics = font.metrics()
+        assert((metrics.underline_position.unwrap() - effective * 0.125).abs() < 0.000000001)
+        assert((metrics.underline_thickness.unwrap() - effective * 0.05).abs() < 0.000000001)
+    }
+    for index in [2, 65535, 65536] {
+        match Font.from_bytes_index(embed("data/collection.ttc"), 24.0, index as u32) {
+            Result.Err(reason) => assert_eq(reason, FontError.InvalidFaceIndex),
+            Result.Ok(_) => panic("an absent collection face must not become face zero"),
+        }
+    }
+    match Font.from_bytes_index(embed("data/latin.ttf"), 24.0, 1) {
+        Result.Err(reason) => assert_eq(reason, FontError.InvalidFaceIndex),
+        Result.Ok(_) => panic("single face files have only index zero"),
+    }
+    let mut family = Font.from_bytes_index(embed("data/collection.ttc"), 24.0, 0).unwrap().with_hinting(Hinting.None)
+    assert_eq(family.add_fallback_index(embed("data/collection.ttc"), 2), Result.Err(FontError.InvalidFaceIndex))
+    assert(!family.has_glyph('س'))
+    family.add_fallback_index(embed("data/collection.ttc"), 1).unwrap()
+    let id = family.shape("س").glyphs[0].id
+    assert(id >> 24 != 0)
+    let direct = arabic.with_hinting(Hinting.None)
+    same_mask(&family.rasterize(id), &direct.rasterize(direct.shape("س").glyphs[0].id))
+    assert_eq(family.info().family_name.as_str(), "Carrot Test Latin")
+    assert_eq(family.ascent(), latin.ascent())
+    check_design(&family, 714.0, 536.0, 322.0)
+
+    let dir = TempDir.new().unwrap()
+    let path = dir.join("Two Faces.ttc")
+    fs.write(path.as_str(), embed("data/collection.ttc")).unwrap()
+    let opened = Font.open_index(path.as_str(), 24.0, 1).unwrap()
+    fs.write(path.as_str(), "replaced after opening".as_bytes()).unwrap()
+    dir.close().unwrap()
+    same(&opened, &second, "سلام")
+}
+
+priv fn check_collection() {
+    match Font.from_bytes_index(embed("data/collection.ttc"), 24.0, 0) {
+        Result.Ok(_) => native(),
+        Result.Err(FontError.BackendUnavailable) => assert(env.get("CARROT_FONTS_REQUIRE_NATIVE").is_none()),
+        Result.Err(reason) => panic("committed TTC fixture failed: {reason}"),
+    }
+}

@@ -1,9 +1,11 @@
 priv use app.App
 priv use driver.Driver
 priv use events.{Input, Key, Modifiers}
-priv use platform_access.{AccessAction, Role, access_action, check_accessibility}
+priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
+priv use retained.Tree
 priv use spin_box.{SpinBox, SpinError, SpinEvent}
 priv use tree.{Element, column, text}
+priv use ui_locale.{UiLocale, UiText}
 
 priv struct Basket {
     quantity: SpinBox,
@@ -66,11 +68,81 @@ test "spin box pointer and keyboard share the same bounded fast and single-step 
     let _ = d.press(Key.PageDown, mods)
     assert_eq(d.program.model.quantity.value(), -10)?
     assert(!d.click("decrease"))?
-    let _ = d.press(Key.End, mods)
+    assert_eq(d.program.model.changes, 6)?
+    // Applications may still offer explicit bound actions without stealing
+    // the editor's Home/End navigation keys.
+    d.program.send(SpinEvent.Maximum)
     assert_eq(d.program.model.quantity.value(), 10)?
-    let _ = d.press(Key.Home, mods)
+    d.program.send(SpinEvent.Minimum)
     assert_eq(d.program.model.quantity.value(), -10)?
     assert_eq(d.program.model.changes, 8)?
+}
+
+test "spin box keeps Home and End in the editor for canonical and edited drafts" {
+    let mut d = basket()
+    assert(d.focus("value"))?
+    let id = d.find_key("value").unwrap()
+    let mods = Modifiers.none()
+    let mut extend = Modifiers.none()
+    extend.shift = true
+    let i = d.program.tree.index_of(id).unwrap()
+    // Issue #1666: focusing the canonical field, pressing Left and Home must
+    // move the caret to the start without emitting Minimum. End must move the
+    // caret to the end without emitting Maximum.
+    let _ = d.press(Key.Left, mods)
+    let _ = d.press(Key.Home, mods)
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 0)?
+    assert_eq(d.program.model.quantity.value(), 2)?
+    assert_eq(d.program.model.quantity.draft(), "2")?
+    assert_eq(d.program.model.messages, 0)?
+    let _ = d.press(Key.End, mods)
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 1)?
+    assert_eq(d.program.model.quantity.value(), 2)?
+    assert_eq(d.program.model.quantity.draft(), "2")?
+    assert_eq(d.program.model.messages, 0)?
+    let _ = d.press(Key.Left, mods)
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 0)?
+    let _ = d.press(Key.Right, mods)
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().cursor, 1)?
+    assert_eq(d.program.model.messages, 0)?
+
+    let _ = d.press(Key.Home, extend)
+    assert_eq(d.program.tree.nodes[i].editor().unwrap().selection(), (0 as usize, 1 as usize))?
+    let _ = d.type_text("-7")
+    assert_eq(d.program.model.quantity.draft(), "-7")?
+    let j = d.program.tree.index_of(id).unwrap()
+    let _ = d.press(Key.Home, mods)
+    assert_eq(d.program.tree.nodes[j].editor().unwrap().cursor, 0)?
+    let _ = d.press(Key.End, extend)
+    assert_eq(d.program.tree.nodes[j].editor().unwrap().selection(), (0 as usize, 2 as usize))?
+    let _ = d.press(Key.End, mods)
+    assert_eq(d.program.tree.nodes[j].editor().unwrap().cursor, 2)?
+    assert_eq(d.program.model.messages, 1)?
+    assert_eq(d.program.model.quantity.value(), 2)?
+    assert_eq(d.program.model.changes, 0)?
+}
+
+test "spin box blur preserves valid and invalid drafts without committing" {
+    let mut d = basket()
+    let id = d.find_key("value").unwrap()
+    for draft in ["7", "99", "-"] {
+        assert(d.focus("value"))?
+        let _ = d.press(Key.Letter('a'), command())
+        let _ = d.type_text(draft)
+        let before = d.program.model.messages
+        let _ = d.input(Input.Blur)
+        assert_eq(d.program.model.messages, before)?
+        assert_eq(d.program.model.quantity.value(), 2)?
+        assert_eq(d.program.model.quantity.draft(), draft)?
+        assert_eq(d.program.model.changes, 0)?
+        assert(d.focus("value"))?
+        assert_eq(d.find_key("value"), Option.Some(id))?
+        let i = d.program.tree.index_of(id).unwrap()
+        assert_eq(d.program.tree.nodes[i].editor().unwrap().text.as_str(), draft)?
+        assert_eq(d.find_text("!").is_some(), draft != "7")?
+        let _ = d.press(Key.Escape, Modifiers.none())
+        assert_eq(d.program.model.quantity.draft(), "2")?
+    }
 }
 
 test "spin box paste preserves invalid input and cancellation emits no commit" {
@@ -181,6 +253,58 @@ test "spin box exposes one numeric editor, actionable named buttons and a disabl
     let disabled = d.semantics()
     let field = disabled.get(id).unwrap()
     assert(!field.enabled && !field.can_focus && !field.can_adjust && !field.can_edit)?
+}
+
+test "spin box localization updates default action and validation text without resetting the draft" {
+    let mut quantity = SpinBox.new("Cantidad", 2, -10, 10).unwrap()
+    let mut tree = Tree<SpinEvent>.new(180.0, 32.0)
+    tree.rebuild(quantity.view(180.0, |event| event))
+    let value = tree.nodes[tree.find_key("value").unwrap()].id
+    let plus = tree.nodes[tree.find_key("increase").unwrap()].id
+    let minus = tree.nodes[tree.find_key("decrease").unwrap()].id
+    let normal = accessibility(&tree)
+    assert_eq(normal.get(plus).unwrap().name.as_str(), "Increase Cantidad")?
+    assert_eq(normal.get(minus).unwrap().name.as_str(), "Decrease Cantidad")?
+    assert(tree.focus(value))?
+    assert(quantity.update(SpinEvent.Edit("99".to_string())).is_none())?
+    tree.rebuild(quantity.view(180.0, |event| event))
+    let invalid = tree.nodes[tree.find_key("invalid").unwrap()].id
+    let english = accessibility(&tree)
+    assert_eq(english.get(invalid).unwrap().name.as_str(), "Invalid Cantidad")?
+    assert_eq(
+        english.get(value).unwrap().description.as_str(),
+        "Enter a whole number from -10 to 10, or Escape to cancel",
+    )?
+
+    let mut locale = UiLocale.english()
+    assert(locale.set(UiText.SpinIncrease, r"{title}, aumentar"))?
+    assert(locale.set(UiText.SpinDecrease, r"Reducir {title}"))?
+    assert(locale.set(UiText.SpinInvalid, r"{title}, no válido"))?
+    assert(locale.set(UiText.SpinRangeHint, r"Máximo {max}; mínimo {min}. Pulsa Escape para cancelar"))?
+    assert(!locale.set(UiText.SpinIncrease, r"{title} {title}"))?
+    assert(!locale.set(UiText.SpinRangeHint, r"Mínimo {min}"))?
+    tree.rebuild(quantity.view_localized(180.0, &locale, |event| event))
+    let translated = accessibility(&tree)
+    assert_eq(translated.focus, value)?
+    assert_eq(translated.get(value).unwrap().name.as_str(), "Cantidad")?
+    assert_eq(translated.get(plus).unwrap().name.as_str(), "Cantidad, aumentar")?
+    assert_eq(translated.get(minus).unwrap().name.as_str(), "Reducir Cantidad")?
+    assert_eq(translated.get(invalid).unwrap().name.as_str(), "Cantidad, no válido")?
+    assert(translated.get(invalid).unwrap().live)?
+    let hint = "Máximo 10; mínimo -10. Pulsa Escape para cancelar"
+    assert_eq(translated.get(value).unwrap().description.as_str(), hint)?
+    let field = &tree.nodes[tree.index_of(value).unwrap()]
+    assert_eq(field.element.hint.as_str(), hint)?
+    assert_eq(field.editor().unwrap().text.as_str(), "99")?
+    assert_eq(quantity.value(), 2)?
+    assert_eq(quantity.draft(), "99")?
+
+    locale.clear(UiText.SpinDecrease)
+    tree.rebuild(quantity.view_localized(180.0, &locale, |event| event))
+    let partial = accessibility(&tree)
+    assert_eq(partial.get(minus).unwrap().name.as_str(), "Decrease Cantidad")?
+    assert_eq(partial.get(plus).unwrap().name.as_str(), "Cantidad, aumentar")?
+    assert_eq(partial.focus, value)?
 }
 
 test "spin box rejects multiple clipboard rows rather than joining digits into a new number" {

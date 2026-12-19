@@ -1,0 +1,44 @@
+priv use data_table.{DataTable, TableCell, TableColumn, TableCopyError, TableEvent, TableRow}
+
+test "table range copy follows committed sorted data and preserves quoted Unicode text" {
+    let columns = List<TableColumn>.from([TableColumn.new("Crop", 90.0), TableColumn.new("Notes", 120.0)])
+    let mut table = DataTable.new(columns, 28.0)
+    assert(table.push(TableRow.new("late", ["Zeta", "A\tB\n\"pink\""])))?
+    assert(table.push(TableRow.new("early", ["Alpha", "Córdoba 🥕"])))?
+    assert(table.push(TableRow.new("middle", ["Beta", "ok"])))?
+    let zeta = table.source_id("late").unwrap()
+    let alpha = table.source_id("early").unwrap()
+    assert(table.sort(0, false))?
+    let _ = table.update(TableEvent.Select(alpha, 0))
+    let start = TableCell.new(zeta, 1)
+    let finish = TableCell.new(alpha, 0)
+    let found = table.export_range_tsv(start, finish)?
+    assert_eq(found.as_str(), "Alpha\tCórdoba 🥕\nBeta\tok\nZeta\t\"A\tB\n\"\"pink\"\"\"")?
+    assert_eq(table.selected().unwrap().key.as_str(), "early")?
+    assert_eq(table.selected_column(), Option.Some(0 as usize))?
+    assert_eq(table.export_range_tsv(start, TableCell.new(alpha, 2)), Result.Err(TableCopyError.UnknownColumn))?
+    assert(table.remove_row("late"))?
+    assert(table.push(TableRow.new("late", ["Zeta", "fresh"])))?
+    assert_eq(table.export_range_tsv(start, finish), Result.Err(TableCopyError.UnknownRow))?
+}
+
+test "table range copy rejects NUL and cell or byte overflow before returning text" {
+    let columns = List<TableColumn>.from([TableColumn.new("Value", 100.0)])
+    let mut table = DataTable.new(columns, 28.0)
+    assert(table.push(TableRow.new("nul", ["first\0last"])))?
+    let nul = TableCell.new(table.source_id("nul").unwrap(), 0)
+    assert_eq(table.export_range_tsv(nul, nul), Result.Err(TableCopyError.ContainsNul))?
+    assert(table.remove_row("nul"))?
+    let huge = "x".repeat(1048576)
+    assert(table.push(TableRow.new("limit", [huge.as_str()])))?
+    let limit = TableCell.new(table.source_id("limit").unwrap(), 0)
+    assert_eq(table.export_range_tsv(limit, limit)?.len(), 1048576 as usize)?
+    assert(table.push(TableRow.new("after", ["y"])))?
+    let after = TableCell.new(table.source_id("after").unwrap(), 0)
+    assert_eq(table.export_range_tsv(limit, after), Result.Err(TableCopyError.TooLarge))?
+    for i in 0..4096 {
+        assert(table.push(TableRow.new("row-{i}", [""])))?
+    }
+    let end = TableCell.new(table.source_id("row-4095").unwrap(), 0)
+    assert_eq(table.export_range_tsv(after, end), Result.Err(TableCopyError.TooLarge))?
+}

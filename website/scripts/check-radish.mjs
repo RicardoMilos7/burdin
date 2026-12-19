@@ -1,5 +1,11 @@
+import './check-radish-example-provenance.mjs';
+import './check-radish-accessibility.mjs';
+import './check-radish-captures.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import './check-example-copy.mjs';
+import './check-radish-social.mjs';
+import './check-radish-status.mjs';
 
 const read = (path) => readFileSync(new URL('../dist/' + path, import.meta.url), 'utf8');
 const html = read('radish/index.html');
@@ -41,20 +47,27 @@ for (const page of [html, examples, architecture, start]) {
 const carrot = read('index.html');
 assert.match(carrot, /Explore Radish, the desktop UI framework/);
 
+// Only Counter currently ships both palette captures; don't imply collection-wide parity.
+assert.ok(examples.includes('Counter in day and night'));
+assert.doesNotMatch(examples, /Day and night ready/);
+
 // Multi-route navigation and active states.
 assert.match(examples, /<h1[^>]*>Examples/);
 assert.match(examples, /<a href="[^"]*\/radish\/examples\/" aria-current="page">Examples<\/a>/);
 assert.match(architecture, /<h1[^>]*>Architecture/);
 assert.match(architecture, /<a href="[^"]*\/radish\/architecture\/" aria-current="page">Architecture<\/a>/);
 assert.match(start, /<a href="[^"]*\/radish\/docs\/" aria-current="page">Docs<\/a>/);
-for (const path of ['docs', 'docs/migration', 'docs/testing', 'docs/full-stack', 'docs/forms', 'docs/data', 'docs/styling']) {
+const docRoutes = readdirSync(new URL('../src/content/docs/radish/docs/', import.meta.url), { recursive: true })
+    .filter((name) => /\.mdx?$/.test(name))
+    .map((name) => ('docs/' + name.replaceAll('\\', '/').replace(/\.mdx?$/, '').replace(/(?:^|\/)index$/, '')).replace(/\/$/, ''));
+for (const path of docRoutes) {
     const doc = read('radish/' + path + '/index.html');
     assert.match(doc, /aria-label="Radish documentation"/);
     assert.match(doc, /<nav[^>]*aria-label="Radish"/);
     assert.match(doc, /data-radish-theme/);
 }
 
-// Docs cross-links keep pointing at real anchors and captions on the landing page.
+// Docs cross-links keep pointing at real capture entries on the landing/Examples pages.
 assert.match(html, /id="dui-screens-title"/);
 assert.ok(html.includes('/radish/docs/#navigate-between-screens'), 'missing navigation guide link');
 assert.ok(start.includes('id="navigate-between-screens"'), 'missing navigation guide section');
@@ -65,8 +78,39 @@ assert.ok(data.includes('id="find-a-record-by-name"'), 'missing Find guide secti
 assert.ok(data.includes('#capture-find-commands'), 'missing Find software capture link');
 assert.ok(styling.includes('#capture-find-commands'), 'missing recent commands software capture link');
 
+// Major public features retain discoverable, executable guide sections.
+assert.ok(data.includes('id="choose-from-a-searchable-combo"'));
+assert.ok(data.replace(/<[^>]*>/g, '').includes('carrot test packages/radish/examples/reorder.ct'));
+assert.ok(styling.includes('id="install-a-native-menu-and-route-commands"'));
+assert.ok(styling.includes('id="show-focus-on-actionable-labels"'));
+assert.ok(styling.includes('id="position-responsive-overlays"'));
+assert.ok(styling.includes('id="keep-grid-columns-separate"'));
+const desktop = read('radish/docs/desktop/index.html');
+assert.ok(desktop.includes('id="wire-a-close-guard-to-the-runner"'));
+for (const [page, command] of [[styling, 'commands.ct'], [desktop, 'unsaved_note.ct']]) {
+    assert.ok(page.replace(/<[^>]*>/g, '').includes('carrot test packages/radish/examples/' + command));
+}
+
+// The headless example matrix and the seven-file capture command stay documented.
+const testing = read('radish/docs/testing/index.html');
+assert.ok(testing.replace(/<[^>]*>/g, '').includes('carrot run tests/s3_ui/form'), 'testing guide omits the form command');
+assert.match(testing, /<td><code>form<\/code><\/td>/);
+for (const name of ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart']) {
+    assert.ok(testing.includes(`<code>${name}.png</code>`), `testing guide omits capture output: ${name}`);
+}
+
+assert.ok(read('radish/docs/rendering/index.html').includes('id="give-a-custom-widget-real-accessibility-semantics"'));
+
+// Every card that offers copy ships an initially empty live region and focusable source.
+for (const card of examples.match(/<article\b[^>]*data-example-card[^>]*>[\s\S]*?<\/article>/g) ?? []) {
+    if (!card.includes('data-example-copy')) continue;
+    assert.match(card, /<span\b(?=[^>]*role="status")(?=[^>]*aria-live="polite")(?=[^>]*data-copy-status)[^>]*><\/span>/);
+    assert.match(card, /<pre\b[^>]*tabindex="0"[^>]*><code\b/);
+}
+assert.ok(examples.includes('data-example-copy'), 'expected copyable examples');
+
 // Every real capture ships at the documented 900 x 532 size.
-const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'find-commands', 'filters', 'reorder', 'navigation', 'dual-search', 'inspector', 'unsaved-note', 'undo-notice'];
+const captures = ['counter-day', 'counter-night', 'controls', 'tasks', 'form', 'browser', 'chart', 'harvest-sync', 'delivery-date', 'find-commands', 'filters', 'reorder', 'navigation', 'dual-search', 'inspector', 'inspector-tree', 'unsaved-note', 'undo-notice'];
 for (const name of captures) {
     const bytes = readFileSync(new URL('../dist/radish/' + name + '.png', import.meta.url));
     assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');

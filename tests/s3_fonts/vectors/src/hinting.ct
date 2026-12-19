@@ -1,0 +1,107 @@
+//! Native hinting changes coverage, never shaped positions or immutable cache identity.
+
+use std.env
+
+use fonts.{Bitmap, Font, FontError, Hinting}
+
+priv fn same(a: &Bitmap, b: &Bitmap) {
+    assert_eq(a.width, b.width)
+    assert_eq(a.height, b.height)
+    assert_eq(a.left, b.left)
+    assert_eq(a.top, b.top)
+    assert_eq(a.coverage, b.coverage)
+}
+
+priv fn latin_font(size: f64): Result<Font, FontError> {
+    Font.from_bytes(embed("data/latin.ttf"), size)
+}
+
+priv fn arabic_font(size: f64): Result<Font, FontError> {
+    Font.from_bytes(embed("data/arabic.ttf"), size)
+}
+
+priv fn native(size: f64) {
+    let mut font = latin_font(size).unwrap()
+    assert_eq(font.hinting(), Hinting.Light)
+    let unhinted = latin_font(size).unwrap().with_hinting(Hinting.None)
+    let id = unhinted.shape("A").glyphs[0].id
+    let before = unhinted.rasterize(id)
+    let mut curve = unhinted.raster_options()
+    curve.gamma = 2.0
+    let curved = latin_font(size).unwrap().with_raster_options(curve).unwrap()
+    let after = curved.rasterize(id)
+    assert_eq(after.width, before.width)
+    assert_eq(after.height, before.height)
+    assert_eq(after.left, before.left)
+    assert_eq(after.top, before.top)
+    let mut changed = false
+    for i in 0..before.coverage.len() {
+        let old = before.coverage[i]
+        if old == 0 || old == 255 {
+            assert_eq(after.coverage[i], old)
+        } else {
+            assert(after.coverage[i] >= old)
+            changed = changed || after.coverage[i] != old
+        }
+    }
+    assert(changed)
+    assert_eq(curved.shape("AV fi é").width, unhinted.shape("AV fi é").width)
+    let original = font.shape("AV fi é")
+    let carets = font.carets("AV fi é")
+    let height = font.line_height()
+    let offsets: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 8]
+    for mode in [Hinting.None, Hinting.Light, Hinting.Default] {
+        font = font.with_hinting(mode)
+        assert_eq(font.hinting(), mode)
+        let run = font.shape("AV fi é")
+        assert_eq(run.width, original.width)
+        assert_eq(run.glyphs.len(), original.glyphs.len())
+        assert_eq(font.line_height(), height)
+        for i in 0..run.glyphs.len() {
+            assert_eq(run.glyphs[i].id, original.glyphs[i].id)
+            assert_eq(run.glyphs[i].cluster, original.glyphs[i].cluster)
+            assert_eq(run.glyphs[i].x, original.glyphs[i].x)
+            assert_eq(run.glyphs[i].y, original.glyphs[i].y)
+            assert_eq(run.glyphs[i].advance, original.glyphs[i].advance)
+        }
+        let next = font.carets("AV fi é")
+        for offset in offsets {
+            assert_eq(next.x_at(offset), carets.x_at(offset))
+            assert_eq(next.x_before(offset), carets.x_before(offset))
+        }
+        let mask = font.rasterize(run.glyphs[0].id)
+        assert(mask.width > 0 && mask.height > 0 && !mask.coverage.is_empty())
+
+        // The root's chosen policy applies to subsequently added fallback faces.
+        let mut family = latin_font(size).unwrap().with_hinting(mode)
+        family.add_fallback(embed("data/arabic.ttf")).unwrap()
+        let id = family.shape("س").glyphs[0].id
+        assert(id >> 24 != 0)
+        let direct = arabic_font(size).unwrap().with_hinting(mode)
+        same(&family.rasterize(id), &direct.rasterize(direct.shape("س").glyphs[0].id))
+
+        // Changing an owned family also updates faces added before the change.
+        family = family.with_hinting(Hinting.None)
+        let unhinted = arabic_font(size).unwrap().with_hinting(Hinting.None)
+        same(&family.rasterize(id), &unhinted.rasterize(unhinted.shape("س").glyphs[0].id))
+    }
+}
+
+priv fn check_hinting() {
+    match latin_font(16.0) {
+        Result.Ok(_) => {
+            for size in [13.0, 16.0, 24.0, 32.0] {
+                native(size)
+            }
+        }
+        Result.Err(FontError.BackendUnavailable) => { assert(env.get("CARROT_FONTS_REQUIRE_NATIVE").is_none()) }
+        Result.Err(_) => panic("the committed font fixture must open when native libraries are available"),
+    }
+    let original = Font.fallback(24.0)
+    let id = original.shape("A").glyphs[0].id
+    let mask = original.rasterize(id)
+    for mode in [Hinting.None, Hinting.Light, Hinting.Default] {
+        let font = Font.fallback(24.0).with_hinting(mode)
+        same(&font.rasterize(id), &mask)
+    }
+}

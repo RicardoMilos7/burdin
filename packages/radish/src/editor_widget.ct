@@ -6,9 +6,12 @@ priv use unicode
 priv use editor.Editor
 priv use events.{Input, Key, Modifiers}
 priv use retained.{Node, Tree}
+priv use startup_font.StartupFace
 priv use tree.{Element, Kind, Rect, Semantic}
 
 priv const FIELD_ERROR_BYTES: usize = 512
+priv const LINE_NUMBER_GUTTER: f64 = 56.0
+priv const MIN_NUMBERED_BODY: f64 = 32.0
 
 /// A controlled single-line text field. Use on_input to map edits into messages.
 fn text_input<M>(value: str, placeholder: str = ""): Element<M> {
@@ -30,6 +33,24 @@ Element<M> {
         let mut out = self
         out.secret = enabled
         out
+    }
+
+    /// Show a fixed-width line-number gutter in a multiline text_area.
+    /// The gutter is visual only. It skips wrapped continuations and is not
+    /// shown on password fields, single-line controls, or small viewports.
+    ///
+    /// ```
+    /// # use radish.text_area
+    /// let _ = text_area<i32>("first\nsecond").line_numbers()
+    /// ```
+    fn line_numbers(self, enabled: bool = true): Element<M> {
+        let mut out = self
+        out.show_line_numbers = enabled
+        out
+    }
+
+    priv fn editor_line_numbers_enabled(&self): bool {
+        self.kind == Kind.TextArea && self.show_line_numbers && !self.secret
     }
 
     /// Reject edits that would produce an invalid value.
@@ -121,12 +142,36 @@ Node<M> {
         }
     }
 
-    /// The same logical content rectangle used by the text renderer.
+    /// The same logical text body used by paint, hit testing, scrolling and IME.
     fn editor_area(&self): Rect {
+        self.editor_regions().0
+    }
+
+    priv fn editor_regions(&self): (Rect, Option<Rect>) {
         let extra = self.element.kind == Kind.Input || self.element.kind == Kind.TextArea
         let x = self.element.inset + if extra { 8.0 } else { 0.0 }
         let y = self.element.inset + if extra { 3.0 } else { 0.0 }
-        Rect.new(self.bounds.x + x, self.bounds.y + y, self.bounds.width - 2.0 * x, self.bounds.height - 2.0 * y)
+        let area = Rect.new(
+            self.bounds.x + x,
+            self.bounds.y + y,
+            self.bounds.width - 2.0 * x,
+            self.bounds.height - 2.0 * y,
+        )
+        if !self.element.editor_line_numbers_enabled()
+            || area.width < LINE_NUMBER_GUTTER + MIN_NUMBERED_BODY
+            || area.height <= 0.0 {
+            return (area, Option.None)
+        }
+        let editor = self.editor() orelse return (area, Option.None)
+        if editor.secret || !editor.multiline {
+            return (area, Option.None)
+        }
+        // Reserve a stable width: adding the 100th line must not reflow the
+        // text body or require a second caret reveal during an editor event.
+        let gutter_x = if self.element.rtl { area.x + area.width - LINE_NUMBER_GUTTER } else { area.x }
+        let text_x = if self.element.rtl { area.x } else { area.x + LINE_NUMBER_GUTTER }
+        let body = Rect.new(text_x, area.y, area.width - LINE_NUMBER_GUTTER, area.height)
+        (body, Option.Some(Rect.new(gutter_x, area.y, LINE_NUMBER_GUTTER, area.height)))
     }
 
     // The editor clips to its own content area. Keep ancestor clipping out of
@@ -143,12 +188,12 @@ Node<M> {
         Option.None
     }
 
-    priv fn configure_editor(&mut self, system: bool) {
+    priv fn configure_editor(&mut self, system: bool, startup: &Option<Shared<StartupFace>>) {
         if self.editing.is_empty() {
             return
         }
         let size = if self.element.style.font_size > 0.0 { self.element.style.font_size } else { 16.0 }
-        self.editing[0].configure_font(system, size)
+        self.editing[0].configure_font_source(system, size, startup)
         if self.focused {
             let area = self.editor_area()
             self.editing[0].reveal(area)
@@ -157,11 +202,11 @@ Node<M> {
 }
 
 Editor {
-    // A single-line editor normally strips newlines. In a numeric field
-    // concatenating separate clipboard rows ("1\n2" -> "12") changes their
+    // Single-line text normally strips newlines. For structured fields,
+    // joining separate clipboard rows ("1\n2" -> "12") changes their
     // meaning. Reject the entire insertion before changing text or history.
-    priv fn insert_fragment(&mut self, value: str, numeric: bool): bool {
-        if numeric && (value.contains("\r") || value.contains("\n")) {
+    priv fn insert_fragment(&mut self, value: str, reject_line_breaks: bool): bool {
+        if reject_line_breaks && (value.contains("\r") || value.contains("\n")) {
             return false
         }
         self.insert(value)
@@ -174,7 +219,7 @@ Editor {
         clipboard: &mut String,
         exported: &mut bool,
         area: Rect,
-        numeric: bool,
+        reject_line_breaks: bool,
     ): bool {
         if mods.ctrl || mods.meta {
             if let Key.Letter(ch) = key {
@@ -193,7 +238,7 @@ Editor {
                             return true
                         }
                     }
-                    'v' => return self.insert_fragment(clipboard.as_str(), numeric),
+                    'v' => return self.insert_fragment(clipboard.as_str(), reject_line_breaks),
                     'z' => return if mods.shift { self.redo() } else { self.undo() },
                     'y' => return self.redo(),
                     _ => {}
@@ -213,7 +258,7 @@ Editor {
         if self.visual_move(area, key, mods) {
             return false
         }
-        let count = ((area.height / self.face.line_height().ceil().max(1.0)) as usize).max(1)
+        let count = ((area.height / self.active_face().line_height().ceil().max(1.0)) as usize).max(1)
         let _ = self.navigate(key, mods, count)
         false
     }
@@ -224,20 +269,22 @@ Editor {
         area: Rect,
         clipboard: &mut String,
         exported: &mut bool,
-        numeric: bool,
+        reject_line_breaks: bool,
     ): bool {
         let mut changed = false
         match (*event).clone() {
             Input.Text(value) => {
                 self.preedit.clear()
-                changed = self.insert_fragment(value.as_str(), numeric)
+                changed = self.insert_fragment(value.as_str(), reject_line_breaks)
             }
             Input.Preedit(value) => {
                 if !self.readonly {
                     self.preedit = value
                 }
             }
-            Input.KeyDown(key, mods) => { changed = self.key_edit(key, mods, clipboard, exported, area, numeric) }
+            Input.KeyDown(key, mods) => {
+                changed = self.key_edit(key, mods, clipboard, exported, area, reject_line_breaks)
+            }
             Input.Down(x, y) => {
                 let pos = self.offset_at(area, x, y)
                 self.select(pos, pos)
@@ -284,11 +331,17 @@ Tree<M> {
         let area = self.nodes[index].editor_area()
         let mut clipboard = mem.take(&mut self.clipboard)
         let mut exported = false
-        let numeric = match self.nodes[index].element.semantic_hint {
-            Semantic.SpinButton(_, _, _, _) => true,
-            _ => false,
-        }
-        let changed = self.nodes[index].editing[0].respond(event, area, &mut clipboard, &mut exported, numeric)
+        let el = &self.nodes[index].element
+        let reject_line_breaks =
+            el.reject_line_breaks
+            || match el.semantic_hint {
+                Semantic.SpinButton(_, _, _, _) => true,
+                _ => false,
+            }
+        let changed = self
+            .nodes[index]
+            .editing[0]
+            .respond(event, area, &mut clipboard, &mut exported, reject_line_breaks)
         self.clipboard = clipboard
         if exported {
             self.clipboard_changed = true

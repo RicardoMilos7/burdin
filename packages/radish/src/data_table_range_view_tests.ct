@@ -1,0 +1,241 @@
+priv use std.atomic.AtomicI32
+priv use std.sync.Shared
+
+priv use data_table.{DataTable, TableCell, TableCheckEvent, TableColumn, TableEvent, TableRange, TableRow}
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use retained.Tree
+priv use tree.{Element, Kind, button}
+
+priv enum RangeMessage : Clone {
+    Table(TableEvent),
+    Check(TableCheckEvent),
+    Decoration,
+}
+
+priv fn sheet(): DataTable {
+    let columns = List<TableColumn>.from([TableColumn.new("Crop", 100.0), TableColumn.new("Type", 108.0)])
+    let mut table = DataTable.new(columns, 84.0)
+    assert(table.push(TableRow.new("a", ["A", "Root"])))
+    assert(table.push(TableRow.new("b", ["B", "Leaf"])))
+    assert(table.push(TableRow.new("c", ["C", "Root"])))
+    table
+}
+
+priv fn cell_id<M>(tree: &Tree<M>, cell: TableCell): usize {
+    tree.nodes[tree.find_key("cell:{cell.source}:{cell.column}").unwrap()].id
+}
+
+priv fn widget_id<M>(tree: &Tree<M>, key: str): usize {
+    tree.nodes[tree.find_key(key).unwrap()].id
+}
+
+priv fn check_name(row: &TableRow): String {
+    format("Mark {}", row.cells[0])
+}
+
+test "table range view presents exact membership without moving the existing focus head" {
+    let mut table = sheet()
+    let current = TableCell.new(table.source_id("a").unwrap(), 1)
+    let first = TableCell.new(table.source_id("b").unwrap(), 1)
+    let last = TableCell.new(table.source_id("c").unwrap(), 0)
+    let range = TableRange.new(first, last)
+    assert(table.update(TableEvent.Select(current.source, current.column)))?
+    let mut tree = Tree<TableEvent>.new(208.0, 114.0)
+    tree.rebuild(table.view(|event: TableEvent| event))
+    let head = cell_id(&tree, current)
+    let other = cell_id(&tree, first)
+    assert_eq(tree.focus_id, head)?
+    let stock = accessibility(&tree)
+    assert_eq(stock.get(head).unwrap().selected, Option.Some(true))?
+    assert_eq(stock.get(other).unwrap().selected, Option.Some(false))?
+
+    tree.rebuild(table.view_with_range(range, |event: TableEvent| event))
+    assert_eq(cell_id(&tree, current), head)?
+    assert_eq(cell_id(&tree, first), other)?
+    let selected = accessibility(&tree)
+    assert_eq(selected.focus, head)?
+    assert(selected.get(head).unwrap().focused)?
+    assert_eq(selected.get(head).unwrap().selected, Option.Some(false))?
+    for row in [first.source, last.source] {
+        for column in 0..2 as usize {
+            let id = cell_id(&tree, TableCell.new(row, column))
+            let member = selected.get(id).unwrap()
+            assert_eq(member.role, Role.Cell)?
+            assert_eq(member.selected, Option.Some(true))?
+            assert(!member.focused && member.can_activate)?
+            let style = tree.nodes[tree.index_of(id).unwrap()].element.style
+            assert_eq(style.fill, table.selection_style.fill)?
+        }
+    }
+    let key = tree.dispatch(Input.KeyDown(Key.Right, Modifiers.none())).unwrap()
+    if let TableEvent.KeyDownFrom(id, column, previous, Key.Right, _) = key {
+        assert_eq((id, column), (current.source, current.column))?
+        assert_eq(previous, Option.Some((current.source, current.column)))?
+    } else {
+        assert(false)?
+    }
+    assert_eq(table.selected().unwrap().key.as_str(), "a")?
+    assert_eq(table.selected_column(), Option.Some(current.column))?
+}
+
+test "table range view falls back to the stock head when an endpoint goes away" {
+    let mut table = sheet()
+    let a = TableCell.new(table.source_id("a").unwrap(), 0)
+    let b = TableCell.new(table.source_id("b").unwrap(), 0)
+    let c = TableCell.new(table.source_id("c").unwrap(), 0)
+    assert(table.update(TableEvent.Select(a.source, a.column)))?
+    let range = TableRange.new(b, c)
+    let mut tree = Tree<TableEvent>.new(208.0, 114.0)
+    tree.rebuild(table.view_with_range(range, |event: TableEvent| event))
+    let head = cell_id(&tree, a)
+    assert_eq(accessibility(&tree).get(head).unwrap().selected, Option.Some(false))?
+    table.set_row_filter(|row: &TableRow| row.key.as_str() != "b")
+    tree.rebuild(table.view_with_range(range, |event: TableEvent| event))
+    let filtered = accessibility(&tree)
+    assert_eq(filtered.focus, head)?
+    assert_eq(filtered.get(head).unwrap().selected, Option.Some(true))?
+    assert_eq(filtered.get(cell_id(&tree, c)).unwrap().selected, Option.Some(false))?
+    assert(table.clear_row_filter())?
+    assert(table.remove_row("b"))?
+    assert(table.push(TableRow.new("b", ["New B", "Leaf"])))?
+    let replacement = TableCell.new(table.source_id("b").unwrap(), 0)
+    tree.rebuild(table.view_with_range(range, |event: TableEvent| event))
+    let retired = accessibility(&tree)
+    assert_eq(retired.get(head).unwrap().selected, Option.Some(true))?
+    assert_eq(retired.get(cell_id(&tree, replacement)).unwrap().selected, Option.Some(false))?
+    tree.rebuild(table.view_with_range(TableRange.new(a, TableCell.new(c.source, 3)), |event: TableEvent| event))
+    assert_eq(accessibility(&tree).get(head).unwrap().selected, Option.Some(true))?
+}
+
+test "table range view supports a horizontal viewport and keeps custom contents passive" {
+    let table = sheet()
+    let a = TableCell.new(table.source_id("a").unwrap(), 0)
+    let b = TableCell.new(table.source_id("b").unwrap(), 0)
+    let renderer: Fn(&TableRow, usize, usize, bool): Element<
+        RangeMessage,
+    > = |_row: &TableRow, id: usize, column: usize, selected: bool| {
+        let label = if selected { "Included" } else { "Outside" }
+        button(label).on_press(RangeMessage.Decoration).key("decoration:{id}:{column}").autofocus()
+    }
+    let mut tree = Tree<RangeMessage>.new(138.0, 124.0)
+    tree.rebuild(
+        table.view_with_range_and_cells(
+            TableRange.new(a, b),
+            |event| RangeMessage.Table(event),
+            renderer,
+            Option.Some(138.0),
+        ),
+    )
+    assert_eq(tree.nodes[0].element.kind, Kind.Scroll)?
+    assert_eq(tree.focus_id, 0)?
+    let snap = accessibility(&tree)
+    let cell = snap.get(cell_id(&tree, a)).unwrap()
+    let decoration = widget_id(&tree, "decoration:{a.source}:0")
+    let badge = snap.get(decoration).unwrap()
+    assert_eq(cell.selected, Option.Some(true))?
+    assert_eq(badge.name.as_str(), "Included")?
+    assert(!badge.can_activate && !badge.can_focus)?
+    let outside = snap.get(widget_id(&tree, "decoration:{a.source}:1")).unwrap()
+    assert_eq(outside.name.as_str(), "Outside")?
+    assert(!tree.focus(decoration))?
+    assert(table.selected().is_none())?
+}
+
+test "table range view keeps active editors and passive cells independent from row checks" {
+    let mut table = sheet()
+    let a = TableCell.new(table.source_id("a").unwrap(), 0)
+    let b = TableCell.new(table.source_id("b").unwrap(), 0)
+    let c = TableCell.new(table.source_id("c").unwrap(), 0)
+    let mut checked = Set<usize>.new()
+    let _ = checked.insert(b.source)
+    assert(table.update(TableEvent.Edit(a.source, a.column)))?
+    assert(table.update(TableEvent.Input("Uncommitted".to_string())))?
+    let mut tree = Tree<RangeMessage>.new(260.0, 114.0)
+    tree.rebuild(table.view_with_row_checks(&checked, check_name, RangeMessage.Table, RangeMessage.Check))
+    let editor = widget_id(&tree, "draft:0")
+    tree.rebuild(
+        table.view_with_range_and_row_checks(
+            TableRange.new(a, c),
+            &checked,
+            check_name,
+            RangeMessage.Table,
+            RangeMessage.Check,
+        ),
+    )
+    let before = accessibility(&tree)
+    assert_eq(before.focus, editor)?
+    let editing = before.get(editor).unwrap()
+    assert_eq(editing.role, Role.TextInput)?
+    assert_eq(editing.selected, Option.None)?
+    assert_eq(editing.value.as_str(), "Uncommitted")?
+    table.set_row_filter(|row: &TableRow| row.key.as_str() != "a")
+    assert(table.editing_hidden())?
+    tree.rebuild(
+        table.view_with_range_and_row_checks(
+            TableRange.new(b, c),
+            &checked,
+            check_name,
+            RangeMessage.Table,
+            RangeMessage.Check,
+        ),
+    )
+    let passive = accessibility(&tree)
+    let data = cell_id(&tree, b)
+    let check = widget_id(&tree, "check:{b.source}")
+    let check_node = passive.get(check).unwrap()
+    assert_eq(passive.nodes[check_node.parent].role, Role.Cell)?
+    assert_eq(passive.nodes[check_node.parent].selected, Option.Some(false))?
+    assert_eq(check_node.checked, Option.Some(true))?
+    assert(check_node.can_activate)?
+    assert_eq(passive.get(data).unwrap().selected, Option.Some(true))?
+    assert(!passive.get(data).unwrap().can_activate && !passive.get(data).unwrap().can_focus)?
+    assert(access_action(&mut tree, data, AccessAction.Activate).is_none())?
+    let toggle = access_action(&mut tree, check, AccessAction.Activate).unwrap()
+    if let RangeMessage.Check(TableCheckEvent.Toggle(id)) = toggle {
+        assert_eq(id, b.source)?
+    } else {
+        assert(false)?
+    }
+    assert(table.editing_hidden() && checked.contains(&b.source))?
+    assert_eq(table.row_by_source_id(a.source).unwrap().cells[0].as_str(), "A")?
+}
+
+test "table range view keeps the same virtual window and row-check work at 100000 rows" {
+    let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 112.0)]), 56.0)
+    let checked = Set<usize>.new()
+    for row in 0..100000 {
+        assert(table.push(TableRow.new("row-{row}", ["Radish"])))?
+    }
+    assert(table.update(TableEvent.Scroll(50000.0 * 28.0 + 15.0)))?
+    let first = TableCell.new(table.source_id("row-0").unwrap(), 0)
+    let last = TableCell.new(table.source_id("row-99999").unwrap(), 0)
+    let middle = TableCell.new(table.source_id("row-50001").unwrap(), 0)
+    let range = TableRange.new(first, last)
+    let stock = table.view_with_row_checks(&checked, check_name, RangeMessage.Table, RangeMessage.Check)
+    let mut tree = Tree<RangeMessage>.new(180.0, 86.0)
+    tree.rebuild(stock)
+    let stock_nodes = tree.nodes.len()
+    let visits = Shared.new(AtomicI32.new(0))
+    let visits_in_view = visits.clone()
+    let view = table.view_with_range_and_row_checks(
+        range,
+        &checked,
+        |row: &TableRow| {
+            let _ = visits_in_view.get().fetch_add(1)
+            check_name(row)
+        },
+        RangeMessage.Table,
+        RangeMessage.Check,
+    )
+    assert_eq(view.children[1].children.len(), 5)?
+    assert_eq(visits.get().load(), 2)?
+    tree.rebuild(view)
+    assert_eq(tree.nodes.len(), stock_nodes)?
+    assert(tree.find_key("row-0").is_none() && tree.find_key("row-99999").is_none())?
+    assert(tree.find_key("check:49999").is_none() && tree.find_key("check:50003").is_none())?
+    assert(tree.find_key("check:50000").is_none())?
+    let snap = accessibility(&tree)
+    assert_eq(snap.get(cell_id(&tree, middle)).unwrap().selected, Option.Some(true))?
+    assert(table.selected().is_none())?
+}

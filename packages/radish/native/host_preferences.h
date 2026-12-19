@@ -1,4 +1,4 @@
-// SDL reports the system colour scheme. The high-contrast and motion
+// The window backend reports the system colour scheme. The high-contrast and motion
 // settings need a small platform-specific query. These calls are only
 // made on startup and preference changes, not for each paint.
 enum { UI_HIGH_CONTRAST = 1, UI_REDUCED_MOTION = 2 };
@@ -7,7 +7,7 @@ enum { UI_HIGH_CONTRAST = 1, UI_REDUCED_MOTION = 2 };
 #include <shellapi.h>
 
 static HWND native_hwnd(Host *h) {
-    return sdl.GetPointerProperty(sdl.GetWindowProperties(h->window), "SDL.window.win32.hwnd", NULL);
+    return (HWND)h->hwnd;
 }
 
 static wchar_t *wide(const char *text) {
@@ -34,45 +34,10 @@ static int preference_flags(void) {
     return flags;
 }
 
-static NOTIFYICONDATAW notification_icon(Host *h) {
-    NOTIFYICONDATAW icon = {0};
-    icon.cbSize = sizeof(icon);
-    icon.hWnd = native_hwnd(h);
-    icon.uID = 0x43545549;
-    return icon;
-}
-
-static void clear_notification(Host *h) {
-    if (!h->notifying) return;
-    NOTIFYICONDATAW icon = notification_icon(h);
-    Shell_NotifyIconW(NIM_DELETE, &icon);
-    h->notifying = false;
-}
-
-static int notify_platform(Host *h, const char *title, const char *message) {
-    NOTIFYICONDATAW icon = notification_icon(h);
-    if (!icon.hWnd) return fail("No HWND for notification");
-    wchar_t *a = wide(title), *b = wide(message);
-    if (!a || !b || wcslen(a) >= sizeof(icon.szInfoTitle) / sizeof(*a) ||
-        wcslen(b) >= sizeof(icon.szInfo) / sizeof(*b)) {
-        free(a);
-        free(b);
-        return fail("Invalid or oversized Windows notification");
-    }
-    memcpy(icon.szInfoTitle, a, (wcslen(a) + 1) * sizeof(*a));
-    memcpy(icon.szInfo, b, (wcslen(b) + 1) * sizeof(*b));
-    free(a);
-    free(b);
-    icon.uFlags = NIF_INFO | NIF_ICON;
-    icon.dwInfoFlags = NIIF_INFO;
-    icon.hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
-    if (!Shell_NotifyIconW(h->notifying ? NIM_MODIFY : NIM_ADD, &icon)) return fail("Shell notification failed");
-    h->notifying = true;
-    return 1;
-}
+#include "host_notification_win32.h"
 
 #elif defined(__APPLE__)
-// SDL has already initialized AppKit. Calling the public Objective-C runtime
+// The window backend has already initialized AppKit. Calling the public Objective-C runtime
 // keeps the bridge compilable by a C11 compiler, without an Objective-C target.
 typedef void *Obj;
 static struct {
@@ -195,7 +160,7 @@ static int notify_platform(Host *h, const char *title, const char *message) {
     char *(*escape)(const char *, ptrdiff_t) = UI_SYMBOL(lib, "g_markup_escape_text");
     void (*release)(void *) = UI_SYMBOL(lib, "g_free");
     if (!init || !create || !show || !unref || !escape || !release ||
-        !init(sdl.GetWindowTitle(h->window))) return fail("Desktop notification service unavailable");
+        !init(h->title[0] ? h->title : "Radish")) return fail("Desktop notification service unavailable");
     char *body = escape(message, -1);
     void *note = create(title, body, NULL);
     release(body);
@@ -212,4 +177,17 @@ int carrot_ui_preferences(uint32_t id) { return lookup(id) ? preference_flags() 
 int carrot_ui_notify(uint32_t id, const char *title, const char *message) {
     Host *h = lookup(id);
     return h && notify_platform(h, title, message);
+}
+
+int carrot_ui_notify_action(uint32_t id, uint32_t command, const char *title, const char *message) {
+    if (!command || command > UINT16_MAX) return fail("Invalid notification command");
+    Host *h = lookup(id);
+    if (!h) return 0;
+#if defined(_WIN32)
+    return notify_windows(h, command, title, message);
+#else
+    (void)title;
+    (void)message;
+    return fail("Notification activation is only available on Windows");
+#endif
 }

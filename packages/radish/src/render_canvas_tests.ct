@@ -3,10 +3,10 @@ priv use graphics.{Image, Rgba}
 priv use events.Input
 priv use platform_access.{Role, accessibility}
 priv use render.Renderer
-priv use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, custom, picture}
+priv use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, custom, custom_local, picture}
 priv use render_list.DisplayList
 priv use retained.Tree
-priv use tree.{Limits, Rect, image, stack}
+priv use tree.{Align, Limits, Rect, column, image, scroll, stack, text}
 priv use widgets.Fit
 
 priv struct Badge {
@@ -131,6 +131,158 @@ test "custom activation matches stored layout, accessible state and a full RGBA 
     assert(driver.matches(&reference, 1))?
 }
 
+priv struct CanvasLayoutProbe {
+    at: (f64, f64),
+    centered: bool,
+    toolbar: f64,
+}
+
+CanvasLayoutProbe : App<(f64, f64)> {
+    fn view(&self): Element<(f64, f64)> {
+        let at = self.at
+        let plot = canvas<(f64, f64)>(100.0, 60.0, |frame: &mut DisplayList, _area: Rect| {
+            frame.rect(at.0, at.1, 3.0, 3.0, 0.0, 0xff0000ff)
+        })
+            .named("Probe")
+            .key("plot")
+            .on_local_event(|input, area| {
+                assert_eq((area.x, area.y, area.width, area.height), (0.0, 0.0, 100.0, 60.0))
+                match input {
+                    Input.Down(x, y) => Option.Some((x, y)),
+                    Input.Move(x, y) => Option.Some((x, y)),
+                    Input.Drag(x, y) => Option.Some((x, y)),
+                    Input.Up(x, y) => Option.Some((x, y)),
+                    _ => Option.None,
+                }
+            })
+        if self.centered {
+            column([text<(f64, f64)>("Bar").height(self.toolbar), plot]).padding(12.0).align_children(Align.Center)
+        } else {
+            scroll(column([text<(f64, f64)>("Spacer").height(40.0), plot]).padding(10.0))
+        }
+    }
+    fn update(&mut self, at: (f64, f64)) {
+        self.at = at
+    }
+}
+
+test "local canvas events follow centered padded layout capture and fractional resize" {
+    let mut driver = Driver<CanvasLayoutProbe, (f64, f64)>.new(
+        CanvasLayoutProbe { at: (-100.0, -100.0), centered: true, toolbar: 20.0 },
+        164.0,
+        104.0,
+    )
+    let id = driver.find_key("plot").unwrap()
+    let index = driver.program.tree.index_of(id).unwrap()
+    let bounds = driver.program.tree.nodes[index].bounds
+    assert_eq((bounds.x, bounds.y, bounds.width, bounds.height), (32.0, 32.0, 100.0, 60.0))?
+    let _ = driver.input(Input.Down(bounds.x + 14.0, bounds.y + 9.0))
+    assert_eq(driver.program.model.at, (14.0, 9.0))?
+    assert_eq(driver.program.tree.capture_id, id)?
+    assert_eq(driver.screenshot().unwrap().get_pixel(47, 42).unwrap(), Rgba.rgb(255, 0, 0))?
+    let _ = driver.input(Input.Move(bounds.x - 4.0, bounds.y + 75.0))
+    assert_eq(driver.program.model.at, (-4.0, 75.0))?
+    assert_eq(driver.program.tree.capture_id, id)?
+    let _ = driver.input(Input.Up(bounds.x - 4.0, bounds.y + 75.0))
+    assert_eq(driver.program.tree.capture_id, 0)?
+    driver.program.model.toolbar = 28.0
+    driver.program.view_dirty = true
+    driver.resize(220.0, 130.0, 1.5)
+    let index = driver.program.tree.index_of(id).unwrap()
+    let moved = driver.program.tree.nodes[index].bounds
+    assert_eq((moved.x, moved.y), (60.0, 40.0))?
+    let _ = driver.input(Input.Down(moved.x + 14.0, moved.y + 9.0))
+    assert_eq(driver.program.model.at, (14.0, 9.0))?
+    assert_eq(driver.screenshot().unwrap().get_pixel(112, 75).unwrap(), Rgba.rgb(255, 0, 0))?
+}
+
+test "local canvas events follow wheel scroll and captured drags after layout moves" {
+    let mut driver = Driver<CanvasLayoutProbe, (f64, f64)>.new(
+        CanvasLayoutProbe { at: (-100.0, -100.0), centered: false, toolbar: 20.0 },
+        140.0,
+        80.0,
+    )
+    let id = driver.find_key("plot").unwrap()
+    let index = driver.program.tree.index_of(id).unwrap()
+    let bounds = driver.program.tree.nodes[index].bounds
+    assert_eq((bounds.x, bounds.y, bounds.width, bounds.height), (10.0, 50.0, 100.0, 60.0))?
+    let _ = driver.input(Input.Down(bounds.x + 14.0, bounds.y + 9.0))
+    assert_eq(driver.program.model.at, (14.0, 9.0))?
+    assert_eq(driver.program.tree.capture_id, id)?
+    let _ = driver.input(Input.Scroll(bounds.x + 20.0, bounds.y + 10.0, 0.0, 20.0))
+    let index = driver.program.tree.index_of(id).unwrap()
+    let scrolled = driver.program.tree.nodes[index].bounds
+    assert_eq((scrolled.x, scrolled.y), (10.0, 30.0))?
+    assert_eq(driver.program.tree.capture_id, id)?
+    let _ = driver.input(Input.Move(scrolled.x + 18.0, scrolled.y + 12.0))
+    assert_eq(driver.program.model.at, (18.0, 12.0))?
+    assert_eq(driver.screenshot().unwrap().get_pixel(29, 43).unwrap(), Rgba.rgb(255, 0, 0))?
+    let _ = driver.input(Input.Move(scrolled.x - 6.0, scrolled.y + 70.0))
+    assert_eq(driver.program.model.at, (-6.0, 70.0))?
+    assert_eq(driver.program.tree.capture_id, id)?
+    let _ = driver.input(Input.Up(scrolled.x - 6.0, scrolled.y + 70.0))
+    assert_eq(driver.program.tree.capture_id, 0)?
+}
+
+priv struct LocalProbeWidget {}
+
+LocalProbeWidget : Widget<(f64, f64)> {
+    fn measure(&self, _limits: Limits): (f64, f64) {
+        (60.0, 40.0)
+    }
+    fn layout(&self, area: Rect): Rect {
+        area
+    }
+    fn paint(&self, _frame: &mut DisplayList, _area: Rect, _state: WidgetState) {}
+    fn event_local(&self, input: Input, area: Rect): Option<(f64, f64)> {
+        assert_eq((area.x, area.y, area.width, area.height), (0.0, 0.0, 60.0, 40.0))
+        match input {
+            Input.Down(x, y) => Option.Some((x, y)),
+            Input.Move(x, y) => Option.Some((x, y)),
+            Input.Drag(x, y) => Option.Some((x, y)),
+            Input.Up(x, y) => Option.Some((x, y)),
+            _ => Option.None,
+        }
+    }
+    fn accessibility(&self): WidgetInfo {
+        WidgetInfo.new("Local probe")
+    }
+}
+
+test "custom local widget keeps capture drags and live bounds through scroll centering and resize" {
+    let mut scene = Tree<(f64, f64)>.new(160.0, 80.0)
+    let probe = custom_local<LocalProbeWidget, (f64, f64)>(
+        LocalProbeWidget {},
+        Limits.new(60.0, 40.0, 60.0, 40.0),
+    )
+        .key("probe")
+        .named("Probe")
+    scene.rebuild(
+        scroll(column([text<(f64, f64)>("Above").height(60.0), probe]).padding(10.0).align_children(Align.Center)),
+    )
+    let index = scene.find_key("probe").unwrap()
+    let bounds = scene.nodes[index].bounds
+    assert_eq((bounds.x, bounds.y, bounds.width, bounds.height), (50.0, 70.0, 60.0, 40.0))?
+    let id = scene.nodes[index].id
+    assert_eq(scene.dispatch(Input.Down(bounds.x + 7.0, bounds.y + 9.0)), Option.Some((7.0, 9.0)))?
+    assert_eq(scene.capture_id, id)?
+    assert(scene.dispatch(Input.Scroll(bounds.x + 7.0, bounds.y + 9.0, 0.0, 20.0)).is_none())?
+    let scrolled = scene.nodes[index].bounds
+    assert_eq((scrolled.x, scrolled.y), (50.0, 50.0))?
+    assert_eq(scene.dispatch(Input.Move(scrolled.x + 17.0, scrolled.y + 14.0)), Option.Some((17.0, 14.0)))?
+    assert_eq(scene.capture_id, id)?
+    assert_eq(scene.dispatch(Input.Move(scrolled.x - 8.0, scrolled.y + 45.0)), Option.Some((-8.0, 45.0)))?
+    assert_eq(scene.capture_id, id)?
+    assert_eq(scene.dispatch(Input.Up(scrolled.x - 8.0, scrolled.y + 45.0)), Option.Some((-8.0, 45.0)))?
+    assert_eq(scene.capture_id, 0)?
+    scene.resize(200.0, 100.0)
+    scene.set_scale(1.5)
+    let resized = scene.nodes[index].bounds
+    assert_eq((resized.x, resized.y, resized.width, resized.height), (70.0, 50.0, 60.0, 40.0))?
+    assert_eq(scene.dispatch(Input.Down(resized.x + 7.0, resized.y + 9.0)), Option.Some((7.0, 9.0)))?
+    let _ = scene.dispatch(Input.Up(resized.x + 7.0, resized.y + 9.0))
+}
+
 priv use graphics.{Paint, Path}
 
 bench "render_memo_canvas_one_fill_and_16_exposures" {
@@ -191,4 +343,66 @@ test "memoized paths skip drawing until input, DPI, revision or mount identity c
     assert_eq(calls.get().load(), 6)?
     assert_eq(renderer.cache_hits, 0)?
     assert_eq(original.data, renderer.image().unwrap().data)?
+}
+
+priv use render_style.Theme
+priv use tree.button
+
+priv struct ThemeSwatch {}
+
+ThemeSwatch : Widget<i32> {
+    fn measure(&self, limits: Limits): (f64, f64) {
+        (limits.max_width, limits.max_height)
+    }
+    fn layout(&self, area: Rect): Rect {
+        area
+    }
+    fn paint(&self, frame: &mut DisplayList, area: Rect, _state: WidgetState) {
+        let theme = frame.paint_theme()
+        let shade: u32 = if theme.reduced_motion { 0x14b888ff } else { theme.accent }
+        frame.rect(0.0, 0.0, area.width, area.height, 0.0, shade)
+    }
+    fn accessibility(&self): WidgetInfo {
+        WidgetInfo.new("Motion preference swatch")
+    }
+}
+
+ThemeSwatch : App<i32> {
+    fn view(&self): Element<i32> {
+        let chart = canvas<i32>(12.0, 12.0, |frame, area| {
+            let theme = frame.paint_theme()
+            frame.rect(0.0, 0.0, area.width, area.height, 0.0, theme.accent)
+        }).key("chart").memo(1).at(0.0, 0.0)
+        let swatch = custom<ThemeSwatch, i32>(ThemeSwatch {}, Limits.new(12.0, 12.0, 12.0, 12.0))
+            .key("swatch")
+            .memo(1)
+            .at(16.0, 0.0)
+        stack([chart, swatch, button("").on_press(1).width(30.0).height(20.0).at(34.0, 0.0)])
+    }
+    fn update(&mut self, _message: i32) {}
+}
+
+test "custom paint follows the active theme without remounting memoized controls" {
+    let mut driver = Driver<ThemeSwatch, i32>.new(ThemeSwatch {}, 68.0, 24.0)
+    let light = driver.screenshot().unwrap()
+    assert_eq(light.get_pixel(5, 5).unwrap(), Rgba.rgb(36, 84, 202))?
+    assert_eq(light.get_pixel(21, 5).unwrap(), Rgba.rgb(36, 84, 202))?
+    let light_button = light.get_pixel(44, 10).unwrap()
+    let _ = driver.screenshot()
+    assert_eq(driver.renderer.cache_hits, 2 as usize)?
+    driver.set_theme(Theme.dark())
+    let dark = driver.screenshot().unwrap()
+    assert(driver.theme().is_dark)?
+    assert_eq(dark.get_pixel(5, 5).unwrap(), Rgba.rgb(157, 186, 255))?
+    assert_eq(dark.get_pixel(21, 5).unwrap(), Rgba.rgb(157, 186, 255))?
+    assert(dark.get_pixel(44, 10).unwrap() != light_button)?
+    assert_eq(driver.renderer.cache_hits, 0 as usize)?
+    driver.set_theme(Theme.preferences(true, true, true))
+    let contrast = driver.screenshot().unwrap()
+    assert(driver.theme().high_contrast && driver.program.tree.reduced_motion)?
+    assert_eq(contrast.get_pixel(5, 5).unwrap(), Rgba.rgb(255, 230, 65))?
+    assert_eq(contrast.get_pixel(21, 5).unwrap(), Rgba.rgb(20, 184, 136))?
+    assert_eq(driver.renderer.cache_hits, 0 as usize)?
+    let _ = driver.screenshot()
+    assert_eq(driver.renderer.cache_hits, 2 as usize)?
 }

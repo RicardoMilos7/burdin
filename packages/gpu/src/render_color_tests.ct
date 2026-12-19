@@ -1,0 +1,430 @@
+priv use std.env
+
+priv use drawing.{TextureAlpha, TextureFormat, TextureUsage}
+priv use gpu.{Backend, Device}
+priv use pipelines.{BindGroupLayout, Binding}
+priv use render.{
+    BlendComponent,
+    BlendFactor,
+    BlendOperation,
+    BlendState,
+    ColorTargetConfig,
+    ColorWrites,
+    Compare,
+    DepthBias,
+    RenderConfig,
+}
+
+priv fn color_device(): Result<Device> {
+    let backend = match env.get("CARROT_GPU_COLOR_TEST_BACKEND") {
+        Option.Some(name) if name.as_str() == "gl" => Backend.GL,
+        Option.Some(name) if name.as_str() == "vulkan" => Backend.Vulkan,
+        Option.Some(_) => panic("CARROT_GPU_COLOR_TEST_BACKEND must be gl or vulkan"),
+        Option.None => Backend.Auto,
+    }
+    let device = match Device.open(backend) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if backend != Backend.Auto {
+                panic(format("GPU color backend required: {reason}").as_str())
+            }
+            skip("GPU color adapter unavailable")
+        }
+    }
+    if backend != Backend.Auto {
+        assert_eq(device.info().backend, backend)?
+    }
+    if env.get("LIBGL_ALWAYS_SOFTWARE").is_some() && backend == Backend.GL {
+        assert(device.info().software)?
+    }
+    Result.Ok(device)
+}
+
+priv fn pixel(actual: [u8], expected: [u8; 4]): Result<()> {
+    for i in 0..4 {
+        let i = i as usize
+        assert((actual[i] as i32 - expected[i] as i32).abs() <= 1)?
+    }
+    Result.Ok(())
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_COLOR_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "custom color equations blend channels independently and preserve masked writes" {
+    let device = color_device()?
+    let shader = device.shader(
+        "
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let p = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+            return vec4f(p[n], 0, 1);
+        }}
+        @fragment fn fs() -> @location(0) vec4f {{ return vec4f(0.25, 0.125, 0.5, 0.5); }}",
+    )?
+    let config = RenderConfig.new()
+    let mut color = ColorTargetConfig.new()
+    let plus = BlendComponent.new(BlendFactor.One, BlendFactor.One)
+    let broken = BlendComponent.new(BlendFactor.SrcAlpha, BlendFactor.One, BlendOperation.Min)
+    color.blend = Option.Some(BlendState.new(broken, BlendComponent.replace()))
+    assert(device.render_pipeline_color(&shader, &config, color).is_err())?
+    color.blend = Option.Some(BlendState.new(plus, BlendComponent.replace()))
+    color.writes = ColorWrites.red().combine(ColorWrites.blue())
+    let masked = device.render_pipeline_color(&shader, &config, color)?
+    color.writes = ColorWrites.all()
+    let additive = device.render_pipeline_color(&shader, &config, color)?
+    let min = BlendComponent.new(BlendFactor.One, BlendFactor.One, BlendOperation.Min)
+    color.blend = Option.Some(BlendState.new(min, BlendComponent.replace()))
+    let minimum = device.render_pipeline_color(&shader, &config, color)?
+    color.writes = ColorWrites.none()
+    color.blend = Option.None
+    let zero_mask = device.render_pipeline_color(&shader, &config, color)?
+    let tint = BlendComponent.new(BlendFactor.Constant, BlendFactor.Zero)
+    color.writes = ColorWrites.all()
+    color.blend = Option.Some(BlendState.new(tint, BlendComponent.replace()))
+    let constant = device.render_pipeline_color(&shader, &config, color)?
+
+    let target = device.render_target(2, 1)?
+    let queue = device.queue()?
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x204060ff)?
+    pass.set_pipeline(&masked)?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+    let raw = device.read_rgba_raw(&target)?
+    pixel(raw[0..4], [96, 64, 224, 255])?
+
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x204060ff)?
+    pass.set_pipeline(&additive)?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+    let raw = device.read_rgba_raw(&target)?
+    pixel(raw[0..4], [96, 96, 224, 128])?
+
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x204060ff)?
+    pass.set_pipeline(&minimum)?
+    pass.draw(3)?
+    pass.set_pipeline(&zero_mask)?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+    let raw = device.read_rgba_raw(&target)?
+    pixel(raw[0..4], [32, 32, 96, 128])?
+
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x204060ff)?
+    pass.set_pipeline(&constant)?
+    assert(pass.draw(3).is_err())?
+    assert(pass.set_blend_constant(f64.NAN, 1.0, 0.0, 1.0).is_err())?
+    assert(pass.draw(3).is_err())?
+    pass.set_blend_constant(0.5, 1.0, 0.0, 1.0)?
+    pass.set_pipeline(&zero_mask)?
+    pass.draw(3)?
+    pass.set_pipeline(&constant)?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+    let raw = device.read_rgba_raw(&target)?
+    pixel(raw[0..4], [32, 32, 0, 128])?
+    pixel(raw[4..8], [32, 32, 0, 128])?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_COLOR_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "constant and slope bias affect depth tests and depth-only writes" {
+    let device = color_device()?
+    let shader = device.shader(
+        "
+        fn plane(n: u32) -> vec4f {{
+            let p = array(vec3f(-1, -1, 0.25), vec3f(3, -1, 0.5), vec3f(-1, 3, 0.25));
+            return vec4f(p[n], 1.0);
+        }}
+        @vertex fn fill(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            return plane(n);
+        }}
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            return plane(n) + vec4f(0, 0, 1.0 / 65536.0, 0);
+        }}
+        @fragment fn fs() -> @location(0) vec4f {{ return vec4f(0, 1, 0, 1); }}",
+    )?
+    let target = device.render_target(8, 1)?
+    let depth = device.texture(8, 1, TextureFormat.Depth24Plus)?
+    let mut config = RenderConfig.new()
+    config.depth = Option.Some(TextureFormat.Depth24Plus)
+    config.vertex_entry = "fill".to_string()
+    let prepass = device.render_depth_pipeline(&shader, &config)?
+    config.compare = Compare.Always
+    let raised_prepass = device.render_depth_pipeline_with_bias(&shader, &config, DepthBias.new(0, 1.0))?
+
+    config.vertex_entry = "vs".to_string()
+    config.compare = Compare.Less
+    config.depth_write = false
+    let plain = device.render_pipeline(&shader, &config)?
+    let constant = device.render_pipeline_with_bias(&shader, &config, DepthBias.new(-16384))?
+    let slope = device.render_pipeline_with_bias(&shader, &config, DepthBias.new(0, -1.0))?
+
+    let commands = device.command_encoder()?.begin_render(&target, 0x0000ffff)?.end()?
+    let mut shadow = commands.begin_depth_only(&depth)?
+    shadow.set_pipeline(&prepass)?
+    shadow.draw(3)?
+    shadow.set_pipeline(&raised_prepass)?
+    shadow.set_scissor(3, 0, 1, 1)?
+    shadow.draw(3)?
+
+    // The test triangle is slightly farther than the prepass. Negative bias
+    // passes the Less test at x=1 and x=2. At x=3 the prepass itself wrote
+    // biased farther depth, so the plain pipeline passes there too.
+    let mut pass = shadow.end()?.load_render_depth(&target, &depth)?
+    pass.set_pipeline(&plain)?
+    pass.draw(3)?
+    pass.set_pipeline(&constant)?
+    pass.set_scissor(1, 0, 1, 1)?
+    pass.draw(3)?
+    pass.set_pipeline(&slope)?
+    pass.set_scissor(2, 0, 1, 1)?
+    pass.draw(3)?
+    // Switching back must not carry bias into an unbiased adjacent pixel.
+    pass.set_pipeline(&plain)?
+    pass.set_scissor(4, 0, 1, 1)?
+    pass.draw(3)?
+    device.queue()?.submit(pass.end()?.finish()?)?
+
+    let expected = List<u8>.from([
+        0,
+        0,
+        255,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        0,
+        255,
+        255,
+        0,
+        0,
+        255,
+        255,
+        0,
+        0,
+        255,
+        255,
+        0,
+        0,
+        255,
+        255,
+    ])
+    assert_eq(device.read_rgba_raw(&target)?, expected)?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_COLOR_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "four-sample color resolve averages covered samples and rejects mismatched attachments" {
+    let device = color_device()?
+    let shader = device.shader(
+        "
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let p = array(
+                vec2f(-1, -1), vec2f(0.5, -1), vec2f(-1, 1),
+                vec2f(-1, 1), vec2f(0.5, -1), vec2f(0.5, 1)
+            );
+            return vec4f(p[n], 0, 1);
+        }}
+        @fragment fn fs() -> @location(0) vec4f {{ return vec4f(1, 0, 0, 1); }}",
+    )?
+    let mut config = RenderConfig.new()
+    let one_sample = device.render_pipeline(&shader, &config)?
+    let four_samples = device.render_pipeline_multisampled(&shader, &config)?
+
+    config.depth = Option.Some(TextureFormat.Depth24Plus)
+    assert(device.render_pipeline_multisampled(&shader, &config).is_err())?
+    config.depth = Option.None
+    assert(device.multisampled_color(0, 1).is_err())?
+    assert(device.multisampled_color(2, 1, TextureFormat.Depth24Plus).is_err())?
+
+    let source = device.multisampled_color(2, 1)?
+    assert_eq(source.sample_count(), 4)?
+    let target = device.render_target(2, 1)?
+    let wrong_size = device.render_target(1, 1)?
+    let bgra_target = device.texture(2, 1, TextureFormat.Bgra8Unorm)?
+    let wrong_alpha = device.texture_with_usage(
+        2,
+        1,
+        TextureFormat.Rgba8Unorm,
+        TextureUsage.render_attachment(),
+        TextureAlpha.Straight,
+    )?
+    let unsuited_usage = device.texture_with_usage(2, 1, TextureFormat.Rgba8Unorm, TextureUsage.copy_src())?
+    assert(device.command_encoder()?.begin_render_resolve(&source, &wrong_size).is_err())?
+    assert(device.command_encoder()?.begin_render_resolve(&source, &bgra_target).is_err())?
+    assert(device.command_encoder()?.begin_render_resolve(&source, &wrong_alpha).is_err())?
+    assert(device.command_encoder()?.begin_render_resolve(&source, &unsuited_usage).is_err())?
+
+    // Both mismatched bind attempts must fail before changing the provider pass.
+    let queue = device.queue()?
+    let mut pass = device.command_encoder()?.begin_render(&target, 0x0000ffff)?
+    assert(pass.set_pipeline(&four_samples).is_err())?
+    pass.set_pipeline(&one_sample)?
+    queue.submit(pass.end()?.finish()?)?
+
+    let mut pass = device.command_encoder()?.begin_render_resolve(&source, &target, 0x004000ff)?
+    assert(pass.set_pipeline(&one_sample).is_err())?
+    pass.set_pipeline(&four_samples)?
+    pass.draw(6)?
+    let commands = pass.end()?.finish()?
+    // Dropping the owner after recording is fine; the commands hold the native resources.
+    drop(source)
+    queue.submit(commands)?
+    let bytes = device.read_rgba_raw(&target)?
+    // The geometry ends halfway through the second pixel: its covered and
+    // cleared samples resolve together, rather than picking one point.
+    pixel(bytes[0..4], [255, 0, 0, 255])?
+    pixel(bytes[4..8], [128, 32, 0, 255])?
+
+    // Verify the BGRA resolve keeps the logical RGBA channel order.
+    config.color = TextureFormat.Bgra8Unorm
+    let pipeline = device.render_pipeline_multisampled(&shader, &config)?
+    let source = device.multisampled_color(2, 1, TextureFormat.Bgra8Unorm)?
+    let mut pass = device.command_encoder()?.begin_render_resolve(&source, &bgra_target, 0x000040ff)?
+    pass.set_pipeline(&pipeline)?
+    pass.draw(6)?
+    queue.submit(pass.end()?.finish()?)?
+    let bytes = device.read_rgba_raw(&bgra_target)?
+    pixel(bytes[0..4], [255, 0, 0, 255])?
+    pixel(bytes[4..8], [128, 0, 32, 255])?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_COLOR_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "alpha-to-coverage resolves transparent and opaque endpoints without changing ordinary multisampling" {
+    let device = color_device()?
+    let shader = device.shader(
+        "
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let p = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+            return vec4f(p[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {{
+            if p.x < 1.0 {{ return vec4f(1, 0, 0, 0); }}
+            return vec4f(0, 1, 0, 1);
+        }}",
+    )?
+    let config = RenderConfig.new()
+    let ordinary = device.render_pipeline_multisampled(&shader, &config)?
+    let covered = device.render_pipeline_alpha_to_coverage(&shader, &config)?
+    let groups = List<BindGroupLayout>.new()
+    let layout = device.pipeline_layout(groups.as_slice())?
+    let explicit = device.render_pipeline_alpha_to_coverage_with_layout(&shader, &config, &layout)?
+    let source = device.multisampled_color(2, 1, TextureFormat.Rgba8Unorm, TextureAlpha.Straight)?
+    let target = device.texture_with_usage(
+        2,
+        1,
+        TextureFormat.Rgba8Unorm,
+        TextureUsage.render_attachment().combine(TextureUsage.copy_src()),
+        TextureAlpha.Straight,
+    )?
+    let queue = device.queue()?
+    for variant in 0..4 {
+        let mut pass = device.command_encoder()?.begin_render_resolve(&source, &target, 0x0000ffff)?
+        if variant == 1 {
+            pass.set_pipeline(&covered)?
+        } else if variant == 2 {
+            pass.set_pipeline(&explicit)?
+        } else {
+            pass.set_pipeline(&ordinary)?
+        }
+        pass.draw(3)?
+        queue.submit(pass.end()?.finish()?)?
+        let bytes = device.read_rgba_raw(&target)?
+        if variant == 1 || variant == 2 {
+            // Alpha zero writes no samples, leaving opaque blue.
+            pixel(bytes[0..4], [0, 0, 255, 255])?
+        } else {
+            // Without coverage, Replace preserves the straight transparent red.
+            pixel(bytes[0..4], [255, 0, 0, 0])?
+        }
+        pixel(bytes[4..8], [0, 255, 0, 255])?
+    }
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_COLOR_TEST_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "explicit pipeline layouts reject undeclared groups but retain deliberately empty groups" {
+    let device = color_device()?
+    let shader = device.shader(
+        "
+        @compute @workgroup_size(1) fn main() {{}}
+        @vertex fn vs() -> @builtin(position) vec4f {{ return vec4f(0, 0, 0, 1); }}
+        @fragment fn fs() -> @location(0) vec4f {{ return vec4f(1, 0, 0, 1); }}",
+    )?
+    let bindings = List<Binding>.new()
+    let config = RenderConfig.new()
+    let limit = device.limits().max_bind_groups
+    for count in [0 as u32, 1, 2, limit] {
+        if count > limit {
+            continue
+        }
+        let (render, compute) = {
+            let mut groups = List<BindGroupLayout>.new()
+            for _ in 0..count {
+                groups.push(device.bind_group_layout(bindings.as_slice())?)
+            }
+            let layout = device.pipeline_layout(groups.as_slice())?
+            (
+                device.render_pipeline_with_layout(&shader, &config, &layout)?,
+                device.compute_pipeline_with_layout(&shader, &layout)?,
+            )
+        }
+        for index in 0..count {
+            let _ = render.bind_group_layout(index)?.bindings()?.finish()?
+            let _ = compute.bind_group_layout(index)?.bindings()?.finish()?
+        }
+        assert(render.bind_group_layout(count).is_err())?
+        assert(compute.bind_group_layout(count).is_err())?
+        assert(render.bind_group_layout(limit).is_err())?
+        assert(compute.bind_group_layout(limit).is_err())?
+    }
+}

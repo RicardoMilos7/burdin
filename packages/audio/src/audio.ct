@@ -1,0 +1,24 @@
+//! PCM16 samples, WAVE bytes, and source navigation, with no audio device (spec/audio.md).
+use cursor.{PcmCursor, PcmCursorError}
+use pcm.{PcmSpec, pcm16}
+use wave.{WaveError, WavePcm16, decode_wave_pcm16, encode_wave_pcm16}
+
+/// Invalid PCM input.
+///
+/// ```
+/// use audio.AudioError
+/// let problem = AudioError.PartialFrame
+/// assert_eq(format("{}", problem).as_str(), "PCM data must contain whole frames")
+/// ```
+error enum AudioError : Clone, Eq, Debug {
+    /// The rate or channel count is outside the PCM16 subset.
+    InvalidFormat "PCM16 expects 8000 to 192000 Hz and one or two channels",
+    /// Interleaved input does not end on a whole frame.
+    PartialFrame "PCM data must contain whole frames",
+    /// A block has more than 16384 frames.
+    BlockTooLarge "PCM block exceeds the 16384-frame limit",
+    /// Offline mixing requires two identically shaped PCM blocks.
+    UnequalBlocks "PCM blocks must have the same number of samples",
+}
+
+priv const MAX_BLOCK_FRAMES: usize = 16384

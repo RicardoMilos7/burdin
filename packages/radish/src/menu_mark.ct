@@ -1,0 +1,54 @@
+//! Sparse, model-owned state for menu and palette commands.
+
+/// A command's presentation, independent of its availability and action.
+/// For radio choices the application decides which command is current.
+enum MenuMark : Copy, Clone, Eq, Debug {
+    None,
+    Check(bool),
+    Radio(bool),
+}
+
+MenuMark {
+    fn checked(self): Option<bool> {
+        match self {
+            MenuMark.None => Option.None,
+            MenuMark.Check(value) | MenuMark.Radio(value) => Option.Some(value),
+        }
+    }
+}
+
+/// Optional state keyed by the command's stable ID. Activating a command does
+/// not toggle a mark automatically. Update it in the app's reducer.
+struct MenuMarks {
+    priv values: Map<u32, MenuMark>,
+}
+
+MenuMarks {
+    fn new(): MenuMarks {
+        MenuMarks { values: Map<u32, MenuMark>.new() }
+    }
+
+    fn is_empty(&self): bool {
+        self.values.is_empty()
+    }
+
+    fn get(&self, id: u32): MenuMark {
+        if let Option.Some(value) = self.values.get(&id) {
+            return *value
+        }
+        MenuMark.None
+    }
+
+    /// Set a mark, or remove it with None. Reject IDs outside 1..65535.
+    fn set(&mut self, id: u32, mark: MenuMark): bool {
+        if id == 0 || id > 65535 {
+            return false
+        }
+        if mark == MenuMark.None {
+            let _ = self.values.remove(&id)
+        } else {
+            self.values.insert(id, mark)
+        }
+        true
+    }
+}

@@ -3,7 +3,7 @@
 
 use std.env
 
-use fonts.{ColorBitmap, Font, FontError}
+use fonts.{ColorBitmap, Font, FontError, Hinting, RasterOptions}
 
 use render.{check_fallback, check_renderer}
 
@@ -82,13 +82,25 @@ fn main() {
     assert(!mono.rasterize(run.glyphs[0].id).coverage.is_empty())
     match Font.from_bytes(embed("data/color.ttf"), 32.0) {
         Result.Ok(font) => {
+            // A grayscale coverage curve must not alter intrinsic COLR palette opacity.
+            let mut curve = RasterOptions.new()
+            curve.gamma = 2.2
+            curve.contrast = 1.5
+            let curved = Font.from_bytes(embed("data/color.ttf"), 32.0).unwrap().with_raster_options(curve).unwrap()
             if check_face(&font) {
-                let mut family = Font.from_bytes(embed("data/plain.ttf"), 32.0).unwrap()
-                assert(!family.has_glyph('👩'))
-                family.add_fallback(embed("data/color.ttf")).unwrap()
-                assert(family.has_glyph('👩'))
-                assert(check_face(&family))
-                check_renderer(family, enabled("CARROT_UI_REQUIRE_GPU"))
+                assert(check_face(&curved))
+            }
+            let mut configured = font
+            for mode in [Hinting.None, Hinting.Light, Hinting.Default] {
+                configured = configured.with_hinting(mode)
+                if check_face(&configured) {
+                    let mut family = Font.from_bytes(embed("data/plain.ttf"), 32.0).unwrap().with_hinting(mode)
+                    assert(!family.has_glyph('👩'))
+                    family.add_fallback(embed("data/color.ttf")).unwrap()
+                    assert(family.has_glyph('👩'))
+                    assert(check_face(&family))
+                    check_renderer(family, enabled("CARROT_UI_REQUIRE_GPU"))
+                }
             }
         }
         Result.Err(FontError.BackendUnavailable) => require_color(),

@@ -1,7 +1,10 @@
+priv use std.env
+priv use std.fs
+
 use unicode
 
 use caret.collect_carets
-use fonts.{Bitmap, Font, GlyphCache, LayoutCache}
+use fonts.{Bitmap, Font, FontError, GlyphCache, Hinting, LayoutCache}
 
 priv fn total(mask: &Bitmap): usize {
     let mut sum: usize = 0
@@ -39,6 +42,19 @@ test "reference masks and the replacement glyph are independent of system fonts"
     assert_eq(total(&font.rasterize(run.glyphs[2].id)), 43218)?
     assert_eq(total(&font.rasterize(run.glyphs[3].id)), 0)?
     assert_eq(total(&font.rasterize(0xFFFFFFFF)), 43218)?
+}
+
+test "embedded Latin strike selection does not change advances or baseline metrics" {
+    for size in [12.5, 13.0, 16.25, 17.3, 24.0, 32.0, 48.0, 64.0, 65.5] {
+        let font = Font.fallback(size)
+        let run = font.shape("Aß")
+        assert_eq(run.width, size * 1.25)?
+        assert_eq(run.glyphs[1].cluster, 1)?
+        assert_eq(run.glyphs[1].x, size * 0.625)?
+        assert_eq(run.ascent, size * 23.0 / 24.0)?
+        assert_eq(run.descent, size / 4.0)?
+        assert_eq(font.rasterize(run.glyphs[0].id).top, (size * 23.0 / 24.0).round() as i32)?
+    }
 }
 
 test "scaled masks retain coverage, invalid sizes choose a bounded default" {
@@ -472,5 +488,70 @@ test "direction-aware measurement and carets agree for ASCII controls and mixed 
             assert_eq(font.measure_in(text, dir), shape.width)?
             assert_eq(row.width, shape.width)?
         }
+    }
+}
+
+test "checked system fonts expose native availability and reject invalid sizes" {
+    match Font.system_checked(16.0) {
+        Result.Ok(font) => {
+            assert(font.is_native())?
+            assert(font.measure("Carrot") > 0.0)?
+            assert(!font.rasterize(font.shape("C").glyphs[0].id).coverage.is_empty())?
+        }
+        Result.Err(reason) => {
+            assert(reason == FontError.BackendUnavailable || reason == FontError.InvalidFont)?
+            assert(!Font.system(16.0).is_native())?
+        }
+    }
+    for size in [0.0, -1.0, 513.0, f64.INFINITY, f64.from_bits(0x7ff8000000000000)] {
+        match Font.system_checked(size) {
+            Result.Err(reason) => assert_eq(reason, FontError.InvalidSize)?,
+            Result.Ok(_) => panic("invalid sizes must not open a native face"),
+        }
+    }
+}
+
+test "explicit missing font providers fail closed without losing the deterministic fallback" {
+    let root = env.current_dir()?
+    let missing = format("{root}/missing font providers/不存在.dll")
+    for key in ["CARROT_HARFBUZZ_LIBRARY", "CARROT_FREETYPE_LIBRARY"] {
+        env.set(key, missing.as_str())?
+        match Font.system_checked(16.0) {
+            Result.Err(reason) => assert_eq(reason, FontError.BackendUnavailable)?,
+            Result.Ok(_) => panic("a failed explicit font provider must never use default lookup"),
+        }
+        let fallback = Font.system(16.0)
+        assert(!fallback.is_native())?
+        assert_eq(fallback.measure("Carrot"), Font.fallback(16.0).measure("Carrot"))?
+        env.remove(key)?
+    }
+}
+
+test "invalid native font libraries report an error instead of loading another provider" {
+    let root = env.current_dir()?
+    let invalid = format("{root}/not a font provider.dll")
+    fs.write(invalid.as_str(), "not an executable library".as_bytes())?
+    env.set("CARROT_HARFBUZZ_LIBRARY", invalid.as_str())?
+    env.set("CARROT_FREETYPE_LIBRARY", invalid.as_str())?
+    match Font.system_checked(16.0) {
+        Result.Err(reason) => assert_eq(reason, FontError.BackendUnavailable)?,
+        Result.Ok(_) => panic("an invalid explicit font provider must not be ignored"),
+    }
+    assert(!Font.system(16.0).is_native())?
+}
+
+test "hinting configuration preserves embedded masks and is fixed before cache ownership" {
+    let original = Font.fallback(24.0)
+    let id = original.shape("A").glyphs[0].id
+    let baseline = original.rasterize(id)
+    assert_eq(original.hinting(), Hinting.Light)?
+    for mode in [Hinting.None, Hinting.Light, Hinting.Default] {
+        let font = Font.fallback(24.0).with_hinting(mode)
+        assert_eq(font.hinting(), mode)?
+        assert_eq(font.rasterize(id).coverage, baseline.coverage)?
+        let mut cache = GlyphCache.new(font, 4)
+        assert_eq(cache.font().hinting(), mode)?
+        assert_eq(cache.get(id).coverage, baseline.coverage)?
+        assert_eq(cache.get(id).coverage, baseline.coverage)?
     }
 }

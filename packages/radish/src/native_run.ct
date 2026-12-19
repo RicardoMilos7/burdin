@@ -1,0 +1,1044 @@
+//! Opt-in Radish presentation using the window package's native transport.
+priv use std.time.{Duration, Instant, sleep}
+
+priv use gpu.{AdapterInfo, Backend, Device, FrameStatus, Surface, Texture}
+priv use window.{
+    BackendKind,
+    FullscreenMode,
+    NativeDesktopPosition,
+    NativeDialogKind,
+    NativeEventLoop,
+    NativeFileFilter,
+    NativeMetrics,
+    NativePresent,
+    TargetedEvent,
+    WindowConfig,
+    WindowError,
+    WindowEvent,
+    WindowId,
+}
+
+priv use app.{App, Program}
+priv use assets.Assets
+priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+priv use diagnostics.{DiagnosticHost, DiagnosticPhase, RunDiagnostic, notify_failure}
+priv use editor_menu.EditorMenuClipboard
+priv use events.Input
+priv use native_access.NativeAccess
+priv use native_gamepad.{NativeGamepadEvent, NativeGamepadHook, native_gamepad_scope}
+priv use platform_access.access_action
+priv use platform_bridge.{AccessStatus, accesskit_provider_status}
+priv use platform_events.{
+    DesktopAction,
+    WindowInput,
+    native_batch_destroyed,
+    native_dialog_event,
+    native_file_selection_event,
+}
+priv use render.{CaptureError, GpuCaptureError, GpuCaptureStamp, Renderer, SceneCapture}
+priv use render_fonts.system_font_warning
+priv use render_list.Scissor
+priv use render_run.{Presentation, RenderMode}
+priv use render_style.Theme
+priv use retained.Tree
+priv use startup_font.AppFont
+
+// Keep the window hidden until the adapter has attached, regardless of
+// the eventual visibility. Preserve every other backend configuration field.
+priv fn native_startup(config: WindowConfig): (WindowConfig, String, bool) {
+    let title = config.title.clone()
+    let visible = config.visible
+    (config.with_visible(false), title, visible)
+}
+
+priv fn native_renderer(initial: Option<&Assets>): Renderer {
+    let mut renderer = Renderer.new()
+    if let Option.Some(catalog) = initial {
+        let _ = catalog.install(&mut renderer)
+    }
+    renderer
+}
+
+priv struct NativePacing {
+    after: u64,
+    backoff: u64,
+}
+
+NativePacing {
+    priv fn new(): NativePacing {
+        NativePacing { after: 0, backoff: 16 }
+    }
+
+    priv fn reset(&mut self) {
+        self.after = 0
+        self.backoff = 16
+    }
+
+    priv fn defer(&mut self, now: u64) {
+        self.after = now.saturating_add(self.backoff)
+        self.backoff = (self.backoff * 2).min(250)
+    }
+
+    priv fn ready(&self, now: u64): bool {
+        now >= self.after
+    }
+}
+
+priv const NATIVE_PREEDIT: u32 = 64
+priv const NATIVE_CLIPBOARD: u32 = 256
+
+priv struct NativePipeline {
+    surface: Surface,
+    target: Texture,
+    device: Device,
+    metal: bool,
+}
+
+NativePipeline {
+    priv fn open(host: &NativeEventLoop, id: WindowId, metrics: NativeMetrics): Result<NativePipeline> {
+        let device = Device.open(Backend.Auto)?
+        let w = metrics.size.width
+        let h = metrics.size.height
+        let target = device.render_target(w, h)?
+        let metal = host.backend() == BackendKind.Cocoa
+        // The NativeRunner owns the live host and clears pipeline before closing it.
+        let surface = if metal {
+            let layer = unsafe { host.acquire_metal_layer(id) }?
+            let attached = unsafe { device.metal_surface(layer, w, h) }
+            if attached.is_err() {
+                let _ = unsafe { host.release_metal_layer(id) }
+            }
+            attached?
+        } else {
+            let raw = host.raw_window_handle(id)?
+            unsafe { device.surface(&raw, w, h) }?
+        }
+        Result.Ok(NativePipeline { surface, target, device, metal })
+    }
+
+    priv fn draw<M>(&mut self, renderer: &mut Renderer, tree: &Tree<M>, metrics: NativeMetrics): Result<FrameStatus> {
+        let w = metrics.size.width
+        let h = metrics.size.height
+        if self.target.width() != w || self.target.height() != h {
+            self.surface.resize(&mut self.device, w, h)?
+            self.target = self.device.render_target(w, h)?
+        }
+        renderer.draw_gpu(tree, w as i32, h as i32, metrics.scale, &mut self.device, &self.target)?
+        Result.Ok(self.surface.try_present(&mut self.device, &self.target)?)
+    }
+}
+
+/// Opt-in single-window Radish loop on an explicitly chosen OS backend.
+/// This staged API does not replace Runner or WindowSet; some platform services
+/// and native verification are still pending.
+/// Gpu requires a direct surface; Auto falls back to native software presentation.
+///
+/// ```
+/// use radish.{App, NativeRunner, Program, RenderMode}
+/// use window.BackendKind
+/// fn launch<A: App<M>, M: Clone>(program: Program<A, M>): Result<()> {
+///     let mut native = NativeRunner<A, M>.open(program, "Radish", BackendKind.X11, RenderMode.Auto)?
+///     native.run()
+/// }
+/// ```
+struct NativeRunner<A: App<M>, M: Clone> {
+    program: Program<A, M>,
+    renderer: Renderer,
+    presentation: Option<Presentation>,
+    fallback_reason: Option<String>,
+    desktop_error: Option<String>,
+    priv pipeline: List<NativePipeline>,
+    priv gpu_capture: Option<GpuCaptureStamp>,
+    priv access: NativeAccess,
+    priv focused: bool,
+    priv host: NativeEventLoop,
+    priv window: WindowId,
+    priv mode: RenderMode,
+    priv metrics: NativeMetrics,
+    priv capabilities: u32,
+    priv adapter: WindowInput,
+    priv gamepad: NativeGamepadHook<M>,
+    priv started: Instant,
+    priv elapsed_ms: u64,
+    priv pacing: NativePacing,
+    priv started_presenting: bool,
+    priv dirty: bool,
+    priv closed: bool,
+    priv services: Option<Fn(DesktopAction): Option<M>>,
+    priv close_guard: Option<Fn(&A): CloseGuard>,
+    priv close_message: Option<Fn(CloseEvent): M>,
+    priv close_serial: u64,
+}
+
+NativeRunner<A, M> : Drop {
+    fn drop(&mut self) {
+        self.access.close()
+        let metal = !self.pipeline.is_empty() && self.pipeline[0].metal
+        self.renderer.release_gpu()
+        self.pipeline.clear()
+        if metal && !self.closed {
+            let _ = unsafe { self.host.release_metal_layer(self.window) }
+        }
+    }
+}
+
+NativeRunner<A, M>
+where
+    A: App<M>,
+    M: Clone,
+{
+    /// Open using the program's layout dimensions. No implicit OS backend fallback.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner, Program}
+    /// use window.BackendKind
+    /// fn open<A: App<M>, M: Clone>(program: Program<A, M>): Result<NativeRunner<A, M>> {
+    ///     NativeRunner<A, M>.open(program, "Native", BackendKind.X11)
+    /// }
+    /// ```
+    fn open(program: Program<A, M>, title: str, backend: BackendKind, mode: RenderMode = RenderMode.Auto): Result<
+        NativeRunner<A, M>,
+    > {
+        let width = program.tree.width.clamp(1.0, 16384.0)
+        let height = program.tree.height.clamp(1.0, 16384.0)
+        NativeRunner<A, M>.open_configured(program, WindowConfig.new(title, width, height), backend, mode)
+    }
+
+    /// Open with explicit native startup geometry, limits, and supported
+    /// window flags. The effective native metrics determine the layout.
+    /// Windows are created hidden so AccessKit attaches before first show.
+    /// A caller-supplied hidden window remains hidden until set_visible.
+    fn open_configured(
+        program: Program<A, M>,
+        config: WindowConfig,
+        backend: BackendKind,
+        mode: RenderMode = RenderMode.Auto,
+    ): Result<NativeRunner<A, M>> {
+        let (hidden, title, visible) = native_startup(config)
+        let mut host = NativeEventLoop.open(backend)?
+        let mut app = program
+        let id = host.create_window(hidden)?
+        let mut access = NativeAccess.open(&host, id, title.as_str())
+        if visible {
+            let show = host.set_visible(id, true)
+            if show.is_err() {
+                access.close()
+            }
+            show?
+        }
+        let metrics = host.metrics(id)?
+        let capabilities = host.capabilities()
+        app.tree.set_editor_menu_clipboard(
+            if (capabilities & NATIVE_CLIPBOARD) != 0 {
+                EditorMenuClipboard.HostExport
+            } else {
+                EditorMenuClipboard.Disabled
+            },
+        )
+        access.window(false, metrics)
+        if let Option.Some(warning) = system_font_warning() {
+            eprintln("{}", warning)
+        }
+        app.tree.use_system_fonts(true)
+        app.tree.set_scale(metrics.scale)
+        app.tree.resize((metrics.size.width as f64) / metrics.scale, (metrics.size.height as f64) / metrics.scale)
+        let renderer = native_renderer(app.model.initial_assets())
+        Result.Ok(NativeRunner<A, M> {
+            program: app,
+            renderer,
+            presentation: Option.None,
+            fallback_reason: Option.None,
+            desktop_error: Option.None,
+            pipeline: List<NativePipeline>.new(),
+            gpu_capture: Option.None,
+            access,
+            focused: false,
+            host,
+            window: id,
+            mode,
+            metrics,
+            capabilities,
+            adapter: WindowInput.new(metrics.scale),
+            gamepad: NativeGamepadHook<M>.new(),
+            started: Instant.now(),
+            elapsed_ms: 0,
+            pacing: NativePacing.new(),
+            started_presenting: visible && backend != BackendKind.Wayland,
+            dirty: true,
+            closed: false,
+            services: Option.None,
+            close_guard: Option.None,
+            close_message: Option.None,
+            close_serial: 0,
+        })
+    }
+
+    /// Re-arm GPU presentation after a driver or surface problem. Drop the
+    /// previous pipeline before releasing its native surface. The next
+    /// eligible step opens a fresh device; a hidden or not-yet-configured
+    /// window still waits. Software-only and closed runners ignore this.
+    fn retry_gpu(&mut self) {
+        if self.closed || self.mode == RenderMode.Software {
+            return
+        }
+        self.release_pipeline(false)
+        self.fallback_reason = Option.None
+        self.pacing.reset()
+        self.dirty = true
+    }
+
+    /// The current native GPU adapter, if a device has been opened. This
+    /// does not initialize the GPU or imply successful presentation.
+    fn adapter_info(&self): Option<AdapterInfo> {
+        if let Option.Some(pipeline) = self.pipeline.first() {
+            return Option.Some(pipeline.device.info())
+        }
+        Option.None
+    }
+
+    /// Upsert a catalog for the future native frames. Repaint only when a
+    /// registered handle changed. An app's initial_assets are installed
+    /// automatically before the first frame.
+    fn install_assets(&mut self, assets: &Assets): bool {
+        let changed = assets.install(&mut self.renderer)
+        if changed {
+            self.dirty = true
+        }
+        changed
+    }
+
+    /// Last metrics observed by the runner. For a live, typed position that
+    /// distinguishes a reported origin from an unavailable one, use
+    /// window_desktop_position.
+    fn window_metrics(&self): NativeMetrics {
+        self.metrics
+    }
+
+    /// Query the live window's reported desktop position, not cached metrics.
+    /// Wayland returns None. Closed or failed queries return an error.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// use window.NativeDesktopPosition
+    /// fn position<A: App<M>, M: Clone>(runner: &NativeRunner<A, M>): Result<Option<NativeDesktopPosition>> {
+    ///     runner.window_desktop_position()
+    /// }
+    /// ```
+    fn window_desktop_position(&self): Result<Option<NativeDesktopPosition>> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        Result.Ok(self.host.desktop_position(self.window)?)
+    }
+
+    /// Hide or show the existing native window without rebuilding the app.
+    /// Hidden windows still step their model but skip native presentation.
+    fn set_visible(&mut self, visible: bool): Result<()> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        let was_visible = self.metrics.visible
+        self.host.set_visible(self.window, visible)?
+        if !visible {
+            self.handle(&WindowEvent.Focused(false))?
+        }
+        if was_visible != visible {
+            self.started_presenting = visible && self.host.backend() != BackendKind.Wayland
+        }
+        self.update_metrics()
+    }
+
+    /// Request native minimization without closing, hiding or rebuilding the app.
+    /// The runner will still observe ordinary native focus and geometry events.
+    /// Window managers and Wayland compositors can ignore this request.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// fn minimize<A: App<M>, M: Clone>(runner: &NativeRunner<A, M>): Result<()> {
+    ///     runner.request_minimize()
+    /// }
+    /// ```
+    fn request_minimize(&self): Result<()> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        Result.Ok(self.host.request_minimize(self.window)?)
+    }
+
+    /// Request maximization or leave maximized mode for this runner's window.
+    /// No cached metrics are changed until the native host reports a change.
+    /// This is not a portable way to unminimize or raise a window.
+    fn request_maximized(&self, maximized: bool): Result<()> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        Result.Ok(self.host.set_maximized(self.window, maximized)?)
+    }
+
+    /// Request borderless fullscreen or return to windowed mode. The native
+    /// window manager chooses when or whether to honor it; this is not an
+    /// exclusive display-mode switch and never synthesizes a resize event.
+    fn request_fullscreen(&self, mode: FullscreenMode): Result<()> {
+        if self.closed {
+            return Result.Err(WindowError.Closed)
+        }
+        Result.Ok(self.host.set_fullscreen(self.window, mode)?)
+    }
+
+    /// Repaint the committed native-runner scene in software without
+    /// reading back a swapchain or requiring a visible compositor surface.
+    fn capture_scene(&mut self, crop: Option<Scissor>): Result<SceneCapture, CaptureError> {
+        let live = self.capture_metrics()?
+        self.renderer.capture_scene(
+            &self.program.tree,
+            live.size.width as i32,
+            live.size.height as i32,
+            live.scale,
+            crop,
+        )
+    }
+
+    /// Read this runner's existing offscreen GPU target, not its native
+    /// surface. Fails if the committed scene was not painted to that target.
+    /// No repaint, fallback, files, or compositor access is performed.
+    fn capture_gpu_scene(&self, crop: Option<Scissor>): Result<SceneCapture, GpuCaptureError> {
+        let live = self.capture_metrics().map_err(|e| GpuCaptureError.Scene(e))?
+        let active = self.pipeline.first().ok_or(GpuCaptureError.NoTarget)?
+        let stamp = GpuCaptureStamp.new(
+            self.program.frames,
+            live.size.width as i32,
+            live.size.height as i32,
+            live.scale,
+        )
+        stamp.require(self.gpu_capture, self.program.view_dirty || self.program.tree.dirty)?
+        self.renderer.capture_gpu_target(&active.device, &active.target, crop, Option.Some(stamp))
+    }
+
+    priv fn capture_metrics(&self): Result<NativeMetrics, CaptureError> {
+        if self.closed {
+            return Result.Err(CaptureError.WindowUnavailable)
+        }
+        let live = self.host.metrics(self.window).map_err(|_| CaptureError.WindowUnavailable)?
+        if live.size.width == 0 || live.size.height == 0 {
+            return Result.Err(CaptureError.Empty)
+        }
+        if self.program.frames == 0 || live.size != self.metrics.size || live.scale != self.metrics.scale {
+            return Result.Err(CaptureError.NotReady)
+        }
+        if live.size.width > 16384 || live.size.height > 16384 {
+            return Result.Err(CaptureError.TooLarge)
+        }
+        Result.Ok(live)
+    }
+
+    /// Discover whether the native accessibility provider is unavailable, idle, or active.
+    ///
+    /// ```
+    /// use radish.{AccessStatus, App, NativeRunner}
+    /// fn status<A: App<M>, M: Clone>(runner: &NativeRunner<A, M>): AccessStatus {
+    ///     runner.accessibility_status()
+    /// }
+    /// ```
+    fn accessibility_status(&self): AccessStatus {
+        self.access.status()
+    }
+
+    /// Explain provider discovery and this native adapter without probing again.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// fn access_report<A: App<M>, M: Clone>(runner: &NativeRunner<A, M>): String {
+    ///     runner.accessibility_diagnostics()
+    /// }
+    /// ```
+    fn accessibility_diagnostics(&self): String {
+        accesskit_provider_status().describe(self.access.status())
+    }
+
+    /// Install a callback for native file drops and file chooser answers.
+    ///
+    /// ```
+    /// use radish.{App, DesktopAction, NativeRunner}
+    /// fn skip_native_drops<A: App<M>, M: Clone>(runner: &mut NativeRunner<A, M>) {
+    ///     runner.on_service(|_action: DesktopAction| {
+    ///         let none: Option<M> = Option.None
+    ///         none
+    ///     })
+    /// }
+    /// ```
+    fn on_service(&mut self, handler: Fn(DesktopAction): Option<M>) {
+        self.services = Option.Some(handler)
+    }
+
+    /// Turn this focused, visible native window's controller packets into app
+    /// messages. No default mapping to clicks or keyboard shortcuts is installed.
+    /// A committed Radish modal or active close guard suspends the route.
+    ///
+    /// After any routed packets, blur, hide, suspension, handler removal or
+    /// runner close retires that interval once. No previous packets are replayed
+    /// on resume. Handle Suspended by clearing any held state in the model.
+    ///
+    /// ```
+    /// use radish.{App, NativeGamepadEvent, NativeRunner}
+    /// fn controls<A: App<M>, M: Clone>(
+    ///     runner: &mut NativeRunner<A, M>,
+    ///     wrap: Fn(NativeGamepadEvent): Option<M>,
+    /// ) {
+    ///     runner.on_gamepad(wrap)
+    /// }
+    /// ```
+    fn on_gamepad(&mut self, handler: Fn(NativeGamepadEvent): Option<M>) {
+        if !self.closed {
+            let reset = self.gamepad.set(Option.Some(handler))
+            if let Option.Some(message) = reset {
+                self.program.send(message)
+            }
+        }
+    }
+
+    /// Remove the opt-in controller mapper. The old mapper gets the route
+    /// reset, if active; no other native input routes are changed.
+    fn clear_gamepad_handler(&mut self) {
+        let reset = self.gamepad.set(Option.None)
+        if let Option.Some(message) = reset {
+            self.program.send(message)
+        }
+    }
+
+    priv fn suspend_gamepad(&mut self) {
+        let reset = self.gamepad.suspend()
+        if let Option.Some(message) = reset {
+            self.program.send(message)
+        }
+    }
+
+    priv fn route_gamepad(&mut self, packet: &TargetedEvent) {
+        if !self.gamepad.enabled() {
+            return
+        }
+        let event = &packet.event
+        if let WindowEvent.Gamepad(_) = *event {
+            let mut idle = true
+            if let Option.Some(read) = self.close_guard {
+                idle = read(&self.program.model).phase() == ClosePhase.Idle
+            }
+            let allowed =
+                !self.closed && native_gamepad_scope(&self.program.tree, self.focused, self.metrics.visible, idle)
+            let message = self.gamepad.offer(self.window, packet, allowed)
+            if let Option.Some(message) = message {
+                self.program.send(message)
+            }
+        }
+    }
+
+    /// Request a platform file or folder chooser. Results arrive through on_service.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// use window.{NativeDialogKind, NativeFileFilter}
+    /// fn open_file<A: App<M>, M: Clone>(runner: &mut NativeRunner<A, M>, filters: [NativeFileFilter]): Result<()> {
+    ///     runner.choose_file(1, NativeDialogKind.Open, filters)
+    /// }
+    /// ```
+    fn choose_file(
+        &mut self,
+        request: u32,
+        kind: NativeDialogKind,
+        filters: [NativeFileFilter],
+        location: str = "",
+    ): Result<()> {
+        Result.Ok(self.host.choose_file(self.window, request, kind, filters, location)?)
+    }
+
+    /// Read the palette currently used for drawing.
+    fn theme(&self): Theme {
+        self.renderer.theme
+    }
+
+    /// Set the native runner's app-selected palette and request a redraw.
+    fn set_theme(&mut self, theme: Theme) {
+        self.renderer.theme = theme
+        self.program.tree.set_reduced_motion(theme.reduced_motion)
+        self.program.tree.dirty = true
+    }
+
+    /// Apply or clear the native tree's matching-size app face and request repaint.
+    fn set_font(&mut self, font: Option<AppFont>): bool {
+        self.renderer.set_font(&mut self.program.tree, font)
+    }
+
+    /// Open a native multi-file chooser and receive DesktopAction.FileSelection.
+    /// This does not open or modify selected files.
+    fn choose_files(
+        &mut self,
+        request: u32,
+        filters: [NativeFileFilter],
+        location: str = "",
+    ): Result<()> {
+        Result.Ok(self.host.choose_files(self.window, request, filters, location)?)
+    }
+
+    priv fn service(&mut self, action: DesktopAction) {
+        if let Option.Some(handler) = self.services {
+            if let Option.Some(message) = handler(action) {
+                self.program.send(message)
+            }
+        }
+    }
+
+    /// Keep close requests model-owned. The request uses single-window key 1,
+    /// matching Runner, and does not close until the guard accepts it.
+    ///
+    /// ```
+    /// use radish.{App, CloseEvent, CloseGuard, NativeRunner}
+    /// fn guard<A: App<M>, M: Clone>(
+    ///     runner: &mut NativeRunner<A, M>,
+    ///     read: Fn(&A): CloseGuard,
+    ///     wrap: Fn(CloseEvent): M,
+    /// ) {
+    ///     runner.on_close(read, wrap)
+    /// }
+    /// ```
+    fn on_close(&mut self, read: Fn(&A): CloseGuard, wrap: Fn(CloseEvent): M) {
+        self.close_guard = Option.Some(read)
+        self.close_message = Option.Some(wrap)
+    }
+
+    /// Request a close, using the same model protocol as the titlebar button.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// fn close<A: App<M>, M: Clone>(runner: &mut NativeRunner<A, M>): Result<()> {
+    ///     runner.request_close()
+    /// }
+    /// ```
+    fn request_close(&mut self): Result<()> {
+        if self.closed {
+            return Result.Ok(())
+        }
+        if let Option.Some(read) = self.close_guard {
+            if read(&self.program.model).phase() == ClosePhase.Idle && self.close_serial < u64.MAX {
+                if let Option.Some(wrap) = self.close_message {
+                    self.close_serial += 1
+                    self.program.send(wrap(CloseEvent.request(1, self.close_serial)))
+                }
+            }
+            return self.settle_close()
+        }
+        self.finish(false)
+    }
+
+    priv fn settle_close(&mut self): Result<()> {
+        if !self.closed {
+            let mut idle = true
+            if let Option.Some(read) = self.close_guard {
+                let phase = read(&self.program.model).phase()
+                if phase == ClosePhase.Accepted {
+                    return self.finish(false)
+                }
+                idle = phase == ClosePhase.Idle
+            }
+            if self.gamepad.active()
+                && !native_gamepad_scope(&self.program.tree, self.focused, self.metrics.visible, idle) {
+                self.suspend_gamepad()
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn model_close(&mut self): Result<()> {
+        if self.program.take_window_request().is_some() {
+            self.request_close()?
+        }
+        self.settle_close()
+    }
+
+    priv fn release_pipeline(&mut self, destroyed: bool) {
+        self.gpu_capture = Option.None
+        let metal = !self.pipeline.is_empty() && self.pipeline[0].metal
+        self.renderer.release_gpu()
+        self.pipeline.clear()
+        if metal && !destroyed {
+            if let Result.Err(err) = unsafe { self.host.release_metal_layer(self.window) } {
+                self.desktop_error = Option.Some(format("{}", err))
+            }
+        }
+    }
+
+    priv fn finish(&mut self, destroyed: bool): Result<()> {
+        self.access.close()
+        self.release_pipeline(destroyed)
+        self.closed = true
+        self.program.abandon_work()
+        let reset = self.gamepad.suspend()
+        if let Option.Some(message) = reset {
+            // Like CloseEvent.Destroyed, retirement updates the stopped model
+            // but cannot enqueue work against the closed native host.
+            let _ = self.program.model.update_effect(message)
+        }
+        if !destroyed {
+            self.host.close_window(self.window)?
+        }
+        if let Option.Some(wrap) = self.close_message {
+            // Teardown notification is observational: do not schedule effects
+            // against a native window which has already been retired.
+            let _ = self.program.model.update_effect(wrap(CloseEvent.Destroyed(1)))
+        }
+        Result.Ok(())
+    }
+
+    priv fn update_metrics(&mut self): Result<()> {
+        let metrics = self.host.metrics(self.window)?
+        self.metrics = metrics
+        if !metrics.visible {
+            self.suspend_gamepad()
+        }
+        self.access.window(self.focused, metrics)
+        self.program.tree.set_scale(metrics.scale)
+        self.program.tree.resize(
+            (metrics.size.width as f64) / metrics.scale,
+            (metrics.size.height as f64) / metrics.scale,
+        )
+        self.dirty = true
+        self.pacing.reset()
+        Result.Ok(())
+    }
+
+    priv fn handle(&mut self, event: &WindowEvent): Result<()> {
+        if let WindowEvent.Destroyed = *event {
+            return self.finish(true)
+        }
+        if let Option.Some(action) = self.adapter.translate(event) {
+            match action {
+                DesktopAction.Close | DesktopAction.Quit => return self.request_close(),
+                DesktopAction.Resize | DesktopAction.Moved => { self.update_metrics()? }
+                DesktopAction.Redraw => {
+                    self.started_presenting = true
+                    self.update_metrics()?
+                }
+                DesktopAction.Focused(focused) => {
+                    self.focused = focused && self.metrics.visible
+                    self.access.window(self.focused, self.metrics)
+                    if !self.focused {
+                        let _ = self.program.dispatch(Input.Blur)
+                        self.suspend_gamepad()
+                    }
+                }
+                DesktopAction.Input(input) => {
+                    if !self.metrics.visible {
+                        return Result.Ok(())
+                    }
+                    if self.renderer.inspect_input(&mut self.program.tree, &input) {
+                        return Result.Ok(())
+                    }
+                    let id = self.window
+                    if !self.program.tree.prepare_paste(
+                        &input,
+                        &self.host,
+                        |host: &NativeEventLoop| {
+                            match host.clipboard_text(id) {
+                                Result.Ok(value) => Result.Ok(value orelse String.new()),
+                                Result.Err(err) => Result.Err(err),
+                            }
+                        },
+                    ) {
+                        return Result.Ok(())
+                    }
+                    let _ = self.program.dispatch(input)
+                    self.flush_clipboard()
+                }
+                DesktopAction.Files(_) | DesktopAction.Command(_) | DesktopAction.Theme => self.service(action),
+                _ => (),
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn flush_clipboard(&mut self) {
+        if self.program.tree.clipboard_changed {
+            self.program.tree.clipboard_changed = false
+            if (self.capabilities & NATIVE_CLIPBOARD) != 0 {
+                if let Result.Err(err) = self.host.set_clipboard_text(
+                    self.window,
+                    self.program.tree.clipboard.as_str(),
+                ) {
+                    self.desktop_error = Option.Some(format("{}", err))
+                }
+            }
+        }
+    }
+
+    priv fn pump_accessibility(&mut self): bool {
+        let mut changed = false
+        for _ in 0..64 {
+            match self.access.next_action() {
+                Result.Ok(Option.Some((id, action))) => {
+                    if self.metrics.visible {
+                        if let Option.Some(message) = access_action(&mut self.program.tree, id, action) {
+                            self.program.send(message)
+                        }
+                        self.flush_clipboard()
+                        changed = true
+                    }
+                }
+                Result.Ok(Option.None) => break,
+                Result.Err(err) => {
+                    self.desktop_error = Option.Some(format("{}", err))
+                    break
+                }
+            }
+        }
+        changed
+    }
+
+    priv fn gpu_frame(&mut self): Result<FrameStatus> {
+        self.gpu_capture = Option.None
+        if self.pipeline.is_empty() {
+            self.pipeline.push(NativePipeline.open(&self.host, self.window, self.metrics)?)
+        }
+        let metrics = self.metrics
+        let pipelines = &mut self.pipeline
+        let renderer = &mut self.renderer
+        let tree = &self.program.tree
+        let status = pipelines[0].draw(renderer, tree, metrics)?
+        self.gpu_capture = Option.Some(
+            GpuCaptureStamp.new(
+                self.program.frames,
+                metrics.size.width as i32,
+                metrics.size.height as i32,
+                metrics.scale,
+            ),
+        )
+        Result.Ok(status)
+    }
+
+    priv fn defer_presentation(&mut self, now: u64) {
+        self.pacing.defer(now)
+        self.dirty = true
+    }
+
+    priv fn present(&mut self, now: u64): Result<()> {
+        if self.mode != RenderMode.Software && self.fallback_reason.is_none() {
+            match self.gpu_frame() {
+                Result.Ok(FrameStatus.Presented) => {
+                    self.presentation = Option.Some(Presentation.GpuSurface)
+                    self.pacing.reset()
+                    return Result.Ok(())
+                }
+                Result.Ok(FrameStatus.TimedOut) => {
+                    self.defer_presentation(now)
+                    return Result.Ok(())
+                }
+                Result.Ok(_) => return Result.Ok(()),
+                Result.Err(err) => {
+                    if self.mode == RenderMode.Gpu {
+                        return Result.Err(err)
+                    }
+                    self.release_pipeline(false)
+                    self.fallback_reason = Option.Some(format("{}", err))
+                }
+            }
+        }
+        let m = self.metrics
+        self.renderer.paint(&self.program.tree, m.size.width as i32, m.size.height as i32, m.scale)
+        match self.host.try_present_rgba(self.window, m.size, self.renderer.bytes())? {
+            NativePresent.Submitted => {
+                self.presentation = Option.Some(Presentation.Software)
+                self.pacing.reset()
+            }
+            NativePresent.Deferred => self.defer_presentation(now),
+        }
+        Result.Ok(())
+    }
+
+    /// Poll input and draw at most one frame. False means this window is closed.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// fn tick<A: App<M>, M: Clone>(runner: &mut NativeRunner<A, M>): Result<bool> {
+    ///     runner.step()
+    /// }
+    /// ```
+    fn step(&mut self): Result<bool> {
+        match self.step_native() {
+            Result.Ok(result) => Result.Ok(result),
+            Result.Err(err) => {
+                self.suspend_gamepad()
+                Result.Err(err)
+            }
+        }
+    }
+
+    priv fn step_native(&mut self): Result<bool> {
+        self.model_close()?
+        if self.closed {
+            return Result.Ok(false)
+        }
+        let events = self.host.poll_events()?
+        if native_batch_destroyed(events.as_slice(), self.window) {
+            self.finish(true)?
+            return Result.Ok(false)
+        }
+        for e in events.iter() {
+            if e.window_id == self.window {
+                self.handle(&e.event)?
+                self.route_gamepad(&e)
+                self.model_close()?
+                if self.closed {
+                    return Result.Ok(false)
+                }
+            }
+        }
+        // Preserve the order of explicit scale events within a batch.
+        // Refresh from authoritative metrics before the next batch.
+        let _ = self.adapter.set_scale(self.metrics.scale)
+        for answer in self.host.take_dialogs().into_iter() {
+            if answer.window_id == self.window {
+                self.service(native_dialog_event(answer).action)
+            }
+        }
+        for answer in self.host.take_file_selections().into_iter() {
+            if answer.window_id == self.window {
+                self.service(native_file_selection_event(answer).action)
+            }
+        }
+        let accessibility_action = self.pump_accessibility()
+        let now = self.started.elapsed().as_millis()
+        self.program.advance(now.saturating_sub(self.elapsed_ms))
+        self.elapsed_ms = now
+        self.model_close()?
+        if self.closed {
+            return Result.Ok(false)
+        }
+        let changed = self.program.frame()
+        self.model_close()?
+        if self.closed {
+            return Result.Ok(false)
+        }
+        if changed || accessibility_action || self.access.pending() {
+            let _ = self.access.update(&self.program.tree, self.metrics.scale)
+        }
+        if changed {
+            self.dirty = true
+            if (self.capabilities & NATIVE_PREEDIT) != 0 {
+                let scale = self.metrics.scale
+                let result = if let Option.Some(rect) = self.program.tree.ime_rect() {
+                    self.host.set_editing(
+                        self.window,
+                        true,
+                        rect.x * scale,
+                        rect.y * scale,
+                        rect.width * scale,
+                        rect.height * scale,
+                    )
+                } else {
+                    self.host.set_editing(self.window, false, 0.0, 0.0, 0.0, 0.0)
+                }
+                if let Result.Err(err) = result {
+                    self.desktop_error = Option.Some(format("{}", err))
+                }
+            }
+        }
+        if self.started_presenting
+            && self.metrics.visible
+            && self.dirty
+            && self.pacing.ready(now)
+            && self.metrics.size.width > 0
+            && self.metrics.size.height > 0 {
+            self.dirty = false
+            self.present(now)?
+        }
+        Result.Ok(true)
+    }
+
+    /// Observe one returned frame error without changing normal shutdown.
+    /// The original error is returned unchanged. Panics are not caught.
+    fn run_reported(&mut self, observer: Fn(RunDiagnostic)): Result<()> {
+        match self.run() {
+            Result.Ok(()) => Result.Ok(()),
+            Result.Err(original) => {
+                notify_failure(
+                    DiagnosticPhase.Frame,
+                    DiagnosticHost.Native(self.host.backend()),
+                    Option.Some(self.window.as_u64()),
+                    self.elapsed_ms,
+                    self.presentation,
+                    observer,
+                )
+                Result.Err(original)
+            }
+        }
+    }
+
+    /// Drive the experimental runner until it is closed. Keep it on the process main thread.
+    ///
+    /// ```
+    /// use radish.{App, NativeRunner}
+    /// fn drive<A: App<M>, M: Clone>(runner: &mut NativeRunner<A, M>): Result<()> {
+    ///     runner.run()
+    /// }
+    /// ```
+    fn run(&mut self): Result<()> {
+        while self.step()? {
+            sleep(Duration.from_millis(self.program.next_delay_ms(16).max(1)))
+        }
+        Result.Ok(())
+    }
+}
+
+test "native startup keeps window options while separating requested visibility" {
+    let request = WindowConfig
+        .new("Configured", 640.0, 420.0)
+        .with_min_size(320.0, 210.0)
+        .with_max_size(1200.0, 800.0)
+        .with_maximized(true)
+        .with_position(-75.0, 20.0)
+        .with_decorations(false)
+    let (hidden, title, requested_show) = native_startup(request)
+    assert(requested_show && !hidden.visible && hidden.maximized && !hidden.decorations)?
+    assert_eq(title.as_str(), "Configured")?
+    assert_eq(hidden.title.as_str(), "Configured")?
+    assert_eq(hidden.size.width, 640.0)?
+    assert_eq(hidden.min_size.unwrap().height, 210.0)?
+    assert_eq(hidden.max_size.unwrap().width, 1200.0)?
+    assert_eq(hidden.position.unwrap().x, -75.0)?
+    let (still_hidden, _, show) = native_startup(WindowConfig.new("Hidden", 400.0, 200.0).with_visible(false))
+    assert(!show && !still_hidden.visible)?
+}
+
+priv use graphics.Rgba
+
+priv use tree.image
+
+test "native startup installs declared assets before recording the first scene" {
+    let mut catalog = Assets.new()
+    let svg = "<svg viewBox=\"0 0 2 2\"><rect width=\"2\" height=\"2\" fill=\"#9e203e\"/></svg>"
+    catalog.put_svg("badge", svg, 8, 8).unwrap()
+    let mut first = native_renderer(Option.Some(&catalog))
+    let mut scene = Tree<i32>.new(8.0, 8.0)
+    scene.rebuild(image<i32>("badge", 8.0, 8.0))
+    let captured = first.capture_scene(&scene, 8, 8, 1.0, Option.None).unwrap()
+    assert_eq(captured.image.get_pixel(4, 4), Option.Some(Rgba.rgb(158, 32, 62)))?
+    assert(!catalog.install(&mut first))?
+}
+
+test "native GPU presentation pacing resets a deferred retry without changing ready boundaries" {
+    let mut pacing = NativePacing.new()
+    assert(pacing.ready(0))?
+    pacing.defer(100)
+    assert(!pacing.ready(115))?
+    assert(pacing.ready(116))?
+    pacing.defer(116)
+    assert(!pacing.ready(147))?
+    assert(pacing.ready(148))?
+    for _i in 0..10 {
+        pacing.defer(200)
+    }
+    assert_eq(pacing.after, 450)?
+    pacing.defer(u64.MAX - 10)
+    assert_eq(pacing.after, u64.MAX)?
+    pacing.reset()
+    assert(pacing.ready(0))?
+    pacing.defer(200)
+    assert_eq(pacing.after, 216)?
+}

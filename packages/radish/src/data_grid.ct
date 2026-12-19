@@ -1,0 +1,372 @@
+//! An equal-column gallery that builds a vertical window, not the whole collection.
+priv use data_list.{RowWindow, VirtualList}
+priv use events.{Input, Key}
+priv use tree.{Element, Kind, Limits, Semantic}
+
+// Only opt-in measured grids allocate a height and a prefix entry per row.
+priv const MAX_MEASURED_ROWS: usize = 65536
+
+/// Keep viewport geometry in the model. Selection and stable item IDs belong
+/// to the app. Each cell root fills its allotted width and height.
+struct VirtualGrid {
+    priv rows: VirtualList,
+    priv count: usize,
+    priv cols: usize,
+    priv min_width: f64,
+    priv line: f64,
+    priv width: f64,
+    priv height: f64,
+    priv rtl: bool,
+    priv measured: bool,
+}
+
+priv fn dimension(value: f64): f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 16384.0)
+    } else {
+        0.0
+    }
+}
+
+priv fn row_count(count: usize, columns: usize): usize {
+    count / columns + if count % columns == 0 { 0 } else { 1 }
+}
+
+VirtualGrid {
+    /// Equal-width columns (1–4096). Dimensions are logical pixels.
+    fn fixed(count: usize, columns: usize, cell_height: f64, width: f64, height: f64): VirtualGrid {
+        let cols = columns.max(1).min(4096)
+        let line = dimension(cell_height).max(1.0)
+        let h = dimension(height)
+        VirtualGrid {
+            rows: VirtualList.fixed(row_count(count, cols), line, h),
+            count,
+            cols,
+            min_width: 0.0,
+            line,
+            width: dimension(width),
+            height: h,
+            rtl: false,
+            measured: false,
+        }
+    }
+
+    /// Fit as many equal-width columns as can meet the requested width.
+    /// A narrow viewport still gets one column.
+    fn auto_fit(count: usize, minimum_width: f64, cell_height: f64, width: f64, height: f64): VirtualGrid {
+        let mut gallery = VirtualGrid.fixed(count, 1, cell_height, width, height)
+        gallery.min_width = dimension(minimum_width).max(1.0)
+        gallery.resize(width, height)
+        gallery
+    }
+
+    fn columns(&self): usize {
+        self.cols
+    }
+    fn offset(&self): f64 {
+        self.rows.offset()
+    }
+
+    /// Half-open range of rows including overscan, not source-cell indices.
+    fn window(&self): RowWindow {
+        self.rows.window()
+    }
+
+    /// Reflow around the old top row's first source index, preserving its
+    /// fractional scroll position and clamping at the end of content.
+    fn resize(&mut self, width: f64, height: f64) {
+        let old_row = (self.rows.offset() / self.line).floor() as usize
+        let anchor = old_row.saturating_mul(self.cols).min(self.count.saturating_sub(1))
+        let phase = (self.rows.offset() - old_row as f64 * self.line).clamp(0.0, self.line)
+        self.width = dimension(width)
+        self.height = dimension(height)
+        self.rows.resize(self.height)
+        if self.min_width > 0.0 {
+            let cols = (self.width / self.min_width).floor().clamp(1.0, 4096.0) as usize
+            if cols != self.cols {
+                self.cols = cols
+                self.rows.set_count(row_count(self.count, cols))
+                let y = self.rows.top(anchor / cols) + phase
+                let _ = self.rows.scroll_to(y)
+            }
+        }
+    }
+
+    /// Change the number of cells. Measurements belong to row positions and
+    /// are retained for surviving rows. New rows use the original height.
+    /// Emptying the grid or growing past 65,536 rows clears the measured
+    /// index, so a large source count cannot force a large allocation.
+    ///
+    /// ```
+    /// use radish.VirtualGrid
+    /// let mut gallery = VirtualGrid.fixed(12, 2, 20.0, 100.0, 60.0)
+    /// gallery.set_count(4)
+    /// assert(gallery.cell_at(10.0, 45.0).is_none())
+    /// ```
+    fn set_count(&mut self, count: usize) {
+        let rows = row_count(count, self.cols)
+        if self.measured && (rows == 0 || rows > MAX_MEASURED_ROWS) {
+            self.reset_uniform_rows(count)
+        } else {
+            self.count = count
+            self.rows.set_count(rows)
+        }
+    }
+
+    /// Change one row's height (logical pixels) on a fixed-column gallery.
+    /// All cells in that row have the same height. The first measurement
+    /// uses a bounded row index; later changes are logarithmic in row
+    /// count. The top row and its clipped fraction are preserved where
+    /// scroll bounds allow. Unmeasured rows retain the construction height.
+    ///
+    /// Return false unless the value changes. Auto-fit grids, grids above
+    /// 65,536 rows, missing rows and heights outside finite 1..16384 are
+    /// rejected before allocation.
+    ///
+    /// ```
+    /// use radish.VirtualGrid
+    /// let mut gallery = VirtualGrid.fixed(10, 2, 20.0, 100.0, 60.0)
+    /// assert(gallery.set_row_height(0, 36.0))
+    /// assert_eq(gallery.cell_at(10.0, 35.0), Option.Some(0))
+    /// assert_eq(gallery.cell_at(10.0, 36.0), Option.Some(2))
+    /// ```
+    fn set_row_height(&mut self, row: usize, height: f64): bool {
+        let rows = self.rows.len()
+        if self.min_width > 0.0
+            || rows > MAX_MEASURED_ROWS
+            || row >= rows
+            || !height.is_finite()
+            || height < 1.0
+            || height > 16384.0
+            || self.rows.row_height(row) == height {
+            return false
+        }
+        let anchor = self.top_anchor()
+        if !self.rows.set_height(row, height) {
+            return false
+        }
+        self.measured = true
+        if let Option.Some((index, fraction)) = anchor {
+            let _ = self.restore_anchor(index, fraction)
+        }
+        true
+    }
+
+    /// Drop measured row positions and restore the initial uniform height.
+    /// Use this before remeasuring reordered content. Preserve the top row
+    /// and its clipped fraction where possible. False without measurements.
+    ///
+    /// ```
+    /// use radish.VirtualGrid
+    /// let mut gallery = VirtualGrid.fixed(10, 2, 20.0, 100.0, 60.0)
+    /// assert(gallery.set_row_height(0, 36.0))
+    /// assert(gallery.clear_row_heights())
+    /// assert_eq(gallery.cell_at(10.0, 20.0), Option.Some(2))
+    /// ```
+    fn clear_row_heights(&mut self): bool {
+        if !self.measured {
+            return false
+        }
+        let count = self.count
+        self.reset_uniform_rows(count)
+        true
+    }
+
+    priv fn reset_uniform_rows(&mut self, count: usize) {
+        let anchor = self.top_anchor()
+        let previous = self.rows.offset()
+        let overscan = self.rows.overscan
+        self.count = count
+        self.rows = VirtualList.fixed(row_count(count, self.cols), self.line, self.height)
+        self.rows.overscan = overscan
+        self.measured = false
+        if let Option.Some((index, fraction)) = anchor {
+            let _ = self.restore_anchor(index.min(count.saturating_sub(1)), fraction)
+        } else {
+            let _ = self.rows.scroll_to(previous)
+        }
+    }
+
+    /// Mirror physical columns, not text direction or source order.
+    fn set_rtl(&mut self, rtl: bool) {
+        self.rtl = rtl
+    }
+
+    /// Retain up to four additional rows on each side.
+    fn set_overscan(&mut self, rows: usize) {
+        self.rows.overscan = rows.min(4)
+    }
+    fn scroll_to(&mut self, offset: f64): bool {
+        self.rows.scroll_to(offset)
+    }
+    fn scroll_by(&mut self, delta: f64): bool {
+        self.rows.scroll_by(delta)
+    }
+
+    /// Capture the first source index in the top visible row and the fraction
+    /// of that row clipped above the viewport, in [0, 1). This uses source
+    /// order, not mirrored columns or the overscan window. No anchor exists
+    /// for an empty or zero-size viewport.
+    ///
+    /// Save the item's stable key in the app before changing data, then find
+    /// its current index and pass that index and fraction to restore_anchor.
+    fn top_anchor(&self): Option<(usize, f64)> {
+        if self.width <= 0.0 {
+            return Option.None
+        }
+        let offset = self.rows.offset()
+        let mut row = self.rows.row_at(0.0) orelse return Option.None
+        // At a fractional-height row boundary, floating-point division can
+        // land on the adjacent row. Check against the same tops used by view.
+        if self.rows.top(row) > offset {
+            row = row.saturating_sub(1)
+        } else if row + 1 < self.rows.len() && self.rows.top(row + 1) <= offset {
+            row += 1
+        }
+        let top = self.rows.top(row)
+        let bottom = self.rows.top(row + 1)
+        let first = row.saturating_mul(self.cols)
+        if first >= self.count || bottom <= top || offset < top || offset >= bottom {
+            return Option.None
+        }
+        let fraction = ((offset - top) / (bottom - top)).min(1.0 - f64.EPSILON / 2.0)
+        Option.Some((first, fraction))
+    }
+
+    /// Put the cell's current row at the top, preserving its clipped fraction.
+    /// Unlike reveal, this can move an already visible cell's row. Content
+    /// edges clamp the result. A missing index or fraction outside [0, 1)
+    /// does nothing. Return whether the vertical offset changed.
+    fn restore_anchor(&mut self, index: usize, clipped_fraction: f64): bool {
+        if index >= self.count || !clipped_fraction.is_finite() || clipped_fraction < 0.0 || clipped_fraction >= 1.0 {
+            return false
+        }
+        let row = index / self.cols
+        let top = self.rows.top(row)
+        let bottom = self.rows.top(row + 1)
+        if bottom <= top {
+            return false
+        }
+        // Adding a valid fraction can round up to the next row's exact top.
+        // The preceding representable positive coordinate stays in this row.
+        let last = f64.from_bits(bottom.to_bits() - 1)
+        self.rows.scroll_to((top + (bottom - top) * clipped_fraction).min(last))
+    }
+
+    /// Resolve a stable app key to its current index, then reveal that cell.
+    fn reveal(&mut self, index: usize): bool {
+        index < self.count && self.rows.reveal(index / self.cols)
+    }
+
+    /// Source index under a viewport point, excluding empty final-row slots.
+    fn cell_at(&self, x: f64, y: f64): Option<usize> {
+        if !x.is_finite() || x < 0.0 || x >= self.width {
+            return Option.None
+        }
+        let row = self.rows.row_at(y) orelse return Option.None
+        let physical = ((x / (self.width / self.cols as f64)).floor() as usize).min(self.cols - 1)
+        let col = if self.rtl { self.cols - 1 - physical } else { physical }
+        let i = row.saturating_mul(self.cols).saturating_add(col)
+        if i < self.count {
+            Option.Some(i)
+        } else {
+            Option.None
+        }
+    }
+
+    /// Navigate app-owned selection. Left/Right do not wrap; Down/PageDown
+    /// clamp into the final partial row. Call reveal on the returned index.
+    fn navigate(&self, current: Option<usize>, key: Key): Option<usize> {
+        if self.count == 0 {
+            return Option.None
+        }
+        let last = self.count - 1
+        if key == Key.Home {
+            return Option.Some(0)
+        }
+        if key == Key.End {
+            return Option.Some(last)
+        }
+        if current.is_none() {
+            return match key {
+                Key.Up | Key.Left | Key.Right | Key.Down | Key.PageUp | Key.PageDown => Option.Some(0),
+                _ => Option.None,
+            }
+        }
+        let mut i = current.unwrap().min(last)
+        let col = i % self.cols
+        let row = i / self.cols
+        if key == Key.Left || key == Key.Right {
+            if (key == Key.Left) != self.rtl {
+                if col > 0 {
+                    i -= 1
+                }
+            } else if col + 1 < self.cols && i < last {
+                i += 1
+            }
+        } else if key == Key.Up || key == Key.Down || key == Key.PageUp || key == Key.PageDown {
+            let target = self.rows.navigate(Option.Some(row), key).unwrap_or(row)
+            i = target.saturating_mul(self.cols).saturating_add(col).min(last)
+        } else {
+            return current
+        }
+        Option.Some(i)
+    }
+
+    /// Build flat keyed siblings, preserving identity when an item changes
+    /// rows. Text cells get list-item semantics; controls and explicit roles
+    /// remain intact. Navigation is model-driven. Each row uses its
+    /// uniform or measured height for both clipping and cell layout.
+    ///
+    /// ```
+    /// use radish.{VirtualGrid, text}
+    /// let gallery = VirtualGrid.fixed(100000, 2, 20.0, 100.0, 60.0)
+    /// let view = gallery.view(|i: usize| text<f64>("Item {i}"), |delta| delta)
+    /// assert(view.children.len() < 16)
+    /// ```
+    fn view<M, F: Fn(usize): Element<M>>(&self, cell: F, on_scroll: Fn(f64): M): Element<M> {
+        let window = self.rows.window()
+        let width = self.width
+        let cols = self.cols
+        let offset = self.rows.offset()
+        let mut cells = List<Element<M>>.new()
+        if width > 0.0 {
+            let step = width / cols as f64
+            for row in window.first..window.end {
+                let first = row.saturating_mul(cols).min(self.count)
+                let end = first.saturating_add(cols).min(self.count)
+                let height = self.rows.row_height(row)
+                let y = self.rows.top(row) - offset
+                let clipped = y + height <= 0.0 || y >= self.height
+                let limits = Limits.new(step, height, step, height)
+                for i in first..end {
+                    let col = i - first
+                    let physical = if self.rtl { cols - 1 - col } else { col }
+                    let mut item = cell(i)
+                    if item.key_name.is_empty() {
+                        item.key_name = i.to_string()
+                    }
+                    if item.semantic_hint == Semantic.Automatic && item.kind == Kind.Text && !item.focusable {
+                        item.semantic_hint = Semantic.ListItem(false)
+                    }
+                    // Clipping alone does not remove a descendant from Tab or AT.
+                    if clipped {
+                        item = item.disabled()
+                    }
+                    cells.push(
+                        item.width(step).height(height).constrain(limits).at(physical as f64 * step, y),
+                    )
+                }
+            }
+        }
+        let limit = self.rows.max_offset()
+        Element<M>.group(Kind.ListView, cells).width(width).height(self.height).on_event(|input: Input|: Option<M> {
+                if let Input.Scroll(_, _, _, delta) = input {
+                    if (delta < 0.0 && offset > 0.0) || (delta > 0.0 && offset < limit) {
+                        return Option.Some(on_scroll(delta))
+                    }
+                }
+                Option.None
+            })
+    }
+}

@@ -31,7 +31,7 @@ a window. An X11 CI run with Vulkan software drivers additionally goes
 through the application runner and requires `gpu-surface`, not readback.
 
 For each desktop target, record the OS and architecture, graphics driver and
-adapter, SDL3 version, scale, presentation mode, and which of these checks ran:
+adapter, window backend, scale, presentation mode, and which of these checks ran:
 
 1. Run the [stripped first-frame probe](../../spec/ui-platform.md#first-frame-probe)
    with `--enforce-budgets` on a real desktop. Run on a physical GPU before
@@ -57,12 +57,12 @@ or provider, rather than marking it passed based on a cross-build.
 Start with the commit and the intended release artifact. Use a regular user
 account, start the staged application from outside the checkout, and keep
 the normal desktop compositor and input services enabled. If you override
-the window driver or renderer, record exactly what changed. Keep SDL's
-dummy driver and software-adapter runs as separate evidence.
+the window driver or renderer, record exactly what changed. Keep
+headless-backend and software-adapter runs as separate evidence.
 
 | Host | Distinct desktop evidence |
 | --- | --- |
-| Linux X11 | Start inside an X11 session; record the SDL driver, compositor and Vulkan adapter. Check direct presentation separately from readback. |
+| Linux X11 | Start inside an X11 session; record the window manager, compositor and Vulkan adapter. Check direct presentation separately from readback. |
 | Linux Wayland | Start in a Wayland session and verify the app is not using Xwayland. Check scale changes, text input, chooser and clipboard independently of X11. |
 | macOS | Launch the staged app bundle from Finder. Record Apple silicon or Intel, the Metal adapter, VoiceOver version, and the change between built-in and external display scales when available. |
 | Windows | Launch the staged executable from Explorer. Record device and adapter type, DPI configuration, Windows build, and screen reader. Verify keyboard/system menu behavior and restore after minimize. |
@@ -100,13 +100,13 @@ desktop tests recorded separately.
 | Compose and edit a desktop view | Real headless keyboard, pointer and model tests for typed date fields, spin boxes, notices, command search and anchored popovers. | Larger app integration, real desktop IME and screen-reader sessions. |
 | Run a full-stack app | Harvest Sync drives the actual Radish model through a typed background effect, HTTP/JSON and SQLite; data survives a server restart. | Remote services still need their own authentication, authorization, deployment and data operations. |
 | Distribute a bundle | Offline staging and tamper checks cover six Linux, macOS and Windows target layouts. A staged Linux app resolved real assets with a clean environment and launched with software and Vulkan readback. | Launch each platform's real release bundle on its target. Signing, notarization, installers and automatic updates are separate work. |
-| Draw and present | Linux software rendering and Vulkan/GL pixel checks exercise the rendering paths. Vulkan readback with an SDL dummy host is verified separately. | A Linux native window with direct presentation and physical Linux, macOS and Windows GPU coverage. |
+| Draw and present | Linux software rendering and Vulkan/GL pixel checks exercise the rendering paths. Vulkan readback with a headless host is verified separately. | A Linux native window with direct presentation and physical Linux, macOS and Windows GPU coverage. |
 | Support assistive technology | Semantic roles, actions, focus restoration and the AccessKit bridge have regression coverage. | Check VoiceOver, a Windows screen reader and AT-SPI on real desktops. |
 
 The folder picker, palette, navigation and preferences examples type-check
 for Windows x64 MSVC, macOS arm64 and Linux arm64. The folder picker and
 preferences also emit verified LLVM IR and target app objects on all three.
-The native bridge and SDL header test compile to separate objects; the
+The native bridge compiles to a separate object; the
 Windows C check uses MinGW headers, not the MSVC SDK. The calendar and
 Harvest Sync examples have also been type-checked for those architectures.
 None of those cross-checks links or runs the app, opens a native host, or

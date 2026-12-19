@@ -1,0 +1,77 @@
+//! An ordinary wrapping label in narrow and wide columns, with a capped preview.
+use std.env
+
+use images
+
+use radish.{
+    Align,
+    App,
+    Driver,
+    DriverOptions,
+    Element,
+    ParagraphOptions,
+    ParagraphOverflow,
+    RunOptions,
+    Style,
+    Theme,
+    column,
+    paragraph,
+    row,
+    text,
+}
+
+struct Reader {}
+
+fn palette(): Theme {
+    let mut theme = Theme.light()
+    theme.background = 0xfff8fbff
+    theme.surface = 0xf6e3ebff
+    theme.text = 0x5a1832ff
+    theme
+}
+
+fn card(title: str, width: f64, options: ParagraphOptions): Element<i32> {
+    let copy = "Sow in loose soil. Keep rows damp until seedlings emerge."
+    column([
+        text<i32>(title).styled(Style.new().font_size(13.0)).height(20.0),
+        paragraph<i32>(copy, options).styled(Style.new().font_size(14.0)).key(title),
+    ]).width(width).padding(10.0).spacing(5.0).align_children(Align.Stretch).styled(Style.new().background(0xf6e3ebff).rounded(8.0))
+}
+
+Reader : App<i32> {
+    fn view(&self): Element<i32> {
+        let options = ParagraphOptions.new()
+        let mut capped = ParagraphOptions.new()
+        capped.max_lines = 2
+        capped.overflow = ParagraphOverflow.Ellipsis
+        column([
+            text<i32>("Radish / Wrapped paragraphs").styled(Style.new().font_size(20.0)).height(28.0),
+            text<i32>("One string, two layouts. Accessibility keeps the full text.")
+                .styled(Style.new().font_size(11.0))
+                .height(20.0),
+            row([
+                card("Narrow column", 145.0, options),
+                card("Two-line preview", 253.0, capped),
+            ]).align_children(Align.Start).spacing(10.0),
+            text<i32>("Resize the window to reflow the text.").styled(Style.new().font_size(11.0)).height(16.0),
+        ]).padding(14.0).spacing(8.0)
+    }
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 3 && args[1].as_str() == "--capture" {
+        let mut options = DriverOptions.new()
+        options.theme = palette()
+        options.scale = 2.0
+        let mut driver = Driver<Reader, i32>.with_options(Reader {}, 450.0, 266.0, options)
+        images.save(&driver.screenshot().unwrap(), args[2].as_str())?
+        return Result.Ok(())
+    }
+    RunOptions<Reader, i32>
+        .new("Radish wrapped paragraphs")
+        .logical_size(450, 266)
+        .theme(palette())
+        .open(Reader {})?
+        .run()
+}

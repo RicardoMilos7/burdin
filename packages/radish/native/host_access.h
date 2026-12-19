@@ -35,6 +35,10 @@
     F(void, tree_update_free, (accesskit_tree_update *)) \
     F(void, action_request_free, (accesskit_action_request *))
 
+// Older providers can continue sending descriptions and other properties.
+#define AK_FIELD_OPTIONAL(F) \
+    F(void, node_set_invalid, (accesskit_node *, accesskit_invalid))
+
 #define AK_CALLBACKS accesskit_activation_handler_callback, void *, accesskit_action_handler_callback, void *
 #define AK_UPDATE accesskit_tree_update_factory, void *
 #if defined(_WIN32)
@@ -71,39 +75,120 @@ typedef accesskit_unix_adapter Adapter;
     _Static_assert(_Generic(&accesskit_##name, result (*) params: 1, default: 0), "accesskit_" #name);
 AK_COMMON(AK_CHECK)
 AK_PLATFORM(AK_CHECK)
+AK_FIELD_OPTIONAL(AK_CHECK)
 typedef struct {
     AK_COMMON(AK_DECLARE)
     AK_PLATFORM(AK_DECLARE)
+    AK_FIELD_OPTIONAL(AK_DECLARE)
 } AccessKit;
 static AccessKit ak;
 #undef AK_DECLARE
 #undef AK_CHECK
 
-static bool load_accesskit(void) {
-    static bool attempted;
-    if (attempted) return ak.node_new != NULL;
-    attempted = true;
+// Provider discovery is separate from attaching an OS adapter. This explicit
+// diagnostic probe never opens a window or contacts a client.
+// A successful symbol lookup is not version/origin or screen-reader attestation.
+enum { AK_PROVIDER_NOT_PROBED, AK_PROVIDER_AVAILABLE, AK_PROVIDER_INVALID_PATH,
+       AK_PROVIDER_LOAD_FAILED, AK_PROVIDER_MISSING_SYMBOL };
+#define AK_PROVIDER_DETAIL 8192u
+static int access_provider_state;
+static char access_provider_detail[AK_PROVIDER_DETAIL] =
+    "AccessKit provider not probed. Expected AccessKit C 0.24.0 (" AK_LIBRARY "). "
+    "Set CARROT_ACCESSKIT_LIBRARY to its absolute local path; use the explicit doctor --accesskit probe.";
+#if defined(_WIN32)
+static SRWLOCK access_provider_lock = SRWLOCK_INIT;
+static void access_provider_enter(void) { AcquireSRWLockExclusive(&access_provider_lock); }
+static void access_provider_leave(void) { ReleaseSRWLockExclusive(&access_provider_lock); }
+#else
+#include <pthread.h>
+static pthread_mutex_t access_provider_lock = PTHREAD_MUTEX_INITIALIZER;
+static void access_provider_enter(void) { pthread_mutex_lock(&access_provider_lock); }
+static void access_provider_leave(void) { pthread_mutex_unlock(&access_provider_lock); }
+#endif
+static bool load_accesskit_locked(void) {
+    if (ak.node_new) return true; // retain the loaded provider for live adapters
     const char *name = getenv("CARROT_ACCESSKIT_LIBRARY");
     if (name && *name) {
+        bool absolute;
 #ifdef _WIN32
-        if (!name[0] || name[1] != ':' || (name[2] != '\\' && name[2] != '/')) return false;
+        absolute = ((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z')) &&
+            name[1] == ':' && (name[2] == '\\' || name[2] == '/');
 #else
-        if (*name != '/') return false;
+        absolute = *name == '/' && name[1] != '/';
 #endif
+        if (!absolute || strlen(name) > 4095) {
+            access_provider_state = AK_PROVIDER_INVALID_PATH;
+            snprintf(access_provider_detail, sizeof(access_provider_detail),
+                "Invalid CARROT_ACCESSKIT_LIBRARY: expected an absolute local path (at most 4095 bytes) "
+                "to pinned AccessKit C 0.24.0 (%s). No provider was loaded.", AK_LIBRARY);
+            return false;
+        }
     } else name = AK_LIBRARY;
     Library lib = open_library(name);
-    if (!lib) return false;
+    if (!lib) {
+        access_provider_state = AK_PROVIDER_LOAD_FAILED;
+#ifdef _WIN32
+        snprintf(access_provider_detail, sizeof(access_provider_detail),
+            "Cannot load AccessKit C 0.24.0 request '%s': Windows loader error %lu. "
+            "Expected %s with matching process architecture/dependencies; set CARROT_ACCESSKIT_LIBRARY "
+            "to the audited absolute library path. Offline provisioning: packages/radish/tools/accesskit_provider.py.",
+            name, (unsigned long)GetLastError(), AK_LIBRARY);
+#else
+        const char *reason = dlerror();
+        snprintf(access_provider_detail, sizeof(access_provider_detail),
+            "Cannot load AccessKit C 0.24.0 request '%s': %s. "
+            "Expected %s with matching process architecture/dependencies; set CARROT_ACCESSKIT_LIBRARY "
+            "to the audited absolute library path. Offline provisioning: packages/radish/tools/accesskit_provider.py.",
+            name, reason ? reason : "unknown OS loader error", AK_LIBRARY);
+#endif
+        return false;
+    }
     AccessKit api = {0};
 #define AK_LOAD(result, symbol, params) do { \
     void (*fn)(void) = (void (*)(void))UI_SYMBOL(lib, "accesskit_" #symbol); \
-    if (!fn) { UI_UNLOAD(lib); return false; } \
+    if (!fn) { \
+        access_provider_state = AK_PROVIDER_MISSING_SYMBOL; \
+        snprintf(access_provider_detail, sizeof(access_provider_detail), \
+            "Incompatible AccessKit provider request '%s': missing accesskit_%s. " \
+            "Use the pinned AccessKit C 0.24.0 build (%s), not another C/Rust release.", name, #symbol, AK_LIBRARY); \
+        UI_UNLOAD(lib); return false; \
+    } \
     memcpy(&api.symbol, &fn, sizeof(fn)); \
 } while (0);
     AK_COMMON(AK_LOAD)
     AK_PLATFORM(AK_LOAD)
 #undef AK_LOAD
+#define AK_TRY_LOAD(result, symbol, params) do { \
+    void (*fn)(void) = (void (*)(void))UI_SYMBOL(lib, "accesskit_" #symbol); \
+    _Static_assert(sizeof(api.symbol) == sizeof(fn), "AccessKit function pointer size"); \
+    if (fn) memcpy(&api.symbol, &fn, sizeof(fn)); \
+} while (0);
+    AK_FIELD_OPTIONAL(AK_TRY_LOAD)
+#undef AK_TRY_LOAD
     ak = api;
+    access_provider_state = AK_PROVIDER_AVAILABLE;
+    snprintf(access_provider_detail, sizeof(access_provider_detail),
+        "AccessKit provider available for request '%s' (pinned C 0.24.0 symbol set loaded). "
+        "Runtime origin/version is not introspected. Native adapter/client and screen-reader behavior are separate checks. "
+        "A loaded provider is retained until process exit; changing it requires restart.", name);
     return true;
+}
+static bool load_accesskit(void) {
+    access_provider_enter();
+    bool result = load_accesskit_locked(); // a failed attempt can be retried explicitly
+    access_provider_leave();
+    return result;
+}
+// Caller-owned output avoids a race with another explicit retry. The ordinary
+// status query does not load a provider or poison a later startup attempt.
+int carrot_ui_access_provider_info(int probe, char *out, size_t capacity) {
+    if (!out || capacity < AK_PROVIDER_DETAIL) return -1;
+    access_provider_enter();
+    if (probe) (void)load_accesskit_locked();
+    int state = access_provider_state;
+    snprintf(out, capacity, "%s", access_provider_detail);
+    access_provider_leave();
+    return state;
 }
 
 typedef struct {
@@ -130,7 +215,7 @@ static void deactivate_access(void *token) {
     post((uint32_t)(uintptr_t)token, UI_ACCESS_INACTIVE, 0, 0, NULL);
 }
 #endif
-static void request_access(accesskit_action_request *request, void *token) {
+static uint32_t access_request_fields(const accesskit_action_request *request, const char **text, double *numeric) {
     uint32_t action = 0;
     const char *value = NULL;
     double number = 0;
@@ -156,6 +241,15 @@ static void request_access(accesskit_action_request *request, void *token) {
     case ACCESSKIT_ACTION_EXPAND: action = 11; break;
     case ACCESSKIT_ACTION_COLLAPSE: action = 12; break;
     }
+    *text = value;
+    *numeric = number;
+    return action;
+}
+
+static void request_access(accesskit_action_request *request, void *token) {
+    const char *value;
+    double number;
+    uint32_t action = access_request_fields(request, &value, &number);
     if (action) post_value((uint32_t)(uintptr_t)token, UI_ACCESS_ACTION, action, request->target_node, value, number);
     ak.action_request_free(request);
 }
@@ -165,7 +259,7 @@ static void access_window(Host *h) {
 #if defined(_WIN32)
     // The Windows subclassing adapter tracks native window focus itself.
 #else
-    bool focused = !!(sdl.GetWindowFlags(h->window) & UI_FOCUSED);
+    bool focused = h->focused != 0;
     Adapter *adapter = h->access->adapter;
 #if defined(ACCESSKIT_MACOS)
     accesskit_macos_queued_events *e = ak.macos_subclassing_adapter_update_view_focus_state(adapter, focused);
@@ -173,15 +267,12 @@ static void access_window(Host *h) {
 #else
     ak.unix_adapter_update_window_focus_state(adapter, focused);
     // Wayland deliberately has no global window coordinates.
-    uint32_t props = sdl.GetWindowProperties(h->window);
-    if (!sdl.GetPointerProperty(props, "SDL.window.x11.display", NULL)) return;
-    int x, y, w, height, t = 0, l = 0, b = 0, r = 0;
-    if (!sdl.GetWindowPosition(h->window, &x, &y) ||
-        !sdl.GetWindowSize(h->window, &w, &height)) return;
-    sdl.GetWindowBordersSize(h->window, &t, &l, &b, &r);
-    accesskit_rect inner = {x, y, (double)x + w, (double)y + height};
-    accesskit_rect outer = {inner.x0 - l, inner.y0 - t, inner.x1 + r, inner.y1 + b};
-    ak.unix_adapter_set_root_window_bounds(adapter, outer, inner);
+    if (!h->x11_display) return;
+    double m[8] = {0};
+    if (!carrot_ui_metrics(h->id, m)) return;
+    double x = m[3], y = m[4], w = m[5], height = m[6];
+    accesskit_rect inner = {x, y, x + w, y + height};
+    ak.unix_adapter_set_root_window_bounds(adapter, inner, inner);
 #endif
 #endif
 }
@@ -192,16 +283,11 @@ static void access_open(Host *h) {
     if (!a) return;
     void *token = (void *)(uintptr_t)h->token;
 #ifdef _WIN32
-    HWND hwnd = sdl.GetPointerProperty(sdl.GetWindowProperties(h->window), "SDL.window.win32.hwnd", NULL);
+    HWND hwnd = (HWND)h->hwnd;
     if (hwnd) a->adapter = ak.windows_subclassing_adapter_new(hwnd, activate_access, token, request_access, token);
 #elif defined(ACCESSKIT_MACOS)
-    void *window = sdl.GetPointerProperty(sdl.GetWindowProperties(h->window), "SDL.window.cocoa.window", NULL);
+    void *window = h->cocoa_window;
     if (window) {
-        static bool forwarded;
-        if (!forwarded) {
-            ak.macos_add_focus_forwarder_to_window_class("SDL3Window");
-            forwarded = true;
-        }
         a->adapter = ak.macos_subclassing_adapter_for_window(window, activate_access, token, request_access, token);
     }
 #else
@@ -241,20 +327,24 @@ int carrot_ui_access_status(uint32_t id) {
     return !h || !h->access ? 0 : (h->reading ? 2 : 1);
 }
 
-int carrot_ui_access_begin(uint32_t id, size_t count, uint64_t focus) {
-    Host *h = lookup(id);
-    if (!h || !h->access || !h->reading || count >= SIZE_MAX / sizeof(Entry)) return 0;
-    Access *a = h->access;
+static int access_begin_projection(Access *a, const char *title, size_t count, uint64_t focus) {
+    if (count >= SIZE_MAX / sizeof(Entry)) return 0;
     clear_entries(a);
     a->entries = calloc(count + 1, sizeof(*a->entries));
     if (!a->entries) return 0;
     a->count = count + 1;
-    a->used = 1;
     a->focus = focus;
     accesskit_node *root = ak.node_new(ACCESSKIT_ROLE_WINDOW);
-    ak.node_set_label(root, sdl.GetWindowTitle(h->window));
+    if (!root) { clear_entries(a); return 0; }
+    a->used = 1;
+    ak.node_set_label(root, title);
     a->entries[0].node = root; // ID zero reserved for the native window.
     return 1;
+}
+
+int carrot_ui_access_begin(uint32_t id, size_t count, uint64_t focus) {
+    Host *h = lookup(id);
+    return h && h->access && h->reading && access_begin_projection(h->access, h->title, count, focus);
 }
 
 // Exact order of role_number in platform_bridge.ct. Avoid exposing the
@@ -268,17 +358,19 @@ static const accesskit_role roles[] = {
     ACCESSKIT_ROLE_COMBO_BOX, ACCESSKIT_ROLE_CANVAS, ACCESSKIT_ROLE_PASSWORD_INPUT,
     ACCESSKIT_ROLE_MENU_ITEM, ACCESSKIT_ROLE_TAB, ACCESSKIT_ROLE_MENU_BAR, ACCESSKIT_ROLE_LIST_ITEM,
     ACCESSKIT_ROLE_ROW_GROUP, ACCESSKIT_ROLE_ROW, ACCESSKIT_ROLE_COLUMN_HEADER, ACCESSKIT_ROLE_CELL,
-    ACCESSKIT_ROLE_TREE_ITEM, ACCESSKIT_ROLE_LIST_BOX_OPTION, ACCESSKIT_ROLE_SPIN_BUTTON
+    ACCESSKIT_ROLE_TREE_ITEM, ACCESSKIT_ROLE_LIST_BOX_OPTION, ACCESSKIT_ROLE_SPIN_BUTTON,
+    ACCESSKIT_ROLE_MENU_ITEM_CHECK_BOX, ACCESSKIT_ROLE_MENU_ITEM_RADIO
 };
 
-int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, uint32_t flags,
+enum { UI_ACCESS_INVALID_FIELD = 16384 };
+
+static int access_append_projection(Access *a, uint64_t node, size_t parent, int role, uint32_t flags,
                           const char *name, const char *description, const char *value,
                           double number, double x, double y, double w, double height, size_t level) {
-    Host *h = lookup(id);
-    if (!h || !h->access || !node || (unsigned)role >= sizeof(roles) / sizeof(*roles)) return 0;
-    Access *a = h->access;
+    if (!node || (unsigned)role >= sizeof(roles) / sizeof(*roles)) return 0;
     if (a->used >= a->count || parent >= a->used) return 0;
     accesskit_node *n = ak.node_new(roles[role]);
+    if (!n) return 0;
     ak.node_push_child(a->entries[parent].node, node);
     a->entries[a->used].id = node;
     a->entries[a->used++].node = n;
@@ -286,6 +378,9 @@ int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, u
     ak.node_set_bounds(n, bounds);
     if (*name && (roles[role] != ACCESSKIT_ROLE_LABEL || strcmp(name, value))) ak.node_set_label(n, name);
     if (*description) ak.node_set_description(n, description);
+    // Every projected node is new. Omitting the property clears old errors.
+    if ((flags & UI_ACCESS_INVALID_FIELD) && ak.node_set_invalid)
+        ak.node_set_invalid(n, ACCESSKIT_INVALID_TRUE);
     bool spin = roles[role] == ACCESSKIT_ROLE_SPIN_BUTTON;
     if (*value && (spin || !(flags & 128))) ak.node_set_value(n, value);
     if (roles[role] == ACCESSKIT_ROLE_DIALOG) ak.node_set_modal(n);
@@ -315,23 +410,34 @@ int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, u
     return 1;
 }
 
+int carrot_ui_access_node(uint32_t id, uint64_t node, size_t parent, int role, uint32_t flags,
+                          const char *name, const char *description, const char *value,
+                          double number, double x, double y, double w, double height, size_t level) {
+    Host *h = lookup(id);
+    return h && h->access && access_append_projection(h->access, node, parent, role, flags, name, description,
+                                                       value, number, x, y, w, height, level);
+}
+
 // Integral steppers are not normalized sliders. Preserve the advertised
 // range even when the control is disabled.
-void carrot_ui_access_range(uint32_t id, double minimum, double maximum, double step) {
-    Host *h = lookup(id);
-    if (!h || !h->access || h->access->used < 2) return;
-    accesskit_node *n = h->access->entries[h->access->used - 1].node;
+static void access_projection_range(Access *a, double minimum, double maximum, double step) {
+    if (a->used < 2) return;
+    accesskit_node *n = a->entries[a->used - 1].node;
     ak.node_set_min_numeric_value(n, minimum);
     ak.node_set_max_numeric_value(n, maximum);
     ak.node_set_numeric_value_step(n, step);
 }
 
+void carrot_ui_access_range(uint32_t id, double minimum, double maximum, double step) {
+    Host *h = lookup(id);
+    if (h && h->access) access_projection_range(h->access, minimum, maximum, step);
+}
+
 // Only the just-appended scroll view can receive these metrics. Do not
 // expose an action for a direction which is already at its limit.
-void carrot_ui_access_scroll(uint32_t id, double x, double y, double xmax, double ymax, int enabled) {
-    Host *h = lookup(id);
-    if (!h || !h->access || h->access->used < 2) return;
-    accesskit_node *n = h->access->entries[h->access->used - 1].node;
+static void access_projection_scroll(Access *a, double x, double y, double xmax, double ymax, int enabled) {
+    if (a->used < 2) return;
+    accesskit_node *n = a->entries[a->used - 1].node;
     ak.node_set_scroll_x(n, x);
     ak.node_set_scroll_y(n, y);
     ak.node_set_scroll_x_min(n, 0);
@@ -345,6 +451,11 @@ void carrot_ui_access_scroll(uint32_t id, double x, double y, double xmax, doubl
     if (y < ymax) ak.node_add_action(n, ACCESSKIT_ACTION_SCROLL_DOWN);
 }
 
+void carrot_ui_access_scroll(uint32_t id, double x, double y, double xmax, double ymax, int enabled) {
+    Host *h = lookup(id);
+    if (h && h->access) access_projection_scroll(h->access, x, y, xmax, ymax, enabled);
+}
+
 // The factory is called synchronously, at most once. Ownership transfers to
 // the provider only if it is still active; otherwise we must free the update.
 static accesskit_tree_update *take_update(void *userdata) {
@@ -354,13 +465,14 @@ static accesskit_tree_update *take_update(void *userdata) {
     return update;
 }
 
-int carrot_ui_access_commit(uint32_t id) {
-    Host *h = lookup(id);
-    if (!h || !h->access) return 0;
-    Access *a = h->access;
+// 0 = incomplete/failed, 1 = provider did not consume, 2 = ownership transferred.
+static int access_commit_projection(Access *a) {
     if (!a->entries || a->used != a->count) return 0;
     a->update = ak.tree_update_with_capacity_and_focus(a->count, a->focus);
-    ak.tree_update_set_tree_info(a->update, ak.tree_info_new(0));
+    if (!a->update) return 0;
+    accesskit_tree_info *info = ak.tree_info_new(0);
+    if (!info) { ak.tree_update_free(a->update); a->update = NULL; return 0; }
+    ak.tree_update_set_tree_info(a->update, info);
     for (size_t i = 0; i < a->count; ++i) {
         ak.tree_update_push_node(a->update, a->entries[i].id, a->entries[i].node);
     }
@@ -378,6 +490,12 @@ int carrot_ui_access_commit(uint32_t id) {
     if (a->update) {
         ak.tree_update_free(a->update);
         a->update = NULL;
+        return 1;
     }
-    return 1;
+    return 2;
+}
+
+int carrot_ui_access_commit(uint32_t id) {
+    Host *h = lookup(id);
+    return h && h->access && access_commit_projection(h->access) != 0;
 }

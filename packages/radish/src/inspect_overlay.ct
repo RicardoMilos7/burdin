@@ -1,11 +1,20 @@
-// Dev-only node inspection and highlight paint. Neither changes application state.
+//! Developer inspection and highlight paint for a retained tree.
+//! Both report mounted geometry without changing the app model.
+//!
+//! ```
+//! use radish.{Tree, inspect_at, text}
+//! let mut tree = Tree<i32>.new(160.0, 40.0)
+//! tree.rebuild(text<i32>("Ready"))
+//! assert(inspect_at(&tree, 4.0, 4.0).is_some())
+//! ```
+
 priv use platform_access.Role
 priv use render_list.DisplayList
 priv use render_style.Style
 priv use retained.Tree
 priv use tree.{Kind, Rect}
 
-const INSPECTOR_ROWS: usize = 8
+priv const INSPECTOR_ROWS: usize = 8
 
 /// Read-only snapshot of the topmost visible node under the inspector pointer.
 struct InspectedNode : Clone, Debug {

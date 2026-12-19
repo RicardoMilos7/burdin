@@ -1,0 +1,10 @@
+//@ compile-fail
+use std.marker.Send
+
+use window.NativeEventLoop
+
+fn require_send<T: Send>(value: T) {}
+fn transfer(host: NativeEventLoop) {
+    require_send(host) //~ E0280
+}
+fn main() {}

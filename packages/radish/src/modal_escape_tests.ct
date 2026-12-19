@@ -1,0 +1,130 @@
+//! Escape is offered to the active editor/control before a modal dismisses.
+priv use std.atomic.AtomicI32
+priv use std.sync.Shared
+
+priv use app.App
+priv use data_combo.{Choice, ComboBox, ComboEvent}
+priv use data_table.{DataTable, TableColumn, TableEvent, TableRow}
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.Role
+priv use retained.Tree
+priv use tree.{Element, button, stack}
+priv use widgets.{context_menu, dialog}
+
+priv enum Message : Clone {
+    Combo(ComboEvent),
+    Table(TableEvent),
+    Dismiss,
+}
+
+priv struct DialogControls {
+    combo: ComboBox,
+    table: DataTable,
+    open: bool,
+    editing_table: bool,
+}
+
+DialogControls {
+    fn new(editing_table: bool): DialogControls {
+        let mut combo = ComboBox.new("City")
+        assert(combo.push(Choice.new("r", "Rome")))
+        assert(combo.push(Choice.new("d", "Dublin")))
+        assert(combo.select("r"))
+        let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Value", 160.0)]), 92.0)
+        assert(table.push(TableRow.new("value", ["12"])))
+        DialogControls { combo, table, open: true, editing_table }
+    }
+}
+
+DialogControls : App<Message> {
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Combo(event) => {
+                let _ = self.combo.update(event)
+            }
+            Message.Table(event) => {
+                let _ = self.table.update(event)
+            }
+            Message.Dismiss => { self.open = false }
+        }
+    }
+
+    fn view(&self): Element<Message> {
+        let behind = button("Behind").on_press(Message.Dismiss)
+        if self.open {
+            let content = if self.editing_table {
+                self.table.view(Message.Table)
+            } else {
+                self.combo.view(176.0, Message.Combo)
+            }
+            return stack([behind, dialog("Settings", content, Message.Dismiss)])
+        }
+        behind
+    }
+}
+
+test "modal Escape closes an open ComboBox then dismisses its dialog, not the selected city" {
+    let mut scene = Driver<DialogControls, Message>.new(DialogControls.new(false), 340.0, 250.0)
+    let trigger = scene.find_role(Role.ComboBox, "City: Rome").unwrap()
+    assert(scene.click_id(trigger))?
+    assert(scene.program.model.combo.is_open())?
+    let _ = scene.press(Key.Down, Modifiers.none())
+    let _ = scene.press(Key.Escape, Modifiers.none())
+    assert(scene.program.model.open)?
+    assert(!scene.program.model.combo.is_open())?
+    assert_eq(scene.program.model.combo.selected().unwrap().key.as_str(), "r")?
+    assert_eq(scene.program.tree.focus_id, trigger)?
+    let _ = scene.press(Key.Escape, Modifiers.none())
+    assert(!scene.program.model.open)?
+}
+
+test "modal Escape cancels preedit then a DataTable draft before dismissing its dialog" {
+    let mut scene = Driver<DialogControls, Message>.new(DialogControls.new(true), 340.0, 250.0)
+    let cell = scene.find_role(Role.Cell, "Value: 12").unwrap()
+    assert(scene.click_id(cell))?
+    assert(scene.press(Key.Enter, Modifiers.none()))?
+    let draft = scene.find_role(Role.TextInput, "Edit Value").unwrap()
+    assert(scene.type_text("4"))?
+    let _ = scene.input(Input.Preedit("予".to_string()))
+    let i = scene.program.tree.index_of(draft).unwrap()
+    assert(!scene.program.tree.nodes[i].editor().unwrap().preedit.is_empty())?
+    let _ = scene.press(Key.Escape, Modifiers.none())
+    assert(scene.program.model.open)?
+    assert(scene.program.model.table.editing())?
+    assert(scene.program.tree.nodes[i].editor().unwrap().preedit.is_empty())?
+    let _ = scene.press(Key.Escape, Modifiers.none())
+    assert(scene.program.model.open)?
+    assert(!scene.program.model.table.editing())?
+    assert_eq(scene.program.model.table.selected().unwrap().cells[0].as_str(), "12")?
+    let _ = scene.press(Key.Escape, Modifiers.none())
+    assert(!scene.program.model.open)?
+}
+
+test "modal Escape first offers the key to a focused menu item without closing its enclosing dialog" {
+    let mut scene = Tree<i32>.new(320.0, 200.0)
+    let count = Shared.new(AtomicI32.new(0))
+    let handled = count.clone()
+    let item = button("Item").on_press(2).key("item").on_event(|input| {
+            if let Input.KeyDown(Key.Escape, _) = input {
+                if handled.get().fetch_add(1) == 0 {
+                    return Option.Some(77)
+                }
+            }
+            Option.None
+        })
+    let above = context_menu(40.0, 28.0, [item], 47).key("menu")
+    let below = dialog("Settings", button("Keep").on_press(1), 93)
+    scene.rebuild(stack([below, above]))
+    let top = scene.find_key("menu").unwrap()
+    assert_eq(scene.modal_index, top)?
+    let item_id = scene.nodes[scene.find_key("item").unwrap()].id
+    assert(scene.focus(item_id))?
+    let escape = Input.KeyDown(Key.Escape, Modifiers.none())
+    assert_eq(scene.dispatch(escape.clone()), Option.Some(77))?
+    assert_eq(scene.modal_index, top)?
+    assert_eq(scene.dispatch(escape.clone()), Option.Some(47))?
+    assert_eq(count.get().load(), 2)?
+    scene.rebuild(dialog("Settings", button("Keep").on_press(1), 93))
+    assert_eq(scene.dispatch(escape), Option.Some(93))?
+}

@@ -1,0 +1,197 @@
+//! Packed R8Unorm and RG8Unorm shader inputs, separate from RGBA textures.
+
+priv use drawing.TextureView
+priv use ffi
+priv use gpu.{Device, GpuError, Handle, checked, handle, invalid}
+
+priv const PACKED_SAMPLE_MAX_AXIS: u32 = 16384
+priv const PACKED_SAMPLE_MAX_BYTES: u64 = 16 * 1024 * 1024
+
+/// One R8Unorm 2D mask, with one sample and one mip level. Bind its view
+/// to an ordinary `texture_2d<f32>` and read the normalized red channel.
+/// This type cannot be passed to RGBA upload/readback, quad, copy, or
+/// render-attachment APIs.
+struct R8Mask {
+    priv handle: Handle,
+    priv w: u32,
+    priv h: u32,
+}
+
+R8Mask {
+    /// Width in texels.
+    fn width(&self): u32 {
+        self.w
+    }
+
+    /// Height in texels.
+    fn height(&self): u32 {
+        self.h
+    }
+
+    /// An owned view for a floating-point 2D texture binding. The red
+    /// channel contains the mask; other channels expand to (0, 0, 1).
+    #[track_caller]
+    fn view(&self): Result<TextureView, GpuError> {
+        Result.Ok(TextureView { handle: handle(unsafe { ffi.cgp_view(self.handle.ptr) }, "R8Mask.view")? })
+    }
+}
+
+/// One sampleable linear RG8Unorm 2D texture, with one sample and one mip
+/// level. Its two channels are normalized independently and are not an
+/// alpha pair. This type is not a four-byte color texture.
+struct Rg8Texture {
+    priv handle: Handle,
+    priv w: u32,
+    priv h: u32,
+}
+
+Rg8Texture {
+    /// Width in texels.
+    fn width(&self): u32 {
+        self.w
+    }
+
+    /// Height in texels.
+    fn height(&self): u32 {
+        self.h
+    }
+
+    /// Owned view for a floating-point 2D texture binding. In shaders it
+    /// samples as (red / 255, green / 255, 0, 1).
+    #[track_caller]
+    fn view(&self): Result<TextureView, GpuError> {
+        Result.Ok(TextureView { handle: handle(unsafe { ffi.cgp_view(self.handle.ptr) }, "Rg8Texture.view")? })
+    }
+}
+
+priv enum PackedSampleLayout : Copy, Clone {
+    Mask,
+    RedGreen,
+}
+
+#[track_caller]
+priv fn validate_packed_sample(
+    width: u32,
+    height: u32,
+    count: usize,
+    operation: str,
+    layout: PackedSampleLayout,
+): Result<(), GpuError> {
+    let (texel_bytes, extent_error, size_error) = match layout {
+        PackedSampleLayout.Mask => (
+            1 as u64,
+            "R8 masks need nonzero dimensions within 16384 per axis and 16 MiB",
+            "R8 masks require exactly one byte per texel in top-first packed rows",
+        ),
+        PackedSampleLayout.RedGreen => (
+            2 as u64,
+            "RG8 textures need nonzero dimensions within 16384 per axis and 16 MiB",
+            "RG8 textures require exactly two bytes per texel in top-first packed RG rows",
+        ),
+    }
+    if width == 0 || height == 0 || width > PACKED_SAMPLE_MAX_AXIS || height > PACKED_SAMPLE_MAX_AXIS {
+        return Result.Err(invalid(operation, extent_error))
+    }
+    let required = width as u64 * height as u64 * texel_bytes
+    if required > PACKED_SAMPLE_MAX_BYTES {
+        return Result.Err(invalid(operation, extent_error))
+    }
+    if count as u64 != required {
+        return Result.Err(invalid(operation, size_error))
+    }
+    Result.Ok(())
+}
+
+Device {
+    /// Upload one packed byte per texel, top row first, into a sampleable
+    /// R8Unorm mask. Dimensions are nonzero and bounded by the device limit,
+    /// 16,384 texels per axis, and 16 MiB of mask data. No optional feature
+    /// or color encoding is needed.
+    ///
+    /// ```
+    /// use gpu.{Device, GpuError, R8Mask}
+    /// fn coverage(device: &Device): Result<R8Mask, GpuError> {
+    ///     let coverage: [u8; 3] = [0, 128, 255]
+    ///     device.r8_mask(3, 1, coverage[0..3])
+    /// }
+    /// ```
+    #[track_caller]
+    fn r8_mask(&self, width: u32, height: u32, bytes: [u8]): Result<R8Mask, GpuError> {
+        let operation = "Device.r8_mask"
+        validate_packed_sample(width, height, bytes.len(), operation, PackedSampleLayout.Mask)?
+        let native = unsafe {
+            handle(ffi.cgp_r8_mask(self.handle.ptr, width, height, &bytes[0] as CPtr<u8>, bytes.len()), operation)
+        }?
+        Result.Ok(R8Mask { handle: native, w: width, h: height })
+    }
+
+    /// Replace the mask's complete packed contents without changing its
+    /// dimensions, view or existing bind group.
+    #[track_caller]
+    fn update_r8_mask(&self, mask: &R8Mask, bytes: [u8]): Result<(), GpuError> {
+        let operation = "Device.update_r8_mask"
+        validate_packed_sample(mask.w, mask.h, bytes.len(), operation, PackedSampleLayout.Mask)?
+        let status = unsafe {
+            ffi.cgp_upload_r8_mask(self.handle.ptr, mask.handle.ptr, &bytes[0] as CPtr<u8>, bytes.len())
+        }
+        checked(status, operation)
+    }
+
+    /// Upload two interleaved bytes (R, then G) per texel, top row first.
+    /// Uses one RG8Unorm mip with no optional feature, sRGB or alpha
+    /// conversion. The device limit, 16,384 texels per axis and a maximum
+    /// of 16 MiB of packed data all apply.
+    ///
+    /// ```
+    /// use gpu.{Device, GpuError, Rg8Texture}
+    /// fn channels(device: &Device): Result<Rg8Texture, GpuError> {
+    ///     let values: [u8; 4] = [25, 10, 255, 128]
+    ///     device.rg8_texture(2, 1, values[0..4])
+    /// }
+    /// ```
+    #[track_caller]
+    fn rg8_texture(&self, width: u32, height: u32, bytes: [u8]): Result<Rg8Texture, GpuError> {
+        let operation = "Device.rg8_texture"
+        validate_packed_sample(width, height, bytes.len(), operation, PackedSampleLayout.RedGreen)?
+        let native = unsafe {
+            handle(ffi.cgp_rg8_texture(self.handle.ptr, width, height, &bytes[0] as CPtr<u8>, bytes.len()), operation)
+        }?
+        Result.Ok(Rg8Texture { handle: native, w: width, h: height })
+    }
+
+    /// Replace the texture's packed RG contents in place. Existing views
+    /// and bind groups continue to refer to the same allocation.
+    #[track_caller]
+    fn update_rg8_texture(&self, texture: &Rg8Texture, bytes: [u8]): Result<(), GpuError> {
+        let operation = "Device.update_rg8_texture"
+        validate_packed_sample(texture.w, texture.h, bytes.len(), operation, PackedSampleLayout.RedGreen)?
+        let status = unsafe {
+            ffi.cgp_upload_rg8_texture(self.handle.ptr, texture.handle.ptr, &bytes[0] as CPtr<u8>, bytes.len())
+        }
+        checked(status, operation)
+    }
+}
+
+test "R8 mask uploads require exact sizes within the package allocation cap" {
+    let operation = "Device.r8_mask"
+    validate_packed_sample(3, 2, 6, operation, PackedSampleLayout.Mask)?
+    validate_packed_sample(16384, 1024, 16 * 1024 * 1024, operation, PackedSampleLayout.Mask)?
+    assert(validate_packed_sample(0, 2, 0, operation, PackedSampleLayout.Mask).is_err())?
+    assert(validate_packed_sample(3, 2, 5, operation, PackedSampleLayout.Mask).is_err())?
+    assert(validate_packed_sample(3, 2, 7, operation, PackedSampleLayout.Mask).is_err())?
+    assert(validate_packed_sample(16385, 1, 16385, operation, PackedSampleLayout.Mask).is_err())?
+    assert(validate_packed_sample(16384, 1025, 16384 * 1025, operation, PackedSampleLayout.Mask).is_err())?
+}
+
+test "RG8 sample textures validate packed pairs and allocation bounds before opening a provider" {
+    let operation = "Device.rg8_texture"
+    let rg = PackedSampleLayout.RedGreen
+    validate_packed_sample(3, 2, 12, operation, rg)?
+    validate_packed_sample(16384, 512, 16 * 1024 * 1024, operation, rg)?
+    assert(validate_packed_sample(3, 2, 6, operation, rg).is_err())?
+    assert(validate_packed_sample(3, 2, 11, operation, rg).is_err())?
+    assert(validate_packed_sample(3, 2, 13, operation, rg).is_err())?
+    assert(validate_packed_sample(1, 0, 0, operation, rg).is_err())?
+    assert(validate_packed_sample(u32.MAX, u32.MAX, usize.MAX, operation, rg).is_err())?
+    assert(validate_packed_sample(16384, 513, 16384 * 513 * 2, operation, rg).is_err())?
+}

@@ -1,4 +1,4 @@
-//! Embedded Carrot Mono at 24 ppem. Direct base masks and a sparse zero-run encoded extension.
+//! Embedded Carrot Mono: fixed Latin strikes, a 24 ppem master, and sparse extended masks.
 
 priv use unicode
 
@@ -98,7 +98,7 @@ priv fn mono_bitmap(id: u32, size: f64): Bitmap {
             if size == 24.0 {
                 return Bitmap { width: 15, height: 29, left: 0, top: 23, coverage: mask }
             }
-            return scale_mask(mask.as_slice(), 0, size)
+            return scale_mask(mask.as_slice(), 0, 15, 29, size)
         }
     }
     let slot: usize = if id >= 32 && id <= 126 {
@@ -108,30 +108,153 @@ priv fn mono_bitmap(id: u32, size: f64): Bitmap {
     } else {
         191
     }
-    scale_mask(masks(), slot * 15 * 29, size)
+    if size > 10.0 && size != 24.0 {
+        if let Option.Some(src) = strike_bitmap(slot, size) {
+            let (width, height, top) = bitmap_geometry(size)
+            if width == src.width && height == src.height && top == src.top {
+                return src
+            }
+            if width <= src.width && height <= src.height {
+                return area_mask(&src, width, height, top)
+            }
+            return scale_mask(src.coverage.as_slice(), 0, src.width, src.height, size)
+        }
+    }
+    scale_mask(masks(), slot * 15 * 29, 15, 29, size)
 }
 
-priv fn scale_mask(data: [u8], base: usize, size: f64): Bitmap {
-    let width = (size * 0.625).round() as usize
-    let height = (size * 29.0 / 24.0).round() as usize
-    let top = (size * 23.0 / 24.0).round() as i32
+priv fn bitmap_geometry(size: f64): (usize, usize, i32) {
+    (
+        (size * 0.625).round() as usize,
+        (size * 29.0 / 24.0).round() as usize,
+        (size * 23.0 / 24.0).round() as i32,
+    )
+}
+
+priv fn strike_bytes(): [u8] {
+    embed("mono_strikes.bin")
+}
+
+priv fn strike_offset(data: [u8], at: usize): usize {
+    read16(data, at) | (read16(data, at + 2) << 16)
+}
+
+// Choose the smallest stored strike not smaller than the requested ppem.
+// Above the last one, use that largest strike rather than enlarging 24px.
+priv fn strike_bitmap(slot: usize, size: f64): Option<Bitmap> {
+    let data = strike_bytes()
+    if data.len() < 5 || data[0] != 67 || data[1] != 77 || data[2] != 83 || data[3] != 49 || slot >= 192 {
+        return Option.None
+    }
+    let count = data[4] as usize
+    let index = 5 + count * 8
+    let pool = index + count * 193 * 4
+    if count == 0 || data.len() < pool {
+        return Option.None
+    }
+    let mut i: usize = 0
+    while i + 1 < count && read16(data, 5 + i * 8) as f64 * 0.25 < size {
+        i += 1
+    }
+    let strike = 5 + i * 8
+    if size < 24.0 && read16(data, strike) > 96 {
+        // The unchanged master is also an available source for nearby sizes.
+        return Option.Some(scale_mask(masks(), slot * 15 * 29, 15, 29, 24.0))
+    }
+    let width = read16(data, strike + 2)
+    let height = read16(data, strike + 4)
+    let top = read16(data, strike + 6)
+    if width == 0 || width > 64 || height == 0 || height > 128 || top == 0 || top >= height {
+        return Option.None
+    }
+    let record = index + (i * 193 + slot) * 4
+    let mut at = strike_offset(data, record)
+    let end = strike_offset(data, record + 4)
+    if at < pool || at >= end || end > data.len() {
+        return Option.None
+    }
+    let capacity = width * height
+    let mut coverage = List<u8>.with_capacity(capacity)
+    while at < end {
+        let value = data[at]
+        at += 1
+        let mut repeat: usize = 1
+        if value == 0 || value == 255 {
+            if at == end {
+                return Option.None
+            }
+            repeat = data[at] as usize
+            at += 1
+        }
+        if repeat == 0 || repeat > capacity - coverage.len() {
+            return Option.None
+        }
+        for _ in 0..repeat {
+            coverage.push(value)
+        }
+    }
+    if coverage.len() != capacity {
+        return Option.None
+    }
+    Option.Some(Bitmap { width, height, left: 0, top: top as i32, coverage })
+}
+
+// Exact overlap in each axis, with separate vertical spans above and below
+// the baseline. Each output cell averages every source pixel it intersects.
+priv fn area_mask(src: &Bitmap, width: usize, height: usize, top: i32): Bitmap {
     let mut coverage = List<u8>.with_capacity(width * height)
-    if width == 15 && height == 29 {
-        coverage = data[base..base + 15 * 29].to_list()
+    let base = top as usize
+    let src_base = src.top as usize
+    for y in 0..height {
+        let (row, offset, rows, source_rows) = if y < base {
+            (y, 0 as usize, base, src_base)
+        } else {
+            (y - base, src_base, height - base, src.height - src_base)
+        }
+        let ymin = row * source_rows
+        let ymax = ymin + source_rows
+        let divisor = src.width * source_rows
+        let first_y = ymin / rows
+        let end_y = (ymax - 1) / rows + 1
+        for x in 0..width {
+            let xmin = x * src.width
+            let xmax = xmin + src.width
+            let mut sum: usize = 0
+            let first_x = xmin / width
+            let end_x = (xmax - 1) / width + 1
+            for sy in first_y..end_y {
+                let wy = ymax.min((sy + 1) * rows) - ymin.max(sy * rows)
+                let start = (offset + sy) * src.width
+                for sx in first_x..end_x {
+                    let wx = xmax.min((sx + 1) * width) - xmin.max(sx * width)
+                    sum += (src.coverage[start + sx] as usize) * wy * wx
+                }
+            }
+            coverage.push(((sum + divisor / 2) / divisor) as u8)
+        }
+    }
+    Bitmap { width, height, left: 0, top, coverage }
+}
+
+priv fn scale_mask(data: [u8], base: usize, sw: usize, sh: usize, size: f64): Bitmap {
+    let (width, height, top) = bitmap_geometry(size)
+    let mut coverage = List<u8>.with_capacity(width * height)
+    if width == sw && height == sh {
+        coverage = data[base..base + sw * sh].to_list()
     } else {
         // Sample pixel centers with bilinear interpolation; clamp to the current glyph's rectangle.
         let mut y: usize = 0
         while y < height {
-            let sy = ((y as f64 + 0.5) * 29.0 / height as f64 - 0.5).clamp(0.0, 28.0)
+            let sy = ((y as f64 + 0.5) * sh as f64 / height as f64 - 0.5).clamp(0.0, (sh - 1) as f64)
             let row = sy as usize
             let fy = sy - row as f64
-            let first = base + row * 15
-            let second = if row < 28 { first + 15 } else { first }
+            let first = base + row * sw
+            let second = if row + 1 < sh { first + sw } else { first }
             let mut x: usize = 0
             while x < width {
-                let sx = ((x as f64 + 0.5) * 15.0 / width as f64 - 0.5).clamp(0.0, 14.0)
+                let sx = ((x as f64 + 0.5) * sw as f64 / width as f64 - 0.5).clamp(0.0, (sw - 1) as f64)
                 let left = sx as usize
-                let right = if left < 14 { left + 1 } else { left }
+                let right = if left + 1 < sw { left + 1 } else { left }
                 let fx = sx - left as f64
                 let a = data[first + left] as f64 * (1.0 - fx) + data[first + right] as f64 * fx
                 let b = data[second + left] as f64 * (1.0 - fx) + data[second + right] as f64 * fx
@@ -142,6 +265,89 @@ priv fn scale_mask(data: [u8], base: usize, size: f64): Bitmap {
         }
     }
     Bitmap { width: width, height: height, left: 0, top: top, coverage: coverage }
+}
+
+priv fn fallback_score(size: f64, strike: bool): (u64, u64, u64) {
+    let mut sum: u64 = 0
+    let mut ink: u64 = 0
+    let mut core: u64 = 0
+    for ch in "HAMBURGEFONTS hamburgefonts".chars() {
+        let slot = (ch as u32 - 32) as usize
+        let bitmap = if strike {
+            mono_bitmap(ch as u32, size)
+        } else {
+            scale_mask(masks(), slot * 15 * 29, 15, 29, size)
+        }
+        for px in bitmap.coverage {
+            if px != 0 {
+                sum += px as u64
+                ink += 1
+            }
+            if px >= 245 {
+                core += 1
+            }
+        }
+    }
+    (sum, ink, core)
+}
+
+test "Latin fallback strikes keep core strokes across scale without gaining weight by thresholding" {
+    for logical in [10.0, 13.0, 16.0, 18.0, 24.0, 32.0] {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let size = logical * scale
+            let (old_sum, old_ink, old_core) = fallback_score(size, false)
+            let (sum, ink, core) = fallback_score(size, true)
+            if size == 10.0 || size == 24.0 {
+                assert_eq((sum, ink, core), (old_sum, old_ink, old_core))?
+            } else {
+                // At all other matrix points, mean coverage must gain at
+                // least 8/255 without losing over 12% of total sample ink.
+                assert(sum * old_ink >= (old_sum + 8 * old_ink) * ink)?
+                assert(100 * sum >= 88 * old_sum)?
+                // Permit one point of variation in core fraction for small
+                // cells; absolute inked counts legitimately change.
+                assert((100 * core + ink) * old_ink >= 100 * old_core * ink)?
+                if size >= 16.0 {
+                    assert(core > old_core)?
+                }
+            }
+            let a = mono_bitmap(65, size)
+            let (width, height, top) = bitmap_geometry(size)
+            assert_eq((a.width, a.height, a.top, a.left), (width, height, top, 0))?
+        }
+    }
+}
+
+test "Latin strike byte bounds and fractional rasterization are deterministic" {
+    let data = strike_bytes()
+    assert_eq(data[4], 17)?
+    let mut last: usize = 40
+    for i in 0..(data[4] as usize) {
+        let q = read16(data, 5 + i * 8)
+        assert(q > last && q != 96)?
+        last = q
+        let ppem = (q as f64) * 0.25
+        let (width, height, top) = bitmap_geometry(ppem)
+        for slot in 0..192 {
+            let mask = strike_bitmap(slot as usize, ppem).unwrap()
+            assert_eq((mask.width, mask.height, mask.top), (width, height, top))?
+            assert_eq(mask.coverage.len(), width * height)?
+        }
+    }
+    let rendered = mono_bitmap(72, 17.3)
+    let legacy = scale_mask(masks(), (72 - 32) * 15 * 29, 15, 29, 17.3)
+    assert(rendered.coverage != legacy.coverage)?
+    assert_eq(rendered.coverage, mono_bitmap(72, 17.3).coverage)?
+    assert_eq(rendered.coverage.len(), rendered.width * rendered.height)?
+    // The width and baseline may match even when the coverage source changes.
+    assert_eq((rendered.width, rendered.height, rendered.top), (legacy.width, legacy.height, legacy.top))?
+}
+
+test "fallback area averaging preserves the baseline between raster sizes" {
+    let source = Bitmap { width: 2, height: 3, left: 0, top: 2, coverage: List<u8>.from([0, 0, 255, 255, 255, 255]) }
+    let scaled = area_mask(&source, 1, 2, 1)
+    assert_eq((scaled.width, scaled.height, scaled.top), (1, 2, 1))?
+    assert_eq(scaled.coverage, List<u8>.from([128, 255]))?
 }
 
 test "all sparse fallback masks are searchable and decode to nonempty grayscale glyphs" {

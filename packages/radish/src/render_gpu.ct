@@ -115,6 +115,7 @@ struct GpuPainter {
     priv previous: DisplayList,
     priv device_id: usize,
     priv target_id: usize,
+    priv capture_scale: f64,
     priv valid: bool,
     priv batch: QuadBatch,
     priv textures: List<Texture>,
@@ -134,6 +135,7 @@ GpuPainter {
             previous: DisplayList.new(0, 0, 0),
             device_id: 0,
             target_id: 0,
+            capture_scale: 1.0,
             valid: false,
             batch: QuadBatch.new(),
             textures: List<Texture>.new(),
@@ -387,6 +389,9 @@ GpuPainter {
             elapsed: start.elapsed(),
         }
         if dirty.empty() {
+            // DPI is still part of the current committed geometry even
+            // when the new scene generates identical physical pixels.
+            self.capture_scale = frame.device_scale()
             if let Option.Some(output) = regions {
                 output.clear()
             }
@@ -461,6 +466,7 @@ GpuPainter {
         if let Option.Some(output) = regions {
             plan.collect(output, frame.device_scale())
         }
+        self.capture_scale = frame.device_scale()
         let previous = mem.replace(&mut self.previous, frame.into_retained())
         self.device_id = device.id()
         self.target_id = target.id()

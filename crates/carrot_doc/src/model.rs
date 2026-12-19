@@ -258,6 +258,9 @@ pub struct Module {
     pub reexports: Vec<Reexport>,
     /// Whether other packages reach the module as the package itself (`use name`).
     pub is_root: bool,
+    /// Whether this namespace appears in navigation and module search. A
+    /// definition-only module can still own the URL of a re-exported item.
+    pub listed: bool,
 }
 
 impl Module {
@@ -314,6 +317,8 @@ pub struct Api {
     pub package: String,
     /// Whether `priv` items and members are included.
     pub private: bool,
+    /// Whether this package opted in to documenting its root export surface.
+    pub reexports_only: bool,
     /// The package's `README.md` text, when present.
     pub readme: Option<String>,
     /// In path order.

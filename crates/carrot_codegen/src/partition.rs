@@ -316,7 +316,8 @@ pub(crate) fn emit_unit(
     drop(cg);
     let exported: std::collections::HashSet<String> =
         program.functions.made().filter(|(_, f)| f.exported).map(|(_, f)| f.name.clone()).collect();
-    crate::legalize::legalize_large_aggregates(&module, &exported);
+    let carrot: std::collections::HashSet<String> = program.functions.made().map(|(i, f)| plan.symbol(i, f)).collect();
+    crate::legalize::legalize_large_aggregates(&module, &exported, &carrot);
     crate::add_unwind_tables(&module, false);
     module
         .run_passes(

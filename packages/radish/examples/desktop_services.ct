@@ -1,0 +1,178 @@
+//! A desktop check for the tray, image clipboard, message boxes, file drag
+//! position and system theme. `--check` runs the controls without a window.
+use std.env
+
+use images.{Image, Rgba}
+
+use radish.{
+    App,
+    Desktop,
+    DesktopAction,
+    DropPreview,
+    Element,
+    MessageKind,
+    Program,
+    RenderMode,
+    Runner,
+    add_tray_item,
+    button,
+    clipboard_image,
+    column,
+    row,
+    set_clipboard_image,
+    set_tray_icon,
+    set_tray_tooltip,
+    show_message,
+    show_tray,
+    text,
+    update_tray_item,
+}
+
+enum Message : Copy, Clone, Eq {
+    Copy,
+    Read,
+    Boxes,
+    ChangeTray,
+    Command(u32),
+    Over(f64, f64),
+    Ended,
+    Dropped(usize),
+}
+
+struct Demo {
+    status: String,
+    drag: String,
+    count: u32,
+    autosave: bool,
+    // Services need the live window, so the loop in `main` carries them out.
+    request: Option<Message>,
+}
+
+Demo {
+    fn new(): Demo {
+        Demo {
+            status: "Ready".to_string(),
+            drag: "No drag".to_string(),
+            count: 0,
+            autosave: true,
+            request: Option.None,
+        }
+    }
+}
+
+Demo : App<Message> {
+    fn view(&self): Element<Message> {
+        column([
+            text<Message>("Tray count: {self.count}, autosave: {self.autosave}"),
+            text<Message>(self.drag.as_str()),
+            text<Message>(self.status.as_str()),
+            row([
+                button("Copy image").on_press(Message.Copy),
+                button("Read image").on_press(Message.Read),
+                button("Show messages").on_press(Message.Boxes),
+                button("Change tray").on_press(Message.ChangeTray),
+            ]).spacing(10.0),
+        ]).padding(18.0).spacing(12.0)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Command(1) => { self.count += 1 }
+            Message.Command(2) => {
+                self.autosave = !self.autosave
+                self.request = Option.Some(message)
+            }
+            Message.Command(_) => (),
+            Message.Over(x, y) => { self.drag = "Drag at {x:.0}, {y:.0}" }
+            Message.Ended => { self.drag = "No drag".to_string() }
+            Message.Dropped(count) => { self.status = "Dropped {count} files" }
+            other => { self.request = Option.Some(other) }
+        }
+    }
+}
+
+// Straight alpha: the square must stay half transparent in another program.
+fn square(size: u32, color: Rgba): Image {
+    Image.filled(size, size, color).unwrap()
+}
+
+fn serve(host: &Desktop, request: Message, autosave: bool): Result<String> {
+    match request {
+        Message.Copy => {
+            set_clipboard_image(host, &square(64, Rgba.new(240, 130, 20, 128)))?
+            Result.Ok("Copied a 64 x 64 image".to_string())
+        }
+        Message.Read => {
+            let image = clipboard_image(host)?
+            Result.Ok("Read a {image.width} x {image.height} image")
+        }
+        Message.Boxes => {
+            show_message(host, "Information", "The first of three boxes.", MessageKind.Information)?
+            show_message(host, "Warning", "The second box.", MessageKind.Warning)?
+            show_message(host, "Error", "The last box.", MessageKind.Error)?
+            Result.Ok("Showed three boxes".to_string())
+        }
+        Message.ChangeTray => {
+            set_tray_icon(host, &square(32, Rgba.new(30, 150, 80, 255)))?
+            set_tray_tooltip(host, "Radish desktop services (changed)")?
+            Result.Ok("Changed the tray icon".to_string())
+        }
+        _ => {
+            update_tray_item(host, 2, "Autosave", checked_state: Option.Some(autosave))?
+            Result.Ok("Autosave: {autosave}")
+        }
+    }
+}
+
+fn install_tray(host: &Desktop): Result<()> {
+    show_tray(host, "Radish desktop services", &square(32, Rgba.new(240, 130, 20, 255)))?
+    add_tray_item(host, 1, "Count", 1)?
+    add_tray_item(host, 2, "Autosave", 2, checked_state: Option.Some(true))?
+    add_tray_item(host, 3, "Unavailable", 3, enabled: false)?
+    Result.Ok(())
+}
+
+fn check() {
+    let mut demo = Demo.new()
+    demo.update(Message.Command(1))
+    assert_eq(demo.count, 1)
+    demo.update(Message.Command(2))
+    assert(!demo.autosave && demo.request == Option.Some(Message.Command(2)))
+    demo.update(Message.Over(12.0, 8.0))
+    assert_eq(demo.drag.as_str(), "Drag at 12, 8")
+    demo.update(Message.Ended)
+    assert_eq(demo.drag.as_str(), "No drag")
+    println("Desktop services controls passed")
+}
+
+fn main(): Result<()> {
+    if env.args().iter().any(|arg| arg.as_str() == "--check") {
+        check()
+        return Result.Ok(())
+    }
+    let program = Program<Demo, Message>.new(Demo.new(), 620.0, 200.0)
+    let mut runner = Runner<Demo, Message>.open(program, "Radish desktop services", RenderMode.Auto)?
+    runner.on_service(|action| match action {
+        DesktopAction.Command(code) => Option.Some(Message.Command(code)),
+        DesktopAction.Files(paths) => Option.Some(Message.Dropped(paths.len())),
+        _ => Option.None,
+    })
+    runner.on_drop_preview(|preview| match preview {
+        DropPreview.Over(x, y) => Option.Some(Message.Over(x, y)),
+        DropPreview.Ended => Option.Some(Message.Ended),
+    })
+    if let Result.Err(reason) = install_tray(runner.desktop()) {
+        runner.program.model.status = "No tray: {reason}"
+    }
+    while runner.step()? {
+        if let Option.Some(request) = runner.program.model.request.take() {
+            let autosave = runner.program.model.autosave
+            runner.program.model.status = match serve(runner.desktop(), request, autosave) {
+                Result.Ok(line) => line,
+                Result.Err(reason) => "Failed: {reason}",
+            }
+            runner.program.tree.dirty = true
+        }
+    }
+    Result.Ok(())
+}

@@ -1,0 +1,156 @@
+//! Exercise explicit checkpoint recovery through the development overlay, without a host window.
+
+priv use tempfile.TempDir
+
+priv use app.App
+priv use app_preferences.load_settings_text
+priv use dev_checkpoint.{DevCheckpoint, DevCheckpointError, DevRestore, ENABLED}
+priv use dev_diagnostic.{DevDiagnostic, DevDiagnosticAction, dev_diagnostic_overlay}
+priv use driver.Driver
+priv use platform_access.Role
+priv use tree.{Element, button, column, text}
+
+priv const APP_ID: str = "org.example.checkpoint-recovery"
+priv const TITLE: str = "Saved development state needs a migration"
+
+priv enum Message : Clone {
+    Restore,
+    AllowFixtureMigration,
+    Diagnostic(DevDiagnosticAction),
+}
+
+priv struct Recovery {
+    checkpoint: DevCheckpoint,
+    allow_migration: bool,
+    count: i32,
+    note: String,
+    attempts: u64,
+    warning: Option<(u64, u32)>,
+}
+
+Recovery {
+    priv fn restore(&mut self) {
+        self.attempts += 1
+        let allow = self.allow_migration
+        // The fixture knows just one synthetic payload. No other text is
+        // interpreted, and restore does not write a new checkpoint.
+        let recovered = self.checkpoint
+            .restore<i32>(|schema, payload| {
+                if allow && schema == 1 && payload == "42" {
+                    Option.Some(42)
+                } else {
+                    Option.None
+                }
+            })
+            .unwrap()
+        match recovered {
+            DevRestore.Model(value, 1) => {
+                self.count = value
+                self.warning = Option.None
+            }
+            DevRestore.Incompatible(schema) => { self.warning = Option.Some((self.attempts, schema)) }
+            _ => panic("Unexpected checkpoint recovery result"),
+        }
+    }
+}
+
+Recovery : App<Message> {
+    fn view(&self): Element<Message> {
+        let content = column([
+            button("Restore fixture count").on_press(Message.Restore).key("restore-fixture"),
+            text<Message>("Count: {self.count}"),
+            text<Message>(self.note.as_str()),
+        ]).spacing(8.0)
+        if let Option.Some((ticket, schema)) = self.warning {
+            let report = DevDiagnostic
+                .new(
+                    ticket,
+                    TITLE,
+                    format("This app declined schema {schema}. The saved file has not changed.").as_str(),
+                )
+                .unwrap()
+            dev_diagnostic_overlay(content, Option.Some(&report), 420.0, 270.0, |action| Message.Diagnostic(action))
+        } else {
+            dev_diagnostic_overlay(content, Option.None, 420.0, 270.0, |action| Message.Diagnostic(action))
+        }
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Restore => self.restore(),
+            Message.AllowFixtureMigration => { self.allow_migration = true }
+            Message.Diagnostic(action) => {
+                let (ticket, _) = self.warning orelse return
+                if action.ticket() != ticket {
+                    return
+                }
+                match action {
+                    DevDiagnosticAction.Dismiss(_) => { self.warning = Option.None }
+                    DevDiagnosticAction.Retry(_) => self.restore(),
+                }
+            }
+        }
+    }
+}
+
+test "checkpoint diagnostic recovery leaves rejected bytes and unrelated state unchanged" {
+    if !ENABLED {
+        // A release build refuses every checkpoint, so there is nothing to recover.
+        let refused = DevCheckpoint.new("unused", APP_ID, 1)
+        assert_eq(refused.err(), Option.Some(DevCheckpointError.Disabled))?
+        return Result.Ok(())
+    }
+    let scratch = TempDir.new()?
+    let path = scratch.join("fixture.checkpoint")
+    assert(load_settings_text(path.as_str(), 256)?.is_none())?
+    let prior = DevCheckpoint.new(path.as_str(), APP_ID, 1)?
+    prior.save(&42, |sample| Option.Some(sample.to_string()))?
+    let before = load_settings_text(path.as_str(), 256)?.unwrap()
+
+    let mut driver = Driver<Recovery, Message>.new(
+        Recovery {
+            checkpoint: DevCheckpoint.new(path.as_str(), APP_ID, 2)?,
+            allow_migration: false,
+            count: 5,
+            note: "Unrelated local note".to_string(),
+            attempts: 0,
+            warning: Option.None,
+        },
+        420.0,
+        270.0,
+    )
+    let opener = driver.find_key("restore-fixture").unwrap()
+    assert_eq(driver.program.model.attempts, 0)?
+    assert(driver.click_id(opener))?
+    assert(driver.find_role(Role.Dialog, TITLE).is_some())?
+    assert_eq(driver.program.model.warning, Option.Some((1 as u64, 1 as u32)))?
+    assert_eq(driver.program.model.count, 5)?
+    assert_eq(load_settings_text(path.as_str(), 256)?.unwrap(), before)?
+    let dismiss = driver.find_role(Role.Button, "Dismiss").unwrap()
+    assert(driver.click_id(dismiss))?
+    assert(driver.find_role(Role.Dialog, TITLE).is_none())?
+    assert_eq(driver.program.tree.focus_id, opener)?
+    assert_eq(driver.program.model.attempts, 1)?
+
+    assert(driver.click_id(opener))?
+    assert_eq(driver.program.model.warning, Option.Some((2 as u64, 1 as u32)))?
+    // A delayed message for the earlier report must not dismiss this one.
+    driver.program.send(Message.Diagnostic(DevDiagnosticAction.Dismiss(1)))
+    // This synthetic policy change alone does not attempt a restore. The
+    // explicit Retry click below is what accepts the migration.
+    driver.program.send(Message.AllowFixtureMigration)
+    let _ = driver.program.frame()
+    assert_eq(driver.program.model.attempts, 2)?
+    assert_eq(driver.program.model.count, 5)?
+    assert(driver.find_role(Role.Dialog, TITLE).is_some())?
+    let retry = driver.find_role(Role.Button, "Retry").unwrap()
+    assert(driver.click_id(retry))?
+    assert_eq(driver.program.model.attempts, 3)?
+    assert_eq(driver.program.model.count, 42)?
+    assert_eq(driver.program.model.note.as_str(), "Unrelated local note")?
+    assert(driver.find_text("Count: 42").is_some())?
+    assert(driver.find_text("Unrelated local note").is_some())?
+    assert(driver.find_role(Role.Dialog, TITLE).is_none())?
+    assert_eq(driver.program.tree.focus_id, opener)?
+    assert_eq(load_settings_text(path.as_str(), 256)?.unwrap(), before)?
+}

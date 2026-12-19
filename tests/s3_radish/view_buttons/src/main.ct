@@ -1,0 +1,11 @@
+//@ run
+//> eight buttons=ok
+use views.{i32_click, msg_click}
+
+fn main() {
+    assert(msg_click("7"))
+    assert(msg_click("mul"))
+    assert(i32_click("7"))
+    assert(i32_click("mul"))
+    println("eight buttons=ok")
+}

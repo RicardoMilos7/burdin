@@ -1,0 +1,263 @@
+//! The editing menu is a bounded, transient retained portal, not part of the app's view.
+
+priv use std.sync.Shared
+
+priv use editor.Editor
+priv use events.{Input, Key, Modifiers}
+priv use popover.{Popover, PopoverDismiss}
+priv use retained.{Node, Tree}
+priv use tree.{Align, Element, Kind, Semantic}
+
+/// Memory is explicit for headless windows. Desktop hosts may export, but
+/// menus never turn an old Tree clipboard value into a native paste.
+enum EditorMenuClipboard : Copy, Clone, Eq {
+    Disabled,
+    Memory,
+    HostExport,
+}
+
+priv enum EditCommand : Copy, Clone, Eq {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+priv const COMMANDS: [EditCommand; 6] = [
+    EditCommand.Undo,
+    EditCommand.Redo,
+    EditCommand.Cut,
+    EditCommand.Copy,
+    EditCommand.Paste,
+    EditCommand.SelectAll,
+]
+
+EditCommand {
+    priv fn label(self): str {
+        match self {
+            EditCommand.Undo => "Undo",
+            EditCommand.Redo => "Redo",
+            EditCommand.Cut => "Cut",
+            EditCommand.Copy => "Copy",
+            EditCommand.Paste => "Paste",
+            EditCommand.SelectAll => "Select All",
+        }
+    }
+
+    priv fn enabled(self, editor: &Editor, clipboard_text: bool): bool {
+        if !editor.preedit.is_empty() {
+            return false
+        }
+        let selected = editor.anchor != editor.cursor
+        match self {
+            EditCommand.Undo => !editor.readonly && !editor.history.is_empty(),
+            EditCommand.Redo => !editor.readonly && !editor.future.is_empty(),
+            EditCommand.Cut => !editor.secret && !editor.readonly && selected,
+            EditCommand.Copy => !editor.secret && selected,
+            EditCommand.Paste => !editor.readonly && clipboard_text,
+            EditCommand.SelectAll => !editor.text.is_empty(),
+        }
+    }
+
+    // Route through the existing editor response, history, validation, caret
+    // reveal and typed input callback without redispatching an app shortcut.
+    priv fn input(self): Input {
+        let letter = match self {
+            EditCommand.Undo => 'z',
+            EditCommand.Redo => 'y',
+            EditCommand.Cut => 'x',
+            EditCommand.Copy => 'c',
+            EditCommand.Paste => 'v',
+            EditCommand.SelectAll => 'a',
+        }
+        let mut mods = Modifiers.none()
+        mods.ctrl = true
+        Input.KeyDown(Key.Letter(letter), mods)
+    }
+
+    priv fn visible(self, secret: bool, mode: EditorMenuClipboard): bool {
+        match self {
+            EditCommand.Cut | EditCommand.Copy => !secret && mode != EditorMenuClipboard.Disabled,
+            EditCommand.Paste => mode == EditorMenuClipboard.Memory,
+            _ => true,
+        }
+    }
+}
+
+/// The portal is a suffix of the arena. App subtree spans, memoization and
+/// lifecycle never include these synthetic nodes.
+priv struct EditorMenu : Copy, Clone {
+    root: usize,
+    owner: usize,
+    scope: usize,
+    prior_focus: usize,
+    x: f64,
+    y: f64,
+    commands: [EditCommand; 6],
+    count: usize,
+}
+
+Tree<M> {
+    priv fn set_editor_menu_clipboard(&mut self, mode: EditorMenuClipboard) {
+        if self.editor_menu_clipboard != mode {
+            let _ = self.close_editor_menu(true)
+            self.editor_menu_clipboard = mode
+        }
+    }
+
+    priv fn editor_menu_scope(&self, index: usize): Option<usize> {
+        if let Option.Some(menu) = self.editor_menu {
+            if menu.root == index {
+                return Option.Some(menu.scope)
+            }
+        }
+        Option.None
+    }
+
+    priv fn editor_menu_point(&self, index: usize): Option<(f64, f64)> {
+        if let Option.Some(menu) = self.editor_menu {
+            if menu.root == index {
+                return Option.Some((menu.x, menu.y))
+            }
+        }
+        Option.None
+    }
+
+    priv fn editor_command_at(&self, index: usize): Option<EditCommand> {
+        if let Option.Some(menu) = self.editor_menu {
+            if index > menu.root && index - menu.root <= menu.count {
+                return Option.Some(menu.commands[index - menu.root - 1])
+            }
+        }
+        Option.None
+    }
+
+    priv fn push_menu_node(&mut self, parent: usize, ordinal: usize, view: Element<M>): usize {
+        let index = self.nodes.len()
+        let id = self.next_id
+        self.next_id += 1
+        let mut node = Node<M>.fresh(id, parent, ordinal, view)
+        node.end = index + 1
+        self.nodes.push(node)
+        index
+    }
+
+    priv fn menu_editor(&self, index: usize): Option<&Editor> {
+        let scope = self.modal_index
+        if index < scope || index >= self.nodes[scope].end || !self.enabled_at(index) {
+            return Option.None
+        }
+        let node = &self.nodes[index]
+        if (node.element.kind != Kind.Input && node.element.kind != Kind.TextArea)
+            || !node.element.focusable
+            || node.clip.width <= 0.0
+            || node.clip.height <= 0.0 {
+            return Option.None
+        }
+        node.editor()
+    }
+
+    priv fn open_editor_menu(&mut self, index: usize, x: f64, y: f64): bool {
+        if self.editor_menu.is_some() || !x.is_finite() || !y.is_finite() {
+            return false
+        }
+        if let Option.Some(active) = self.index_of(self.focus_id) {
+            if let Option.Some(editor) = self.nodes[active].editor() {
+                // Do not cancel another editor's composition to open a menu.
+                if !editor.preedit.is_empty() {
+                    return false
+                }
+            }
+        }
+        let root = self.nodes.len()
+        let mode = self.editor_menu_clipboard
+        let mut commands = [EditCommand.Undo; 6]
+        let mut enabled = [false; 6]
+        let mut count: usize = 0
+        {
+            let editor = self.menu_editor(index) orelse return false
+            if !editor.preedit.is_empty() {
+                return false
+            }
+            let has_text = mode == EditorMenuClipboard.Memory && !self.clipboard.is_empty()
+            for action in COMMANDS {
+                if action.visible(editor.secret, mode) {
+                    commands[count] = action
+                    enabled[count] = action.enabled(editor, has_text)
+                    count += 1
+                }
+            }
+        }
+        let owner = self.nodes[index].id
+        let scope = self.modal_index
+        let prior_focus = self.focus_id
+        let mut panel = Element<M>
+            .new(Kind.Menu)
+            .named("Editing commands")
+            .scope()
+            .align_children(Align.Stretch)
+            .spacing(2.0)
+            .padding(4.0)
+        panel.popover = Option.Some(Shared.new(Popover.for_id(owner).dismissal(PopoverDismiss.Transient)))
+        let _ = self.push_menu_node(0, 0, panel)
+        for i in 0..count {
+            let mut item = Element<M>.new(Kind.Button, commands[i].label()).semantic(Semantic.MenuItem)
+            item.enabled = enabled[i]
+            let _ = self.push_menu_node(root, i, item)
+        }
+        self.nodes[root].end = self.nodes.len()
+        self.popovers.push(root)
+        self.editor_menu = Option.Some(EditorMenu { root, owner, scope, prior_focus, x, y, commands, count })
+        self.nodes[0].layout_dirty = true
+        self.layout()
+        self.editor_menu.is_some()
+    }
+
+    priv fn close_editor_menu(&mut self, restore: bool): bool {
+        let menu = self.editor_menu.take() orelse return false
+        let was_active = self.modal_index == menu.root
+        if was_active {
+            self.release()
+            self.set_bar_hover(Option.None)
+            self.hover(Option.None)
+            self.blur_focus()
+        }
+        // App reconciliation always drops this suffix first. No other portal
+        // can be appended after it, and it has no animation/lifecycle state.
+        let _ = self.popovers.pop()
+        self.nodes.truncate(menu.root)
+        self.modal_index = self.find_modal()
+        self.dirty = true
+        if was_active && restore {
+            self.restore_panel_focus(menu.prior_focus)
+        }
+        true
+    }
+}
+
+Tree<M> where M: Clone {
+    priv fn activate_control(&mut self, id: usize): Option<M> {
+        let menu = self.editor_menu orelse return self.activate(id)
+        let index = self.index_of(id) orelse return Option.None
+        let action = self.editor_command_at(index) orelse return self.activate(id)
+        if self.modal_index != menu.root || !self.enabled_at(index) {
+            return Option.None
+        }
+        let _ = self.close_editor_menu(false)
+        let owner = self.index_of(menu.owner) orelse return Option.None
+        let mode = self.editor_menu_clipboard
+        {
+            let editor = self.menu_editor(owner) orelse return Option.None
+            let memory_paste = mode == EditorMenuClipboard.Memory && !self.clipboard.is_empty()
+            if !action.visible(editor.secret, mode) || !action.enabled(editor, memory_paste) {
+                return Option.None
+            }
+        }
+        if !self.focus(menu.owner) || self.focus_id != menu.owner {
+            return Option.None
+        }
+        self.edit(owner, &action.input())
+    }
+}

@@ -1,0 +1,304 @@
+//! An inline 24-hour picker for wall-clock time, independent of dates/time zones.
+priv use std.sync.Shared
+
+priv use datetime.Time
+
+priv use editor_widget.text_input
+priv use events.{Input, Key}
+priv use tree.{Element, button, column, row, text}
+
+/// Invalid configuration, external value or time draft.
+enum TimePickerError : Copy, Clone, Eq, Debug {
+    EmptyLabel,
+    InvalidBounds,
+    NotMinute,
+    InvalidText,
+    OutOfRange,
+}
+
+/// Staged edits and explicit commit/cancel for `TimePicker`.
+enum TimeEvent : Clone, Debug {
+    Edit(String),
+    /// A signed adjustment of the valid draft only. It never wraps to a new day.
+    AdjustMinutes(i32),
+    Commit,
+    Cancel,
+}
+
+priv fn end_of_day(): Time {
+    Time.hms(23, 59, 0).unwrap()
+}
+
+priv fn whole_minute(value: Time): bool {
+    value.hour < 24 && value.minute < 60 && value.second == 0 && value.nanosecond == 0
+}
+
+priv fn minute_of_day(value: Time): i64 {
+    (value.hour as i64) * 60 + value.minute as i64
+}
+
+priv fn clock_text(value: Time): String {
+    format("{:02}:{:02}", value.hour, value.minute)
+}
+
+priv fn read_two(a: u8, b: u8): Option<u8> {
+    if a < 48 || a > 57 || b < 48 || b > 57 {
+        return Option.None
+    }
+    Option.Some((a - 48) * 10 + b - 48)
+}
+
+/// A minute-precision `datetime.Time`, with typed or button-based draft edits.
+/// No implicit time zone, date, current-clock dependency or commit on blur.
+///
+/// ```
+/// # use datetime.Time
+/// # use radish.{TimeEvent, TimePicker}
+/// let mut reminder = TimePicker.new("Reminder time", Time.noon()).unwrap()
+/// assert(reminder.update(TimeEvent.AdjustMinutes(30)).is_none())
+/// assert_eq(reminder.draft(), "12:30")
+/// assert_eq(reminder.value(), Time.noon())
+/// assert_eq(reminder.update(TimeEvent.Commit), Option.Some(Time.hms(12, 30, 0).unwrap()))
+/// let _ = reminder.view(320.0, |event| event)
+/// ```
+struct TimePicker {
+    enabled: bool,
+    priv label: String,
+    priv hint: String,
+    priv minimum: Time,
+    priv maximum: Time,
+    priv committed: Time,
+    priv draft: String,
+    priv parsed: Result<Time, TimePickerError>,
+}
+
+TimePicker {
+    /// All times must be whole minutes. Bounds are inclusive within one day,
+    /// and do not wrap overnight. The defaults allow `00:00` through `23:59`.
+    fn new(
+        label: str,
+        value: Time,
+        minimum: Time = Time.midnight(),
+        maximum: Time = end_of_day(),
+    ): Result<TimePicker, TimePickerError> {
+        if label.trim().is_empty() {
+            return Result.Err(TimePickerError.EmptyLabel)
+        }
+        if !whole_minute(minimum) || !whole_minute(maximum) || minimum > maximum {
+            return Result.Err(TimePickerError.InvalidBounds)
+        }
+        if !whole_minute(value) {
+            return Result.Err(TimePickerError.NotMinute)
+        }
+        if value < minimum || value > maximum {
+            return Result.Err(TimePickerError.OutOfRange)
+        }
+        let low = clock_text(minimum)
+        let high = clock_text(maximum)
+        Result.Ok(TimePicker {
+            enabled: true,
+            label: label.to_string(),
+            hint: format("24-hour time, {low} to {high}. Up and Down adjust one minute. Page keys adjust one hour."),
+            minimum,
+            maximum,
+            committed: value,
+            draft: clock_text(value),
+            parsed: Result.Ok(value),
+        })
+    }
+
+    /// The last accepted wall-clock time, always at minute precision.
+    fn value(&self): Time {
+        self.committed
+    }
+
+    /// An exact single-line draft, including incomplete text.
+    fn draft(&self): str {
+        self.draft.as_str()
+    }
+
+    /// Parse/availability result for the current text, cached on each edit.
+    fn draft_value(&self): Result<Time, TimePickerError> {
+        self.parsed
+    }
+
+    /// Replace the committed time and reset the draft, even with no change in
+    /// value. Invalid overrides leave both untouched.
+    fn set_value(&mut self, value: Time): Result<(), TimePickerError> {
+        let next = self.in_range(value)?
+        self.committed = next
+        self.stage(next)
+        Result.Ok(())
+    }
+
+    priv fn in_range(&self, value: Time): Result<Time, TimePickerError> {
+        if !whole_minute(value) {
+            return Result.Err(TimePickerError.NotMinute)
+        }
+        if value < self.minimum || value > self.maximum {
+            return Result.Err(TimePickerError.OutOfRange)
+        }
+        Result.Ok(value)
+    }
+
+    priv fn stage(&mut self, value: Time) {
+        self.draft = clock_text(value)
+        self.parsed = Result.Ok(value)
+    }
+
+    priv fn parse(&self, draft: str): Result<Time, TimePickerError> {
+        let bytes = draft.trim().as_bytes()
+        if bytes.len() != 5 || bytes[2] != 58 {
+            return Result.Err(TimePickerError.InvalidText)
+        }
+        let hour = read_two(bytes[0], bytes[1]) orelse return Result.Err(TimePickerError.InvalidText)
+        let minute = read_two(bytes[3], bytes[4]) orelse return Result.Err(TimePickerError.InvalidText)
+        if let Result.Ok(value) = Time.hms(hour, minute, 0) {
+            return self.in_range(value)
+        }
+        Result.Err(TimePickerError.InvalidText)
+    }
+
+    priv fn adjusted(&self, minutes: i32): Option<Time> {
+        if !self.enabled {
+            return Option.None
+        }
+        let base = self.parsed orelse return Option.None
+        let initial = minute_of_day(base)
+        let next = (initial + minutes as i64).max(minute_of_day(self.minimum)).min(minute_of_day(self.maximum))
+        if next == initial {
+            return Option.None
+        }
+        Time.from_secs_since_midnight((next as u32) * 60, 0).ok()
+    }
+
+    /// A short, visible explanation; invalid data never becomes the time value.
+    fn validation_message(&self): str {
+        match self.parsed {
+            Result.Err(TimePickerError.InvalidText) => "Enter a time as HH:MM.",
+            Result.Err(TimePickerError.OutOfRange) => "Outside the allowed times.",
+            _ => "",
+        }
+    }
+
+    /// Adjustments and typing change only the draft. Only a changed accepted
+    /// time is returned. Cancel restores the old value without reporting one.
+    fn update(&mut self, event: TimeEvent): Option<Time> {
+        if !self.enabled {
+            return Option.None
+        }
+        match event {
+            TimeEvent.Edit(draft) => {
+                if draft != self.draft && !draft.as_str().contains("\n") && !draft.as_str().contains("\r") {
+                    self.parsed = self.parse(draft.as_str())
+                    self.draft = draft
+                }
+                Option.None
+            }
+            TimeEvent.AdjustMinutes(minutes) => {
+                if let Option.Some(next) = self.adjusted(minutes) {
+                    self.stage(next)
+                }
+                Option.None
+            }
+            TimeEvent.Commit => {
+                if let Result.Ok(next) = self.parsed {
+                    let changed = self.committed != next
+                    self.committed = next
+                    self.stage(next)
+                    if changed {
+                        return Option.Some(next)
+                    }
+                }
+                Option.None
+            }
+            TimeEvent.Cancel => {
+                let prior = self.committed
+                self.stage(prior)
+                Option.None
+            }
+        }
+    }
+
+    /// A 24-hour text editor and named minute/hour buttons. Arrow keys move a
+    /// minute and Page Up/Down move an hour; none of those saves the value.
+    /// Enter or Apply accepts a draft; Escape or Cancel restores it.
+    fn view<M>(&self, width: f64, wrap: Fn(TimeEvent): M): Element<M> {
+        let w = if width.is_finite() { width.max(240.0) } else { 320.0 }
+        let title = self.label.as_str()
+        let detail = self.validation_message()
+        let route = Shared.new(wrap)
+        let edits = route.clone()
+        let keys = route.clone()
+        let dispatch = route.get()
+        let mut field = text_input<M>(self.draft.as_str(), "HH:MM")
+            .key("value")
+            .named(title)
+            .tooltip(self.hint.as_str())
+            .validation_error(detail)
+            .width(w - 140.0)
+            .height(32.0)
+            .on_input(|value| {
+                let send = edits.get()
+                send(TimeEvent.Edit(value))
+            })
+        field.reject_line_breaks = true
+        let entry = column([field]).key("entry").on_event(|event: Input|: Option<M> {
+                if let Input.KeyDown(key, mods) = event {
+                    if mods.ctrl || mods.alt || mods.meta || mods.shift {
+                        return Option.None
+                    }
+                    let action = match key {
+                        Key.Enter => TimeEvent.Commit,
+                        Key.Escape => TimeEvent.Cancel,
+                        Key.Up => TimeEvent.AdjustMinutes(1),
+                        Key.Down => TimeEvent.AdjustMinutes(-1),
+                        Key.PageUp => TimeEvent.AdjustMinutes(60),
+                        Key.PageDown => TimeEvent.AdjustMinutes(-60),
+                        _ => return Option.None,
+                    }
+                    let send = keys.get()
+                    return Option.Some(send(action))
+                }
+                Option.None
+            })
+        let controls = row([
+            entry,
+            button("Apply")
+                .on_press(dispatch(TimeEvent.Commit))
+                .key("apply")
+                .named("Apply {title}")
+                .width(64.0)
+                .height(32.0),
+            button("Cancel")
+                .on_press(dispatch(TimeEvent.Cancel))
+                .key("cancel")
+                .named("Cancel {title} edit")
+                .width(64.0)
+                .height(32.0),
+        ]).key("controls").spacing(6.0)
+        let step_width = (w - 18.0) / 4.0
+        let step = |caption: str, name: str, key: str, amount: i32|: Element<M> {
+            button(caption)
+                .on_press(dispatch(TimeEvent.AdjustMinutes(amount)))
+                .key(key)
+                .named("{name} for {title}")
+                .tab_stop(false)
+                .disabled(self.adjusted(amount).is_none())
+                .width(step_width)
+                .height(32.0)
+        }
+        let arrows = row([
+            step("-1 h", "Subtract one hour", "minus-hour", -60),
+            step("-1 m", "Subtract one minute", "minus-minute", -1),
+            step("+1 m", "Add one minute", "plus-minute", 1),
+            step("+1 h", "Add one hour", "plus-hour", 60),
+        ]).key("adjustments").spacing(6.0)
+        column([
+            text<M>(title).key("label"),
+            controls,
+            arrows,
+            text<M>(detail).key("error").live_region(self.enabled && !detail.is_empty()),
+        ]).width(w).spacing(4.0).disabled(!self.enabled)
+    }
+}

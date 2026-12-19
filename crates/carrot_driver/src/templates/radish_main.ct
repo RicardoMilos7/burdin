@@ -1,0 +1,50 @@
+// Radish is bundled with the Carrot compiler. `use radish` needs no download or dependency entry.
+use std.path.Path
+
+use radish.{App, Driver, Element, Style, button, column, text}
+
+const TITLE: str = "__RADISH_TITLE__"
+const WELCOME: str = "Welcome to Radish"
+
+enum Msg : Clone {
+    Increment,
+}
+
+struct Counter {
+    count: i64,
+    welcome: String,
+}
+
+Counter : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let accent = Style.new().background(0xad1a41ff).foreground(0xffffffff)
+        column([
+            text<Msg>(self.welcome.as_str()),
+            text<Msg>("Count: {self.count}").key("count"),
+            button("Add one").on_press(Msg.Increment).key("increment").styled(accent),
+        ]).padding(24.0).spacing(10.0)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Increment => self.count += 1,
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let mut welcome = WELCOME.to_string()
+    if let Option.Some(resources) = env.get("RADISH_RESOURCES") {
+        let path = Path.new(resources.as_str()).join("assets").join("greeting.txt")
+        let shipped = io.read_to_string(path.as_str())?
+        welcome = shipped.as_str().trim().to_string()
+    }
+    radish.run<Counter, Msg>(Counter { count: 0, welcome }, TITLE, 420, 220)
+}
+
+test "a headless click updates the counter" {
+    let mut app = Driver<Counter, Msg>.new(Counter { count: 0, welcome: WELCOME.to_string() }, 420.0, 220.0)
+    assert(app.find_text("Count: 0").is_some())?
+    assert(app.click("increment"))?
+    assert(app.find_text("Count: 1").is_some())?
+}

@@ -1,0 +1,188 @@
+//! GPU texture usage and render-to-texture alpha checks.
+priv use std.env
+
+priv use commands.BufferUsage
+priv use drawing.{QuadBatch, Texture, TextureAlpha, TextureFormat, TextureUsage}
+priv use gpu.{Backend, Device, GpuError}
+priv use render.{RenderConfig, RenderPipeline}
+
+priv fn open_texture_device(): Device {
+    match Device.open(Backend.Auto) {
+        Result.Ok(device) => device,
+        Result.Err(problem) => {
+            if env.get("CARROT_GPU_REQUIRE_TEXTURES").is_some() {
+                panic(format("GPU required for texture usages: {problem}").as_str())
+            }
+            skip("No GPU adapter for texture usages")
+        }
+    }
+}
+
+priv fn sampling_pipeline(device: &Device): Result<RenderPipeline, GpuError> {
+    let wgsl = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_2d<f32>;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            return textureLoad(source, vec2i(at.xy), 0);
+        }}",
+    )?
+    device.render_pipeline(&wgsl, &RenderConfig.new())
+}
+
+priv fn texel(bytes: [u8], width: usize, x: usize, y: usize): u32 {
+    let i = (y * width + x) * 4
+    (bytes[i] as u32) << 24 | (bytes[i + 1] as u32) << 16 | (bytes[i + 2] as u32) << 8 | bytes[i + 3] as u32
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_TEXTURES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "texture usages permit rendering, regional writes and straight and premultiplied GPU sampling" {
+    let mut device = open_texture_device()
+    let usage = TextureUsage
+        .render_attachment()
+        .combine(TextureUsage.texture_binding())
+        .combine(TextureUsage.copy_src())
+        .combine(TextureUsage.copy_dst())
+    let format = TextureFormat.Rgba8Unorm
+    let source = device.texture_with_usage(2, 2, format, usage, TextureAlpha.Straight)?
+    let duplicate = device.texture_with_usage(2, 2, format, usage, TextureAlpha.Straight)?
+    let legacy_target = device.render_target(2, 2)?
+    let bgra = device.texture_with_usage(2, 2, TextureFormat.Bgra8Unorm, usage, TextureAlpha.Straight)?
+    assert_eq(source.usage(), usage)?
+    assert_eq(source.alpha(), TextureAlpha.Straight)?
+    assert_eq(legacy_target.usage(), usage)?
+    assert_eq(legacy_target.alpha(), TextureAlpha.Premultiplied)?
+
+    let upload: [u8; 16] = [231, 121, 15, 0, 200, 100, 50, 128, 5, 7, 9, 255, 17, 19, 23, 255]
+    device.update_rgba(&source, upload[0..16])?
+    assert_eq(device.read_rgba(&source)?, List<u8>.from(upload))?
+    let premul: [u8; 16] = [16, 32, 64, 128, 16, 32, 64, 128, 16, 32, 64, 128, 16, 32, 64, 128]
+    device.update_rgba(&legacy_target, premul[0..16])?
+    assert_eq(device.read_rgba_raw(&legacy_target)?, List<u8>.from(premul))?
+
+    // In one GPU submission, render the source color into a Straight target,
+    // copy it through a shader binding, and clear the differently ordered BGRA
+    // target. No CPU access is needed between the passes.
+    let pipe = sampling_pipeline(&device)?
+    let mut builder = pipe.bind_group_layout(0)?.bindings()?
+    builder.texture(0, &source.view()?)?
+    let sampled = builder.finish()?
+    let queue = device.queue()?
+    let encoder = device.command_encoder()?.begin_render(&legacy_target, 0x20408080)?.end()?
+    let encoder = encoder.begin_render(&source, 0x20408080)?.end()?
+    let mut pass = encoder.begin_render(&duplicate)?
+    pass.set_pipeline(&pipe)?
+    pass.set_bind_group(0, &sampled)?
+    pass.draw(3)?
+    let encoder = pass.end()?
+    queue.submit(encoder.begin_render(&bgra, 0x20408080)?.end()?.finish()?)?
+    let straight: [u8; 16] = [32, 64, 128, 128, 32, 64, 128, 128, 32, 64, 128, 128, 32, 64, 128, 128]
+    assert_eq(device.read_rgba(&duplicate)?, List<u8>.from(straight))?
+    assert_eq(device.read_rgba(&bgra)?, List<u8>.from(straight))?
+    assert_eq(device.read_rgba_raw(&bgra)?, List<u8>.from(straight))?
+
+    // Only the last column changes. The first source row has four bytes of
+    // stride padding; the last row needs none.
+    let patch: [u8; 12] = [231, 121, 15, 0, 9, 9, 9, 9, 255, 255, 255, 255]
+    device.update_rgba_region(&source, 1, 0, 1, 2, patch[0..12], 8)?
+    let updated = List<u8>.from([32, 64, 128, 128, 231, 121, 15, 0, 32, 64, 128, 128, 255, 255, 255, 255])
+    assert_eq(device.read_rgba(&source)?, updated)?
+    assert_eq(device.read_rgba_raw(&source)?, updated)?
+
+    let target = device.render_target(10, 2)?
+    let mut batch = QuadBatch.new()
+    batch.image(0.0, 0.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.bind(1)
+    batch.image(2.0, 0.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.bind(2)
+    batch.image(4.0, 0.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0xffffff80)
+    batch.bind(1)
+    batch.image(6.0, 0.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0xffffff80)
+    batch.bind(0)
+    batch.image(8.0, 0.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    assert_eq(batch.draw_count(), 5)?
+    let textures: [Texture; 3] = [source, legacy_target, bgra]
+    device.draw_batches(&target, &batch, textures[0..3], 0)?
+    let result = device.read_rgba_raw(&target)?
+    let rows: usize = 2
+    for y in 0..rows {
+        assert_eq(texel(result.as_slice(), 10, 0, y), 0x10204080)?
+        assert_eq(texel(result.as_slice(), 10, 2, y), 0x10204080)?
+        assert_eq(texel(result.as_slice(), 10, 3, y), 0x10204080)?
+        assert_eq(texel(result.as_slice(), 10, 4, y), 0x08102040)?
+        assert_eq(texel(result.as_slice(), 10, 5, y), 0x08102040)?
+        assert_eq(texel(result.as_slice(), 10, 6, y), 0x08102040)?
+        assert_eq(texel(result.as_slice(), 10, 7, y), 0x08102040)?
+        assert_eq(texel(result.as_slice(), 10, 8, y), 0x10204080)?
+    }
+    assert_eq(texel(result.as_slice(), 10, 1, 0), 0)?
+    assert_eq(texel(result.as_slice(), 10, 1, 1), 0xffffffff)?
+    assert_eq(texel(result.as_slice(), 10, 9, 0), 0)?
+    assert_eq(texel(result.as_slice(), 10, 9, 1), 0xffffffff)?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_REQUIRE_TEXTURES"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("MESA_SHADER_CACHE_DIR"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "texture usages reject incompatible operations before recording" {
+    let mut device = open_texture_device()
+    let format = TextureFormat.Rgba8Unorm
+    let attachment = TextureUsage.render_attachment()
+    let render_only = device.texture_with_usage(1, 1, format, attachment)?
+    let sample_only = device.texture_with_usage(1, 1, format, TextureUsage.texture_binding())?
+    let copy_usage = TextureUsage.copy_src().combine(TextureUsage.copy_dst())
+    let copy_only = device.texture_with_usage(1, 1, format, copy_usage, TextureAlpha.Straight)?
+    let copy_dst = device.texture_with_usage(1, 1, format, TextureUsage.copy_dst())?
+    let target = device.render_target(1, 1)?
+    let pixel: [u8; 4] = [34, 123, 212, 255]
+    let atlas = device.rgba_texture(1, 1, pixel[0..4])?
+    let buffer = device.buffer(4, BufferUsage.storage())?
+    assert(device.texture_with_usage(1, 1, TextureFormat.Depth24Plus, copy_usage).is_err())?
+    assert(device.texture_with_usage(1, 1, TextureFormat.Depth24Plus, attachment, TextureAlpha.Straight).is_err())?
+    assert(device.update_rgba(&render_only, pixel[0..4]).is_err())?
+    assert(device.update_rgba_region(&render_only, 0, 0, 1, 1, pixel[0..4]).is_err())?
+    assert(device.read_rgba(&render_only).is_err())?
+    assert(device.read_rgba_raw(&copy_dst).is_err())?
+    assert(copy_only.view().is_err())?
+    assert(device.command_encoder()?.begin_render(&sample_only).is_err())?
+    assert(device.command_encoder()?.begin_render(&atlas).is_err())?
+    assert(device.command_encoder()?.begin_render(&copy_only).is_err())?
+
+    let mut encoder = device.command_encoder()?
+    assert(encoder.copy_texture(&render_only, &copy_only).is_err())?
+    assert(encoder.copy_texture(&target, &sample_only).is_err())?
+    assert(encoder.copy_texture_to_buffer(&render_only, &buffer).is_err())?
+    assert(encoder.copy_buffer_to_texture(&buffer, &render_only).is_err())?
+    let layout = sampling_pipeline(&device)?.bind_group_layout(0)?
+    let mut binding = layout.bindings()?
+    assert(binding.texture(0, &render_only.view()?).is_err())?
+
+    let mut batch = QuadBatch.new()
+    batch.image(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    assert(device.draw_batch(&target, &batch, &render_only, 0).is_err())?
+    assert(device.draw_batch(&target, &batch, &target, 0).is_err())?
+    assert(device.draw_batch(&sample_only, &batch, &atlas, 0).is_err())?
+    // The failed operations left the device and encoder usable.
+    device.update_rgba(&copy_only, pixel[0..4])?
+    encoder.copy_texture(&copy_only, &target)?
+    device.queue()?.submit(encoder.finish()?)?
+    assert_eq(device.read_rgba_raw(&target)?, List<u8>.from(pixel))?
+    assert_eq(device.read_rgba(&copy_only)?, List<u8>.from(pixel))?
+}

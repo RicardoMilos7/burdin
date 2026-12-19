@@ -1,0 +1,479 @@
+//! Check a caller-owned, immutable stage without running the app or providers.
+
+priv use std.fs
+priv use std.path.Path
+priv use std.serialize.{DeError, Deserialize, Deserializer, default}
+priv use std.sort.sort_by
+priv use unicode.{case_fold, nfd}
+
+priv use crypto.{Sha256, sha256}
+priv use json
+
+priv const MAX_MANIFEST: usize = 512 * 1024
+priv const MAX_ENTRIES: usize = 4096
+priv const MAX_RELATIVE: usize = 512
+priv const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024
+priv const CHUNK: usize = 64 * 1024
+
+/// One validated file discovered physically under the stage. The path is
+/// absolute. Consumers must recheck the size and digest while copying it.
+struct VerifiedFile {
+    relative: String,
+    path: String,
+    size: u64,
+    sha256: String,
+}
+
+/// The verified payload, excluding bundle.json from `files`. Relative
+/// names are sorted lexically; the exact manifest bytes are kept separately.
+struct VerifiedStage {
+    name: String,
+    version: String,
+    target: String,
+    entrypoint: String,
+    binary: String,
+    resources: String,
+    manifest_bytes: List<u8>,
+    manifest_sha256: String,
+    files: List<VerifiedFile>,
+}
+
+priv struct RuntimeMetadata : Deserialize {
+    file: String,
+    version: String,
+    license: String,
+    #[default] loader_name: Option<String>,
+}
+
+priv struct FileIndex {
+    files: Map<String, String>,
+}
+
+FileIndex : Deserialize {
+    fn deserialize<D: Deserializer>(d: &mut D): Result<FileIndex, DeError> {
+        d.begin_map()?
+        let mut files = Map<String, String>.new()
+        while d.has_next_map_entry()? {
+            if files.len() >= MAX_ENTRIES {
+                return Result.Err(DeError.new("too many staged files"))
+            }
+            let path = d.map_key()?
+            let digest = String.deserialize(d)?
+            files.insert(path, digest)
+        }
+        d.end_map()?
+        Result.Ok(FileIndex { files })
+    }
+}
+
+priv struct Manifest : Deserialize {
+    name: String,
+    identifier: String,
+    version: String,
+    target: String,
+    entrypoint: String,
+    resources: String,
+    providers: Map<String, RuntimeMetadata>,
+    libraries: Map<String, RuntimeMetadata>,
+    files: FileIndex,
+    #[default] title: Option<String>,
+    #[default] icon: Option<String>,
+}
+
+priv struct Layout {
+    binary: String,
+    entrypoint: String,
+    resources: String,
+    library_dir: String,
+    plist: Option<String>,
+}
+
+priv fn normal_digest(digest: str): Result<String, String> {
+    if digest.len() != 64 || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Result.Err("expected a 64-digit SHA-256 digest".to_string())
+    }
+    Result.Ok(digest.to_ascii_lowercase())
+}
+
+priv fn portable_piece(piece: str): bool {
+    if piece.is_empty()
+        || piece.len() > 255
+        || piece.ends_with(".")
+        || piece.ends_with(" ")
+        || piece
+            .chars()
+            .any(|c|
+                c.is_control()
+                || c == '<'
+                || c == '>'
+                || c == ':'
+                || c == '"'
+                || c == '\\'
+                || c == '|'
+                || c == '?'
+                || c == '*') {
+        return false
+    }
+    let stem_end = piece.find('.').unwrap_or(piece.len())
+    let stem = piece[0..stem_end].trim().to_ascii_lowercase()
+    match stem.as_str() {
+        "con" | "conin$" | "conout$" | "prn" | "aux" | "nul" => return false,
+        _ => (),
+    }
+    if stem.starts_with("com") || stem.starts_with("lpt") {
+        let suffix = stem.as_str()[3..stem.len()]
+        if suffix == "¹"
+            || suffix == "²"
+            || suffix == "³"
+            || (suffix.len() == 1 && suffix.as_bytes()[0] >= 49 && suffix.as_bytes()[0] <= 57) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn layout(app: &Manifest): Result<Layout, String> {
+    let name = app.name.as_str()
+    let version = app.version.as_str()
+    if name.is_empty()
+        || name.len() > 63
+        || !portable_piece(name)
+        || !name.chars().next().unwrap_or('_').is_ascii_alphabetic()
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Result.Err("invalid staged app name".to_string())
+    }
+    let mut components: usize = 0
+    for part in version.split(".") {
+        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            return Result.Err("expected a numeric staged app version".to_string())
+        }
+        components = components + 1
+    }
+    if version.len() > 64 || components < 1 || components > 3 {
+        return Result.Err("expected one to three numeric staged app version components".to_string())
+    }
+    let identifier = app.identifier.as_str()
+    if identifier.len() > 128 || !identifier.contains(".") {
+        return Result.Err("invalid staged app identifier".to_string())
+    }
+    for part in identifier.split(".") {
+        if part.is_empty() || !part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Result.Err("invalid staged app identifier".to_string())
+        }
+    }
+    if let Option.Some(title) = app.title {
+        if title.trim().is_empty() || title.len() > 512 || title.chars().any(|c| c.is_control()) {
+            return Result.Err("invalid staged display title".to_string())
+        }
+    }
+    let result = match app.target.as_str() {
+        "windows-x86_64" | "windows-aarch64" => Layout {
+            binary: format("{name}.exe"),
+            entrypoint: "run.cmd".to_string(),
+            resources: "resources".to_string(),
+            library_dir: String.new(),
+            plist: Option.None,
+        },
+        "linux-x86_64" | "linux-aarch64" => Layout {
+            binary: format("bin/{name}"),
+            entrypoint: "run".to_string(),
+            resources: "resources".to_string(),
+            library_dir: "lib/".to_string(),
+            plist: Option.None,
+        },
+        "macos-x86_64" | "macos-aarch64" => {
+            let contents = format("{name}.app/Contents")
+            Layout {
+                binary: format("{contents}/MacOS/{name}"),
+                entrypoint: format("{contents}/MacOS/run"),
+                resources: format("{contents}/Resources"),
+                library_dir: format("{contents}/Frameworks/"),
+                plist: Option.Some(format("{contents}/Info.plist")),
+            }
+        }
+        _ => return Result.Err("unsupported staged desktop target".to_string()),
+    }
+    if app.entrypoint != result.entrypoint || app.resources != result.resources {
+        return Result.Err("bundle.json entrypoint or resources do not match the staged layout".to_string())
+    }
+    Result.Ok(result)
+}
+
+priv fn add_prefix(
+    aliases: &Map<String, (String, bool)>,
+    alias: &String,
+    prefix: &String,
+    relative: str,
+    folder: bool,
+): Result<bool, String> {
+    match aliases.get(alias) {
+        Option.None => Result.Ok(true),
+        Option.Some(existing) => {
+            if !folder || !existing.1 || existing.0 != *prefix {
+                return Result.Err(format("conflicting staged path: {relative}"))
+            }
+            Result.Ok(false)
+        }
+    }
+}
+
+// Fold/normalize every path prefix, not just leaves. Reject such aliases as
+// Resources/A/foo and Resources/a/bar rather than emitting a merged directory.
+priv fn reserve_path(
+    aliases: &mut Map<String, (String, bool)>,
+    directories: &mut Map<String, bool>,
+    relative: str,
+): Result<(), String> {
+    if relative.is_empty() || relative.len() > MAX_RELATIVE {
+        return Result.Err("invalid staged relative path length".to_string())
+    }
+    let mut prefix = String.new()
+    for part in relative.split("/") {
+        if !portable_piece(part) {
+            return Result.Err("non-portable bundle path component".to_string())
+        }
+        if !prefix.is_empty() {
+            prefix.push('/')
+        }
+        prefix.push_str(part)
+        let folder = prefix.len() < relative.len()
+        let lower = case_fold(prefix.as_str())
+        let alias = nfd(lower.as_str())
+        if add_prefix(&*aliases, &alias, &prefix, relative, folder)? {
+            if aliases.len() >= MAX_ENTRIES {
+                return Result.Err("too many staged paths".to_string())
+            }
+            aliases.insert(alias, (prefix.clone(), folder))
+            if folder {
+                directories.insert(prefix.clone(), true)
+            }
+        }
+    }
+    Result.Ok(())
+}
+
+priv fn add_runtimes(
+    runtimes: &Map<String, RuntimeMetadata>,
+    stage_layout: &Layout,
+    required: &mut Map<String, bool>,
+): Result<(), String> {
+    for (key, runtime) in runtimes.iter() {
+        if key.is_empty()
+            || key.len() > 128
+            || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '+')
+            || runtime.version.trim().is_empty()
+            || runtime.version.len() > 128
+            || runtime.version.chars().any(|c| c.is_control()) {
+            return Result.Err("invalid staged runtime metadata".to_string())
+        }
+        let file = runtime.file.as_str()
+        let prefix = stage_layout.library_dir.as_str()
+        if !file.starts_with(prefix)
+            || !portable_piece(file[prefix.len()..file.len()])
+            || file[prefix.len()..file.len()].contains("/")
+            || runtime.license != format("{}/licenses/{key}.txt", stage_layout.resources) {
+            return Result.Err("runtime file or license does not match the staged layout".to_string())
+        }
+        if let Option.Some(loader_name) = runtime.loader_name {
+            if loader_name.as_str() != file[prefix.len()..file.len()] {
+                return Result.Err("runtime loader name does not match the staged file".to_string())
+            }
+        }
+        if required.contains_key(&runtime.file) || required.contains_key(&runtime.license) {
+            return Result.Err("two staged entries claim the same runtime file or license".to_string())
+        }
+        required.insert(runtime.file.clone(), true)
+        required.insert(runtime.license.clone(), true)
+    }
+    Result.Ok(())
+}
+
+priv fn index_stage(
+    app: &Manifest,
+    stage_layout: &Layout,
+): Result<Map<String, bool>, String> {
+    let mut required = Map<String, bool>.new()
+    required.insert(stage_layout.binary.clone(), true)
+    required.insert(stage_layout.entrypoint.clone(), true)
+    if let Option.Some(plist) = stage_layout.plist {
+        required.insert(plist.clone(), true)
+    }
+    add_runtimes(&app.providers, stage_layout, &mut required)?
+    add_runtimes(&app.libraries, stage_layout, &mut required)?
+    let assets = format("{}/assets/", stage_layout.resources)
+    let notices = format("{}/licenses/", stage_layout.resources)
+    if let Option.Some(icon) = app.icon {
+        if !icon.starts_with(assets.as_str()) || !app.files.files.contains_key(&icon) {
+            return Result.Err("bundle icon is not a listed asset".to_string())
+        }
+    }
+    for (path, _) in required.iter() {
+        if !app.files.files.contains_key(path) {
+            return Result.Err(format("bundle omits required file: {path}"))
+        }
+    }
+    let mut aliases = Map<String, (String, bool)>.new()
+    let mut directories = Map<String, bool>.new()
+    reserve_path(&mut aliases, &mut directories, "bundle.json")?
+    for (path, digest) in app.files.files.iter() {
+        reserve_path(&mut aliases, &mut directories, path.as_str())?
+        if !required.contains_key(path) && !path.starts_with(assets.as_str()) && !path.starts_with(notices.as_str()) {
+            return Result.Err(format("unexpected manifest file: {path}"))
+        }
+        let _ = normal_digest(digest.as_str())?
+    }
+    Result.Ok(directories)
+}
+
+priv fn manifest_data(root: str): Result<List<u8>, String> {
+    let path = Path.new(root).join("bundle.json")
+    let meta = fs.metadata(path.as_str()).map_err(|_| "could not stat bundle.json".to_string())?
+    if !meta.is_file() || meta.size == 0 || meta.size > MAX_MANIFEST as u64 {
+        return Result.Err("bundle.json must be a regular file no larger than 512 KiB".to_string())
+    }
+    let mut file = fs.File.open(path.as_str()).map_err(|_| "could not open bundle.json".to_string())?
+    let mut bytes = List<u8>.with_capacity(meta.size as usize)
+    while bytes.len() <= MAX_MANIFEST {
+        let room = MAX_MANIFEST + 1 - bytes.len()
+        let count = file.read(&mut bytes, room).map_err(|_| "could not read bundle.json".to_string())?
+        if count == 0 {
+            break
+        }
+    }
+    if bytes.len() as u64 != meta.size {
+        return Result.Err("bundle.json changed while reading".to_string())
+    }
+    Result.Ok(bytes)
+}
+
+priv fn digest_file(path: str, relative: str, size: u64, block: &mut List<u8>): Result<String, String> {
+    let mut file = fs.File.open(path).map_err(|_| format("could not open staged file: {relative}"))?
+    let mut hasher = Sha256.new()
+    let mut read: u64 = 0
+    loop {
+        block.clear()
+        let count = file.read(block, CHUNK).map_err(|_| format("could not read staged file: {relative}"))?
+        if count == 0 {
+            break
+        }
+        if count as u64 > size - read {
+            return Result.Err(format("staged file changed length: {relative}"))
+        }
+        read = read + count as u64
+        hasher.update(block.as_slice())
+    }
+    if read != size {
+        return Result.Err(format("staged file changed length: {relative}"))
+    }
+    Result.Ok(hasher.finish().to_hex())
+}
+
+priv fn walk(
+    root: str,
+    files: &mut Map<String, String>,
+    folders: &mut Map<String, bool>,
+    manifest_size: u64,
+    resources: str,
+): Result<List<VerifiedFile>, String> {
+    let mut pending = List<(String, String)>.from([(String.new(), root.to_string())])
+    let mut found = List<VerifiedFile>.new()
+    let mut bytes_left = MAX_BYTES - manifest_size
+    let mut block = List<u8>.with_capacity(CHUNK)
+    let license_prefix = format("{resources}/licenses/")
+    while let Option.Some((prefix, directory)) = pending.pop() {
+        let contents = fs
+            .read_dir_entries(directory.as_str())
+            .map_err(|_| "could not list staged directory".to_string())?
+        for item in contents {
+            let entry = item.map_err(|_| "could not enumerate staged entry".to_string())?
+            if !portable_piece(entry.name.as_str()) || entry.name.contains("/") {
+                return Result.Err("non-portable physical staged name".to_string())
+            }
+            let relative = if prefix.is_empty() { entry.name.clone() } else { format("{prefix}/{}", entry.name) }
+            if entry.is_symlink() {
+                return Result.Err(format("linked staged entry: {relative}"))
+            }
+            if relative.as_str() == "bundle.json" && entry.is_file() {
+                continue
+            }
+            if entry.is_dir() {
+                if folders.remove(&relative).is_none() {
+                    return Result.Err(format("unlisted staged directory: {relative}"))
+                }
+                pending.push((relative, entry.path))
+                continue
+            }
+            if !entry.is_file() {
+                return Result.Err(format("non-regular staged entry: {relative}"))
+            }
+            let expected = files.remove(&relative) orelse return Result.Err(format("unlisted staged file: {relative}"))
+            let meta = match entry.metadata() {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(format("could not stat staged file: {relative}")),
+            }
+            if !meta.is_file() {
+                return Result.Err(format("non-regular staged file: {relative}"))
+            }
+            if meta.size > bytes_left {
+                return Result.Err("staged file bytes exceed 4 GiB".to_string())
+            }
+            if meta.size == 0 && relative.starts_with(license_prefix.as_str()) {
+                return Result.Err(format("empty staged license or notice: {relative}"))
+            }
+            bytes_left = bytes_left - meta.size
+            let observed = digest_file(entry.path.as_str(), relative.as_str(), meta.size, &mut block)?
+            if observed != normal_digest(expected.as_str())? {
+                return Result.Err(format("SHA-256 mismatch: {relative}"))
+            }
+            found.push(VerifiedFile { relative, path: entry.path, size: meta.size, sha256: observed })
+        }
+    }
+    if !files.is_empty() || !folders.is_empty() {
+        return Result.Err("bundle is missing listed files or directories".to_string())
+    }
+    found.sort_by(|a, b| a.relative.cmp(&b.relative))
+    Result.Ok(found)
+}
+
+/// Check the manifest and every listed file of a local immutable stage.
+/// An independently saved `expected_sha256` pins the manifest itself.
+fn verify_stage(root: str, expected_sha256: str = ""): Result<VerifiedStage, String> {
+    let expect = if expected_sha256.is_empty() { String.new() } else { normal_digest(expected_sha256)? }
+    if root.is_empty()
+        || root.len() > 4096
+        || root.starts_with("//")
+        || root.starts_with("\\\\")
+        || root.chars().any(|c| c.is_control()) {
+        return Result.Err("expected a local staged directory".to_string())
+    }
+    let input = Path.new(root).normalize()
+    let meta = fs.metadata(input.as_str()).map_err(|_| "could not stat staged directory".to_string())?
+    if !meta.is_dir() {
+        return Result.Err("expected an ordinary staged directory, not a link".to_string())
+    }
+    let physical = fs.canonicalize(input.as_str()).map_err(|_| "could not resolve staged directory".to_string())?
+    if physical.starts_with("//") || physical.starts_with("\\\\") {
+        return Result.Err("expected a local staged directory".to_string())
+    }
+    let raw = manifest_data(physical.as_str())?
+    let manifest_sha256 = sha256(raw.as_slice()).to_hex()
+    if !expect.is_empty() && manifest_sha256 != expect {
+        return Result.Err("bundle.json SHA-256 mismatch".to_string())
+    }
+    let text = str.from_utf8(raw.as_slice()).map_err(|_| "bundle.json is not UTF-8".to_string())?
+    let mut app = json.from_str<Manifest>(text).map_err(|_| "invalid or unsupported bundle.json metadata".to_string())?
+    let stamp = layout(&app)?
+    let mut folders = index_stage(&app, &stamp)?
+    let files = walk(physical.as_str(), &mut app.files.files, &mut folders, raw.len() as u64, stamp.resources.as_str())?
+    Result.Ok(VerifiedStage {
+        name: app.name,
+        version: app.version,
+        target: app.target,
+        entrypoint: app.entrypoint,
+        binary: stamp.binary,
+        resources: stamp.resources,
+        manifest_bytes: raw,
+        manifest_sha256,
+        files,
+    })
+}

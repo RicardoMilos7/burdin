@@ -1,0 +1,59 @@
+//! Validation metadata only: no text editing or platform clients.
+priv use editor_widget.{text_area, text_input}
+priv use platform_access.{Role, accessibility_with_invalid_fields}
+priv use retained.Tree
+priv use tree.{Element, column, stack, text}
+priv use widgets.dialog
+
+priv fn exposed_fields(mark: str): Element<i32> {
+    column([
+        text_input<i32>("Blue").key("color").named("Color").tooltip("Palette name.").validation_error(mark),
+        text_area<i32>("Notes").key("notes").named("Notes").validation_error("Add a note.").disabled(),
+        text<i32>("Caption").key("caption").validation_error("Not an input."),
+        text_input<i32>("Example")
+            .key("plain")
+            .named("Plain field")
+            .tooltip("Add a note.")
+            .validate(|value| value.len() > 1),
+    ])
+}
+
+test "form invalid metadata records app marks in the ordinary snapshot and clears them" {
+    let mut tree = Tree<i32>.new(280.0, 320.0)
+    tree.rebuild(exposed_fields("Choose a color."))
+    let color = tree.nodes[tree.find_key("color").unwrap()].id
+    let notes = tree.nodes[tree.find_key("notes").unwrap()].id
+    let plain = tree.nodes[tree.find_key("plain").unwrap()].id
+    let (snapshot, invalid) = accessibility_with_invalid_fields(&tree)
+    assert_eq(invalid, List<usize>.from([color, notes]))?
+    assert_eq(snapshot.get(color).unwrap().value.as_str(), "Blue")?
+    assert_eq(snapshot.get(color).unwrap().description.as_str(), "Choose a color.\nPalette name.")?
+    assert(snapshot.get(color).unwrap().can_edit)?
+    assert(!snapshot.get(notes).unwrap().enabled)?
+    assert(snapshot.get(plain).unwrap().can_edit)?
+    assert_eq(snapshot.get(plain).unwrap().description.as_str(), "Add a note.")?
+
+    tree.rebuild(exposed_fields(" \t "))
+    let (cleared, remaining) = accessibility_with_invalid_fields(&tree)
+    assert_eq(remaining, List<usize>.from([notes]))?
+    assert_eq(cleared.get(color).unwrap().description.as_str(), "Palette name.")?
+    assert_eq(snapshot.get(color).unwrap().description.as_str(), "Choose a color.\nPalette name.")?
+}
+
+test "form invalid metadata follows the projected modal scope without inspecting values" {
+    let mut tree = Tree<i32>.new(320.0, 320.0)
+    tree.rebuild(stack([
+            exposed_fields("Choose a color."),
+            dialog(
+                "Dialog",
+                text_input<i32>("").key("modal-field").named("Title").validation_error("Enter a title."),
+                0,
+            ),
+        ]))
+    let (snapshot, invalid) = accessibility_with_invalid_fields(&tree)
+    let background = tree.nodes[tree.find_key("color").unwrap()].id
+    let field = tree.nodes[tree.find_key("modal-field").unwrap()].id
+    assert(snapshot.get(background).is_none())?
+    assert_eq(snapshot.get(field).unwrap().role, Role.TextInput)?
+    assert_eq(invalid, List<usize>.from([field]))?
+}

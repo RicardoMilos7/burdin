@@ -1,0 +1,283 @@
+//! Verify model-owned filtering without new clipboard or platform operations.
+priv use std.atomic.AtomicI32
+
+priv use app.App
+priv use data_table.{
+    DataTable,
+    TableCell,
+    TableCheckEvent,
+    TableColumn,
+    TableCopyError,
+    TableDraftEvent,
+    TableEvent,
+    TablePage,
+    TableRow,
+    TableSortKey,
+}
+priv use driver.Driver
+priv use events.{Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, check_accessibility}
+priv use tree.Element
+
+priv fn crops(): DataTable {
+    let columns = List<TableColumn>.from([TableColumn.new("Crop", 120.0), TableColumn.new("Type", 100.0)])
+    let mut table = DataTable.new(columns, 112.0)
+    assert(table.push(TableRow.new("red", ["Radish", "Root"])))
+    assert(table.push(TableRow.new("green", ["Chard", "Leaf"])))
+    assert(table.push(TableRow.new("white", ["Parsnip", "Root"])))
+    table
+}
+
+test "table filter reprojects typed sorted changes without recycling a selected identity" {
+    let columns = List<TableColumn>.from([TableColumn.new("Rank", 100.0), TableColumn.new("Type", 100.0)])
+    let mut table = DataTable.new(columns, 112.0)
+    assert(table.set_sort_key(0, |value: str| {
+            if let Result.Ok(number) = i64.parse(value) {
+                TableSortKey.Integer(number)
+            } else {
+                TableSortKey.Missing
+            }
+        }))?
+    assert(table.push(TableRow.new("a", ["10", "Root"])))?
+    assert(table.push(TableRow.new("b", ["2", "Leaf"])))?
+    assert(table.push(TableRow.new("c", ["30", "Root"])))?
+    let b = table.source_id("b").unwrap()
+    let c = table.source_id("c").unwrap()
+    let checks = Shared.new(AtomicI32.new(0))
+    let calls = checks.clone()
+    table.set_row_filter(|row: &TableRow| {
+        let _ = calls.get().fetch_add(1)
+        row.cells[1].as_str() == "Root"
+    })
+    assert_eq(checks.get().load(), 3)?
+    assert(table.sort(0, false))?
+    assert_eq(table.row(0).unwrap().key.as_str(), "a")?
+    assert_eq(table.row(1).unwrap().key.as_str(), "c")?
+    assert_eq(checks.get().load(), 3)?
+    assert(table.update(TableEvent.Select(c, 0)))?
+    assert(table.push(TableRow.new("d", ["3", "Root"])))?
+    assert(table.push(TableRow.new("e", ["1", "Leaf"])))?
+    assert(table.replace_row(TableRow.new("b", ["2", "Root"])))?
+    assert(table.replace_row(TableRow.new("c", ["4", "Root"])))?
+    assert_eq(table.visible_len(), 4)?
+    assert_eq(table.row(0).unwrap().key.as_str(), "b")?
+    assert_eq(table.row(1).unwrap().key.as_str(), "d")?
+    assert_eq(table.row(2).unwrap().key.as_str(), "c")?
+    assert_eq(table.row(3).unwrap().key.as_str(), "a")?
+    assert(table.replace_row(TableRow.new("a", ["10", "Leaf"])))?
+    assert(table.remove_row("a"))?
+    assert(table.remove_row("b"))?
+    assert(!table.row_is_visible(b) && table.row_by_source_id(b).is_none())?
+    assert_eq(table.row(0).unwrap().key.as_str(), "d")?
+    assert_eq(table.row(1).unwrap().key.as_str(), "c")?
+    assert(table.update(TableEvent.Edit(c, 0)))?
+    assert(table.update(TableEvent.Input("0".to_string())))?
+    assert(table.update(TableEvent.Commit))?
+    assert_eq(table.row(0).unwrap().key.as_str(), "c")?
+    assert_eq(table.selected().unwrap().key.as_str(), "c")?
+    assert_eq(table.source_id("c"), Option.Some(c))?
+    assert_eq(checks.get().load(), 9)?
+    assert(table.sort(0, true))?
+    assert_eq(table.row(0).unwrap().key.as_str(), "d")?
+    assert_eq(checks.get().load(), 9)?
+    assert(table.clear_row_filter())?
+    assert_eq(table.len(), table.visible_len())?
+    assert_eq(table.row(1).unwrap().key.as_str(), "e")?
+    assert_eq(table.selected().unwrap().key.as_str(), "c")?
+    assert(!table.clear_row_filter())?
+}
+
+test "table page queries follow filtered order and anchor by immutable source ID" {
+    let mut table = crops()
+    table.resize(28.0)
+    assert(table.push(TableRow.new("gold", ["Turnip", "Root"])))?
+    let green = table.source_id("green").unwrap()
+    let white = table.source_id("white").unwrap()
+    let red = table.source_id("red").unwrap()
+    let checks = Shared.new(AtomicI32.new(0))
+    let calls = checks.clone()
+    table.set_row_filter(|row: &TableRow| {
+        let _ = calls.get().fetch_add(1)
+        row.cells[1].as_str() == "Root"
+    })
+    assert(table.sort(0, false))?
+    let first = TablePage { index: 0, first: 0, end: 2, page_count: 2 }
+    let last = TablePage { index: 1, first: 2, end: 3, page_count: 2 }
+    assert_eq(table.page(0, 2), Option.Some(first))?
+    assert_eq(table.page(1, 2), Option.Some(last))?
+    assert_eq(table.row(last.first).unwrap().key.as_str(), "gold")?
+    assert_eq(table.page_containing(white, 2), Option.Some(first))?
+    assert(table.page_containing(green, 2).is_none())?
+    assert(table.page_containing(white, 0).is_none())?
+    assert(table.page(0, 0).is_none() && table.page(usize.MAX, 2).is_none())?
+    assert_eq(table.page(0, usize.MAX).unwrap().end, 3)?
+    assert_eq(checks.get().load(), 4)?
+
+    assert(table.update(TableEvent.Select(red, 0)))?
+    assert(table.sort(0, true))?
+    assert_eq(table.page_containing(white, 2), Option.Some(last))?
+    assert_eq(table.row(last.first).unwrap().key.as_str(), "white")?
+    assert_eq(table.selected().unwrap().key.as_str(), "red")?
+    assert(table.replace_row(TableRow.new("gold", ["Turnip", "Leaf"])))?
+    assert(table.page(1, 2).is_none())?
+    assert_eq(table.page_containing(white, 2).unwrap().page_count, 1)?
+    assert(table.remove_row("white"))?
+    assert(table.page_containing(white, 2).is_none())?
+    assert_eq(checks.get().load(), 5)?
+    table.set_row_filter(|_row: &TableRow| false)
+    assert(table.page(0, 2).is_none())?
+    assert(table.page_containing(red, 2).is_none())?
+}
+
+test "table filter restricts navigation and stable TSV corners to matching committed rows" {
+    let mut table = crops()
+    let red = table.source_id("red").unwrap()
+    let green = table.source_id("green").unwrap()
+    let white = table.source_id("white").unwrap()
+    assert(table.update(TableEvent.Select(green, 0)))?
+    table.set_row_filter(|row: &TableRow| row.cells[1].as_str() == "Root")
+    assert_eq(table.selected().unwrap().key.as_str(), "green")?
+    assert_eq(table.selected_column(), Option.Some(0 as usize))?
+    assert_eq(table.row_by_source_id(green).unwrap().cells[0].as_str(), "Chard")?
+    assert(!table.row_is_visible(green))?
+    let first = TableCell.new(red, 0)
+    let last = TableCell.new(white, 0)
+    assert_eq(table.export_range_tsv(last, first)?.as_str(), "Radish\nParsnip")?
+    assert_eq(table.export_range_tsv(first, TableCell.new(green, 0)), Result.Err(TableCopyError.UnknownRow))?
+    assert(!table.update(TableEvent.Select(green, 0)))?
+    assert(!table.update(TableEvent.Edit(green, 0)))?
+    let before = Option.Some((green, 0 as usize))
+    assert(!table.update(TableEvent.KeyDownFrom(green, 0, before, Key.Down, Modifiers.none())))?
+    assert(table.update(TableEvent.KeyDown(Key.Down, Modifiers.none())))?
+    assert_eq(table.selected().unwrap().key.as_str(), "red")?
+    assert(table.update(TableEvent.KeyDown(Key.End, Modifiers.none())))?
+    assert_eq(table.selected().unwrap().key.as_str(), "white")?
+    assert(table.clear_row_filter())?
+    assert_eq(table.export_range_tsv(first, last)?.as_str(), "Radish\nChard\nParsnip")?
+    assert_eq(table.selected().unwrap().key.as_str(), "white")?
+
+    table.set_row_filter(|row: &TableRow| row.cells[1].as_str() == "Root")
+    assert(table.update(TableEvent.Edit(red, 1)))?
+    assert(table.update(TableEvent.Input("Leaf".to_string())))?
+    assert(table.row_is_visible(red))?
+    let kind = TableCell.new(red, 1)
+    assert_eq(table.export_range_tsv(kind, kind)?.as_str(), "Root")?
+    assert(table.update(TableEvent.Commit))?
+    assert(!table.editing() && !table.row_is_visible(red))?
+    assert_eq(table.selected().unwrap().key.as_str(), "red")?
+    assert_eq(table.visible_len(), 1)?
+    assert(table.clear_row_filter())?
+    assert_eq(table.selected().unwrap().cells[1].as_str(), "Leaf")?
+}
+
+priv enum Msg : Clone {
+    Table(TableEvent),
+    ShowRoots,
+    ShowNone,
+    ShowAll,
+    Check(TableCheckEvent),
+}
+
+priv struct Sheet {
+    table: DataTable,
+    marked: Set<usize>,
+}
+
+Sheet : App<Msg> {
+    fn view(&self): Element<Msg> {
+        self.table.view_with_row_checks(&self.marked, |row| format("Mark {}", row.cells[0]), Msg.Table, Msg.Check)
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Table(event) => {
+                let _ = self.table.update(event)
+            }
+            Msg.ShowRoots => self.table.set_row_filter(|row: &TableRow| row.cells[1].as_str() == "Root"),
+            Msg.ShowNone => self.table.set_row_filter(|_row: &TableRow| false),
+            Msg.ShowAll => {
+                let _ = self.table.clear_row_filter()
+            }
+            Msg.Check(TableCheckEvent.Toggle(id)) => {
+                if self.table.row_is_visible(id) && !self.marked.remove(&id) {
+                    let _ = self.marked.insert(id)
+                }
+            }
+        }
+    }
+}
+
+test "table filter suspends hidden drafts and their queued edits without changing committed text" {
+    let mut d = Driver<Sheet, Msg>.new(Sheet { table: crops(), marked: Set<usize>.new() }, 300.0, 160.0)
+    let green = d.program.model.table.source_id("green").unwrap()
+    let red = d.program.model.table.source_id("red").unwrap()
+    d.program.send(Msg.Table(TableEvent.Edit(green, 0)))
+    d.program.send(Msg.Table(TableEvent.Input("Local draft".to_string())))
+    let _ = d.program.frame()
+    let field = d.find_role(Role.TextInput, "Edit Crop").unwrap()
+
+    d.program.send(Msg.ShowRoots)
+    let _ = d.program.frame()
+    assert(d.program.model.table.editing() && d.program.model.table.editing_hidden())?
+    assert(d.find_role(Role.TextInput, "Edit Crop").is_none())?
+    assert(d.program.tree.index_of(field).is_none())?
+    assert(d.find_role(Role.Cell, "Crop: Chard").is_none())?
+    let radish = d.find_role(Role.Cell, "Crop: Radish").unwrap()
+    let snapshot = d.semantics()
+    assert(!snapshot.get(radish).unwrap().can_focus && !snapshot.get(radish).unwrap().can_activate)?
+    assert(access_action(&mut d.program.tree, radish, AccessAction.Activate).is_none())?
+    assert(!d.program.model.table.update(TableEvent.Draft(0, TableDraftEvent.Input("Stale draft event".to_string()))))?
+    assert(!d.program.model.table.update(TableEvent.Draft(0, TableDraftEvent.Commit)))?
+    assert(!d.program.model.table.update(TableEvent.Edit(red, 0)))?
+    assert(!d.program.model.table.update(TableEvent.Select(red, 0)))?
+    assert_eq(d.program.model.table.selected().unwrap().key.as_str(), "green")?
+    assert_eq(d.program.model.table.row_by_source_id(green).unwrap().cells[0].as_str(), "Chard")?
+
+    d.program.send(Msg.ShowAll)
+    let _ = d.program.frame()
+    assert(!d.program.model.table.editing_hidden())?
+    let restored = d.find_role(Role.TextInput, "Edit Crop").unwrap()
+    assert(restored != field)?
+    assert(!d.program.model.table.update(TableEvent.Draft(0, TableDraftEvent.Commit)))?
+    assert_eq(d.semantics().get(restored).unwrap().value.as_str(), "Local draft")?
+    d.program.send(Msg.Table(TableEvent.Cancel))
+    let _ = d.program.frame()
+    assert(!d.program.model.table.editing())?
+    let chard = d.find_role(Role.Cell, "Crop: Chard").unwrap()
+    assert_eq(d.semantics().get(chard).unwrap().selected, Option.Some(true))?
+}
+
+test "table filter keeps matching checks and header while empty results have no body targets" {
+    let mut d = Driver<Sheet, Msg>.new(Sheet { table: crops(), marked: Set<usize>.new() }, 300.0, 160.0)
+    let green = d.program.model.table.source_id("green").unwrap()
+    let red = d.program.model.table.source_id("red").unwrap()
+    let keep = d.find_role(Role.Checkbox, "Mark Radish").unwrap()
+    let hide = d.find_role(Role.Checkbox, "Mark Chard").unwrap()
+    assert(d.click_id(keep) && d.click_id(hide))?
+    assert(d.program.model.marked.contains(&red) && d.program.model.marked.contains(&green))?
+    d.program.send(Msg.ShowRoots)
+    // Simulate a queued model message from the previous presentation.
+    d.program.send(Msg.Check(TableCheckEvent.Toggle(green)))
+    let _ = d.program.frame()
+    assert_eq(d.find_role(Role.Checkbox, "Mark Radish"), Option.Some(keep))?
+    assert(access_action(&mut d.program.tree, hide, AccessAction.Activate).is_none())?
+    assert(d.find_role(Role.Checkbox, "Mark Chard").is_none())?
+    assert(d.program.model.marked.contains(&green))?
+    assert_eq(d.semantics().get(keep).unwrap().checked, Option.Some(true))?
+
+    d.program.send(Msg.ShowNone)
+    let _ = d.program.frame()
+    assert_eq(d.program.model.table.len(), 3)?
+    assert_eq(d.program.model.table.visible_len(), 0)?
+    assert(d.program.model.table.row(0).is_none())?
+    assert(d.find_role(Role.Cell, "Crop: Radish").is_none())?
+    assert(d.find_role(Role.Checkbox).is_none())?
+    assert(d.find_role(Role.ColumnHeader, "Crop").is_some())?
+    assert(!d.program.model.table.update(TableEvent.KeyDown(Key.End, Modifiers.none())))?
+    assert(check_accessibility(&d.program.tree).is_ok())?
+
+    d.program.send(Msg.ShowAll)
+    let _ = d.program.frame()
+    let restored = d.find_role(Role.Checkbox, "Mark Chard").unwrap()
+    assert_eq(d.semantics().get(restored).unwrap().checked, Option.Some(true))?
+}

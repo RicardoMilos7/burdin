@@ -1,0 +1,84 @@
+//! Model-issued focus, resolved against the committed active scope.
+priv use retained.Tree
+
+priv enum FocusRequest {
+    Key(Option<String>, String),
+    Blur,
+}
+
+priv struct ScopedFocus {
+    scope: String,
+    request: FocusRequest,
+}
+
+Tree<M> {
+    // Match exactly one key in the supplied span. Duplicate local keys in
+    // different components are common, so a global effect must not guess.
+    priv fn unique_focus_key(&self, first: usize, end: usize, key: str): Option<usize> {
+        if key.is_empty() {
+            return Option.None
+        }
+        let mut found: Option<usize> = Option.None
+        for i in first..end {
+            if self.nodes[i].element.key_name.as_str() == key {
+                if found.is_some() {
+                    return Option.None
+                }
+                found = Option.Some(i)
+            }
+        }
+        found
+    }
+
+    priv fn focus_target_visible(&self, i: usize, scope: usize): bool {
+        let bounds = self.nodes[i].bounds
+        let clip = self.nodes[i].clip
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return false
+        }
+        if clip.width > 0.0 && clip.height > 0.0 {
+            return true
+        }
+        // A clipped but mounted control inside an exposed scroll viewport
+        // can be revealed by the same Tree.focus path as keyboard focus.
+        let mut parent = i
+        while parent > scope {
+            parent = self.nodes[parent].parent
+            let node = &self.nodes[parent]
+            if node.scroll_surface() && node.clip.width > 0.0 && node.clip.height > 0.0 {
+                let viewport = node.scroll_viewport()
+                if viewport.width > 0.0 && viewport.height > 0.0 {
+                    return true
+                }
+            }
+        }
+        false
+    }
+
+    priv fn apply_focus_request(&mut self, request: FocusRequest) {
+        if self.nodes.is_empty() {
+            return
+        }
+        match request {
+            FocusRequest.Blur => {
+                let _ = self.focus(0)
+            }
+            FocusRequest.Key(parent, key) => {
+                let scope = self.modal()
+                let end = self.nodes[scope].end
+                let index = if let Option.Some(parent_key) = parent {
+                    let owner = self.unique_focus_key(scope, end, parent_key.as_str()) orelse return
+                    self.unique_focus_key(owner + 1, self.nodes[owner].end, key.as_str())
+                } else {
+                    self.unique_focus_key(scope, end, key.as_str())
+                }
+                if let Option.Some(i) = index {
+                    if self.nodes[i].element.focusable && self.enabled_at(i) && self.focus_target_visible(i, scope) {
+                        let id = self.nodes[i].id
+                        let _ = self.focus(id)
+                    }
+                }
+            }
+        }
+    }
+}

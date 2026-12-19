@@ -1,0 +1,186 @@
+//! Positive structure checks for files produced by this encoder, not a PDF reader.
+priv use color.{ColorType, Rgb, Rgba}
+priv use errors.ImageError
+priv use image.Image
+priv use images.{detect_format, format_from_path}
+priv use pdf.{PDF_MAX_PAGES, PdfBuffer, RasterPdfOptions, encode_raster_pdf, pdf_placement}
+
+priv fn pdf_find(bytes: [u8], text: str, start: usize = 0): Option<usize> {
+    let needle = text.as_bytes()
+    if start > bytes.len() || needle.len() > bytes.len() - start {
+        return Option.None
+    }
+    for at in start..(bytes.len() - needle.len() + 1) {
+        let mut same = true
+        for offset in 0..needle.len() {
+            if bytes[at + offset] != needle[offset] {
+                same = false
+                break
+            }
+        }
+        if same {
+            return Option.Some(at)
+        }
+    }
+    Option.None
+}
+
+test "raster PDF writes known RGB samples in top-down source order with exact alpha flattening" {
+    let pixels = List<u8>.from([255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 128, 255, 255, 255, 255])
+    let page = Image.from_raw(2, 2, ColorType.Rgba8, pixels)?
+    let pages = List<Image>.from([page])
+    let options = RasterPdfOptions.new(612, 792, Rgb.new(10, 20, 30), 18)
+    let bytes = encode_raster_pdf(pages.as_slice(), options)?
+    assert_eq(bytes[0..9].to_list(), "%PDF-1.4\n".as_bytes().to_list())?
+    let image = pdf_find(bytes.as_slice(), "/Subtype /Image").unwrap()
+    assert(pdf_find(bytes.as_slice(), "/Width 2 /Height 2 /ColorSpace /DeviceRGB", image).is_some())?
+    let marker = "/Length 12 >>\nstream\n"
+    let pixels_at = pdf_find(bytes.as_slice(), marker, image).unwrap() + marker.len()
+    let expected = List<u8>.from([255, 0, 0, 10, 20, 30, 5, 10, 143, 255, 255, 255])
+    assert_eq(bytes[pixels_at..pixels_at + 12].to_list(), expected)?
+    assert_eq(bytes[pixels_at + 12..pixels_at + 22].to_list(), "\nendstream".as_bytes().to_list())?
+}
+
+test "raster PDF two-page xref points to every generated object and the exact trailer offset" {
+    let page = Image.filled(1, 1, Rgba.rgb(90, 20, 40))?
+    let pages = List<Image>.from([page.clone(), page])
+    let options = RasterPdfOptions.new(100, 200, Rgb.new(255, 255, 255))
+    let bytes = encode_raster_pdf(pages.as_slice(), options)?
+    assert_eq(bytes, encode_raster_pdf(pages.as_slice(), options)?)?
+    assert(pdf_find(bytes.as_slice(), "/Count 2 /Kids [3 0 R 6 0 R ]").is_some())?
+    let header = "xref\n0 9\n"
+    let xref = pdf_find(bytes.as_slice(), header).unwrap()
+    let table = xref + header.len()
+    assert_eq(bytes[table..table + 20].to_list(), "0000000000 65535 f \n".as_bytes().to_list())?
+    for id in 1..9 {
+        let entry = table + (id as usize) * 20
+        let offset = usize.parse(str.from_utf8(bytes[entry..entry + 10]).unwrap()).unwrap()
+        let object = format("{} 0 obj\n", id)
+        assert_eq(bytes[offset..offset + object.len()].to_list(), object.as_bytes().to_list())?
+        assert_eq(bytes[entry + 10..entry + 20].to_list(), " 00000 n \n".as_bytes().to_list())?
+    }
+    let ending = format("trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", xref)
+    assert_eq(bytes[table + 9 * 20..bytes.len()].to_list(), ending.as_bytes().to_list())?
+}
+
+test "raster PDF paper fit is centered proportional and independent of locale or float formatting" {
+    let letter = RasterPdfOptions.new(612, 792, Rgb.new(255, 255, 255), 18)
+    assert_eq(pdf_placement(400, 200, letter), (576000000 as u64, 288000000 as u64, 18000000 as u64, 252000000 as u64))?
+    assert_eq(pdf_placement(200, 400, letter), (378000000 as u64, 756000000 as u64, 117000000 as u64, 18000000 as u64))?
+    let tiny = RasterPdfOptions.new(1, 1, Rgb.new(255, 255, 255))
+    let (width, height, _, _) = pdf_placement(1, 16384, tiny)
+    assert(width > 0 && height == 1000000)?
+    let page = Image.filled(4, 2, Rgba.black())?
+    let pages = List<Image>.from([page])
+    let bytes = encode_raster_pdf(pages.as_slice(), letter)?
+    assert(pdf_find(bytes.as_slice(), "576.000000 0 0 288.000000 18.000000 252.000000 cm\n/Im0 Do").is_some())?
+    assert(pdf_find(bytes.as_slice(), "1.000000 1.000000 1.000000 rg\n0 0 612 792 re f").is_some())?
+}
+
+test "raster PDF rejects empty oversized or inconsistent pages before reading samples" {
+    let options = RasterPdfOptions.new(612, 792, Rgb.new(255, 255, 255), 18)
+    let empty = List<Image>.new()
+    assert(encode_raster_pdf(empty.as_slice(), options).is_err())?
+    let mut many = List<Image>.new()
+    for _ in 0..(PDF_MAX_PAGES + 1) {
+        many.push(Image.filled(1, 1, Rgba.black())?)
+    }
+    assert(encode_raster_pdf(many.as_slice(), options).is_err())?
+    let simple = List<Image>.from([Image.filled(1, 1, Rgba.black())?])
+    for paper in [
+        RasterPdfOptions.new(0, 792, options.background),
+        RasterPdfOptions.new(612, 14401, options.background),
+        RasterPdfOptions.new(612, 792, options.background, 306),
+    ] {
+        assert(encode_raster_pdf(simple.as_slice(), paper).is_err())?
+    }
+    let gray = List<Image>.from([Image.new(1, 1, ColorType.Gray8)?])
+    match encode_raster_pdf(gray.as_slice(), options) {
+        Result.Err(ImageError.Unsupported(_)) => {}
+        _ => panic("only explicit straight RGBA8 pages are supported"),
+    }
+    let storage = List<Image>.from([Image { width: 1, height: 1, color_type: ColorType.Rgba8, data: List<u8>.new() }])
+    match encode_raster_pdf(storage.as_slice(), options) {
+        Result.Err(ImageError.InvalidParameter(_)) => {}
+        _ => panic("the public image shape must agree with its buffer"),
+    }
+    let huge = List<Image>.from(
+        [Image { width: 4096, height: 2049, color_type: ColorType.Rgba8, data: List<u8>.new() }],
+    )
+    match encode_raster_pdf(huge.as_slice(), options) {
+        Result.Err(ImageError.LimitExceeded(_)) => {}
+        _ => panic("the aggregate pixel budget is checked before storage access"),
+    }
+    let mut writer = PdfBuffer.new(4)?
+    assert(writer.text("12345").is_err())?
+    assert(writer.bytes.is_empty())?
+}
+
+test "raster PDF preview matches the exported paper placement and alpha flattening" {
+    let source = List<u8>.from([255, 0, 0, 255, 0, 255, 0, 0, 0, 0, 255, 128, 255, 255, 255, 255])
+    let pages = List<Image>.from([Image.from_raw(2, 2, ColorType.Rgba8, source)?])
+    let paper = RasterPdfOptions.new(8, 6, Rgb.new(10, 20, 30), 1)
+    let before = encode_raster_pdf(pages.as_slice(), paper)?
+    let preview = paper.preview_page(&pages[0], 8)?
+    assert_eq((preview.width(), preview.height()), (8, 6))?
+    assert_eq(preview.data.capacity(), 192)?
+    assert_eq(preview, paper.preview_page(&pages[0], 8)?)?
+    let backdrop = Rgba.rgb(10, 20, 30)
+    for y in 0..6 as u32 {
+        for x in 0..8 as u32 {
+            let expected = if x < 2 || x >= 6 || y < 1 || y >= 5 {
+                backdrop
+            } else if y < 3 {
+                if x < 4 {
+                    Rgba.rgb(255, 0, 0)
+                } else {
+                    backdrop
+                }
+            } else if x < 4 {
+                Rgba.rgb(5, 10, 143)
+            } else {
+                Rgba.white()
+            }
+            assert_eq(preview.get_pixel(x, y), Option.Some(expected))?
+        }
+    }
+    assert(pdf_find(before.as_slice(), "4.000000 0 0 4.000000 2.000000 1.000000 cm").is_some())?
+    assert(pdf_find(before.as_slice(), "0.039216 0.078431 0.117647 rg").is_some())?
+    assert_eq(pages[0].get_pixel(1, 0), Option.Some(Rgba.new(0, 255, 0, 0)))?
+    assert_eq(encode_raster_pdf(pages.as_slice(), paper)?, before)?
+}
+
+test "raster PDF preview uses top-first centers and excludes the exact bottom edge" {
+    let paper = RasterPdfOptions.new(5, 7, Rgb.new(255, 255, 255), 1)
+    let page = Image.filled(3, 2, Rgba.black())?
+    let preview = paper.preview_page(&page, 7)?
+    assert_eq((preview.width(), preview.height()), (5, 7))?
+    assert_eq(preview.get_pixel(1, 1), Option.Some(Rgba.white()))?
+    // The ink starts at 2.5 points and ends at 4.5. Pixel centers
+    // exactly on the top edge are included, those on the bottom are not.
+    assert_eq(preview.get_pixel(1, 2), Option.Some(Rgba.black()))?
+    assert_eq(preview.get_pixel(3, 3), Option.Some(Rgba.black()))?
+    assert_eq(preview.get_pixel(1, 4), Option.Some(Rgba.white()))?
+    assert_eq(preview.get_pixel(4, 3), Option.Some(Rgba.white()))?
+}
+
+test "raster PDF preview bounds the requested edge before allocating a thumbnail" {
+    let paper = RasterPdfOptions.new(1, 1024, Rgb.new(255, 255, 255))
+    let page = Image.filled(1, 1, Rgba.black())?
+    let preview = paper.preview_page(&page, 1024)?
+    assert_eq((preview.width(), preview.height()), (1, 1024))?
+    assert_eq(preview.as_bytes().len(), 4096)?
+    assert(paper.preview_page(&page, 0).is_err())?
+    assert(paper.preview_page(&page, 1025).is_err())?
+    let no_margin = RasterPdfOptions.new(8, 6, Rgb.new(255, 255, 255), 3)
+    assert(no_margin.preview_page(&page, 8).is_err())?
+    let gray = Image.new(1, 1, ColorType.Gray8)?
+    assert(paper.preview_page(&gray, 8).is_err())?
+}
+
+test "raster PDF keeps default image format detection and save dispatch unchanged" {
+    let pages = List<Image>.from([Image.filled(1, 1, Rgba.black())?])
+    let bytes = encode_raster_pdf(pages.as_slice(), RasterPdfOptions.new(612, 792, Rgb.new(255, 255, 255)))?
+    assert(detect_format(bytes.as_slice()).is_none())?
+    assert(format_from_path("report.pdf").is_none())?
+}

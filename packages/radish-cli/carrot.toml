@@ -1,0 +1,8 @@
+[package]
+name = "radish_cli"
+version = "0.1.0"
+edition = "2027"
+
+[[bin]]
+name = "radish"
+path = "src/main.ct"

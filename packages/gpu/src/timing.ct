@@ -1,0 +1,91 @@
+//! Portable WebGPU pass-boundary timestamp queries.
+priv use commands.{Buffer, CommandEncoder}
+priv use ffi
+priv use gpu.{Device, GpuError, Handle, Queue, checked, failed, handle, invalid}
+
+/// GPU-owned slots for timestamp ticks. Request the adapter's timestamp_query
+/// feature when creating the device, then resolve only indices a pass wrote.
+struct TimestampQueries {
+    priv handle: Handle,
+    priv count: u32,
+}
+
+TimestampQueries {
+    fn count(&self): u32 {
+        self.count
+    }
+}
+
+Device {
+    /// Allocate 1 through 4096 timestamp slots on an enabled device.
+    #[track_caller]
+    fn timestamp_queries(&self, count: u32): Result<TimestampQueries, GpuError> {
+        let native = unsafe { handle(ffi.cgp_timestamp_queries(self.handle.ptr, count), "Device.timestamp_queries") }?
+        Result.Ok(TimestampQueries { handle: native, count })
+    }
+}
+
+CommandEncoder {
+    /// Resolve a contiguous range as packed u64 ticks. Offset must be a
+    /// multiple of 256 into a buffer with BufferUsage.query_resolve().
+    /// Copy the result into a readback buffer and submit before mapping it.
+    #[track_caller]
+    fn resolve_timestamps(
+        &mut self,
+        queries: &TimestampQueries,
+        first: u32,
+        count: u32,
+        destination: &Buffer,
+        offset: u64 = 0,
+    ): Result<(), GpuError> {
+        let status = unsafe {
+            ffi.cgp_resolve_timestamps(
+                self.handle.ptr,
+                queries.handle.ptr,
+                first,
+                count,
+                destination.handle.ptr,
+                offset,
+            )
+        }
+        checked(status, "CommandEncoder.resolve_timestamps")
+    }
+}
+
+Queue {
+    /// Nanoseconds per tick reported by the provider for this device.
+    #[track_caller]
+    fn timestamp_period_ns(&self): Result<f64, GpuError> {
+        let period = unsafe { ffi.cgp_queue_timestamp_period(self.handle.ptr) }
+        if period <= 0.0 {
+            return Result.Err(failed("Queue.timestamp_period_ns"))
+        }
+        Result.Ok(period as f64)
+    }
+
+    /// Convert a nondecreasing pair from this queue into nanoseconds.
+    fn timestamp_delta_ns(&self, first: u64, last: u64): Result<f64, GpuError> {
+        if last < first {
+            return Result.Err(invalid("Queue.timestamp_delta_ns", "timestamp end precedes start"))
+        }
+        Result.Ok((last - first) as f64 * self.timestamp_period_ns()?)
+    }
+}
+
+Buffer {
+    /// Decode one mapped timestamp at an aligned byte offset. This only
+    /// reads bytes: it does not prove a query was written or resolved.
+    #[track_caller]
+    fn timestamp_ticks(&self, offset: u64): Result<u64, GpuError> {
+        if !self.is_mapped() || offset % 8 != 0 || offset > self.bytes || self.bytes - offset < 8 {
+            return Result.Err(invalid("Buffer.timestamp_ticks", "expected an in-range aligned mapped timestamp"))
+        }
+        let bytes = self.mapped_range()
+        let at = offset as usize
+        let mut ticks: u64 = 0
+        for i in 0..8 as usize {
+            ticks |= (bytes[at + i] as u64) << (i * 8)
+        }
+        Result.Ok(ticks)
+    }
+}

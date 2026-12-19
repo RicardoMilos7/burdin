@@ -12,7 +12,7 @@ use geometry.{Path, PathOp, Point, Rect, Transform, flatten_contours}
 use paint.{GradientStop, LinearGradient, Paint, Pattern, PatternFilter, RadialGradient, Spread, eval_paint}
 use raster.{BlendMode, Canvas, FillRule, blend}
 use stroke.{LineCap, LineJoin, Stroke, stroke_contours}
-use svg.{parse_path_data, parse_transform, render_svg, render_svg_with_size}
+use svg.{parse_path_data, parse_transform, render_svg, render_svg_standalone_with_size, render_svg_with_size}
 
 priv fn near(a: f64, b: f64): bool {
     (a - b).abs() < 0.01
@@ -839,4 +839,16 @@ test "path helpers exposed to the package" {
             .width ==
             2.0,
     )?
+}
+
+test "svg standalone mode keeps vector geometry and rejects image references" {
+    let vector = "<svg viewBox=\"0 0 4 4\"><rect x=\"1\" y=\"1\" width=\"2\" height=\"2\" fill=\"blue\"/></svg>"
+    let icon = render_svg_standalone_with_size(vector, 16, 16).unwrap()
+    assert_eq(icon.get_pixel(8, 8), Option.Some(Rgba.rgb(0, 0, 255)))?
+    let raster_ref = "<svg viewBox=\"0 0 4 4\"><image width=\"4\" height=\"4\" href=\"another-asset.png\"/></svg>"
+    if let Result.Err(GraphicsError.InvalidSvg(reason)) = render_svg_standalone_with_size(raster_ref, 16, 16) {
+        assert(reason.as_str().contains("do not resolve image references"))?
+    } else {
+        assert(false)?
+    }
 }

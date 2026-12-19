@@ -40,6 +40,12 @@ The full matrix, with the test behind each row, is in
 
 ## Known limitations
 
+- **Native typography selection.** The [fonts guide](/guide/fonts/) supports explicit TTC/OTC face indices,
+  primary metadata and baseline/underline metrics. Installed family/weight/style matching, synthetic styles,
+  named variable instances/axes, cap-height/x-height/strikeout metrics, renderer font injection, text effects
+  and public atlas packing hooks remain outside that slice of #1730. Native HarfBuzz/FreeType providers are
+  still explicitly supplied by the app/platform, not downloaded or bundled automatically.
+
 - **Portable SIMD.** `simd` provides LLVM vector operations for 1–64 power-of-two
   lanes. Runtime CPU dispatch is outside its scope. Stores accept arrays or Lists;
   borrowed slice stores are not exposed. Use `value.lanes()` for the count and an
@@ -72,6 +78,8 @@ The full matrix, with the test behind each row, is in
   tested platform. The Windows and macOS artifacts are not yet tested in CI, and a Carrot program cannot link a built
   artifact (it compiles the library's source). `--lto` and the sanitizers do not apply to a library, and there is no
   `root` key or per-profile `[lib]`. See [packages and modules](/guide/packages-and-modules/#libraries).
+- **Audio has no playback or recording.** The [audio package](/guide/audio/) mixes PCM16 samples, reads and writes
+  WAVE bytes, and seeks or loops a clip in memory. Devices and compressed codecs are planned in issue #627.
 - **Terminal rendering varies by host.** The [tui package](/guide/tui/) uses an integer layout algorithm and native console backends. Its widget options differ from Ratatui's, and it does not include Rust backend adapters or Ratatui artwork. Complex emoji widths depend on the terminal. Windows hosts can deliver pasted text as individual keys.
 - **LLVM 23 is required to build from source.** Prebuilt releases bundle or statically link LLVM 23, while building the
   compiler from source requires the LLVM 23 development libraries (development builds also load the LLVM 23 shared
@@ -84,5 +92,13 @@ A problem with a program, a message, or a missing feature is worth reporting in 
 [issue tracker](https://github.com/RicardoMilos7/carrot/issues). Include the smallest program that shows the problem, the
 `carrot --version` output, and the platform.
 
+### Native desktop migration
+
+The [native window transport](/guide/native-windows/) is now the
+default Radish host (#1639) and runs directly on `packages/window`'s native OS
+backends (Wayland, X11, Win32, Cocoa, plus Headless for CI/tests); set `CARROT_WINDOW_BACKEND=wayland|x11|win32|cocoa|headless` to
+select one. Real desktop behavior on each platform remains separate from the
+headless unit tests and cross-compilation checks. Missing services must not be
+reported as fully implemented or production-verified.
 C interoperability includes typed function pointers, by-value C records, unions, packed layouts,
 foreign-thread callbacks, and `std.dylib.Library`. See [the C bridge guide](../../guide/c-bridge/).

@@ -1,0 +1,65 @@
+//! Explicit BC1 textures keep compressed storage out of RGBA copy and attachment APIs.
+
+priv use drawing.TextureView
+priv use ffi
+priv use gpu.{Device, GpuError, Handle, checked, handle, invalid}
+
+/// One 2D BC1 RGBA UNORM texture for explicit compressed uploads and shader
+/// sampling. It is not an attachment, an ordinary Texture, or a source for
+/// the RGBA readback or quad APIs. No color-space conversion is performed.
+struct Bc1Texture {
+    priv handle: Handle,
+    priv w: u32,
+    priv h: u32,
+    priv levels: u32,
+}
+
+Bc1Texture {
+    /// Number of allocated levels, including the base image.
+    fn mip_count(&self): u32 {
+        self.levels
+    }
+
+    /// Logical texel size before rounding to compression blocks.
+    fn mip_extent(&self, level: u32): Option<(u32, u32)> {
+        if level >= self.levels {
+            return Option.None
+        }
+        Option.Some(((self.w >> level).max(1), (self.h >> level).max(1)))
+    }
+
+    /// An owned, sampleable view spanning all mip levels. Bind it as a
+    /// floating-point 2D texture.
+    #[track_caller]
+    fn view(&self): Result<TextureView, GpuError> {
+        Result.Ok(TextureView { handle: handle(unsafe { ffi.cgp_view(self.handle.ptr) }, "Bc1Texture.view")? })
+    }
+}
+
+Device {
+    /// Allocate a single-layer, single-sample BC1 texture. This device
+    /// must have been requested with Features.texture_compression_bc.
+    /// Both level-zero dimensions must be multiples of four. Lower mip
+    /// levels can be smaller than a block. This does not generate levels.
+    #[track_caller]
+    fn bc1_mip_chain(&self, width: u32, height: u32, levels: u32): Result<Bc1Texture, GpuError> {
+        let native = unsafe {
+            handle(ffi.cgp_bc1_mips(self.handle.ptr, width, height, levels), "Device.bc1_mip_chain")
+        }?
+        Result.Ok(Bc1Texture { handle: native, w: width, h: height, levels })
+    }
+
+    /// Replace one entire mip from its packed 8-byte 4×4 BC1 blocks, row
+    /// by row from the top. Upload all levels you intend to sample. The
+    /// last block in a row or column may cover part of the logical level.
+    #[track_caller]
+    fn update_bc1_mip(&self, texture: &Bc1Texture, level: u32, bytes: [u8]): Result<(), GpuError> {
+        if bytes.is_empty() {
+            return Result.Err(invalid("Device.update_bc1_mip", "empty BC1 upload"))
+        }
+        let status = unsafe {
+            ffi.cgp_upload_bc1_mip(self.handle.ptr, texture.handle.ptr, level, (&bytes[0]) as CPtr<u8>, bytes.len())
+        }
+        checked(status, "Device.update_bc1_mip")
+    }
+}

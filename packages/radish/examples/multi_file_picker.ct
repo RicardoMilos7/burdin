@@ -1,0 +1,170 @@
+//! Multi-select chooser showing owned paths. The app never opens the files.
+use std.env
+
+use window.{BackendKind, NativeFileFilter}
+
+use radish.{
+    App,
+    DesktopAction,
+    Element,
+    FileFilter,
+    FileSelectionResult,
+    NativeRunner,
+    Program,
+    RenderMode,
+    Runner,
+    button,
+    choose_files_filtered,
+    column_of,
+    scroll,
+    text,
+}
+
+enum Message : Clone {
+    Choose,
+    Started,
+    Reply(u32, FileSelectionResult),
+}
+
+struct Picker {
+    ticket: u32,
+    start: bool,
+    waiting: bool,
+    status: String,
+    paths: List<String>,
+}
+
+Picker {
+    fn new(): Picker {
+        Picker {
+            ticket: 0,
+            start: false,
+            waiting: false,
+            status: "No selection".to_string(),
+            paths: List<String>.new(),
+        }
+    }
+}
+
+Picker : App<Message> {
+    fn view(&self): Element<Message> {
+        let mut rows = List<Element<Message>>.new()
+        let choose = button("Choose files…").on_press(Message.Choose)
+        rows.push(if self.waiting { choose.disabled() } else { choose })
+        rows.push(text<Message>(self.status.as_str()))
+        for i in 0..self.paths.len() {
+            rows.push(text<Message>(self.paths[i].as_str()).allow_selection())
+        }
+        scroll(column_of(rows).spacing(8.0).padding(12.0))
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Choose => {
+                if !self.waiting {
+                    self.ticket = self.ticket.wrapping_add(1)
+                    self.start = true
+                    self.waiting = true
+                    self.status = "Waiting for the chooser".to_string()
+                }
+            }
+            Message.Started => self.start = false,
+            Message.Reply(ticket, answer) => {
+                if !self.waiting || ticket != self.ticket {
+                    return
+                }
+                self.waiting = false
+                self.start = false
+                self.status = match answer {
+                    FileSelectionResult.Selected(paths) => {
+                        let count = paths.len()
+                        self.paths = paths
+                        format("Selected {count} paths; no files opened")
+                    }
+                    FileSelectionResult.Cancelled => "Cancelled; previous selection kept".to_string(),
+                    FileSelectionResult.Failed(reason) => format("Chooser error: {reason}"),
+                }
+            }
+        }
+    }
+}
+
+fn service(action: DesktopAction): Option<Message> {
+    match action {
+        DesktopAction.FileSelection(ticket, result) => Option.Some(Message.Reply(ticket, result)),
+        _ => Option.None,
+    }
+}
+
+fn run_native(backend: BackendKind): Result<()> {
+    let filters = [
+        NativeFileFilter.new("Text and Carrot files", "ct;md;txt")?,
+        NativeFileFilter.new("All files", "*")?,
+    ]
+    let program = Program<Picker, Message>.new(Picker.new(), 550.0, 290.0)
+    let mut runner = NativeRunner<Picker, Message>.open(
+        program,
+        "Choose multiple files",
+        backend,
+        RenderMode.Software,
+    )?
+    runner.on_service(service)
+    while runner.step()? {
+        if runner.program.model.start {
+            let ticket = runner.program.model.ticket
+            runner.program.send(Message.Started)
+            if let Result.Err(reason) = runner.choose_files(ticket, filters[0..2]) {
+                runner.program.send(Message.Reply(ticket, FileSelectionResult.Failed(format("{reason}"))))
+            }
+        }
+    }
+    Result.Ok(())
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() > 1 {
+        return match args[1].as_str() {
+            "x11" => run_native(BackendKind.X11),
+            "wayland" => run_native(BackendKind.Wayland),
+            "win32" => run_native(BackendKind.Win32),
+            "cocoa" => run_native(BackendKind.Cocoa),
+            _ => {
+                println(
+                    "Choose multiple paths; no files are read. Optional native backend: x11, wayland, win32, cocoa.",
+                )
+                Result.Ok(())
+            }
+        }
+    }
+    let filters = [
+        FileFilter.new("Text and Carrot files", "ct;md;txt").unwrap(),
+        FileFilter.new("All files", "*").unwrap(),
+    ]
+    let program = Program<Picker, Message>.new(Picker.new(), 550.0, 290.0)
+    let mut runner = Runner<Picker, Message>.open(program, "Choose multiple files")?
+    runner.on_service(service)
+    while runner.step()? {
+        if runner.program.model.start {
+            let ticket = runner.program.model.ticket
+            runner.program.send(Message.Started)
+            if let Result.Err(reason) = choose_files_filtered(runner.desktop(), ticket, filters[0..2]) {
+                runner.program.send(Message.Reply(ticket, FileSelectionResult.Failed(format("{reason}"))))
+            }
+        }
+    }
+    Result.Ok(())
+}
+
+test "multi-file chooser ignores stale replies and preserves the previous selection on cancellation" {
+    let mut picker = Picker.new()
+    picker.update(Message.Choose)
+    let paths = List<String>.from(["one.ct".to_string(), "line\\nbreak.md".to_string()])
+    picker.update(service(DesktopAction.FileSelection(0, FileSelectionResult.Selected(paths.clone()))).unwrap())
+    assert(picker.waiting && picker.paths.is_empty())?
+    picker.update(service(DesktopAction.FileSelection(1, FileSelectionResult.Selected(paths.clone()))).unwrap())
+    assert(!picker.waiting && picker.paths == paths)?
+    picker.update(Message.Choose)
+    picker.update(service(DesktopAction.FileSelection(2, FileSelectionResult.Cancelled)).unwrap())
+    assert(!picker.waiting && picker.paths == paths)?
+}

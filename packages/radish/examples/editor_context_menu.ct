@@ -1,0 +1,92 @@
+//! The native editor menu can be inspected with mouse, keyboard or a screen reader.
+//! --capture feeds only headless input and never uses the system clipboard.
+use std.env
+
+use images
+
+use radish.{
+    App,
+    Driver,
+    DriverOptions,
+    Element,
+    Input,
+    Key,
+    Modifiers,
+    Role,
+    RunOptions,
+    Style,
+    Theme,
+    column,
+    text,
+    text_input,
+}
+
+struct Document {
+    value: String,
+}
+
+Document {
+    fn new(): Document {
+        Document { value: "Radish planting notes".to_string() }
+    }
+}
+
+Document : App<String> {
+    fn view(&self): Element<String> {
+        column([
+            text<String>("RADISH / DOCUMENTS").styled(Style.new().foreground(0x9b2947ff).font_size(12.0)),
+            text<String>("Edit the document title").styled(Style.new().foreground(0x482337ff).font_size(20.0)),
+            text_input<String>(self.value.as_str(), "Title")
+                .key("title")
+                .named("Document title")
+                .styled(Style.new().background(0xfffaffff))
+                .width(410.0)
+                .height(36.0)
+                .on_input(|value| value),
+            text<String>("Right-click or press the Menu key.").styled(
+                Style.new().foreground(0x7d3855ff).font_size(12.0),
+            ),
+        ]).padding(18.0).spacing(10.0)
+    }
+    fn update(&mut self, value: String) {
+        self.value = value
+    }
+}
+
+fn theme(): Theme {
+    let mut theme = Theme.light()
+    theme.background = 0xfff1f5ff
+    theme.surface = 0xfffaffff
+    theme.text = 0x482337ff
+    theme.border = 0xe7bdd1ff
+    theme.accent = 0xb63259ff
+    theme.hover = 0x9b2947ff
+    theme.focus = 0xe899afff
+    theme
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() > 1 && args[1].as_str() == "--help" {
+        println("editor_context_menu [--capture OUTPUT.png]")
+        return Result.Ok(())
+    }
+    if args.len() == 3 && args[1].as_str() == "--capture" {
+        let mut options = DriverOptions.new()
+        options.theme = theme()
+        options.scale = 2.0
+        let mut driver = Driver<Document, String>.with_options(Document.new(), 450.0, 266.0, options)
+        let field = driver.find_key("title").unwrap()
+        assert(driver.focus_id(field))
+        let mut ctrl = Modifiers.none()
+        ctrl.ctrl = true
+        let _ = driver.press(Key.Letter('a'), ctrl)
+        let _ = driver.press(Key.Letter('c'), ctrl)
+        let area = driver.bounds(field).unwrap()
+        let _ = driver.input(Input.ContextMenu(area.x + 212.0, area.y + 24.0))
+        assert(driver.find_role(Role.MenuItem, "Copy").is_some())
+        images.save(&driver.screenshot().unwrap(), args[2].as_str())?
+        return Result.Ok(())
+    }
+    RunOptions<Document, String>.new("Radish editor").logical_size(450, 266).theme(theme()).open(Document.new())?.run()
+}

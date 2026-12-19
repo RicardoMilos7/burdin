@@ -1,0 +1,299 @@
+//! The retained semantic projection and action routes can be tested without a desktop.
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
+priv use render_canvas.{Widget, WidgetInfo, WidgetState, custom, custom_local}
+priv use render_list.DisplayList
+priv use retained.Tree
+priv use tree.{Element, Limits, Rect, stack, text}
+priv use widgets.dialog
+
+priv struct Control {
+    role: Role,
+    checked: bool,
+    activate: bool,
+    adjust: bool,
+    set_number: bool,
+    focus: bool,
+    current: f64,
+    minimum: f64,
+    maximum: f64,
+    step: f64,
+    name: String,
+    status: String,
+}
+
+priv enum Message : Copy, Clone, Eq, Debug {
+    Activated,
+    Parent,
+    KeyHandled,
+    Value(f64),
+    LocalValue(f64),
+}
+
+Control : Widget<Message> {
+    fn measure(&self, _limits: Limits): (f64, f64) {
+        (80.0, 24.0)
+    }
+    fn layout(&self, available: Rect): Rect {
+        available
+    }
+    fn paint(&self, _frame: &mut DisplayList, _area: Rect, _state: WidgetState) {}
+    fn event(&self, input: Input): Option<Message> {
+        match input {
+            Input.Activate if self.activate => Option.Some(Message.Activated),
+            // Deliberately handle this even when its capabilities are off. The
+            // projection must reject unsupported actions before invoking it.
+            Input.SetNumber(value) => Option.Some(Message.Value(value)),
+            Input.KeyDown(Key.Right, _) => Option.Some(Message.KeyHandled),
+            _ => Option.None,
+        }
+    }
+    fn event_local(&self, input: Input, area: Rect): Option<Message> {
+        if let Input.SetNumber(value) = input {
+            assert_eq(area.x, 0.0)
+            assert_eq(area.y, 0.0)
+            assert_eq(area.width, 80.0)
+            return Option.Some(Message.LocalValue(value))
+        }
+        self.event(input)
+    }
+    fn accessibility(&self): WidgetInfo {
+        let mut info = WidgetInfo.new(self.name.as_str())
+        info.role = self.role
+        info.focusable = self.focus
+        info.can_activate = self.activate
+        info.can_adjust = self.adjust
+        info.can_set_number = self.set_number
+        info.description = "Custom control help".to_string()
+        if self.role == Role.Checkbox || self.role == Role.Switch {
+            info.checked = Option.Some(self.checked)
+        }
+        if self.role == Role.Tab {
+            info.selected = Option.Some(self.checked)
+        }
+        if self.role == Role.Slider {
+            info = info.numeric_range(self.current, self.minimum, self.maximum, self.step)
+        }
+        if !self.status.is_empty() {
+            info.value = self.status.clone()
+            info.live = true
+        }
+        info
+    }
+}
+
+priv fn control(role: Role): Control {
+    Control {
+        role,
+        checked: false,
+        activate: false,
+        adjust: false,
+        set_number: false,
+        focus: true,
+        current: 20.0,
+        minimum: 10.0,
+        maximum: 110.0,
+        step: 5.0,
+        name: "Widget".to_string(),
+        status: String.new(),
+    }
+}
+
+priv fn limits(): Limits {
+    Limits.new(0.0, 0.0, 80.0, 24.0)
+}
+
+priv fn view(widget: Control): Element<Message> {
+    custom<Control, Message>(widget, limits()).key("control")
+}
+
+priv fn id(scene: &Tree<Message>): usize {
+    scene.nodes[scene.find_key("control").unwrap()].id
+}
+
+test "custom access does not infer activation from focus or bubble a rejected assistive action" {
+    let mut scene = Tree<Message>.new(120.0, 40.0)
+    scene.rebuild(stack([view(control(Role.Group)).at(8.0, 5.0)]).named("Parent").on_press(Message.Parent))
+    let widget = id(&scene)
+    let snap = accessibility(&scene)
+    let node = snap.get(widget).unwrap()
+    assert(node.can_focus && !node.can_activate && !node.can_adjust && !node.can_set_number)?
+    assert_eq(node.role, Role.Group)?
+    assert_eq(node.name.as_str(), "Widget")?
+    assert_eq(node.description.as_str(), "Custom control help")?
+    assert(check_accessibility(&scene).is_ok())?
+    assert(access_action(&mut scene, widget, AccessAction.Activate).is_none())?
+    assert(access_action(&mut scene, widget, AccessAction.Increment).is_none())?
+    assert_eq(scene.focus_id, 0)?
+    let _ = access_action(&mut scene, widget, AccessAction.Focus)
+    assert_eq(scene.focus_id, widget)?
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Right, Modifiers.none())), Option.Some(Message.KeyHandled))?
+    assert(scene.dispatch(Input.SetNumber(40.0)).is_none())?
+    // Legacy user-input bubbling still works; only targeted assistive actions are fenced.
+    assert_eq(scene.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())), Option.Some(Message.Parent))?
+}
+
+test "custom access projects button toggle checkbox and selected state explicitly" {
+    for role in [Role.Button, Role.Switch, Role.Checkbox, Role.Tab] {
+        for checked in [false, true] {
+            let mut item = control(role)
+            item.activate = true
+            item.checked = checked
+            let mut scene = Tree<Message>.new(120.0, 40.0)
+            scene.rebuild(view(item))
+            let widget = id(&scene)
+            let snap = accessibility(&scene)
+            let node = snap.get(widget).unwrap()
+            assert_eq(node.role, role)?
+            assert(node.can_activate && node.can_focus)?
+            assert_eq(
+                node.checked,
+                if role == Role.Checkbox || role == Role.Switch { Option.Some(checked) } else { Option.None },
+            )?
+            assert_eq(node.selected, if role == Role.Tab { Option.Some(checked) } else { Option.None })?
+            assert_eq(access_action(&mut scene, widget, AccessAction.Activate), Option.Some(Message.Activated))?
+            assert(access_action(&mut scene, widget, AccessAction.Decrement).is_none())?
+        }
+    }
+    let mut scene = Tree<Message>.new(120.0, 40.0)
+    scene.rebuild(view(control(Role.Button)).on_press(Message.Activated))
+    let widget = id(&scene)
+    assert(accessibility(&scene).get(widget).unwrap().can_activate)?
+    assert_eq(access_action(&mut scene, widget, AccessAction.Activate), Option.Some(Message.Activated))?
+}
+
+test "custom access numeric capabilities respect declared units and routed local bounds" {
+    for adjust in [false, true] {
+        for set_number in [false, true] {
+            let mut item = control(Role.Slider)
+            item.adjust = adjust
+            item.set_number = set_number
+            let mut scene = Tree<Message>.new(120.0, 40.0)
+            scene.rebuild(stack([custom_local<Control, Message>(item, limits()).at(10.0, 4.0).key("control")]))
+            let widget = id(&scene)
+            let snap = accessibility(&scene)
+            let node = snap.get(widget).unwrap()
+            assert_eq(node.role, Role.Slider)?
+            assert_eq(node.number, Option.Some(20.0))?
+            assert_eq(node.minimum, Option.Some(10.0))?
+            assert_eq(node.maximum, Option.Some(110.0))?
+            assert_eq(node.step, Option.Some(5.0))?
+            assert(!node.can_activate && node.can_focus)?
+            assert_eq(node.can_adjust, adjust)?
+            assert_eq(node.can_set_number, set_number)?
+            assert_eq(
+                access_action(&mut scene, widget, AccessAction.Increment),
+                if adjust { Option.Some(Message.LocalValue(25.0)) } else { Option.None },
+            )?
+            assert_eq(
+                access_action(&mut scene, widget, AccessAction.Decrement),
+                if adjust { Option.Some(Message.LocalValue(15.0)) } else { Option.None },
+            )?
+            assert_eq(
+                access_action(&mut scene, widget, AccessAction.SetNumber(900.0)),
+                if set_number { Option.Some(Message.LocalValue(110.0)) } else { Option.None },
+            )?
+            assert_eq(
+                access_action(&mut scene, widget, AccessAction.SetNumber(-900.0)),
+                if set_number { Option.Some(Message.LocalValue(10.0)) } else { Option.None },
+            )?
+            assert(access_action(&mut scene, widget, AccessAction.SetNumber(f64.NAN)).is_none())?
+            assert(access_action(&mut scene, widget, AccessAction.SetNumber(f64.INFINITY)).is_none())?
+            assert(access_action(&mut scene, widget, AccessAction.SetText("4".to_string())).is_none())?
+            assert_eq(scene.focus_id, 0)?
+            assert_eq(accessibility(&scene).get(widget).unwrap().number, Option.Some(20.0))?
+        }
+    }
+}
+
+test "custom access range clamps its input and discards malformed metadata or unavailable actions" {
+    let mut scene = Tree<Message>.new(120.0, 40.0)
+    for condition in 0..5 {
+        let mut item = control(Role.Slider)
+        item.adjust = true
+        item.set_number = true
+        match condition {
+            0 => { item.minimum = 120.0 }
+            1 => { item.minimum = f64.NAN }
+            2 => { item.step = 0.0 }
+            3 => { item.maximum = f64.INFINITY }
+            _ => { item.current = f64.NAN }
+        }
+        scene.rebuild(view(item))
+        let widget = id(&scene)
+        let snap = accessibility(&scene)
+        let node = snap.get(widget).unwrap()
+        assert(node.number.is_none() && node.minimum.is_none() && node.maximum.is_none() && node.step.is_none())?
+        assert(!node.can_adjust && !node.can_set_number)?
+        assert(access_action(&mut scene, widget, AccessAction.SetNumber(70.0)).is_none())?
+        assert(access_action(&mut scene, widget, AccessAction.Increment).is_none())?
+    }
+    let mut item = control(Role.Slider)
+    item.current = 500.0
+    item.adjust = true
+    item.set_number = true
+    scene.rebuild(view(item))
+    let widget = id(&scene)
+    assert_eq(accessibility(&scene).get(widget).unwrap().number, Option.Some(110.0))?
+    assert_eq(access_action(&mut scene, widget, AccessAction.Increment), Option.Some(Message.Value(110.0)))?
+
+    let mut item = control(Role.Slider)
+    item.adjust = true
+    item.set_number = true
+    scene.rebuild(stack([view(item)]).disabled())
+    let current = id(&scene)
+    let snap = accessibility(&scene)
+    let node = snap.get(current).unwrap()
+    assert(!node.enabled && !node.can_focus && !node.can_adjust && !node.can_set_number)?
+    assert_eq(node.number, Option.Some(20.0))?
+    assert(access_action(&mut scene, current, AccessAction.Increment).is_none())?
+    assert(access_action(&mut scene, current, AccessAction.SetNumber(30.0)).is_none())?
+    assert(access_action(&mut scene, widget, AccessAction.Increment).is_none())?
+}
+
+test "custom access live values announce changes without pretending to be names" {
+    let mut scene = Tree<Message>.new(120.0, 40.0)
+    let mut item = control(Role.Label)
+    item.name = "Job status".to_string()
+    item.status = "Waiting".to_string()
+    item.focus = false
+    scene.rebuild(view(item))
+    let first = accessibility(&scene)
+    let widget = id(&scene)
+    let n = first.get(widget).unwrap()
+    assert(n.live && !n.can_focus && !n.can_activate)?
+    assert_eq(n.value.as_str(), "Waiting")?
+    let mut item = control(Role.Label)
+    item.name = "Job status".to_string()
+    item.status = "Complete".to_string()
+    item.focus = false
+    scene.rebuild(view(item))
+    let next = accessibility(&scene)
+    assert_eq(next.announcements(&first), List<String>.from(["Complete".to_string()]))?
+    assert(next.announcements(&next).is_empty())?
+    let mut unnamed = control(Role.Button)
+    unnamed.name.clear()
+    unnamed.status = "37".to_string()
+    scene.rebuild(view(unnamed))
+    assert(check_accessibility(&scene).is_err())?
+}
+
+test "custom access routes mapped messages and rejects a background widget under a modal" {
+    let mut item = control(Role.Slider)
+    item.adjust = true
+    item.set_number = true
+    let mut mapped = Tree<f64>.new(120.0, 40.0)
+    mapped.rebuild(view(item).map<f64>(|msg| match msg {
+            Message.Value(value) => value,
+            _ => 0.0,
+        }))
+    let mapped_id = mapped.nodes[0].id
+    assert_eq(access_action(&mut mapped, mapped_id, AccessAction.SetNumber(73.5)), Option.Some(73.5))?
+    let mut item = control(Role.Button)
+    item.activate = true
+    let mut scene = Tree<Message>.new(320.0, 140.0)
+    scene.rebuild(stack([view(item), dialog("Modal", text<Message>("Content"), Message.Parent).at(8.0, 8.0)]))
+    let background = id(&scene)
+    assert(accessibility(&scene).get(background).is_none())?
+    assert(access_action(&mut scene, background, AccessAction.Activate).is_none())?
+}

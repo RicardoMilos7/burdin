@@ -1,0 +1,94 @@
+//! Independent sharpness and placement checks for already rasterized UI glyphs.
+priv use fonts.Font
+priv use graphics.{Image, compare_images}
+
+priv use render_cpu.Software
+priv use render_list.DisplayList
+priv use render_text.{TextAtlas, TextPositioning}
+
+priv fn scene(atlas: &mut TextAtlas, text: str, offset: f64, scale: f64, start: f64): DisplayList {
+    let mut list = DisplayList.new(256, 64, 0)
+    list.translate(offset, 0.0)
+    list.scale(scale)
+    let width = atlas.text(&mut list, text, start / scale, 48.0 / scale, 24.0 / scale, 0xffffffff)
+    assert_eq(width, Font.fallback(24.0).shape(text).width / scale)
+    list
+}
+
+priv fn pixels(list: DisplayList): Image {
+    let mut cpu = Software.new()
+    cpu.paint(list)
+    cpu.image().unwrap()
+}
+
+priv fn coverage(image: &Image): (usize, usize, u64) {
+    let mut ink: usize = 0
+    let mut core: usize = 0
+    let mut total: u64 = 0
+    let mut i: usize = 3
+    while i < image.data.len() {
+        let alpha = image.data[i]
+        if alpha > 0 {
+            ink += 1
+        }
+        if alpha >= 250 {
+            core += 1
+        }
+        total += alpha as u64
+        i += 4
+    }
+    (ink, core, total)
+}
+
+test "default horizontal text snaps all quarter origins without losing master mask contrast" {
+    let mut atlas = TextAtlas.new()
+    assert_eq(atlas.text_positioning(), TextPositioning.Snap)?
+    let original = pixels(scene(&mut atlas, "HAMBURGEFONTS", 0.0, 1.0, 20.0))
+    let reference = coverage(&original)
+    assert(reference.0 > 0 && reference.1 > 0)?
+    // Nearest physical pixel with ties toward +infinity, independent of sign.
+    let expected: [i32; 17] = [-2, -2, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2]
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for i in 0..17 {
+            let offset = (i as f64 - 8.0) / 4.0
+            let actual = pixels(scene(&mut atlas, "HAMBURGEFONTS", offset, scale, 20.0))
+            let literal = pixels(scene(&mut atlas, "HAMBURGEFONTS", expected[i as usize] as f64, 1.0, 20.0))
+            assert(compare_images(&actual, &literal, 0).matches())?
+            assert_eq(coverage(&actual), reference)?
+        }
+    }
+    // All four scales request the same exact 24px master, and no phase duplicates.
+    assert_eq(atlas.glyphs(), 13)?
+}
+
+test "negative clipped physical origins use the same snap rule after transforms" {
+    let mut atlas = TextAtlas.new()
+    let expected: [i32; 9] = [-1, -1, 0, 0, 0, 0, 1, 1, 1]
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for i in 0..9 {
+            let offset = (i as f64 - 4.0) / 4.0
+            let actual = pixels(scene(&mut atlas, "K", offset, scale, 0.0))
+            let literal = pixels(scene(&mut atlas, "K", expected[i as usize] as f64, 1.0, 0.0))
+            assert(compare_images(&actual, &literal, 0).matches())?
+        }
+    }
+    assert_eq(atlas.glyphs(), 1)?
+}
+
+test "legacy horizontal interpolation is explicit and changing it preserves retained frame pixels" {
+    let mut atlas = TextAtlas.new()
+    assert(!atlas.set_text_positioning(TextPositioning.Snap))?
+    let retained = scene(&mut atlas, "HAMBURGEFONTS", 0.25, 1.0, 20.0)
+    let sharp = pixels(retained.clone())
+    let before = coverage(&sharp)
+    assert(atlas.set_text_positioning(TextPositioning.QuarterCoverage))?
+    assert_eq(atlas.glyphs(), 0)?
+    let soft = pixels(scene(&mut atlas, "HAMBURGEFONTS", 0.25, 1.0, 20.0))
+    let after = coverage(&soft)
+    assert(after.0 > before.0 && after.1 < before.1)?
+    assert(compare_images(&pixels(retained), &sharp, 0).matches())?
+    assert(!atlas.set_text_positioning(TextPositioning.QuarterCoverage))?
+    assert(atlas.set_text_positioning(TextPositioning.Snap))?
+    let restored = pixels(scene(&mut atlas, "HAMBURGEFONTS", 0.25, 1.0, 20.0))
+    assert(compare_images(&restored, &sharp, 0).matches())?
+}

@@ -1,0 +1,189 @@
+priv use std.atomic.AtomicI32
+priv use unicode
+
+priv use datetime.Date
+
+priv use data_table.{DataTable, TableColumn, TableEvent, TableRow, TableSortColumn, TableSortKey}
+priv use platform_access.{Role, accessibility}
+priv use retained.Tree
+
+priv fn records(): DataTable {
+    DataTable.new(List<TableColumn>.from([TableColumn.new("Value", 92.0)]), 120.0)
+}
+
+priv fn number(value: str): TableSortKey {
+    if let Result.Ok(n) = i64.parse(value) {
+        TableSortKey.Integer(n)
+    } else {
+        TableSortKey.Missing
+    }
+}
+
+priv fn day(value: str): TableSortKey {
+    if let Result.Ok(date) = Date.parse(value) {
+        TableSortKey.Integer((date.year as i64) * 10000 + (date.month as i64) * 100 + (date.day as i64))
+    } else {
+        TableSortKey.Missing
+    }
+}
+
+priv fn row_names(table: &DataTable): String {
+    let mut list = String.new()
+    for i in 0..table.visible_len() {
+        if i > 0 {
+            list.push_str(",")
+        }
+        list.push_str(table.row(i).unwrap().key.as_str())
+    }
+    list
+}
+
+test "typed table sort preserves stable ties and missing rows in both directions" {
+    let mut table = records()
+    assert(table.push(TableRow.new("big", ["1200"])))?
+    assert(table.push(TableRow.new("first", ["18"])))?
+    assert(table.push(TableRow.new("second", ["018"])))?
+    assert(table.push(TableRow.new("missing", ["none"])))?
+    assert(table.push(TableRow.new("middle", ["75"])))?
+    assert(table.set_sort_key(0, number))?
+    assert(table.sort(0, false))?
+    assert_eq(row_names(&table), "first,second,middle,big,missing".to_string())?
+    assert(table.sort(0, true))?
+    assert_eq(row_names(&table), "big,middle,first,second,missing".to_string())?
+    assert(table.clear_sort_key(0))?
+    assert_eq(row_names(&table), "missing,middle,first,big,second".to_string())?
+    assert(!table.clear_sort_key(0))?
+}
+
+test "typed table date and Unicode fold sort keys need not match visible strings" {
+    let mut table = records()
+    assert(table.set_sort_key(0, day))?
+    assert(table.push(TableRow.new("feb", ["2026-02-01"])))?
+    assert(table.push(TableRow.new("jan", ["20260101"])))?
+    assert(table.push(TableRow.new("bad", ["2026-02-31"])))?
+    assert(table.sort(0, false))?
+    assert_eq(row_names(&table), "jan,feb,bad".to_string())?
+
+    let mut names = records()
+    assert(names.set_sort_key(0, |value: str| TableSortKey.Text(unicode.case_fold(value))))?
+    assert(names.push(TableRow.new("street", ["Straße"])))?
+    assert(names.push(TableRow.new("street-tie", ["STRASSE"])))?
+    assert(names.push(TableRow.new("apple", ["apples"])))?
+    assert(names.sort(0, false))?
+    assert_eq(row_names(&names), "apple,street,street-tie".to_string())?
+}
+
+test "typed table sort remains coherent after append replace delete and edit" {
+    let mut table = records()
+    assert(table.set_sort_key(0, number))?
+    assert(table.push(TableRow.new("a", ["20"])))?
+    assert(table.push(TableRow.new("b", ["10"])))?
+    assert(table.push(TableRow.new("c", ["30"])))?
+    assert(table.sort(0, false))?
+    let id = table.source_id("a").unwrap()
+    assert(table.update(TableEvent.Edit(id, 0)))?
+    assert(table.push(TableRow.new("d", ["020"])))?
+    assert_eq(row_names(&table), "b,a,d,c".to_string())?
+    assert(table.remove_row("b"))?
+    assert(table.replace_row(TableRow.new("a", ["50"])))?
+    assert_eq(row_names(&table), "d,c,a".to_string())?
+    assert_eq(table.selected().unwrap().key.as_str(), "a")?
+    assert(table.editing())?
+    assert(table.update(TableEvent.Input("5".to_string())))?
+    assert(table.update(TableEvent.Commit))?
+    assert_eq(row_names(&table), "a,d,c".to_string())?
+    assert_eq(table.source_id("a"), Option.Some(id))?
+    assert_eq(table.row_by_source_id(id).unwrap().cells[0].as_str(), "5")?
+}
+
+test "table multi sort caches typed ties across filter append replace edit and removal" {
+    let mut table = DataTable.new(List<TableColumn>.from([
+            TableColumn.new("Group", 100.0),
+            TableColumn.new("Units", 100.0),
+            TableColumn.new("Show", 80.0),
+        ]), 112.0)
+    let parsed = Shared.new(AtomicI32.new(0))
+    let count = parsed.clone()
+    assert(table.set_sort_key(1, |value: str| {
+            let _ = count.get().fetch_add(1)
+            number(value)
+        }))?
+    assert(table.push(TableRow.new("red", ["Root", "9", "yes"])))?
+    assert(table.push(TableRow.new("leaf", ["Leaf", "99", "yes"])))?
+    assert(table.push(TableRow.new("tie", ["Root", "09", "yes"])))?
+    assert(table.push(TableRow.new("crate", ["Root", "12", "no"])))?
+    assert(table.push(TableRow.new("empty", ["Root", "n/a", "yes"])))?
+    let filtered = Shared.new(AtomicI32.new(0))
+    let checks = filtered.clone()
+    table.set_row_filter(|row: &TableRow| {
+        let _ = checks.get().fetch_add(1)
+        row.cells[2].as_str() == "yes"
+    })
+    let tie = table.source_id("tie").unwrap()
+    assert(table.update(TableEvent.Select(tie, 1)))?
+    let order = [
+        TableSortColumn { column: 0, descending: false },
+        TableSortColumn { column: 1, descending: true },
+    ]
+    assert(table.sort_columns(order[0..2]))?
+    assert_eq(row_names(&table).as_str(), "leaf,red,tie,empty")?
+    assert_eq(parsed.get().load(), 5)?
+    assert_eq(filtered.get().load(), 5)?
+    assert_eq(table.selected().unwrap().key.as_str(), "tie")?
+    assert(table.push(TableRow.new("late", ["Root", "9", "yes"])))?
+    assert_eq(row_names(&table).as_str(), "leaf,red,tie,late,empty")?
+    assert(table.replace_row(TableRow.new("crate", ["Root", "12", "yes"])))?
+    assert_eq(parsed.get().load(), 6)?
+    assert_eq(row_names(&table).as_str(), "leaf,crate,red,tie,late,empty")?
+    assert(table.replace_row(TableRow.new("red", ["Root", "15", "yes"])))?
+    assert(table.remove_row("leaf"))?
+    assert_eq(row_names(&table).as_str(), "red,crate,tie,late,empty")?
+    assert(table.update(TableEvent.Edit(tie, 1)))?
+    assert(table.update(TableEvent.Input("25".to_string())))?
+    assert(table.update(TableEvent.Commit))?
+    assert_eq(row_names(&table).as_str(), "tie,red,crate,late,empty")?
+    assert_eq(table.source_id("tie"), Option.Some(tie))?
+    assert_eq(table.row_by_source_id(tie).unwrap().cells[1].as_str(), "25")?
+    assert_eq(parsed.get().load(), 8)?
+    assert_eq(filtered.get().load(), 9)?
+    assert(table.clear_sort_key(1))?
+    assert_eq(row_names(&table).as_str(), "empty,late,tie,red,crate")?
+    assert(table.set_sort_key(1, number))?
+    assert_eq(row_names(&table).as_str(), "tie,red,crate,late,empty")?
+    assert_eq(filtered.get().load(), 9)?
+}
+
+priv fn header_named(table: &DataTable, expected: str): bool {
+    let mut tree = Tree<TableEvent>.new(280.0, 120.0)
+    tree.rebuild(table.view(|event: TableEvent| event))
+    tree.layout()
+    let snapshot = accessibility(&tree)
+    snapshot.nodes.iter().any(|node| node.role == Role.ColumnHeader && node.name.as_str() == expected)
+}
+
+test "table multi sort labels rank and rejects unavailable columns without changing legacy sort" {
+    let mut passive = TableColumn.new("Notes", 80.0)
+    passive.sortable = false
+    let columns = List<TableColumn>.from([TableColumn.new("Group", 100.0), TableColumn.new("Units", 100.0), passive])
+    let mut table = DataTable.new(columns, 84.0)
+    assert(table.push(TableRow.new("one", ["Root", "9", "a"])))?
+    assert(table.push(TableRow.new("two", ["Root", "2", "b"])))?
+    let primary = TableSortColumn { column: 0, descending: false }
+    let other = TableSortColumn { column: 1, descending: true }
+    let order = [primary, other]
+    assert(table.sort_columns(order[0..2]))?
+    assert(header_named(&table, "Group, sorted ascending, sort priority 1"))?
+    assert(header_named(&table, "Units, sorted descending, sort priority 2"))?
+    let duplicate = [primary, primary]
+    let unsortable = [primary, TableSortColumn { column: 2, descending: false }]
+    let missing = [primary, TableSortColumn { column: 3, descending: false }]
+    assert(!table.sort_columns(duplicate[0..2]))?
+    assert(!table.sort_columns(unsortable[0..2]))?
+    assert(!table.sort_columns(missing[0..2]))?
+    assert_eq(row_names(&table).as_str(), "one,two")?
+    assert(header_named(&table, "Units, sorted descending, sort priority 2"))?
+    assert(table.update(TableEvent.Sort(1)))?
+    assert_eq(row_names(&table).as_str(), "two,one")?
+    assert(header_named(&table, "Units, sorted ascending"))?
+    assert(header_named(&table, "Group"))?
+}

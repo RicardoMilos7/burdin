@@ -5,6 +5,7 @@ priv use std.sync.Shared
 priv use editor_widget.text_input
 priv use events.{Input, Key}
 priv use tree.{Element, Kind, Semantic, button, text}
+priv use ui_locale.{UiLocale, UiText}
 
 /// Invalid configuration, external value or editable draft.
 enum SpinError : Copy, Clone, Eq, Debug {
@@ -153,7 +154,8 @@ SpinBox {
     }
 
     /// Return a value only on an actual committed change. Enter accepts a
-    /// valid draft, Escape restores the previous value, blur preserves text.
+    /// valid draft, Escape restores the previous value, blur preserves the exact
+    /// uncommitted draft (valid or invalid) without changing the committed value.
     /// Invalid typing or paste is visible but never changes the committed value.
     fn update(&mut self, event: SpinEvent): Option<i64> {
         if !self.enabled {
@@ -214,13 +216,32 @@ SpinBox {
 
     /// One keyboard tab stop and one spinbutton semantic node. Buttons also
     /// expose individual pointer/assistive actions. Preserve Home/End caret
-    /// movement while editing and leave modified shortcuts to the editor.
+    /// movement in the focused field, even when its draft equals the committed
+    /// value. Leave modified shortcuts to the editor too.
     fn view<M>(&self, width: f64, wrap: Fn(SpinEvent): M): Element<M> {
+        self.view_localized(width, &UiLocale.english(), wrap)
+    }
+
+    /// Use locale overrides for the step actions and invalid-draft text.
+    /// The caller's field name, keyed editor, button order, and integer
+    /// parsing/formatting are unchanged. Untranslated entries use English.
+    ///
+    /// ```
+    /// use radish.{SpinBox, SpinEvent, Tree, UiLocale, UiText, accessibility}
+    /// let quantity = SpinBox.new("Cantidad", 2, 0, 10).unwrap()
+    /// let mut locale = UiLocale.english()
+    /// assert(locale.set(UiText.SpinIncrease, r"{title}, aumentar"))
+    /// let mut tree = Tree<SpinEvent>.new(180.0, 32.0)
+    /// tree.rebuild(quantity.view_localized(180.0, &locale, |event| event))
+    /// let plus = tree.find_key("increase").unwrap()
+    /// let report = accessibility(&tree)
+    /// assert_eq(report.get(tree.nodes[plus].id).unwrap().name.as_str(), "Cantidad, aumentar")
+    /// ```
+    fn view_localized<M>(&self, width: f64, locale: &UiLocale, wrap: Fn(SpinEvent): M): Element<M> {
         let w = if width.is_finite() { width.max(132.0) } else { 180.0 }
         let title = self.label.as_str()
         let up = self.can_increment()
         let down = self.can_decrement()
-        let editing = self.edited
         let valid = self.parsed.is_ok()
         let alert = if valid { 0.0 } else { 20.0 }
         let route = Shared.new(wrap)
@@ -233,7 +254,7 @@ SpinBox {
             button("-")
                 .on_press(dispatch(SpinEvent.Decrement))
                 .key("decrease")
-                .named("Decrease {title}")
+                .named(locale.text(UiText.SpinDecrease).replace(r"{title}", title).as_str())
                 .tab_stop(false)
                 .disabled(!down)
                 .width(32.0)
@@ -280,29 +301,26 @@ SpinBox {
                     if key == Key.PageDown {
                         return Option.Some(send(SpinEvent.PageDown))
                     }
-                    if key == Key.Home && !editing && down {
-                        return Option.Some(send(SpinEvent.Minimum))
-                    }
-                    if key == Key.End && !editing && up {
-                        return Option.Some(send(SpinEvent.Maximum))
-                    }
                 }
                 Option.None
             })
         if !valid {
-            let low = self.minimum
-            let high = self.maximum
-            field = field.tooltip("Enter a whole number from {low} to {high}, or Escape to cancel")
+            let low = self.minimum.to_string()
+            let high = self.maximum.to_string()
+            let first = locale.text(UiText.SpinRangeHint).replace(r"{min}", low.as_str())
+            let hint = first.as_str().replace(r"{max}", high.as_str())
+            field = field.tooltip(hint.as_str())
         }
         parts.push(field)
         if !valid {
-            parts.push(text<M>("!").key("invalid").named("Invalid {title}").live_region().width(alert).height(32.0))
+            let status = locale.text(UiText.SpinInvalid).replace(r"{title}", title)
+            parts.push(text<M>("!").key("invalid").named(status.as_str()).live_region().width(alert).height(32.0))
         }
         parts.push(
             button("+")
                 .on_press(dispatch(SpinEvent.Increment))
                 .key("increase")
-                .named("Increase {title}")
+                .named(locale.text(UiText.SpinIncrease).replace(r"{title}", title).as_str())
                 .tab_stop(false)
                 .disabled(!up)
                 .width(32.0)

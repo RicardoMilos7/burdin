@@ -1,0 +1,115 @@
+//! Showcase six button variants and sizes. Rendered by Radish itself.
+use std.env
+
+use images
+
+use radish.{
+    App,
+    ButtonRecipe,
+    ButtonSize,
+    ButtonVariant,
+    Driver,
+    DriverOptions,
+    Element,
+    RunOptions,
+    Style,
+    Theme,
+    column,
+    row,
+    text,
+}
+
+struct Gallery {
+    theme: Theme,
+    action: String,
+}
+
+Gallery {
+    fn new(theme: Theme): Gallery {
+        Gallery { theme: theme, action: "Choose a variant to see its action.".to_string() }
+    }
+
+    fn action(&self, variant: ButtonVariant, label: str, size: ButtonSize): Element<String> {
+        ButtonRecipe.new(self.theme, variant, size).view(label, format("Pressed {label}")).width(128.0).key(label)
+    }
+}
+
+Gallery : App<String> {
+    fn view(&self): Element<String> {
+        column([
+            text<String>("Radish / Button recipes").styled(Style.new().font_size(22.0)).height(29.0),
+            text<String>("Six intents, shared sizing and keyboard behavior.")
+                .styled(Style.new().font_size(12.0))
+                .height(21.0),
+            row([
+                self.action(ButtonVariant.Primary, "Primary", ButtonSize.Medium),
+                self.action(ButtonVariant.Secondary, "Secondary", ButtonSize.Medium),
+                self.action(ButtonVariant.Outline, "Outline", ButtonSize.Medium),
+            ]).spacing(8.0),
+            row([
+                self.action(ButtonVariant.Ghost, "Ghost", ButtonSize.Medium),
+                self.action(ButtonVariant.Destructive, "Destructive", ButtonSize.Medium),
+                self.action(ButtonVariant.Link, "Link", ButtonSize.Medium),
+            ]).spacing(8.0),
+            row([
+                self.action(ButtonVariant.Secondary, "Small", ButtonSize.Small),
+                self.action(ButtonVariant.Primary, "Large", ButtonSize.Large),
+                self.action(ButtonVariant.Outline, "Disabled", ButtonSize.Medium).disabled(),
+            ]).spacing(8.0),
+            text<String>(self.action.as_str()).styled(Style.new().font_size(12.0)),
+        ]).padding(14.0).spacing(8.0)
+    }
+
+    fn update(&mut self, action: String) {
+        self.action = action
+    }
+}
+
+fn palette(dark: bool, contrast: bool): Theme {
+    if dark || contrast {
+        return Theme.preferences(dark, contrast, false)
+    }
+    let mut theme = Theme.light()
+    theme.background = 0xfff8fbff
+    theme.surface = 0xf6e3ebff
+    theme.text = 0x5a1832ff
+    theme.accent = 0x8e2550ff
+    theme.hover = 0x732044ff
+    theme.active = 0x611237ff
+    theme.focus = 0x731f46ff
+    theme
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    let mut dark = false
+    let mut contrast = false
+    for i in 1..args.len() {
+        dark = dark || args[i].as_str() == "--dark"
+        contrast = contrast || args[i].as_str() == "--contrast"
+    }
+    let theme = palette(dark, contrast)
+    if args.len() >= 3 && args[1].as_str() == "--capture" {
+        let mut options = DriverOptions.new()
+        options.theme = theme
+        options.scale = 2.0
+        let mut driver = Driver<Gallery, String>.with_options(Gallery.new(theme), 450.0, 266.0, options)
+        let _ = driver.focus("Outline")
+        images.save(&driver.screenshot().unwrap(), args[2].as_str())?
+        return Result.Ok(())
+    }
+    RunOptions<Gallery, String>
+        .new("Radish button recipes")
+        .logical_size(450, 266)
+        .theme(theme)
+        .open(Gallery.new(theme))?
+        .run()
+}
+
+test "button recipe gallery keeps the same typed action and disables the sample button" {
+    let mut driver = Driver<Gallery, String>.new(Gallery.new(Theme.light()), 450.0, 266.0)
+    assert(driver.click("Link"))?
+    assert(driver.find_text("Pressed Link").is_some())?
+    assert(!driver.focus("Disabled"))?
+    assert(driver.focus("Outline"))?
+}

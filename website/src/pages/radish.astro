@@ -71,6 +71,15 @@ const featured = [
         wide: true,
     },
     {
+        file: 'combo-popup',
+        tag: 'Selector · Capture',
+        doc: 'data#choose-from-a-searchable-combo',
+        title: 'Choose without moving the form',
+        desc: 'A floating, searchable selector with a fixed header, disabled choices and ordinary form Tab order.',
+        alt: 'An open, red-highlighted crop selector in a Radish harvest form, beside keyboard guidance. French Breakfast is selected and Watermelon is disabled.',
+        wide: false,
+    },
+    {
         file: 'delivery-date',
         tag: 'Forms · Capture',
         doc: 'forms',
@@ -87,6 +96,42 @@ const featured = [
         desc: 'A centered confirmation dialog with separate Cancel, Discard and Save actions.',
         alt: 'A garden journal with a centered Unsaved changes dialog and separate Cancel, Discard and Save actions.',
         wide: true,
+    },
+    {
+        file: 'dual-search',
+        tag: 'Composition · Capture',
+        doc: '#run-two-copies-of-a-search-pane',
+        title: 'Two panes, independent state',
+        desc: 'Two copies of the same search pane keep their own query, results and work scope.',
+        alt: 'Compare produce shows Search A with ca matching Cabbage, Carrot, Cauliflower and Cayenne, and Search B with ra matching Radicchio, Radish, Rainbow chard and Rapini.',
+        wide: true,
+    },
+    {
+        file: 'reorder',
+        tag: 'Large data · Capture',
+        doc: 'data#reorder-by-key',
+        title: 'Reorder a harvest queue',
+        desc: 'A mid-drag capture shows a moving crate and its insertion marker in a 100,000-item queue.',
+        alt: 'Harvest queue shows 100000 crates, with Rainbow carrots marked Moving and a red insertion line before Golden beets. Move up, Move down and Escape guidance remain visible.',
+        wide: true,
+    },
+    {
+        file: 'inspector',
+        tag: 'Developer tools · Capture',
+        doc: 'styling#inspect-layout-and-rendering',
+        title: 'Inspect the rendered widget',
+        desc: 'A pinned details card reports the selected button’s bounds, semantics and previous-frame drawing work.',
+        alt: 'Garden reminders has Apply settings outlined. The pinned Radish inspector identifies Button number 9, its bounds, accessible name, style and headless drawing counts.',
+        wide: false,
+    },
+    {
+        file: 'browser',
+        tag: 'Layout fixture · Capture',
+        doc: 'testing',
+        title: 'A compact file-list layout',
+        desc: 'Real buttons and text from the renderer fixture, not an asynchronous file-system integration demo.',
+        alt: 'Project files contains notes.txt and todo.txt buttons and the fixture label Loaded on a background task.',
+        wide: false,
     },
 ];
 const guides = [
@@ -167,7 +212,7 @@ const guides = [
             </div>
             <figure class="dui-gallery-figure">
                 <div class="dui-gallery-frame">
-                    <img src={radish('controls.png')} width="900" height="532" loading="lazy" decoding="async" alt="A rendered Carrot settings panel with a selected checkbox, slider, progress bar, and Apply and Cancel buttons." />
+                    <img src={radish('controls.png')} width="900" height="532" loading="lazy" decoding="async" alt="Radish settings panel with a checked checkbox, an unselected radio, a switch, a slider, and Apply and Cancel buttons." />
                 </div>
                 <figcaption>Settings controls · Carrot headless capture</figcaption>
             </figure>

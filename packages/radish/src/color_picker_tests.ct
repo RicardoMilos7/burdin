@@ -1,0 +1,209 @@
+priv use graphics.Rgba
+
+priv use app.App
+priv use color_picker.{ColorEvent, ColorPicker, ColorPickerError, ColorPreset}
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, check_accessibility}
+priv use tree.Element
+
+priv struct ThemeEditor {
+    accent: ColorPicker,
+    accepted: List<Rgba>,
+}
+
+ThemeEditor : App<ColorEvent> {
+    fn view(&self): Element<ColorEvent> {
+        self.accent.view(360.0, |event| event)
+    }
+
+    fn update(&mut self, message: ColorEvent) {
+        if let Option.Some(value) = self.accent.update(message) {
+            self.accepted.push(value)
+        }
+    }
+}
+
+priv fn radish_red(): Rgba {
+    Rgba.rgb(202, 44, 75)
+}
+
+priv fn tint(): Rgba {
+    Rgba.new(32, 112, 192, 128)
+}
+
+priv fn palette(): Driver<ThemeEditor, ColorEvent> {
+    let accent = ColorPicker.new("Accent color", radish_red()).unwrap()
+    Driver<ThemeEditor, ColorEvent>.new(ThemeEditor { accent, accepted: List<Rgba>.new() }, 360.0, 266.0)
+}
+
+priv fn replacement(d: &mut Driver<ThemeEditor, ColorEvent>, value: str) {
+    let mut command = Modifiers.none()
+    command.ctrl = true
+    let _ = d.press(Key.Letter('a'), command)
+    let _ = d.type_text(value)
+}
+
+priv fn preview_pixels(d: &mut Driver<ThemeEditor, ColorEvent>): (Rgba, Rgba) {
+    let index = d.program.tree.index_of(d.find_key("preview").unwrap()).unwrap()
+    let origin = d.program.tree.nodes[index].bounds
+    let image = d.screenshot().unwrap()
+    let y = (origin.y + 7.0) as u32
+    let pale = image.get_pixel((origin.x + 7.0) as u32, y).unwrap()
+    let dim = image.get_pixel((origin.x + 24.0) as u32, y).unwrap()
+    (pale, dim)
+}
+
+test "color picker validates exact RGB and RGBA hex, preserving straight channels even at zero alpha" {
+    assert_eq(ColorPicker.new("  ", radish_red()).err(), Option.Some(ColorPickerError.EmptyLabel))?
+    let mut picker = ColorPicker.new("Accent", radish_red()).unwrap()
+    for (draft, expected) in [
+        (" #2070c080 ", tint()),
+        ("#000010", Rgba.rgb(0, 0, 16)),
+        ("#Efedab00", Rgba.new(239, 237, 171, 0)),
+    ] {
+        assert(picker.update(ColorEvent.Edit(draft.to_string())).is_none())?
+        assert_eq(picker.draft(), draft)?
+        assert_eq(picker.draft_value().unwrap(), expected)?
+        assert_eq(picker.value(), radish_red())?
+    }
+    assert_eq(picker.update(ColorEvent.Commit), Option.Some(Rgba.new(239, 237, 171, 0)))?
+    assert_eq(picker.draft(), "#EFEDAB00")?
+    assert(picker.update(ColorEvent.Commit).is_none())?
+    for invalid in ["", "#0", "#RGB", "204080", "0x204080", "#204 080", "#204080zF", "#１２ab00", "blue"] {
+        let _ = picker.update(ColorEvent.Edit(invalid.to_string()))
+        assert_eq(picker.draft_value().err(), Option.Some(ColorPickerError.InvalidHex))?
+        assert(picker.update(ColorEvent.Commit).is_none())?
+        assert_eq(picker.draft(), invalid)?
+        assert_eq(picker.value(), Rgba.new(239, 237, 171, 0))?
+    }
+    assert(picker.update(ColorEvent.Cancel).is_none())?
+    assert_eq(picker.draft(), "#EFEDAB00")?
+    assert(picker.update(ColorEvent.Edit("#1020\r\n3040".to_string())).is_none())?
+    assert_eq(picker.draft(), "#EFEDAB00")?
+    picker.set_value(Rgba.rgb(32, 112, 192))
+    let _ = picker.update(ColorEvent.Edit("#2070C0ff".to_string()))
+    assert(picker.update(ColorEvent.Commit).is_none())?
+    assert_eq(picker.draft(), "#2070C0")?
+}
+
+test "color picker keyboard navigation stages swatches but Escape cancels and Apply alone updates the model" {
+    let mut d = palette()
+    let first = d.find_role(Role.Radio, "Radish (#CA2C4B)").unwrap()
+    let second = d.find_role(Role.Radio, "Carrot (#ED7120)").unwrap()
+    assert(d.focus_id(first))?
+    let _ = d.press(Key.Right, Modifiers.none())
+    assert_eq(d.program.tree.focus_id, second)?
+    assert_eq(d.program.model.accent.draft_value().unwrap(), radish_red())?
+    let _ = d.press(Key.Space, Modifiers.none())
+    assert_eq(d.program.model.accent.draft(), "#ED7120")?
+    assert_eq(d.program.model.accent.value(), radish_red())?
+    assert(d.program.model.accepted.is_empty())?
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert_eq(d.program.model.accent.draft(), "#CA2C4B")?
+    assert_eq(d.program.tree.focus_id, second)?
+    assert(d.focus("value"))?
+    replacement(&mut d, "#2070C080")
+    let _ = d.input(Input.Blur)
+    assert_eq(d.program.model.accent.draft_value().unwrap(), tint())?
+    assert_eq(d.program.model.accent.value(), radish_red())?
+    assert(d.focus("value"))?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.accent.value(), tint())?
+    assert_eq(d.program.model.accepted.len(), 1)?
+    assert(d.click("apply"))?
+    assert_eq(d.program.model.accepted.len(), 1)?
+}
+
+test "color picker preview paints the straight-alpha draft and saved fallback on both checker tones" {
+    let mut d = palette()
+    assert_eq(preview_pixels(&mut d), (radish_red(), radish_red()))?
+    assert(d.focus("value"))?
+    replacement(&mut d, "#2070C080")
+    let pale = Rgba.rgb(236, 238, 242)
+    let dim = Rgba.rgb(166, 172, 181)
+    assert_eq(preview_pixels(&mut d), (tint().over(pale), tint().over(dim)))?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    replacement(&mut d, "#22334400")
+    assert_eq(preview_pixels(&mut d), (pale, dim))?
+    replacement(&mut d, "#no")
+    assert_eq(preview_pixels(&mut d), (tint().over(pale), tint().over(dim)))?
+    assert_eq(d.program.model.accent.value(), tint())?
+    assert(d.find_text("Use #RRGGBB or #RRGGBBAA.").is_some())?
+    assert(d.click("cancel"))?
+    assert_eq(d.program.model.accent.draft(), "#2070C080")?
+    assert(d.find_text("Use #RRGGBB or #RRGGBBAA.").is_none())?
+}
+
+test "color picker uses color-stable custom preset identities and rejects invalid palettes without applying changes" {
+    let mut d = palette()
+    let _ = d.program.model.accent.update(ColorEvent.Edit("#002".to_string()))
+    let shades = List<ColorPreset>.from([ColorPreset.new("Fog", tint()), ColorPreset.new("Night", Rgba.black())])
+    assert(d.program.model.accent.set_presets(shades).is_ok())?
+    d.program.view_dirty = true
+    assert(d.program.frame())?
+    assert_eq(d.program.model.accent.draft(), "#002")?
+    let fog = d.find_role(Role.Radio, "Fog (#2070C080)").unwrap()
+    assert(d.focus_id(fog))?
+    let duplicate = List<ColorPreset>.from([ColorPreset.new("A", tint()), ColorPreset.new("B", tint())])
+    assert_eq(d.program.model.accent.set_presets(duplicate).err(), Option.Some(ColorPickerError.DuplicatePresetColor))?
+    let blank = List<ColorPreset>.from([ColorPreset.new("  ", tint())])
+    assert_eq(d.program.model.accent.set_presets(blank).err(), Option.Some(ColorPickerError.EmptyPresetLabel))?
+    let mut oversized = List<ColorPreset>.new()
+    for shade in 0..17 {
+        oversized.push(ColorPreset.new("Too many", Rgba.rgb(shade as u8, 0, 0)))
+    }
+    assert_eq(d.program.model.accent.set_presets(oversized).err(), Option.Some(ColorPickerError.TooManyPresets))?
+    let reordered = List<ColorPreset>.from([ColorPreset.new("Night", Rgba.black()), ColorPreset.new("Fog", tint())])
+    assert(d.program.model.accent.set_presets(reordered).is_ok())?
+    d.program.view_dirty = true
+    assert(d.program.frame())?
+    assert_eq(d.find_role(Role.Radio, "Fog (#2070C080)"), Option.Some(fog))?
+    assert_eq(d.program.tree.focus_id, fog)?
+    assert(d.click_id(fog))?
+    assert_eq(d.program.model.accent.draft_value().unwrap(), tint())?
+    assert_eq(d.program.model.accent.value(), radish_red())?
+    assert(d.program.model.accent.set_presets(List<ColorPreset>.new()).is_ok())?
+    d.program.view_dirty = true
+    assert(d.program.frame())?
+    assert(d.find_role(Role.Radio, "Fog (#2070C080)").is_none())?
+    assert_eq(d.program.model.accent.draft_value().unwrap(), tint())?
+}
+
+test "color picker accessibility exposes selected radio and explicit apply without treating invalid text as a color" {
+    let mut d = palette()
+    assert(check_accessibility(&d.program.tree).is_ok())?
+    let saved = d.find_role(Role.Radio, "Radish (#CA2C4B)").unwrap()
+    let clear = d.find_role(Role.Radio, "Clear (#00000000)").unwrap()
+    let input = d.find_role(Role.TextInput, "Accent color").unwrap()
+    let apply = d.find_role(Role.Button, "Apply Accent color").unwrap()
+    let before = d.semantics()
+    assert(before.get(input).unwrap().can_edit && !before.get(input).unwrap().can_activate)?
+    assert_eq(before.get(saved).unwrap().checked, Option.Some(true))?
+    assert_eq(before.get(clear).unwrap().checked, Option.Some(false))?
+    assert(before.get(clear).unwrap().can_focus && before.get(clear).unwrap().can_activate)?
+    let invalid = access_action(&mut d.program.tree, input, AccessAction.SetText("#GG112233".to_string())).unwrap()
+    d.program.send(invalid)
+    assert(d.program.frame())?
+    let invalid_state = d.semantics()
+    assert_eq(invalid_state.get(input).unwrap().value.as_str(), "#GG112233")?
+    assert(invalid_state.get(input).unwrap().description.as_str().starts_with("Use #RRGGBB or #RRGGBBAA.\n"))?
+    assert_eq(invalid_state.announcements(&before).len(), 1)?
+    assert_eq(invalid_state.get(saved).unwrap().checked, Option.Some(false))?
+    let preview = access_action(&mut d.program.tree, clear, AccessAction.Activate).unwrap()
+    d.program.send(preview)
+    assert(d.program.frame())?
+    assert_eq(d.semantics().get(clear).unwrap().checked, Option.Some(true))?
+    assert_eq(d.program.model.accent.value(), radish_red())?
+    let commit = access_action(&mut d.program.tree, apply, AccessAction.Activate).unwrap()
+    d.program.send(commit)
+    assert(d.program.frame())?
+    assert_eq(d.program.model.accent.value(), Rgba.transparent())?
+    assert_eq(d.program.model.accepted.len(), 1)?
+    d.program.model.accent.enabled = false
+    d.program.view_dirty = true
+    assert(d.program.frame())?
+    assert(!d.semantics().get(input).unwrap().can_edit)?
+    assert(access_action(&mut d.program.tree, saved, AccessAction.Activate).is_none())?
+    assert(!d.click("apply"))?
+}

@@ -1,0 +1,217 @@
+priv use app.{App, Program}
+priv use data_table.{DataTable, TableCell, TableCheckEvent, TableColumn, TableEvent, TableRange, TableRow}
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use retained.Tree
+priv use tree.Element
+
+priv enum Message : Clone {
+    Table(TableEvent),
+    Check(TableCheckEvent),
+}
+
+priv struct Sheet {
+    table: DataTable,
+    range: Option<TableRange>,
+    checked: Set<usize>,
+}
+
+priv fn check_name(row: &TableRow): String {
+    format("Mark {}", row.key)
+}
+
+Sheet : App<Message> {
+    fn view(&self): Element<Message> {
+        if let Option.Some(range) = self.range {
+            return self.table.view_with_range_and_row_checks(
+                range,
+                &self.checked,
+                check_name,
+                Message.Table,
+                Message.Check,
+            )
+        }
+        self.table.view_with_row_checks(&self.checked, check_name, Message.Table, Message.Check)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Table(event) => {
+                let _ = self.table.update_with_range(event, &mut self.range)
+            }
+            Message.Check(TableCheckEvent.Toggle(id)) => {
+                if self.table.row_is_visible(id) {
+                    if self.checked.contains(&id) {
+                        let _ = self.checked.remove(&id)
+                    } else {
+                        let _ = self.checked.insert(id)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn data(rows: usize): DataTable {
+    let columns = List<TableColumn>.from([
+        TableColumn.new("Crop", 90.0),
+        TableColumn.new("Kind", 90.0),
+        TableColumn.new("Qty", 90.0),
+    ])
+    let mut table = DataTable.new(columns, 56.0)
+    for i in 0..rows {
+        assert(table.push(TableRow.new("row-{i}", ["Radish", "Root", "1"])))
+    }
+    table
+}
+
+priv fn shift(): Modifiers {
+    let mut mods = Modifiers.none()
+    mods.shift = true
+    mods
+}
+
+priv fn node<M>(tree: &Tree<M>, cell: TableCell): usize {
+    tree.nodes[tree.find_key("cell:{cell.source}:{cell.column}").unwrap()].id
+}
+
+test "table Shift extension follows focused cells and queued arrows without affecting row checks" {
+    let mut table = data(6)
+    let first = table.source_id("row-0").unwrap()
+    let second = table.source_id("row-1").unwrap()
+    let anchor = TableCell.new(first, 1)
+    let head = TableCell.new(second, 2)
+    // Tab can leave the model's previous selection on the adjacent cell.
+    assert(table.update(TableEvent.Select(first, 2)))?
+    let mut app = Program<Sheet, Message>.new(
+        Sheet { table, range: Option.None, checked: Set<usize>.new() },
+        322.0,
+        86.0,
+    )
+    assert(app.frame())?
+    let start = node(&app.tree, anchor)
+    assert(app.tree.focus(start))?
+    let _ = app.dispatch(Input.KeyDown(Key.Right, shift()))
+    let _ = app.dispatch(Input.KeyDown(Key.Down, shift()))
+    assert(app.frame())?
+    let range = app.model.range.unwrap()
+    assert_eq((range.anchor, range.head), (anchor, head))?
+    assert_eq(range.shape(&app.model.table)?, (2 as usize, 2 as usize))?
+    assert_eq(node(&app.tree, anchor), start)?
+    assert_eq(app.model.table.selected().unwrap().key.as_str(), "row-1")?
+    assert_eq(app.model.table.selected_column(), Option.Some(2 as usize))?
+    let snap = accessibility(&app.tree)
+    assert_eq(snap.focus, node(&app.tree, head))?
+    for row in [first, second] {
+        assert_eq(snap.get(node(&app.tree, TableCell.new(row, 0))).unwrap().selected, Option.Some(false))?
+        for col in [1 as usize, 2] {
+            let item = snap.get(node(&app.tree, TableCell.new(row, col))).unwrap()
+            assert_eq(item.role, Role.Cell)?
+            assert_eq(item.selected, Option.Some(true))?
+        }
+    }
+    let check = app.tree.nodes[app.tree.find_key("check:{first}").unwrap()].id
+    let item = snap.get(check).unwrap()
+    assert_eq(snap.nodes[item.parent].selected, Option.Some(false))?
+    let toggle = access_action(&mut app.tree, check, AccessAction.Activate).unwrap()
+    app.send(toggle)
+    let _ = app.frame()
+    assert(app.model.checked.contains(&first))?
+    assert_eq(app.model.range, Option.Some(range))?
+    assert_eq(accessibility(&app.tree).get(check).unwrap().checked, Option.Some(true))?
+}
+
+test "table Shift paging reveals only the head while the offscreen anchor remains in range" {
+    let table = data(32)
+    let first = TableCell.new(table.source_id("row-0").unwrap(), 0)
+    let last = TableCell.new(table.source_id("row-31").unwrap(), 0)
+    let penultimate_page = TableCell.new(table.source_id("row-29").unwrap(), 0)
+    let mut app = Program<Sheet, Message>.new(
+        Sheet { table, range: Option.None, checked: Set<usize>.new() },
+        322.0,
+        86.0,
+    )
+    assert(app.frame())?
+    let initial_nodes = app.tree.nodes.len()
+    let cell = node(&app.tree, first)
+    assert(app.tree.find_key("row-31").is_none())?
+    assert(app.tree.focus(cell))?
+    let _ = app.dispatch(Input.KeyDown(Key.End, shift()))
+    assert(app.frame())?
+    let whole = app.model.range.unwrap()
+    assert_eq(whole, TableRange.new(first, last))?
+    assert_eq(whole.shape(&app.model.table)?, (32 as usize, 1 as usize))?
+    assert_eq(app.tree.focus_id, node(&app.tree, last))?
+    assert(app.tree.find_key("row-0").is_none())?
+    assert(app.tree.nodes.len() <= initial_nodes)?
+
+    let _ = app.dispatch(Input.KeyDown(Key.PageUp, shift()))
+    assert(app.frame())?
+    assert_eq(app.model.range, Option.Some(TableRange.new(first, penultimate_page)))?
+    assert_eq(app.tree.focus_id, node(&app.tree, penultimate_page))?
+    assert(app.tree.find_key("row-0").is_none())?
+    let _ = app.dispatch(Input.KeyDown(Key.PageDown, shift()))
+    assert(app.frame())?
+    assert_eq(app.model.range, Option.Some(whole))?
+    assert_eq(app.tree.focus_id, node(&app.tree, last))?
+
+    let _ = app.dispatch(Input.KeyDown(Key.Home, shift()))
+    assert(app.frame())?
+    assert_eq(app.model.range, Option.Some(TableRange.new(first, first)))?
+    assert_eq(app.tree.focus_id, node(&app.tree, first))?
+    assert(app.tree.find_key("row-31").is_none())?
+    let _ = app.dispatch(Input.KeyDown(Key.Down, Modifiers.none()))
+    assert(app.frame())?
+    assert(app.model.range.is_none())?
+    assert_eq(app.model.table.selected().unwrap().key.as_str(), "row-1")?
+}
+
+test "table Shift extension uses current sort and filter and leaves stale events and drafts alone" {
+    let columns = List<TableColumn>.from([TableColumn.new("Crop", 90.0), TableColumn.new("Kind", 90.0)])
+    let mut table = DataTable.new(columns, 56.0)
+    assert(table.push(TableRow.new("c", ["C", "Root"])))?
+    assert(table.push(TableRow.new("a", ["A", "Root"])))?
+    assert(table.push(TableRow.new("d", ["D", "Root"])))?
+    assert(table.push(TableRow.new("b", ["B", "Leaf"])))?
+    let a = TableCell.new(table.source_id("a").unwrap(), 1)
+    let c = TableCell.new(table.source_id("c").unwrap(), 1)
+    let d = TableCell.new(table.source_id("d").unwrap(), 1)
+    assert(table.sort(0, false))?
+    table.set_row_filter(|row: &TableRow| row.key.as_str() != "b")
+    let mut range: Option<TableRange> = Option.None
+    assert(table.update_with_range(TableEvent.Select(a.source, a.column), &mut range))?
+    let key = TableEvent.KeyDownFrom(a.source, a.column, Option.Some((a.source, a.column)), Key.Down, shift())
+    assert(table.update_with_range(key.clone(), &mut range))?
+    assert_eq(range, Option.Some(TableRange.new(a, c)))?
+    assert_eq(range.unwrap().shape(&table)?, (2 as usize, 1 as usize))?
+    table.set_row_filter(|row: &TableRow| row.key.as_str() == "c" || row.key.as_str() == "d")
+    assert(!table.update_with_range(key, &mut range))? // old origin is hidden
+    assert_eq(range, Option.Some(TableRange.new(a, c)))?
+    let step = TableEvent.KeyDownFrom(c.source, c.column, Option.Some((c.source, c.column)), Key.Down, shift())
+    assert(table.update_with_range(step.clone(), &mut range))?
+    assert_eq(range, Option.Some(TableRange.new(c, d)))?
+
+    let mut resize = shift()
+    resize.ctrl = true
+    let before = table.column_width(d.column)
+    let resized = TableEvent.KeyDownFrom(d.source, d.column, Option.Some((d.source, d.column)), Key.Left, resize)
+    assert(table.update_with_range(resized, &mut range))?
+    assert_eq(table.column_width(d.column), before - 8.0)?
+    assert_eq(range, Option.Some(TableRange.new(c, d)))?
+    assert(table.remove_row("c"))?
+    assert(table.push(TableRow.new("c", ["C", "Replacement"])))?
+    assert(!table.update_with_range(step, &mut range))?
+    assert(table.update(TableEvent.Edit(d.source, d.column)))?
+    assert(table.update(TableEvent.Input("Local draft".to_string())))?
+    let left = TableEvent.KeyDownFrom(d.source, d.column, Option.Some((d.source, d.column)), Key.Left, shift())
+    assert(!table.update_with_range(left.clone(), &mut range))?
+    assert(table.editing())?
+    assert_eq(table.row_by_source_id(d.source).unwrap().cells[1].as_str(), "Root")?
+    table.set_row_filter(|row: &TableRow| row.key.as_str() != "d")
+    assert(table.editing_hidden())?
+    assert(!table.update_with_range(left, &mut range))?
+    assert_eq(range, Option.Some(TableRange.new(c, d)))?
+    assert(table.clear_row_filter())?
+    assert(table.update(TableEvent.Commit))?
+    assert_eq(table.row_by_source_id(d.source).unwrap().cells[1].as_str(), "Local draft")?
+}

@@ -2,7 +2,7 @@
 use datetime.Date
 use images
 
-use radish.{Align, App, DateChange, DateEvent, DatePicker, Driver, Element, Kind, Style, column, text}
+use radish.{Align, App, DateChange, DateEvent, DatePicker, Driver, Element, Style, column, stack_of, text}
 
 struct Delivery {
     picker: DatePicker,
@@ -25,7 +25,7 @@ Delivery : App<DateEvent> {
         if let Option.Some(popup) = self.picker.popup("Choose a delivery date", |event| event) {
             layers.push(popup)
         }
-        Element<DateEvent>.group(Kind.Stack, layers).align_children(Align.Center)
+        stack_of(layers).align_children(Align.Center)
     }
 
     fn update(&mut self, message: DateEvent) {

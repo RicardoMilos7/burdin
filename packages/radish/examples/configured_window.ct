@@ -1,0 +1,163 @@
+use std.env
+use std.fs
+
+// Use --gpu for strict GPU mode, --font PATH for a local TTF/OTF body face,
+// or --capture OUTPUT.png for a deterministic 2x headless first frame.
+use graphics.{Image, Rgba}
+use images
+
+use radish.{
+    Align,
+    App,
+    Assets,
+    CloseEvent,
+    CloseGuard,
+    Effect,
+    Element,
+    RenderMode,
+    RunOptions,
+    Theme,
+    button,
+    column,
+    dialog,
+    image,
+    row,
+    run_with,
+    stack,
+    text,
+    text_input,
+}
+
+struct ScratchNote {
+    draft: String,
+    close: CloseGuard,
+    ready: bool,
+}
+
+enum Msg : Clone {
+    Edit(String),
+    Close(CloseEvent),
+    Ready,
+}
+
+ScratchNote : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let title = row([
+            image<Msg>("startup/mark", 16.0, 16.0).named("Startup settings mark"),
+            text<Msg>("Scratch note"),
+        ]).spacing(10.0).align_children(Align.Center)
+        let status = if self.ready { "Startup ready" } else { "Starting…" }
+        let body = column([
+            title,
+            text<Msg>(status).live_region(),
+            text_input<Msg>(self.draft.as_str(), "Type a note").named("Scratch note").on_input(Msg.Edit),
+            text<Msg>("Close asks before discarding."),
+        ]).padding(24.0).spacing(16.0)
+        if let Option.Some(ticket) = self.close.ticket() {
+            let keep = Msg.Close(CloseEvent.Cancel(ticket))
+            let decisions = row([
+                button("Continue editing").on_press(keep.clone()).autofocus(),
+                button("Discard note").on_press(Msg.Close(CloseEvent.Discard(ticket))),
+            ]).spacing(8.0)
+            stack([body, dialog("Discard this temporary note?", decisions, keep)]).align_children(Align.Center)
+        } else {
+            body
+        }
+    }
+
+    fn update(&mut self, message: Msg) {
+        match message {
+            Msg.Edit(value) => {
+                self.draft = value
+                self.close.set_dirty()
+            }
+            Msg.Close(event) => {
+                let _ = self.close.update(event)
+            }
+            Msg.Ready => self.ready = true,
+        }
+    }
+}
+
+error enum ExampleError : Copy, Clone, Eq, Debug {
+    Usage "usage: configured_window [--gpu] [--font LOCAL.ttf] [--capture OUTPUT.png]",
+    FontTooLarge "the supplied font exceeds 32 MiB",
+    MissingFrame "the headless preview could not draw a frame",
+}
+
+fn argument(args: &List<String>, index: usize): Result<str, ExampleError> {
+    if index < args.len() {
+        return Result.Ok(args[index].as_str())
+    }
+    Result.Err(ExampleError.Usage)
+}
+
+fn main(): Result<()> {
+    let mut assets = Assets.new()
+    assets.put_image("startup/mark", Image.filled(1, 1, Rgba.rgb(229, 80, 120))?)?
+    let mut theme = Theme.dark()
+    theme.background = 0x22131fff
+    theme.text = 0xffe6f4ff
+    let mut options = RunOptions<ScratchNote, Msg>
+        .new("Radish startup options")
+        .logical_size(420, 250)
+        .resizable(false)
+        .render_mode(RenderMode.Software)
+        .theme(theme)
+        .system_fonts(false)
+        .assets(assets)
+        .initial_effect(Effect<Msg>.after(1, Msg.Ready))
+        .on_close(|note: &ScratchNote| note.close, Msg.Close)
+    let args = env.args()
+    let mut capture: Option<String> = Option.None
+    let mut i: usize = 1
+    while i < args.len() {
+        match args[i].as_str() {
+            "--gpu" => options = options.render_mode(RenderMode.Gpu),
+            "--font" => {
+                i += 1
+                let path = argument(&args, i)?
+                check_font_limit(path)?
+                options = options.custom_font(fs.read(path)?, 16.0)
+            }
+            "--capture" => {
+                i += 1
+                capture = Option.Some(argument(&args, i)?.to_string())
+            }
+            _ => check_usage(false)?,
+        }
+        i += 1
+    }
+    let model = ScratchNote { draft: String.new(), close: CloseGuard.new(), ready: false }
+    match capture {
+        Option.Some(path) => {
+            let mut driver = options.headless(model, 2.0)?
+            driver.program.advance(1)
+            let _ = driver.program.frame()
+            let frame = driver.screenshot().ok_or(ExampleError.MissingFrame)?
+            images.save(&frame, path.as_str())?
+            Result.Ok(())
+        }
+        Option.None => run_with<ScratchNote, Msg>(model, options),
+    }
+}
+
+fn check_usage(ok: bool): Result<(), ExampleError> {
+    if !ok {
+        return Result.Err(ExampleError.Usage)
+    }
+    Result.Ok(())
+}
+
+fn check_font_limit(path: str): Result<()> {
+    let info = fs.metadata(path)?
+    check_font_size(info.size)?
+    Result.Ok(())
+}
+
+fn check_font_size(size: u64): Result<(), ExampleError> {
+    if size > 32 * 1024 * 1024 {
+        return Result.Err(ExampleError.FontTooLarge)
+    }
+    Result.Ok(())
+}

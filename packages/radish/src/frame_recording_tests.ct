@@ -1,0 +1,105 @@
+//! Hardware-free tests for app-provided frame recording.
+priv use images.{ColorType, Image, Rgba, encode_png}
+
+priv use frame_recording.{FrameRecordError, FrameRecorder}
+
+priv fn solid(color: Rgba): Image {
+    Image.filled(2, 1, color).unwrap()
+}
+
+test "frame recording keeps paced frames in order with exact relative holds and PNG bytes" {
+    let mut recorder = FrameRecorder.start(2, 1, interval_ms: 20)?
+    let first = Rgba.new(210, 30, 70, 128)
+    assert(recorder.wants_frame(200)?)?
+    assert(recorder.push_frame(200, solid(first))?)?
+    assert(!recorder.wants_frame(207)?)?
+    assert(!recorder.push_frame(210, solid(Rgba.black()))?)?
+    assert_eq(recorder.wants_frame(209), Result.Err(FrameRecordError.TimeOrder))?
+    assert(recorder.push_frame(220, solid(Rgba.white()))?)?
+    assert(!recorder.push_frame(220, solid(Rgba.black()))?)?
+    assert(recorder.push_frame(250, solid(Rgba.transparent()))?)?
+    assert_eq(recorder.frame_count(), 3)?
+    assert_eq(recorder.retained_bytes(), 24)?
+    assert_eq(recorder.stop(250).err(), Option.Some(FrameRecordError.TimeOrder))?
+    assert(recorder.is_active())?
+
+    let sequence = recorder.stop(252)?
+    assert_eq(sequence.dimensions(), (2 as u32, 1 as u32))?
+    assert_eq(sequence.duration_ms(), 52)?
+    assert_eq(sequence.retained_bytes(), 24)?
+    let frames = sequence.frames()
+    assert_eq(frames.len(), 3)?
+    assert_eq(frames[0].offset_ms(), 0)?
+    assert_eq(frames[0].delay_ms(), 20)?
+    assert_eq(frames[1].offset_ms(), 20)?
+    assert_eq(frames[1].delay_ms(), 30)?
+    assert_eq(frames[2].offset_ms(), 50)?
+    assert_eq(frames[2].delay_ms(), 2)?
+    assert_eq(frames[0].image().get_pixel(0, 0), Option.Some(first))?
+    assert_eq(frames[1].image().get_pixel(1, 0), Option.Some(Rgba.white()))?
+    assert_eq(frames[2].image().get_pixel(0, 0), Option.Some(Rgba.transparent()))?
+    let png = frames[0].encode_png()?
+    assert_eq(png[0], 137)?
+    assert_eq(png[1], 80)?
+    assert_eq(png, encode_png(&solid(first))?)?
+    assert(!recorder.is_active())?
+    assert_eq(recorder.frame_count(), 0)?
+    assert_eq(recorder.retained_bytes(), 0)?
+    assert_eq(recorder.push_frame(260, solid(first)), Result.Err(FrameRecordError.NotRecording))?
+}
+
+test "frame recording counts pixel capacity and rejects more frames without discarding earlier samples" {
+    let mut recorder = FrameRecorder.start(2, 1, interval_ms: 10, max_frames: 8, max_bytes: 16)?
+    let mut storage = List<u8>.with_capacity(64)
+    for _ in 0..8 {
+        storage.push(0)
+    }
+    let overallocated = Image.from_raw(2, 1, ColorType.Rgba8, storage)?
+    assert(recorder.wants_frame(100)?)?
+    assert_eq(recorder.push_frame(100, overallocated), Result.Err(FrameRecordError.ByteLimit))?
+    assert_eq(recorder.retained_bytes(), 0)?
+    // A rejection does not advance the submitted clock.
+    assert(recorder.push_frame(0, solid(Rgba.black()))?)?
+    assert(recorder.push_frame(10, solid(Rgba.white()))?)?
+    assert_eq(recorder.wants_frame(20), Result.Err(FrameRecordError.ByteLimit))?
+    assert_eq(recorder.push_frame(20, solid(Rgba.transparent())), Result.Err(FrameRecordError.ByteLimit))?
+    let sequence = recorder.stop(25)?
+    assert_eq(sequence.frames().len(), 2)?
+    assert_eq(sequence.frames()[1].delay_ms(), 15)?
+    assert_eq(sequence.retained_bytes(), 16)?
+
+    let mut one = FrameRecorder.start(2, 1, max_frames: 1)?
+    assert(one.push_frame(0, solid(Rgba.black()))?)?
+    assert_eq(one.wants_frame(40), Result.Err(FrameRecordError.FrameLimit))?
+    assert_eq(one.stop(40)?.frames().len(), 1)?
+}
+
+test "frame recording validates fixed RGBA storage time bounds and cancellation" {
+    assert_eq(FrameRecorder.start(0, 1).err(), Option.Some(FrameRecordError.InvalidOptions))?
+    assert_eq(FrameRecorder.start(4096, 4096).err(), Option.Some(FrameRecordError.InvalidOptions))?
+    assert_eq(FrameRecorder.start(2, 1, interval_ms: 0).err(), Option.Some(FrameRecordError.InvalidOptions))?
+    assert_eq(FrameRecorder.start(2, 1, max_frames: 121).err(), Option.Some(FrameRecordError.InvalidOptions))?
+    assert_eq(FrameRecorder.start(2, 1, max_bytes: 7).err(), Option.Some(FrameRecordError.ByteLimit))?
+    let mut recorder = FrameRecorder.start(2, 1)?
+    assert_eq(recorder.stop(0).err(), Option.Some(FrameRecordError.Empty))?
+    assert(recorder.is_active())?
+    let resized = Image.filled(1, 2, Rgba.black())?
+    assert_eq(recorder.push_frame(0, resized), Result.Err(FrameRecordError.InvalidFrame))?
+    let gray = Image.new(2, 1, ColorType.Gray8)?
+    assert_eq(recorder.push_frame(0, gray), Result.Err(FrameRecordError.InvalidFrame))?
+    let inconsistent = Image { width: 2, height: 1, color_type: ColorType.Rgba8, data: List<u8>.new() }
+    assert_eq(recorder.push_frame(0, inconsistent), Result.Err(FrameRecordError.InvalidFrame))?
+    assert_eq(recorder.wants_frame(60000), Result.Err(FrameRecordError.TimeLimit))?
+    assert_eq(recorder.wants_frame(u64.MAX), Result.Err(FrameRecordError.TimeLimit))?
+    assert(recorder.push_frame(59999, solid(Rgba.white()))?)?
+    assert_eq(recorder.stop(60000)?.duration_ms(), 1)?
+
+    let mut discarded = FrameRecorder.start(2, 1)?
+    assert(discarded.push_frame(0, solid(Rgba.white()))?)?
+    discarded.cancel()
+    discarded.cancel()
+    assert(!discarded.is_active())?
+    assert_eq(discarded.retained_bytes(), 0)?
+    assert_eq(discarded.frame_count(), 0)?
+    assert_eq(discarded.stop(10).err(), Option.Some(FrameRecordError.NotRecording))?
+}

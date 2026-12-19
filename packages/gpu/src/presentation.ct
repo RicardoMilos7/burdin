@@ -18,6 +18,134 @@ enum FrameStatus : Copy, Clone, Eq, Debug {
     TimedOut,
 }
 
+/// A supported 8-bit SDR swapchain format, or the default preference.
+enum SurfaceFormat : Copy, Clone, Eq, Debug {
+    Auto,
+    Bgra8Unorm,
+    Rgba8Unorm,
+    Bgra8UnormSrgb,
+    Rgba8UnormSrgb,
+}
+
+priv fn format_id(value: SurfaceFormat): u32 {
+    match value {
+        SurfaceFormat.Auto => 0,
+        SurfaceFormat.Bgra8Unorm => 1,
+        SurfaceFormat.Rgba8Unorm => 2,
+        SurfaceFormat.Bgra8UnormSrgb => 3,
+        SurfaceFormat.Rgba8UnormSrgb => 4,
+    }
+}
+
+priv fn format_at(id: u32): Option<SurfaceFormat> {
+    match id {
+        0 => Option.Some(SurfaceFormat.Auto),
+        1 => Option.Some(SurfaceFormat.Bgra8Unorm),
+        2 => Option.Some(SurfaceFormat.Rgba8Unorm),
+        3 => Option.Some(SurfaceFormat.Bgra8UnormSrgb),
+        4 => Option.Some(SurfaceFormat.Rgba8UnormSrgb),
+        _ => Option.None,
+    }
+}
+
+/// Frame scheduling policy. Use Default for the legacy FIFO-first choice.
+enum SurfacePresentMode : Copy, Clone, Eq, Debug {
+    Default,
+    Fifo,
+    FifoRelaxed,
+    Immediate,
+    Mailbox,
+}
+
+priv fn present_id(value: SurfacePresentMode): u32 {
+    match value {
+        SurfacePresentMode.Default => 0,
+        SurfacePresentMode.Fifo => 1,
+        SurfacePresentMode.FifoRelaxed => 2,
+        SurfacePresentMode.Immediate => 3,
+        SurfacePresentMode.Mailbox => 4,
+    }
+}
+
+priv fn present_at(id: u32): Option<SurfacePresentMode> {
+    match id {
+        0 => Option.Some(SurfacePresentMode.Default),
+        1 => Option.Some(SurfacePresentMode.Fifo),
+        2 => Option.Some(SurfacePresentMode.FifoRelaxed),
+        3 => Option.Some(SurfacePresentMode.Immediate),
+        4 => Option.Some(SurfacePresentMode.Mailbox),
+        _ => Option.None,
+    }
+}
+
+/// Window-compositor alpha convention. Transparency also depends on the window host.
+enum SurfaceAlphaMode : Copy, Clone, Eq, Debug {
+    Default,
+    Opaque,
+    Premultiplied,
+    Unpremultiplied,
+    Inherit,
+}
+
+priv fn alpha_id(value: SurfaceAlphaMode): u32 {
+    match value {
+        SurfaceAlphaMode.Default => 0,
+        SurfaceAlphaMode.Opaque => 1,
+        SurfaceAlphaMode.Premultiplied => 2,
+        SurfaceAlphaMode.Unpremultiplied => 3,
+        SurfaceAlphaMode.Inherit => 4,
+    }
+}
+
+priv fn alpha_at(id: u32): Option<SurfaceAlphaMode> {
+    match id {
+        0 => Option.Some(SurfaceAlphaMode.Default),
+        1 => Option.Some(SurfaceAlphaMode.Opaque),
+        2 => Option.Some(SurfaceAlphaMode.Premultiplied),
+        3 => Option.Some(SurfaceAlphaMode.Unpremultiplied),
+        4 => Option.Some(SurfaceAlphaMode.Inherit),
+        _ => Option.None,
+    }
+}
+
+/// Desired surface policy. Explicit formats and modes must be advertised
+/// by the native surface when configured; there is no silent fallback.
+struct SurfaceConfig : Copy, Clone, Eq, Debug {
+    width: u32,
+    height: u32,
+    format: SurfaceFormat,
+    present_mode: SurfacePresentMode,
+    alpha_mode: SurfaceAlphaMode,
+    /// 0 leaves the native default. Otherwise request 1–16 frames.
+    desired_frame_latency: u32,
+}
+
+SurfaceConfig {
+    fn new(width: u32, height: u32): SurfaceConfig {
+        SurfaceConfig {
+            width: width,
+            height: height,
+            format: SurfaceFormat.Auto,
+            present_mode: SurfacePresentMode.Default,
+            alpha_mode: SurfaceAlphaMode.Default,
+            desired_frame_latency: 0,
+        }
+    }
+
+    priv fn raw(&self): [u32; 4] {
+        [format_id(self.format), present_id(self.present_mode), alpha_id(self.alpha_mode), self.desired_frame_latency]
+    }
+}
+
+/// Owned snapshot of the exposed SDR capabilities for this surface and
+/// adapter. Default/Auto is a policy, not an advertised mode.
+struct SurfaceCapabilities {
+    formats: List<SurfaceFormat>,
+    present_modes: List<SurfacePresentMode>,
+    alpha_modes: List<SurfaceAlphaMode>,
+    render_attachment: bool,
+}
+
 /// A presentation destination. The native host must outlive the surface.
 /// Render to a texture first; presentation never reads it back to the CPU.
 ///
@@ -40,17 +168,30 @@ Device {
         platform: i32,
         display: u64,
         window: u64,
-        width: u32,
-        height: u32,
+        config: &SurfaceConfig,
     ): Result<Surface, GpuError> {
-        let surface = ffi.cgp_surface(self.handle.ptr, platform, display, window, width, height)
+        let options = config.raw()
+        let surface = ffi.cgp_surface_with(
+            self.handle.ptr,
+            platform,
+            display,
+            window,
+            config.width,
+            config.height,
+            &options[0] as CPtr<u32>,
+            options.len(),
+        )
         Result.Ok(Surface { handle: handle(surface, "Device.surface")? })
     }
 
     /// Create a surface for an actual Win32, Xlib, XCB or Wayland window.
     /// The caller must supply valid handles from the same host, keep both
     /// the window and display alive, and honor the host's UI thread rules.
-    /// Do not pass synthetic window IDs. On macOS use metal_surface instead.
+    /// Use window.NativeEventLoop.raw_window_handle with its matching host;
+    /// Window.native_window_handle is a checked legacy Win32 alternative.
+    /// Do not pass synthetic window IDs. On macOS explicitly acquire a
+    /// CAMetalLayer and use metal_surface instead, keeping the layer alive
+    /// until after the GPU surface is dropped.
     ///
     /// ```
     /// use gpu.Device
@@ -62,23 +203,23 @@ Device {
     /// ```
     #[track_caller]
     unsafe fn surface(&self, raw: &RawWindowHandle, width: u32, height: u32): Result<Surface, GpuError> {
+        self.surface_with(raw, &SurfaceConfig.new(width, height))
+    }
+
+    /// Create a native surface with explicit policy and physical extent.
+    /// The same raw-handle lifetime and thread rules as surface apply.
+    #[track_caller]
+    unsafe fn surface_with(&self, raw: &RawWindowHandle, config: &SurfaceConfig): Result<Surface, GpuError> {
         match *raw {
-            RawWindowHandle.Win32 { hwnd, hinstance } => self.native_surface(1, hinstance, hwnd, width, height),
-            RawWindowHandle.Xlib { display, window, visual_id: _ } => self.native_surface(
-                3,
-                display,
-                window,
-                width,
-                height,
-            ),
+            RawWindowHandle.Win32 { hwnd, hinstance } => self.native_surface(1, hinstance, hwnd, config),
+            RawWindowHandle.Xlib { display, window, visual_id: _ } => self.native_surface(3, display, window, config),
             RawWindowHandle.Xcb { connection, window, visual_id: _ } => self.native_surface(
                 4,
                 connection,
                 window as u64,
-                width,
-                height,
+                config,
             ),
-            RawWindowHandle.Wayland { display, surface } => self.native_surface(5, display, surface, width, height),
+            RawWindowHandle.Wayland { display, surface } => self.native_surface(5, display, surface, config),
             RawWindowHandle.AppKit { ns_window: _, ns_view: _ } => Result.Err(
                 invalid("Device.surface", "pass the view's CAMetalLayer to Device.metal_surface"),
             ),
@@ -99,11 +240,74 @@ Device {
     /// ```
     #[track_caller]
     unsafe fn metal_surface(&self, layer: u64, width: u32, height: u32): Result<Surface, GpuError> {
-        self.native_surface(2, 0, layer, width, height)
+        self.metal_surface_with(layer, &SurfaceConfig.new(width, height))
+    }
+
+    /// Configure an actual AppKit CAMetalLayer. Keep it alive until the
+    /// surface drops and use it only on the owning UI thread.
+    #[track_caller]
+    unsafe fn metal_surface_with(&self, layer: u64, config: &SurfaceConfig): Result<Surface, GpuError> {
+        self.native_surface(2, 0, layer, config)
     }
 }
 
 Surface {
+    /// Query advertised modes and SDR formats, even while suspended.
+    #[track_caller]
+    fn capabilities(&self): Result<SurfaceCapabilities, GpuError> {
+        let mut raw: [u32; 4] = [0; 4]
+        checked(
+            unsafe { ffi.cgp_surface_caps(self.handle.ptr, &mut raw[0] as CPtr<u32>, raw.len()) },
+            "Surface.capabilities",
+        )?
+        let mut caps = SurfaceCapabilities {
+            formats: List<SurfaceFormat>.new(),
+            present_modes: List<SurfacePresentMode>.new(),
+            alpha_modes: List<SurfaceAlphaMode>.new(),
+            render_attachment: raw[3] != 0,
+        }
+        for i in 1..5 {
+            let at = i as u32
+            let mask = (1 as u32) << at
+            if (raw[0] & mask) != 0 {
+                caps.formats.push(format_at(at).unwrap())
+            }
+            if (raw[1] & mask) != 0 {
+                caps.present_modes.push(present_at(at).unwrap())
+            }
+            if (raw[2] & mask) != 0 {
+                caps.alpha_modes.push(alpha_at(at).unwrap())
+            }
+        }
+        Result.Ok(caps)
+    }
+
+    /// Return the selected physical size and modes, or None while suspended.
+    /// Frame latency is the requested value, not a measured queue depth.
+    #[track_caller]
+    fn configuration(&self): Result<Option<SurfaceConfig>, GpuError> {
+        let mut raw: [u32; 6] = [0; 6]
+        let code = unsafe { ffi.cgp_surface_settings(self.handle.ptr, &mut raw[0] as CPtr<u32>, raw.len()) }
+        if code == 2 {
+            return Result.Ok(Option.None)
+        }
+        checked(code, "Surface.configuration")?
+        let format =
+            format_at(raw[2]) orelse return Result.Err(invalid("Surface.configuration", "unknown surface format"))
+        let present_mode =
+            present_at(raw[3]) orelse return Result.Err(invalid("Surface.configuration", "unknown present mode"))
+        let alpha_mode =
+            alpha_at(raw[4]) orelse return Result.Err(invalid("Surface.configuration", "unknown alpha mode"))
+        Result.Ok(Option.Some(SurfaceConfig {
+                width: raw[0],
+                height: raw[1],
+                format: format,
+                present_mode: present_mode,
+                alpha_mode: alpha_mode,
+                desired_frame_latency: raw[5],
+            }))
+    }
+
     /// Change the drawable size in physical pixels. A zero dimension
     /// suspends presentation until the next nonzero resize.
     ///

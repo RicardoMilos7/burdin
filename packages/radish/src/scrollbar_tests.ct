@@ -1,0 +1,109 @@
+priv use graphics.Rgba
+
+priv use editor_widget.text_input
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use popover.popover
+priv use render.Renderer
+priv use render_style.Theme
+priv use retained.Tree
+priv use scrollbar.Axis
+priv use tree.{button, column, scroll, stack, text}
+
+test "scroll viewport paging follows focused content along both axes" {
+    let mut scene = Tree<i32>.new(100.0, 80.0)
+    let target = button("Action").on_press(1).height(20.0).key("action")
+    scene.rebuild(scroll(column([target, text<i32>("More").height(240.0)]).width(300.0)))
+    let focus = scene.nodes[scene.find_key("action").unwrap()].id
+    assert(scene.focus(focus))?
+    let _ = scene.dispatch(Input.KeyDown(Key.PageDown, Modifiers.none()))
+    assert_eq(scene.nodes[0].scroll_y, 64.0)?
+    let _ = scene.dispatch(Input.KeyDown(Key.End, Modifiers.none()))
+    assert_eq(scene.nodes[0].scroll_y, 180.0)?
+    let _ = scene.dispatch(Input.KeyDown(Key.PageUp, Modifiers.none()))
+    assert_eq(scene.nodes[0].scroll_y, 116.0)?
+    let _ = scene.dispatch(Input.KeyDown(Key.Home, Modifiers.none()))
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    let mut horizontal = Modifiers.none()
+    horizontal.shift = true
+    let _ = scene.dispatch(Input.KeyDown(Key.PageDown, horizontal))
+    assert_eq(scene.nodes[0].scroll_x, 80.0)?
+    let _ = scene.dispatch(Input.KeyDown(Key.End, horizontal))
+    assert_eq(scene.nodes[0].scroll_x, 200.0)?
+    assert_eq(scene.focus_id, focus)?
+}
+
+test "scroll viewport paging chains at the edge without swallowing editor keys" {
+    let mut scene = Tree<i32>.new(120.0, 100.0)
+    let target = button("Action").on_press(1).key("action").height(20.0)
+    let inner = scroll(column([target, text<i32>("Inner").height(120.0)])).height(40.0).key("inner")
+    scene.rebuild(scroll(column([inner, text<i32>("Outer").height(200.0)])))
+    let focus = scene.nodes[scene.find_key("action").unwrap()].id
+    let nested = scene.find_key("inner").unwrap()
+    assert(scene.focus(focus))?
+    let _ = scene.dispatch(Input.KeyDown(Key.End, Modifiers.none()))
+    assert_eq(scene.nodes[nested].scroll_y, 100.0)?
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    let _ = scene.dispatch(Input.KeyDown(Key.PageDown, Modifiers.none()))
+    assert_eq(scene.nodes[nested].scroll_y, 100.0)?
+    assert_eq(scene.nodes[0].scroll_y, 80.0)?
+    assert_eq(scene.focus_id, focus)?
+
+    let editor = text_input<i32>("abc").key("input").height(20.0)
+    scene.rebuild(scroll(column([editor, text<i32>("More").height(240.0)])))
+    let field = scene.nodes[scene.find_key("input").unwrap()].id
+    assert(scene.focus(field))?
+    let _ = scene.dispatch(Input.KeyDown(Key.End, Modifiers.none()))
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    assert_eq(scene.focus_id, field)?
+}
+
+test "scrollbar track and thumb use the active theme and pointer capture does not click children" {
+    let mut scene = Tree<i32>.new(100.0, 80.0)
+    let target = button("Action").on_press(1).height(32.0).key("action")
+    scene.rebuild(scroll(column([target, text<i32>("More").height(240.0)]).width(300.0)))
+    let focus = scene.nodes[scene.find_key("action").unwrap()].id
+    assert(scene.focus(focus))?
+    for theme in [Theme.light(), Theme.dark(), Theme.preferences(true, true, false)] {
+        let mut renderer = Renderer.new()
+        renderer.theme = theme
+        renderer.paint(&scene, 100, 80, 1.0)
+        let expected = Rgba.new(
+            (theme.text >> 24) as u8,
+            ((theme.text >> 16) & 255) as u8,
+            ((theme.text >> 8) & 255) as u8,
+            255,
+        )
+        assert_eq(renderer.image().unwrap().get_pixel(94, 6), Option.Some(expected))?
+    }
+    let bar = scene.nodes[0].scrollbar(Axis.Vertical).unwrap()
+    assert(scene.dispatch(Input.Down(94.0, 6.0)).is_none())?
+    assert(scene.pointer.bar_grab.is_some())?
+    assert(scene.dispatch(Input.Move(94.0, 6.0 + bar.travel)).is_none())?
+    assert(scene.dispatch(Input.Up(94.0, 6.0 + bar.travel)).is_none())?
+    assert_eq(scene.nodes[0].scroll_y, 192.0)?
+    assert_eq(scene.focus_id, focus)?
+    assert(scene.pointer.bar_grab.is_none())?
+    let id = scene.nodes[0].id
+    assert_eq(accessibility(&scene).get(id).unwrap().role, Role.ScrollView)?
+    let _ = access_action(&mut scene, id, AccessAction.ScrollUp)
+    assert_eq(scene.nodes[0].scroll_y, 128.0)?
+}
+
+test "scrollbar input respects popover boundaries and pointer transparent scroll views" {
+    let mut scene = Tree<i32>.new(180.0, 100.0)
+    let anchor = button("Open").on_press(1).height(32.0).key("anchor")
+    let panel = popover("anchor", button("Apply").on_press(2).key("apply"), 0).key("panel")
+    scene.rebuild(scroll(stack([column([anchor, text<i32>("More").height(240.0)]), panel]).height(272.0)))
+    assert_eq(scene.modal_index, scene.find_key("panel").unwrap())?
+    let _ = scene.dispatch(Input.KeyDown(Key.End, Modifiers.none()))
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+    assert_eq(scene.dispatch(Input.Down(177.0, 80.0)), Option.Some(0))?
+    assert(scene.pointer.bar_grab.is_none())?
+    assert_eq(scene.nodes[0].scroll_y, 0.0)?
+
+    scene.rebuild(scroll(text<i32>("More").height(240.0)).pointer_children_only())
+    assert(scene.nodes[0].scrollbar(Axis.Vertical).is_none())?
+    let _ = scene.dispatch(Input.Scroll(45.0, 40.0, 0.0, 20.0))
+    assert_eq(scene.nodes[0].scroll_y, 20.0)?
+}

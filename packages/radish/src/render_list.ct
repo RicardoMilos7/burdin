@@ -3,6 +3,8 @@
 
 priv use graphics.{Canvas, ColorType, Image, Paint, Path, Stroke, Transform}
 
+priv use render_style.Theme
+
 /// A half-open scissor in physical pixels. Display-list scissors are bounded by the viewport.
 ///
 /// ```
@@ -185,6 +187,7 @@ struct DisplayList : Clone {
     priv patches: List<Patch>,
     priv state: Space,
     priv stack: List<Space>,
+    priv paint_palette: Option<Theme>,
 }
 
 DisplayList {
@@ -207,7 +210,19 @@ DisplayList {
             patches: List<Patch>.new(),
             state: Space { x: 0.0, y: 0.0, scale: 1.0, clip: Scissor.new(0, 0, w, h) },
             stack: List<Space>.new(),
+            paint_palette: Option.None,
         }
+    }
+
+    /// Current window palette and preferences inside a Radish paint callback.
+    /// A stand-alone list has the light palette. This is a value snapshot;
+    /// changing a returned copy does not change the app theme or this list.
+    fn paint_theme(&self): Theme {
+        self.paint_palette orelse Theme.light()
+    }
+
+    priv fn inherit_paint_theme(&mut self, theme: Theme) {
+        self.paint_palette = Option.Some(theme)
     }
 
     /// Reuse storage for another frame, discarding the old transform, clips and textures.

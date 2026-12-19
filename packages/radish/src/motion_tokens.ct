@@ -1,0 +1,105 @@
+//! Shared timing policy for retained transitions and model-owned animation.
+priv use animation.{Easing, Motion}
+priv use render_style.Theme
+
+/// A motion role rather than a hard-coded duration.
+enum MotionRole : Copy, Clone, Eq, Debug {
+    Fast,
+    Standard,
+    Slow,
+    Enter,
+    Exit,
+    Snappy,
+    Gentle,
+    Bouncy,
+}
+
+/// App-owned motion recipes. Replace any field with a custom tween, spring,
+/// or `Motion.None`. Disable all token consumers without losing the recipes.
+struct MotionTokens : Copy, Clone, Debug {
+    enabled: bool,
+    fast: Motion,
+    standard: Motion,
+    slow: Motion,
+    enter: Motion,
+    exit: Motion,
+    snappy: Motion,
+    gentle: Motion,
+    bouncy: Motion,
+}
+
+MotionTokens {
+    /// Short ease-out for micro-feedback, smooth travel between states,
+    /// decelerating entry, accelerating exit, and three spring responses.
+    fn standard(): MotionTokens {
+        MotionTokens {
+            enabled: true,
+            fast: Motion.tween(0.10, Easing.EaseOut),
+            standard: Motion.tween(0.18, Easing.EaseInOut),
+            slow: Motion.tween(0.30, Easing.EaseInOut),
+            enter: Motion.tween(0.20, Easing.Bezier(0.0, 0.0, 0.2, 1.0)),
+            exit: Motion.tween(0.14, Easing.Bezier(0.4, 0.0, 1.0, 1.0)),
+            snappy: Motion.spring(5.5, 0.92),
+            gentle: Motion.spring(3.0, 1.0),
+            bouncy: Motion.spring(3.8, 0.61),
+        }
+    }
+
+    /// Resolve a role for either `Element.transition` or `Animation`. Pass
+    /// your live theme's reduced-motion value for model-owned animation.
+    fn resolve(&self, role: MotionRole, reduced_motion: bool = false): Motion {
+        self.resolve_override(role, Option.None, reduced_motion)
+    }
+
+    /// A widget override wins over the selected recipe, but never overrides
+    /// disabled or reduced motion.
+    fn resolve_override(
+        &self,
+        role: MotionRole,
+        override_motion: Option<Motion>,
+        reduced_motion: bool = false,
+    ): Motion {
+        if !self.enabled || reduced_motion {
+            return Motion.None
+        }
+        if let Option.Some(value) = override_motion {
+            return value
+        }
+        match role {
+            MotionRole.Fast => self.fast,
+            MotionRole.Standard => self.standard,
+            MotionRole.Slow => self.slow,
+            MotionRole.Enter => self.enter,
+            MotionRole.Exit => self.exit,
+            MotionRole.Snappy => self.snappy,
+            MotionRole.Gentle => self.gentle,
+            MotionRole.Bouncy => self.bouncy,
+        }
+    }
+
+    /// Share a current theme policy between view and model animations.
+    fn for_theme(&self, theme: &Theme, role: MotionRole): Motion {
+        self.resolve(role, theme.reduced_motion)
+    }
+}
+
+priv use animation.Timeline
+
+test "motion tokens share recipes and honor local overrides before policy" {
+    let mut tokens = MotionTokens.standard()
+    tokens.fast = Motion.tween(0.40, Easing.Linear)
+    let mut fast = Timeline.new(tokens.resolve(MotionRole.Fast))
+    let _ = fast.advance(0.10)
+    assert_eq(fast.progress(), 0.25)?
+    let mut local = Timeline.new(
+        tokens.resolve_override(MotionRole.Fast, Option.Some(Motion.tween(0.20, Easing.Linear))),
+    )
+    let _ = local.advance(0.10)
+    assert_eq(local.progress(), 0.50)?
+    let spring = Option.Some(Motion.spring())
+    let settings = Theme.preferences(false, false, true)
+    assert(!Timeline.new(tokens.for_theme(&settings, MotionRole.Fast)).running())?
+    assert(!Timeline.new(tokens.resolve_override(MotionRole.Fast, spring, true)).running())?
+    tokens.enabled = false
+    assert(!Timeline.new(tokens.resolve_override(MotionRole.Fast, spring)).running())?
+}

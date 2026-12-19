@@ -4,15 +4,18 @@ use ops.{Filter, crop, fill_rect, flip_horizontal, flip_vertical, overlay, resiz
 ///
 /// Supports PNG, baseline JPEG, GIF (including animations), lossless WebP,
 /// BMP, ICO/CUR, QOI, PNM (P1–P7), and baseline TIFF, plus resizing, cropping,
-/// geometric transforms, and color conversion.
+/// geometric transforms, and color conversion. Opt-in DDS DXT1 inspection
+/// and CPU mip decoding leave the default image format dispatch unchanged.
 
 use bmp.{decode_bmp, encode_bmp}
 use color.{ColorType, Rgb, Rgba, clamp_u8, linear_to_srgb, rgb_to_luma_bt601, rgb_to_luma_bt709, srgb_to_linear}
+use dds.{DdsBc1Level, decode_dds_bc1, decode_dds_bc1_mips, inspect_dds_bc1_mips}
 use errors.ImageError
 use gif.{GifAnimation, GifFrame, decode_gif, decode_gif_animation, encode_gif, encode_gif_animation}
 use ico.{IcoEntry, decode_ico, decode_ico_entries, encode_ico}
 use image.{Image, Limits}
 use jpeg.{decode_jpeg, encode_jpeg}
+use pdf.{RasterPdfOptions, encode_raster_pdf}
 use png.{decode_png, encode_png}
 use pnm.{decode_pnm, encode_pnm}
 use qoi.{decode_qoi, encode_qoi}

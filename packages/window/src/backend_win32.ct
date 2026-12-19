@@ -155,7 +155,57 @@ fn win32_vk_to_keycode(vk: u32): KeyCode {
         0x91 => KeyCode.ScrollLock,
         0x2C => KeyCode.PrintScreen,
         0x13 => KeyCode.Pause,
+        0x7C => KeyCode.F13,
+        0x7D => KeyCode.F14,
+        0x7E => KeyCode.F15,
+        0x7F => KeyCode.F16,
+        0x80 => KeyCode.F17,
+        0x81 => KeyCode.F18,
+        0x82 => KeyCode.F19,
+        0x83 => KeyCode.F20,
+        0x84 => KeyCode.F21,
+        0x85 => KeyCode.F22,
+        0x86 => KeyCode.F23,
+        0x87 => KeyCode.F24,
+        0x5D => KeyCode.ContextMenu,
+        0x60 => KeyCode.Keypad0,
+        0x61 => KeyCode.Keypad1,
+        0x62 => KeyCode.Keypad2,
+        0x63 => KeyCode.Keypad3,
+        0x64 => KeyCode.Keypad4,
+        0x65 => KeyCode.Keypad5,
+        0x66 => KeyCode.Keypad6,
+        0x67 => KeyCode.Keypad7,
+        0x68 => KeyCode.Keypad8,
+        0x69 => KeyCode.Keypad9,
+        0x6A => KeyCode.KeypadMultiply,
+        0x6B => KeyCode.KeypadAdd,
+        0x6C => KeyCode.KeypadComma,
+        0x6D => KeyCode.KeypadSubtract,
+        0x6E => KeyCode.KeypadDecimal,
+        0x6F => KeyCode.KeypadDivide,
+        0x0C => KeyCode.KeypadClear,
         _ => KeyCode.Unknown(vk),
+    }
+}
+
+/// Resolve the E0 scan marker as well as a Win32 virtual key. With Num Lock
+/// off, the keypad shares navigation virtual keys but not extended scans.
+fn win32_key_to_keycode(vk: u32, scan: u32): KeyCode {
+    match (vk, scan) {
+        (0x0D, 0xE01C) => KeyCode.KeypadEnter,
+        (0x2D, 0x52) => KeyCode.Keypad0,
+        (0x23, 0x4F) => KeyCode.Keypad1,
+        (0x28, 0x50) => KeyCode.Keypad2,
+        (0x22, 0x51) => KeyCode.Keypad3,
+        (0x25, 0x4B) => KeyCode.Keypad4,
+        (0x0C, 0x4C) => KeyCode.Keypad5,
+        (0x27, 0x4D) => KeyCode.Keypad6,
+        (0x24, 0x47) => KeyCode.Keypad7,
+        (0x26, 0x48) => KeyCode.Keypad8,
+        (0x21, 0x49) => KeyCode.Keypad9,
+        (0x2E, 0x53) => KeyCode.KeypadDecimal,
+        _ => win32_vk_to_keycode(vk),
     }
 }
 
@@ -410,19 +460,21 @@ fn win32_message_to_event(msg: u32, wparam: u64, lparam: i64): Option<WindowEven
     let hi16 = ((lparam >> 16) & 0xFFFF) as i32
     let x_signed = if lo16 >= 32768 { lo16 - 65536 } else { lo16 }
     let y_signed = if hi16 >= 32768 { hi16 - 65536 } else { hi16 }
+    let basic_scan = ((lparam >> 16) & 0xFF) as u32
+    let scan = if lparam & (1 << 24) != 0 { basic_scan | 0xE000 } else { basic_scan }
     match msg {
         0x0003 => Option.Some(WindowEvent.Moved(PhysicalPosition.new(x_signed, y_signed))),
         0x0005 => Option.Some(WindowEvent.Resized(PhysicalSize.new(lo16 as u32, hi16 as u32))),
         0x0007 => Option.Some(WindowEvent.Focused(true)),
         0x0008 => Option.Some(WindowEvent.Focused(false)),
         0x0010 => Option.Some(WindowEvent.CloseRequested),
-        0x0100 => {
-            let code = win32_vk_to_keycode((wparam & 0xFFFF) as u32)
+        0x0100 | 0x0104 => {
+            let code = win32_key_to_keycode((wparam & 0xFFFF) as u32, scan)
             let repeat = ((lparam >> 30) & 1) != 0
             Option.Some(WindowEvent.Keyboard(KeyEvent.pressed(code, Modifiers.none()).with_repeat(repeat)))
         }
-        0x0101 => {
-            let code = win32_vk_to_keycode((wparam & 0xFFFF) as u32)
+        0x0101 | 0x0105 => {
+            let code = win32_key_to_keycode((wparam & 0xFFFF) as u32, scan)
             Option.Some(WindowEvent.Keyboard(KeyEvent.released(code, Modifiers.none())))
         }
         0x0102 => {

@@ -20,6 +20,17 @@ Doc tests (` ``` ` blocks run as tests, issues #250 and #650-#652) exist now: `c
 blocks of the doc comments and runs them ([`test-runner.md`](test-runner.md), "Doc tests"). They are not part of
 `carrot doc`'s behavior: this command shows the code blocks and never runs them.
 
+## Opt-in export-surface documentation
+
+A package may put an exact `<!-- carrot-doc: public-reexports -->` line in its
+root module's `//!` documentation. Its public docs then contain root
+definitions, explicitly re-exported module namespaces, and the definitions
+behind public re-exports. Internal test and helper modules are not indexed.
+Definition-only modules keep links for their exported items, but aren't
+listed as public namespaces; those JSON module records have `"listed": false`.
+This does not change module visibility in Carrot code. `--private` shows the
+usual complete developer view. The directive itself is not rendered.
+
 ## Doc comments
 
 **DC1. Where a doc comment is.** A run of `///` lines directly above a declaration, with no blank line and no ordinary
@@ -163,7 +174,9 @@ Tests: `check_doc.py` (no page loads an address on another server; the assets ar
 
 **DC18. Search.** Each entry is an object with a short name (`n`), the path a reader knows it by (`p`), a kind (`k`),
 the URL inside the site (`u`), and the summary text (`d`). The index lists every module, item, field, variant, method,
-operator, extension method, and the interface methods an impl block provides. The browser ranks an exact name, then a
+operator, extension method, and the interface methods an impl block provides. Public package-root re-exports, including
+aliases, are indexed under their import names and link to their documented definitions. A re-export already present
+under the same package path is not duplicated. The browser ranks an exact name, then a
 prefix, then a name that contains the query, then a path that contains it, and shows at most 50.
 Tests: `check_doc.py` (the index parses, names the items, their members, and the modules, and every entry has the same
 fields), `tests/doc/expect/geometry/search-index.js`.

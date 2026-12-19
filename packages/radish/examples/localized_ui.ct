@@ -1,0 +1,123 @@
+//! Switch built-in labels without replacing the open palette or notice queue.
+use radish.{
+    App,
+    AppCommand,
+    CommandEvent,
+    CommandPalette,
+    Driver,
+    Element,
+    LayoutDirection,
+    Notice,
+    NoticeEvent,
+    NoticeLevel,
+    NoticeQueue,
+    Role,
+    Theme,
+    UiLocale,
+    UiText,
+    button,
+    column,
+    row,
+    run,
+    text,
+}
+
+enum Message : Clone {
+    Locale,
+    Direction,
+    Notice(NoticeEvent),
+    Palette(CommandEvent),
+    Picked,
+}
+
+struct Demo {
+    locale: UiLocale,
+    translated: bool,
+    queue: NoticeQueue<i32>,
+    palette: CommandPalette<Message>,
+    actions: usize,
+}
+
+fn demo(): Demo {
+    let mut queue = NoticeQueue<i32>.new()
+    let _ = queue.enqueue(0, Notice<i32>.new("Draft saved", NoticeLevel.Success))
+    let mut palette = CommandPalette<Message>.new(120.0)
+    palette.register(AppCommand.new(1, "Rename draft", Message.Picked).group("Draft")).unwrap()
+    Demo { locale: UiLocale.english(), translated: false, queue, palette, actions: 0 }
+}
+
+Demo : App<Message> {
+    fn view(&self): Element<Message> {
+        let controls = row([
+            button("Switch language").on_press(Message.Locale),
+            button("Mirror layout").on_press(Message.Direction),
+            button("Open palette").on_press(Message.Palette(CommandEvent.Open)),
+        ]).spacing(8.0).mirrored(self.locale.rtl())
+        let content = column([
+            controls,
+            self.queue.view_localized(Theme.light(), &self.locale, Message.Notice),
+            text<Message>("Invoked: {self.actions}"),
+        ]).padding(14.0).spacing(12.0)
+        self.palette.view_localized(content, 560.0, &self.locale, Message.Palette)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Locale => {
+                let direction = self.locale.direction
+                self.locale = UiLocale.english()
+                self.locale.direction = direction
+                self.translated = !self.translated
+                if self.translated {
+                    let _ = self.locale.set(UiText.DismissNotice, "Cerrar")
+                    let _ = self.locale.set(UiText.NoticeSuccess, "Guardado")
+                    let _ = self.locale.set(UiText.CommandsTitle, "Comandos")
+                    let _ = self.locale.set(UiText.SearchCommands, "Buscar comandos")
+                }
+            }
+            Message.Direction => {
+                self.locale.direction = if self.locale.rtl() { LayoutDirection.Ltr } else { LayoutDirection.Rtl }
+            }
+            Message.Notice(NoticeEvent.Dismiss(id)) => {
+                let _ = self.queue.dismiss(id)
+            }
+            Message.Notice(NoticeEvent.Activate(_)) => {}
+            Message.Palette(event) => {
+                if self.palette.update(event).is_some() {
+                    self.actions += 1
+                }
+            }
+            Message.Picked => { self.actions += 1 }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    run<Demo, Message>(demo(), "Radish localized components", 560, 320)
+}
+
+test "localized UI preserves focus, query text and notice identity on a live language switch" {
+    let mut driver = Driver<Demo, Message>.new(demo(), 560.0, 320.0)
+    let dismiss = driver.find_role(Role.Button, "Dismiss: Draft saved").unwrap()
+    assert(driver.focus_id(dismiss))?
+    driver.program.send(Message.Locale)
+    driver.program.send(Message.Direction)
+    let _ = driver.program.frame()
+    assert(driver.program.model.locale.rtl())?
+    assert_eq(driver.find_role(Role.Button, "Cerrar: Draft saved"), Option.Some(dismiss))?
+    assert_eq(driver.program.tree.focus_id, dismiss)?
+    assert(driver.find_role(Role.Label, "Guardado: Draft saved").is_some())?
+    driver.program.send(Message.Palette(CommandEvent.Open))
+    let _ = driver.program.frame()
+    let search = driver.find_key("search").unwrap()
+    assert(driver.focus_id(search))?
+    let _ = driver.type_text("Ren")
+    assert_eq(driver.program.model.palette.query(), "Ren")?
+    assert_eq(driver.semantics().get(search).unwrap().name.as_str(), "Buscar comandos")?
+    driver.program.send(Message.Locale)
+    let _ = driver.program.frame()
+    assert_eq(driver.find_key("search"), Option.Some(search))?
+    assert_eq(driver.program.tree.focus_id, search)?
+    assert_eq(driver.program.model.palette.query(), "Ren")?
+    assert_eq(driver.semantics().get(search).unwrap().name.as_str(), "Search commands")?
+}

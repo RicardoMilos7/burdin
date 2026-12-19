@@ -380,8 +380,8 @@ TreeView {
         self.view_with_selection_focus(width, wrap, true)
     }
 
-    // Find previews may bring a selected row back into view. Don't let
-    // its autofocus take the keyboard while the search editor is active.
+    // TreeFind manages focus on explicit actions at its retained viewport
+    // instead of granting autofocus to a selected row on every mount.
     priv fn view_with_selection_focus<M>(&self, width: f64, wrap: Fn(TreeEvent): M, focus_selection: bool): Element<M> {
         let route = Shared.new(wrap)
         let wheel = route.clone()

@@ -36,23 +36,29 @@ interior can grow without increasing the texture size. The mask caps blur at
 The high-contrast palette disables automatic elevation.
 
 **RD4. Text.** The `fonts` package shapes complete lines into positioned runs.
-The recorder retains fractional glyph origins, advances and baselines; it does
-not infer a character count from a glyph index. For nearest sampling only,
-a glyph baseline within 1e-9 of an exact physical half-pixel uses the earlier
-row. This prevents scale roundoff from shifting individual glyph masks between
-software and GPU; it does not change layout, advances or non-tied baselines.
-Horizontal placement, including the current translation and scale, selects
-one of four quarter-pixel coverage masks.
-Only phases actually used enter the atlas. Fractional masks carry the final
-column's coverage into an extra texel; integer-aligned glyphs use the original
-bitmap. Both backends sample the same grayscale masks, not LCD color channels.
+The recorder retains fractional shaping advances and layout coordinates; it does
+not infer a character count from a glyph index. `TextPositioning.Snap` is the horizontal
+paint default: after translation and scale, each physical glyph origin selects `floor(x + 0.5)`
+(ties toward positive infinity, including negative origins). The original grayscale/color
+mask is sampled without horizontal interpolation or an extra atlas column. This moves a
+painted origin by at most half a physical pixel; shaped advances, carets and layout do not change.
+`TextAtlas.set_text_positioning` and `Renderer.set_text_positioning` can explicitly select
+`QuarterCoverage` for the previous softer behavior: four quarter-pixel coverage masks,
+only populated when used, carrying the final column into an extra texel. This compatibility
+policy is coverage filtering, not true fractional-origin outline rasterization or RGB LCD AA.
+Switching policies drops working slots/pages/color tiles; existing frames keep their immutable images.
+For nearest sampling only, a glyph baseline within 1e-9 of an exact physical half-pixel still
+uses the earlier row. This prevents scale roundoff from shifting masks between software
+and GPU; vertical placement/geometry work is separate (#1728). Both backends sample the same masks.
 A face is selected by font source and physical size (1–512 pixels). Its layout LRU holds up to 256 lines and 256 KiB of label
 and glyph storage. A glyph atlas packs bitmaps onto shelves, freezes modified
 pages at the end of recording and shares unchanged images with previous frames.
 The atlas drops its working cache after a completed batch exceeds 24 pages,
 16 faces or 8,192 glyph slots. Already recorded frames retain their own images.
 The bundled face is the deterministic headless default; system faces can vary
-with platform, font installation and shaping library.
+with platform, font installation and shaping library. See the [horizontal mask
+comparison](../docs/packages/radish-text-positioning.md) for reproducible measurements
+and the intentional screenshot migration.
 
 ## Redraw and presentation
 
@@ -149,8 +155,14 @@ immutable display list at its natural size. `custom` adapts a typed `Widget<M>`:
 measure under limits, lay out the allocated box, clip and paint inside the
 intersection, emit an optional message from input, and supply accessible
 metadata. An isolated local display list prevents unbalanced callback state
-from altering other nodes. The application owns durable state. Synthetic
-activation and ordinary input follow the same route as built-in widgets.
+from altering other nodes. The application owns durable state. Ordinary input
+and physical activation follow the same routes as before. Custom assistive
+activation, adjustment and Set Value are explicit `WidgetInfo` capabilities;
+focusability alone never implies activation. The projection preserves the role,
+checked/selected state, live values and finite numeric range/step. Numeric
+requests are clamped in model units and sent as targeted `Input.SetNumber`;
+unsupported actions do not bubble. `custom_access_tests.ct` covers the
+headless contract including mapped/local callbacks and modal/disabled state.
 
 **RD10. References.** `Driver.screenshot` captures the committed tree at
 `ceil(logical size × scale)` without advancing the clock. Invalid sizes produce
@@ -175,8 +187,8 @@ CARROT_UI_REQUIRE_GPU=1 carrot test packages/radish --lib 'GPU render target'
 CARROT_UI_TEST_DESKTOP=1 CARROT_UI_TEST_GPU_DESKTOP=1 carrot test packages/radish --lib render_run
 ```
 
-The GPU benchmark and parity commands require a configured GPU provider. The
-native desktop checks also require SDL3. Offscreen tests compare controls, paths, glyphs, alpha and shadows against
+The GPU benchmark and parity commands require a configured GPU provider.
+Offscreen tests compare controls, paths, glyphs, alpha and shadows against
 software with tolerance 2 over an opaque target. A software GPU adapter checks
 command and readback behavior, not hardware performance. Native swapchain,
 physical DPI changes, operating-system themes and input integration require

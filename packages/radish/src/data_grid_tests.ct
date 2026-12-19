@@ -1,0 +1,280 @@
+priv use data_grid.VirtualGrid
+priv use events.{Input, Key}
+priv use platform_access.{Role, accessibility}
+priv use retained.Tree
+priv use tree.{Element, button, text}
+
+priv fn card(i: usize): Element<f64> {
+    button("Cell {i}").on_press(i as f64).key("card-{i}")
+}
+
+test "virtual grid bounds the mounted tree and keeps overscan controls inactive" {
+    let mut gallery = VirtualGrid.auto_fit(100000, 30.0, 20.0, 120.0, 60.0)
+    assert_eq(gallery.columns(), 4)?
+    assert(gallery.scroll_to(350000.0))?
+    let mut tree = Tree<f64>.new(120.0, 60.0)
+    tree.rebuild(gallery.view(card, |delta| delta))
+    assert_eq(tree.nodes.len(), 21)?
+    let semantics = accessibility(&tree)
+    let clipped = semantics.get(tree.nodes[1].id).unwrap()
+    assert(!clipped.enabled)?
+    assert(!clipped.can_activate)?
+    let first = semantics.get(tree.nodes[5].id).unwrap()
+    assert(first.enabled && first.can_activate)?
+    assert_eq(first.role, Role.Button)?
+    assert_eq(first.name.as_str(), "Cell 70000")?
+    assert_eq(tree.dispatch(Input.Scroll(45.0, 45.0, 0.0, 6.5)), Option.Some(6.5))?
+    assert(gallery.scroll_by(6.5))?
+    gallery.resize(60.0, 60.0)
+    assert_eq(gallery.columns(), 2)?
+    assert_eq(gallery.offset(), 700006.5)?
+    assert_eq(gallery.cell_at(40.0, 0.0), Option.Some(70001))?
+    gallery.set_count(1)
+    assert_eq(gallery.offset(), 0.0)?
+}
+
+test "virtual grid preserves a keyed cell across reflow and mirrors only physical columns" {
+    let mut gallery = VirtualGrid.auto_fit(11, 30.0, 20.0, 120.0, 60.0)
+    let mut tree = Tree<f64>.new(120.0, 60.0)
+    tree.rebuild(gallery.view(card, |delta| delta))
+    let original = tree.nodes[3].id
+    assert_eq(tree.nodes[3].bounds.x, 60.0)?
+    gallery.resize(60.0, 60.0)
+    gallery.set_rtl(true)
+    tree.rebuild(gallery.view(card, |delta| delta))
+    assert_eq(tree.nodes[3].id, original)?
+    assert_eq((tree.nodes[3].bounds.x, tree.nodes[3].bounds.y), (30.0, 20.0))?
+    let view = gallery.view(|i: usize| text<f64>("Item {i}"), |dy| dy)
+    tree.rebuild(view)
+    assert_eq(accessibility(&tree).get(tree.nodes[1].id).unwrap().role, Role.ListItem)?
+}
+
+test "virtual grid navigation mirrors columns and clamps its final partial row" {
+    let mut gallery = VirtualGrid.fixed(11, 4, 20.0, 120.0, 40.0)
+    assert_eq(gallery.navigate(Option.Some(7), Key.Down), Option.Some(10))?
+    assert_eq(gallery.navigate(Option.Some(7), Key.Right), Option.Some(7))?
+    assert_eq(gallery.navigate(Option.Some(2), Key.PageDown), Option.Some(10))?
+    assert_eq(gallery.navigate(Option.Some(7), Key.Home), Option.Some(0))?
+    assert_eq(gallery.navigate(Option.Some(7), Key.End), Option.Some(10))?
+    gallery.set_rtl(true)
+    assert_eq(gallery.navigate(Option.Some(6), Key.Left), Option.Some(7))?
+    assert_eq(gallery.navigate(Option.Some(6), Key.Right), Option.Some(5))?
+    assert(gallery.reveal(10))?
+    assert_eq(gallery.cell_at(0.0, 21.0), Option.None)?
+    assert_eq(gallery.cell_at(31.0, 21.0), Option.Some(10))?
+    gallery.set_count(0)
+    assert_eq(gallery.navigate(Option.None, Key.Down), Option.None)?
+}
+
+test "measured virtual grid aligns pointer paging RTL and clipped overscan to row heights" {
+    let mut gallery = VirtualGrid.fixed(30, 3, 20.0, 90.0, 60.0)
+    assert(gallery.set_row_height(1, 36.0))?
+    assert(gallery.set_row_height(2, 10.0))?
+    assert_eq(gallery.cell_at(0.0, 19.5), Option.Some(0))?
+    assert_eq(gallery.cell_at(0.0, 20.0), Option.Some(3))?
+    assert_eq(gallery.cell_at(0.0, 55.5), Option.Some(3))?
+    assert_eq(gallery.cell_at(0.0, 56.0), Option.Some(6))?
+    assert_eq(gallery.navigate(Option.Some(1), Key.PageDown), Option.Some(7))?
+    assert_eq(gallery.navigate(Option.Some(7), Key.PageUp), Option.Some(1))?
+    gallery.set_rtl(true)
+    assert_eq(gallery.cell_at(0.0, 20.0), Option.Some(5))?
+    assert_eq(gallery.navigate(Option.Some(4), Key.Left), Option.Some(5))?
+    assert_eq(gallery.navigate(Option.Some(4), Key.Right), Option.Some(3))?
+    let mut tree = Tree<f64>.new(90.0, 60.0)
+    tree.rebuild(gallery.view(card, |delta| delta))
+    let full = tree.find_key("card-3").unwrap()
+    let cropped = tree.find_key("card-6").unwrap()
+    let overscan = tree.find_key("card-9").unwrap()
+    let bounds = tree.nodes[full].bounds
+    assert_eq((bounds.x, bounds.y, bounds.width, bounds.height), (60.0, 20.0, 30.0, 36.0))?
+    assert_eq(tree.nodes[cropped].bounds.height, 10.0)?
+    assert_eq(tree.nodes[overscan].bounds.y, 66.0)?
+    let snapshot = accessibility(&tree)
+    assert(snapshot.get(tree.nodes[full].id).unwrap().can_activate)?
+    let clipped = snapshot.get(tree.nodes[overscan].id).unwrap()
+    assert(!clipped.enabled && !clipped.can_activate && !clipped.can_focus)?
+    let _ = tree.dispatch(Input.Down(75.0, 32.0))
+    assert_eq(tree.dispatch(Input.Up(75.0, 32.0)), Option.Some(3.0))?
+    assert_eq(tree.dispatch(Input.Scroll(75.0, 32.0, 0.0, 4.5)), Option.Some(4.5))?
+}
+
+test "measured virtual grid keeps the clipped fraction and keyed cell through measurements and reset" {
+    let mut gallery = VirtualGrid.fixed(42, 3, 20.0, 120.0, 60.0)
+    assert(gallery.set_row_height(1, 37.5))?
+    assert(gallery.restore_anchor(4, 0.25))?
+    assert_eq(gallery.top_anchor(), Option.Some((3, 0.25)))?
+    assert_eq(gallery.offset(), 29.375)?
+    let mut tree = Tree<f64>.new(120.0, 60.0)
+    tree.rebuild(gallery.view(card, |delta| delta))
+    let stable = tree.nodes[tree.find_key("card-3").unwrap()].id
+
+    assert(gallery.set_row_height(0, 25.5))?
+    assert_eq(gallery.offset(), 34.875)?
+    assert(gallery.set_row_height(1, 42.5))?
+    assert_eq(gallery.offset(), 36.125)?
+    gallery.resize(108.0, 60.0)
+    assert_eq(gallery.top_anchor(), Option.Some((3, 0.25)))?
+    tree.rebuild(gallery.view(card, |delta| delta))
+    let moved = tree.find_key("card-3").unwrap()
+    assert_eq(tree.nodes[moved].id, stable)?
+    assert_eq(tree.nodes[moved].element.preferred_height, 42.5)?
+    let snapped = tree.nodes[moved].bounds
+    assert_eq((snapped.y, snapped.height), (-11.0, 43.0))?
+    assert(gallery.clear_row_heights())?
+    assert(!gallery.clear_row_heights())?
+    assert_eq(gallery.offset(), 25.0)?
+    assert_eq(gallery.top_anchor(), Option.Some((3, 0.25)))?
+}
+
+test "measured virtual grid bounds allocations on mutation and preserves the anchor on large growth" {
+    let mut gallery = VirtualGrid.fixed(20, 1, 20.0, 90.0, 60.0)
+    assert(!gallery.set_row_height(0, f64.NAN))?
+    assert(!gallery.set_row_height(0, f64.INFINITY))?
+    assert(!gallery.set_row_height(0, 0.75))?
+    assert(!gallery.set_row_height(0, 16384.5))?
+    assert(!gallery.set_row_height(20, 24.0))?
+    assert(!gallery.set_row_height(0, 20.0))?
+    assert(!gallery.clear_row_heights())?
+    let mut auto = VirtualGrid.auto_fit(20, 30.0, 20.0, 90.0, 60.0)
+    assert(!auto.set_row_height(1, 32.0))?
+
+    gallery.set_overscan(3)
+    assert(gallery.set_row_height(5, 32.0))?
+    assert(gallery.restore_anchor(5, 0.5))?
+    assert_eq(gallery.offset(), 116.0)?
+    gallery.set_count(22)
+    assert_eq(gallery.offset(), 116.0)?
+    gallery.set_count(65537)
+    assert_eq(gallery.offset(), 110.0)?
+    assert_eq(gallery.top_anchor(), Option.Some((5, 0.5)))?
+    assert_eq(gallery.window().first, 2)?
+    assert_eq(gallery.cell_at(10.0, 9.5), Option.Some(5))?
+    assert_eq(gallery.cell_at(10.0, 10.0), Option.Some(6))?
+    assert(!gallery.set_row_height(5, 32.0))?
+    assert(!gallery.clear_row_heights())?
+
+    gallery.set_count(20)
+    assert(gallery.set_row_height(0, 30.0))?
+    gallery.set_count(0)
+    assert(gallery.top_anchor().is_none())?
+    assert(!gallery.clear_row_heights())?
+}
+
+bench "virtual_grid_scroll_100000_cells_60_frames" {
+    let mut gallery = VirtualGrid.auto_fit(100000, 112.0, 40.0, 480.0, 240.0)
+    let mut tree = Tree<f64>.new(480.0, 240.0)
+    for _frame in 0..60 {
+        let _ = gallery.scroll_by(18.5)
+        tree.rebuild(gallery.view(card, |delta| delta))
+    }
+    assert(tree.nodes.len() <= 37)
+}
+
+test "virtual grid anchor round-trips clipping independent of overscan and mirroring" {
+    let mut gallery = VirtualGrid.fixed(100000, 4, 20.0, 120.0, 60.0)
+    gallery.set_overscan(4)
+    gallery.set_rtl(true)
+    assert(gallery.scroll_to(350006.5))?
+    let (source, fraction) = gallery.top_anchor().unwrap()
+    assert_eq((source, fraction), (70000, 0.325))?
+    assert_eq(gallery.window().first, 17496)?
+    assert_eq(gallery.cell_at(0.0, 0.0), Option.Some(70003))?
+
+    assert(gallery.reveal(source))?
+    assert_eq(gallery.offset(), 350000.0)?
+    assert(gallery.restore_anchor(source + 2, fraction))?
+    assert_eq(gallery.offset(), 350006.5)?
+    assert_eq(gallery.top_anchor(), Option.Some((source, fraction)))?
+    assert(!gallery.restore_anchor(source, fraction))?
+}
+
+test "virtual grid anchor follows an app key after filtering and column reflow" {
+    let original = [
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111,
+        112,
+        113,
+        114,
+        115,
+        116,
+        117,
+        118,
+        119,
+        120,
+        121,
+        122,
+        123,
+    ]
+    let reordered = [120, 112, 113, 107, 101, 116, 108, 109, 114, 104, 102, 115, 118, 121, 119, 122, 123, 105]
+    let mut gallery = VirtualGrid.auto_fit(original.len(), 30.0, 16.0, 120.0, 48.0)
+    assert(gallery.scroll_to(20.0))?
+    let (index, fraction) = gallery.top_anchor().unwrap()
+    assert_eq((index, fraction), (4, 0.25))?
+    let key = original[index]
+    let mut next: Option<usize> = Option.None
+    for i in 0..reordered.len() {
+        if reordered[i] == key {
+            next = Option.Some(i)
+            break
+        }
+    }
+    gallery.set_count(reordered.len())
+    gallery.resize(60.0, 48.0)
+    assert_eq(gallery.columns(), 2)?
+    assert(gallery.restore_anchor(next.unwrap(), fraction))?
+    assert_eq(gallery.offset(), 68.0)?
+    // The same key is now in the second column of the top row.
+    assert_eq(gallery.top_anchor(), Option.Some((8, 0.25)))?
+    assert_eq(reordered[gallery.cell_at(31.0, 0.0).unwrap()], key)?
+}
+
+test "virtual grid anchor handles clamping, absent cells and extreme input" {
+    let mut gallery = VirtualGrid.fixed(11, 4, 20.0, 120.0, 40.0)
+    assert(gallery.restore_anchor(10, 0.5))?
+    assert_eq(gallery.offset(), 20.0)?
+    assert_eq(gallery.top_anchor(), Option.Some((4, 0.0)))?
+    assert(!gallery.restore_anchor(0, f64.NAN))?
+    assert(!gallery.restore_anchor(0, f64.INFINITY))?
+    assert(!gallery.restore_anchor(0, f64.MAX))?
+    assert(!gallery.restore_anchor(0, -0.25))?
+    assert(!gallery.restore_anchor(0, 1.0))?
+    assert(!gallery.restore_anchor(usize.MAX, 0.5))?
+    assert_eq(gallery.offset(), 20.0)?
+
+    gallery.set_count(5)
+    assert(!gallery.restore_anchor(10, 0.5))?
+    assert_eq(gallery.top_anchor(), Option.Some((0, 0.0)))?
+    gallery.resize(0.0, 40.0)
+    assert(gallery.top_anchor().is_none())?
+    gallery.resize(120.0, 0.0)
+    assert(gallery.top_anchor().is_none())?
+    gallery.set_count(0)
+    gallery.resize(120.0, 40.0)
+    assert(gallery.top_anchor().is_none() && !gallery.restore_anchor(0, 0.0))?
+
+    // No realization or per-item allocation for extreme fixed source counts.
+    let mut huge = VirtualGrid.fixed(usize.MAX, 4096, 16384.0, 120.0, 80.0)
+    assert(huge.restore_anchor(usize.MAX / 2, 0.25))?
+    assert(huge.offset().is_finite() && huge.offset() > 0.0)?
+    assert(!huge.restore_anchor(usize.MAX, 0.25))?
+}
+
+test "virtual grid anchors stay in the source row at fractional coordinate boundaries" {
+    let mut gallery = VirtualGrid.fixed(64, 2, 1.3, 100.0, 10.0)
+    assert(gallery.restore_anchor(14, 0.0))?
+    assert_eq(gallery.top_anchor(), Option.Some((14, 0.0)))?
+    assert(gallery.restore_anchor(14, 1.0 - f64.EPSILON / 2.0))?
+    let (source, fraction) = gallery.top_anchor().unwrap()
+    assert_eq(source, 14)?
+    assert(fraction > 0.9 && fraction < 1.0)?
+}

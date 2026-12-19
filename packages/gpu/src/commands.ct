@@ -64,6 +64,11 @@ BufferUsage {
         BufferUsage { flags: 256 | 12 }
     }
 
+    /// GPU timestamp resolve destination which can be copied into readback.
+    fn query_resolve(): BufferUsage {
+        BufferUsage { flags: 512 | 4 }
+    }
+
     /// CPU-writable staging buffer for uploads.
     ///
     /// ```
@@ -164,15 +169,7 @@ Device {
             return Result.Err(invalid("Device.buffer", "size must be a nonzero multiple of four bytes"))
         }
         let owner = unsafe { handle(ffi.cgp_buffer(self.handle.ptr, size, usage.flags), "Device.buffer") }?
-        Result.Ok(
-            Buffer {
-                handle: owner,
-                bytes: size,
-                mapping: unsafe { CPtr.null() },
-                floats: unsafe { CPtr.null() },
-                words: unsafe { CPtr.null() },
-            },
-        )
+        Result.Ok(Buffer.unmapped(owner, size))
     }
 
     /// Start recording a one-shot command buffer.
@@ -191,6 +188,16 @@ Device {
 }
 
 Buffer {
+    priv fn unmapped(owner: Handle, size: u64): Buffer {
+        Buffer {
+            handle: owner,
+            bytes: size,
+            mapping: unsafe { CPtr.null() },
+            floats: unsafe { CPtr.null() },
+            words: unsafe { CPtr.null() },
+        }
+    }
+
     /// Allocated length in bytes.
     ///
     /// ```
@@ -365,7 +372,7 @@ Queue {
 }
 
 Texture {
-    /// Row stride for raw buffer copies; read_rgba strips this padding automatically.
+    /// Row stride for raw buffer copies; read_rgba and read_rgba_raw strip this padding automatically.
     ///
     /// ```
     /// use gpu.Texture
@@ -428,7 +435,7 @@ CommandEncoder {
         )
     }
 
-    /// Copy a whole color texture into a buffer. Rows use Texture.row_pitch().
+    /// Copy the base level of a color texture into a buffer. Rows use Texture.row_pitch().
     ///
     /// ```
     /// use gpu.{Buffer, CommandEncoder, Texture}

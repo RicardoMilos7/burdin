@@ -1,7 +1,7 @@
 //! `carrot new <name>` and `carrot init`: create a package with a `carrot.toml`, a root module, and a `.gitignore` for
 //! the build output. The root module is `src/main.ct` (a program that prints a greeting) or, with `--lib`,
 //! `src/lib.ct` (a library with one tested function: `carrot test` runs it, and other packages reach it as
-//! `use <name>`).
+//! `use <name>`). `new --radish` makes a desktop starter with a headless test and local bundle metadata.
 //!
 //! `new` creates the package directory and refuses any path that already exists. `init` writes into an existing
 //! directory, which may hold other files, and refuses only when a file it would create is already there. Both refuse
@@ -30,26 +30,32 @@ test "add works" {
 }
 "#;
 
-/// The two package shapes: a program with `src/main.ct` (the default) and a library with `src/lib.ct`.
+/// The desktop starter uses the bundled official Radish package, not a registry dependency.
+const RADISH: &str = include_str!("templates/radish_main.ct");
+const RADISH_ICON: &str = include_str!("templates/radish_icon.svg");
+
+/// The default program, a library, or the Radish desktop starter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Bin,
     Lib,
+    Radish,
 }
 
 impl Kind {
     /// The root module, in `dir`.
     fn root_path(self, dir: &Path) -> PathBuf {
         match self {
-            Kind::Bin => dir.join("src").join("main.ct"),
+            Kind::Bin | Kind::Radish => dir.join("src").join("main.ct"),
             Kind::Lib => dir.join("src").join("lib.ct"),
         }
     }
 
-    fn source(self) -> &'static str {
+    fn source(self, name: &str) -> String {
         match self {
-            Kind::Bin => MAIN,
-            Kind::Lib => LIB,
+            Kind::Bin => MAIN.to_string(),
+            Kind::Lib => LIB.to_string(),
+            Kind::Radish => RADISH.replace("__RADISH_TITLE__", &radish_title(name)),
         }
     }
 
@@ -58,6 +64,7 @@ impl Kind {
         match self {
             Kind::Bin => "package",
             Kind::Lib => "library package",
+            Kind::Radish => "Radish app",
         }
     }
 
@@ -67,12 +74,13 @@ impl Kind {
         match self {
             Kind::Bin => format!("/target/\n/{name}\n/{name}.exe\n"),
             Kind::Lib => "/target/\n".to_string(),
+            Kind::Radish => format!("/target/\n/dist/\n/{name}\n/{name}.exe\n"),
         }
     }
 }
 
 /// Splits the arguments of `new` and `init` into the package kind (a program unless `--lib`) and the positional
-/// arguments. `--lib` and `--bin` together are a usage error.
+/// arguments. Different package kinds are mutually exclusive.
 fn parse_args(args: &[String]) -> Result<(Kind, Vec<&str>), String> {
     let mut kind: Option<Kind> = None;
     let mut positional = Vec::new();
@@ -80,21 +88,27 @@ fn parse_args(args: &[String]) -> Result<(Kind, Vec<&str>), String> {
         let this = match arg.as_str() {
             "--lib" => Kind::Lib,
             "--bin" => Kind::Bin,
+            "--radish" => Kind::Radish,
             option if option.starts_with('-') => return Err(format!("unknown option `{option}`")),
             _ => {
                 positional.push(arg.as_str());
                 continue;
             }
         };
-        if kind.is_some_and(|previous| previous != this) {
-            return Err("`--lib` and `--bin` cannot be used together".to_string());
+        if let Some(previous) = kind.filter(|&previous| previous != this) {
+            let conflict = if previous == Kind::Radish || this == Kind::Radish {
+                "`--radish` cannot be combined with `--lib` or `--bin`"
+            } else {
+                "`--lib` and `--bin` cannot be used together"
+            };
+            return Err(conflict.to_string());
         }
         kind = Some(this);
     }
     Ok((kind.unwrap_or(Kind::Bin), positional))
 }
 
-/// `carrot new <name> [--lib | --bin]`. Exit status 2 for a usage error, an invalid name, an existing path, or an I/O
+/// `carrot new <name> [--lib | --bin | --radish]`. Exit status 2 for a usage error, an invalid name, an existing path, or an I/O
 /// failure, the same as the other subcommands.
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let (kind, positional) = match parse_args(args) {
@@ -146,6 +160,9 @@ pub(crate) fn run_init(args: &[String]) -> ExitCode {
 /// Creates the package directory at `dir` and returns the package name, which is the last component of `dir`.
 fn create(dir: &Path, kind: Kind) -> Result<String, String> {
     let name = package_name(dir)?;
+    if kind == Kind::Radish {
+        check_radish_name(&name)?;
+    }
     // `symlink_metadata`: a dangling symbolic link is still something that is already there.
     if std::fs::symlink_metadata(dir).is_ok() {
         return Err(format!("`{}` already exists; `carrot new` does not overwrite it", dir.display()));
@@ -167,6 +184,9 @@ fn create(dir: &Path, kind: Kind) -> Result<String, String> {
 /// name (so `carrot init ..` names the parent). Refuses, before writing anything, when `carrot.toml`, the root module,
 /// or `.gitignore` already exists: other files in `dir` are left alone.
 fn initialize(dir: &Path, kind: Kind) -> Result<String, String> {
+    if kind == Kind::Radish {
+        return Err("`--radish` is only supported by `carrot new`".to_string());
+    }
     match std::fs::metadata(dir) {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => return Err(format!("`{}` is not a directory", dir.display())),
@@ -188,8 +208,8 @@ fn initialize(dir: &Path, kind: Kind) -> Result<String, String> {
     Ok(name)
 }
 
-/// Writes the package's files into the existing directory `dir`. A failed write removes the files and the `src`
-/// directory this call created, and nothing else: a file is only removed if this call created it.
+/// Writes the package's files into the existing directory `dir`. A failed write removes only the files and
+/// directories this call created.
 fn write_package(dir: &Path, name: &str, kind: Kind) -> Result<(), String> {
     let mut created = Vec::new();
     let result = write_files(dir, name, kind, &mut created);
@@ -207,11 +227,19 @@ fn write_files(dir: &Path, name: &str, kind: Kind, created: &mut Vec<PathBuf>) -
         std::fs::create_dir(&src).map_err(|e| format!("cannot create {}: {e}", src.display()))?;
         created.push(src);
     }
-    let files = [
+    let mut files = vec![
         (dir.join("carrot.toml"), manifest(name)),
-        (kind.root_path(dir), kind.source().to_string()),
+        (kind.root_path(dir), kind.source(name)),
         (dir.join(".gitignore"), kind.gitignore(name)),
     ];
+    if kind == Kind::Radish {
+        let assets = dir.join("assets");
+        std::fs::create_dir(&assets).map_err(|e| format!("cannot create {}: {e}", assets.display()))?;
+        created.push(assets.clone());
+        files[0].1.push_str(&radish_metadata(name));
+        files.push((assets.join("greeting.txt"), "Welcome to Radish\n".to_string()));
+        files.push((assets.join("app-icon.svg"), RADISH_ICON.to_string()));
+    }
     for (path, text) in files {
         // `create_new`: a file that appeared since the checks is an error, never something to overwrite.
         let mut file = std::fs::OpenOptions::new()
@@ -230,6 +258,45 @@ fn manifest(name: &str) -> String {
     format!(
         "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"{}\"\n",
         carrot_query::Edition::LATEST.as_str()
+    )
+}
+
+fn check_radish_name(name: &str) -> Result<(), String> {
+    let lower = name.to_ascii_lowercase();
+    let reserved = matches!(lower.as_str(), "con" | "prn" | "aux" | "nul" | "run")
+        || (lower.len() == 4
+            && (lower.starts_with("com") || lower.starts_with("lpt"))
+            && (b'1'..=b'9').contains(&lower.as_bytes()[3]));
+    if name.len() > 63 || !name.as_bytes()[0].is_ascii_alphabetic() || reserved {
+        return Err(format!(
+            "`{name}` is not a portable Radish app name: use a letter first, up to 63 ASCII letters, digits or `_`, \
+             no reserved Windows device names, and not `run` (the macOS launcher)"
+        ));
+    }
+    Ok(())
+}
+
+fn radish_title(name: &str) -> String {
+    name.replace('_', " ").trim().to_string()
+}
+
+fn radish_metadata(name: &str) -> String {
+    let title = radish_title(name);
+    let identifier = name.to_ascii_lowercase().replace('_', "-").trim_end_matches('-').to_string();
+    // Provider files are declared separately for the intended target. Never guess a system install, download a
+    // runtime, or generate a placeholder license for a project that has not chosen its actual provider.
+    format!(
+        r#"
+[tool.radish]
+# Choose your own stable reverse-DNS identifier before shipping.
+identifier = "org.example.{identifier}"
+title = "{title}"
+icon = "app-icon.svg"
+
+[tool.radish.assets]
+"greeting.txt" = "assets/greeting.txt"
+"app-icon.svg" = "assets/app-icon.svg"
+"#
     )
 }
 
@@ -319,13 +386,46 @@ mod tests {
 
     #[test]
     fn the_templates_parse_without_errors() {
-        for text in [MAIN, LIB] {
+        for text in [MAIN, LIB, RADISH] {
             let mut diagnostics = carrot_diag::Diagnostics::default();
             let mut sources = carrot_diag::SourceMap::default();
             let file = sources.add("main.ct".to_string(), text.to_string());
             carrot_syntax::parse(file, text, &mut diagnostics);
             assert!(!diagnostics.has_errors(), "{text}");
         }
+    }
+
+    #[test]
+    fn radish_app_has_implicit_dependency_assets_and_bundle_metadata() {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("plant_notes");
+        assert_eq!(create(&dir, Kind::Radish).unwrap(), "plant_notes");
+        let main = std::fs::read_to_string(dir.join("src/main.ct")).unwrap();
+        assert!(main.contains("use radish.{"));
+        assert!(main.contains("const TITLE: str = \"plant notes\""));
+        assert!(main.contains("Driver<Counter, Msg>"));
+        assert!(dir.join("assets/greeting.txt").is_file());
+        assert!(dir.join("assets/app-icon.svg").is_file());
+        let text = std::fs::read_to_string(dir.join("carrot.toml")).unwrap();
+        assert!(!text.contains("[dependencies]"));
+        assert!(text.contains("identifier = \"org.example.plant-notes\""));
+        assert!(text.contains("[tool.radish.assets]"));
+        assert_eq!(crate::package::parse_manifest_text(&text, &dir.join("carrot.toml")).unwrap().name, "plant_notes");
+        assert!(std::fs::read_to_string(dir.join(".gitignore")).unwrap().contains("/dist/"));
+        assert!(create(&dir, Kind::Radish).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("src/main.ct")).unwrap(), main);
+    }
+
+    #[test]
+    fn a_radish_name_must_also_be_portable_and_cannot_be_initialized_in_place() {
+        let scratch = Scratch::new();
+        for name in ["_notes", "Con", "COM1", "Lpt9", "run"] {
+            let dir = scratch.0.join(name);
+            assert!(create(&dir, Kind::Radish).unwrap_err().contains("portable Radish app name"));
+            assert!(!dir.exists());
+        }
+        assert!(initialize(&scratch.0, Kind::Radish).unwrap_err().contains("only supported by `carrot new`"));
+        assert!(std::fs::read_dir(&scratch.0).unwrap().next().is_none());
     }
 
     #[test]
@@ -380,6 +480,10 @@ mod tests {
         assert_eq!(parse_args(&words(&["--lib", "--lib", "app"])).unwrap(), (Kind::Lib, vec!["app"]));
         let error = parse_args(&words(&["--lib", "--bin", "app"])).unwrap_err();
         assert_eq!(error, "`--lib` and `--bin` cannot be used together");
+        assert_eq!(parse_args(&words(&["--radish", "notes"])).unwrap(), (Kind::Radish, vec!["notes"]));
+        for flag in ["--lib", "--bin"] {
+            assert!(parse_args(&words(&["notes", flag, "--radish"])).unwrap_err().contains("--radish"));
+        }
         assert_eq!(parse_args(&words(&["--bogus"])).unwrap_err(), "unknown option `--bogus`");
     }
 

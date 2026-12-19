@@ -27,4 +27,5 @@ fn main() {
   removal on drop; `keep` and `close`.
 - `TempFile` is a `Read`, `Write`, and `Seek`, with `sync_all` and `set_len`.
 - `TempFile.persist` renames over the target in one step; `persist_noclobber` refuses an existing target atomically.
+- `persist_noclobber_closed` syncs and closes before publishing at an unused name, without reopening the result.
 - `TempOptions` sets the prefix, suffix, and name length; `temp_dir()` is the default directory.

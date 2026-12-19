@@ -31,5 +31,11 @@ window.CARROT_DOC_INDEX = [
 {"n":"radius","p":"shapes.Circle.radius","k":"field","u":"shapes/struct.Circle.html#field.radius","d":"The radius, never negative."},
 {"n":"new","p":"shapes.Circle.new","k":"method","u":"shapes/struct.Circle.html#method.new","d":"Makes a circle, or says why it cannot."},
 {"n":"diameter","p":"shapes.Circle.diameter","k":"extension method","u":"shapes/struct.Circle.html#extension.diameter","d":"The diameter of a circle."},
-{"n":"area","p":"shapes.Circle.area","k":"method","u":"shapes/struct.Circle.html#method.area","d":""}
+{"n":"area","p":"shapes.Circle.area","k":"method","u":"shapes/struct.Circle.html#method.area","d":""},
+{"n":"Circle","p":"geometry.Circle","k":"struct","u":"shapes/struct.Circle.html","d":"A circle."},
+{"n":"GeometryError","p":"geometry.GeometryError","k":"error enum","u":"shapes/error.GeometryError.html","d":"Why a shape could not be made."},
+{"n":"Point","p":"geometry.Point","k":"struct","u":"shapes/struct.Point.html","d":"A point in the plane."},
+{"n":"Shape","p":"geometry.Shape","k":"interface","u":"shapes/interface.Shape.html","d":"Something with an area."},
+{"n":"Stack","p":"geometry.Stack","k":"struct","u":"collections/struct.Stack.html","d":"A last-in, first-out stack."},
+{"n":"shapes","p":"geometry.shapes","k":"module","u":"shapes/index.html","d":"Shapes and what they can do."}
 ];

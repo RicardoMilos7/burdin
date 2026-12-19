@@ -1,0 +1,111 @@
+// The same typed filter is exercised through the desktop view or CPU capture.
+use images
+
+use radish.{
+    App,
+    DataTable,
+    Driver,
+    DriverOptions,
+    Element,
+    RunOptions,
+    Style,
+    TableColumn,
+    TableEvent,
+    TableRow,
+    Theme,
+    button,
+    column,
+    row,
+    text,
+}
+
+enum Msg : Clone {
+    ShowAll,
+    ShowRoots,
+    Table(TableEvent),
+}
+
+struct Inventory {
+    table: DataTable,
+}
+
+Inventory {
+    fn new(): Inventory {
+        let columns = List<TableColumn>.from(
+            [TableColumn.new("Crop", 156.0), TableColumn.new("Group", 124.0), TableColumn.new("Trays", 80.0)],
+        )
+        let mut table = DataTable.new(columns, 119.0)
+        let _ = table.push(TableRow.new("radish", ["Radish", "Root", "12"]))
+        let _ = table.push(TableRow.new("chard", ["Chard", "Leaf", "18"]))
+        let _ = table.push(TableRow.new("carrot", ["Carrot", "Root", "24"]))
+        let _ = table.push(TableRow.new("peas", ["Peas", "Legume", "16"]))
+        let _ = table.push(TableRow.new("beet", ["Beet", "Root", "14"]))
+        Inventory { table }
+    }
+}
+
+Inventory : App<Msg> {
+    fn view(&self): Element<Msg> {
+        column([
+            text<Msg>("RADISH / SEED INVENTORY").styled(Style.new().font_size(12.0).foreground(0x9b2947ff)),
+            text<Msg>("Spring planting").styled(Style.new().font_size(23.0)),
+            row([
+                button("All crops").on_press(Msg.ShowAll).key("all-crops"),
+                button("Root crops").on_press(Msg.ShowRoots).key("roots"),
+            ]).spacing(8.0),
+            text<Msg>(format("{} of {} crops", self.table.visible_len(), self.table.len()).as_str()).styled(
+                Style.new().font_size(13.0),
+            ),
+            self.table.view(Msg.Table),
+        ]).padding(18.0).spacing(8.0)
+    }
+
+    fn update(&mut self, msg: Msg) {
+        match msg {
+            Msg.ShowAll => {
+                let _ = self.table.clear_row_filter()
+            }
+            Msg.ShowRoots => self.table.set_row_filter(|entry: &TableRow| entry.cells[1].as_str() == "Root"),
+            Msg.Table(event) => {
+                let _ = self.table.update(event)
+            }
+        }
+    }
+}
+
+fn theme(): Theme {
+    let mut theme = Theme.light()
+    theme.background = 0xfff1f5ff
+    theme.surface = 0xfffaffff
+    theme.text = 0x482337ff
+    theme.border = 0xe7bdd1ff
+    theme.muted = 0x7f4b65ff
+    theme.focus = 0x9b2947ff
+    theme.accent = 0x9b2947ff
+    theme
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() > 1 && args[1].as_str() == "--help" {
+        println("filtered_table [--capture OUTPUT.png]")
+        return Result.Ok(())
+    }
+    if args.len() == 3 && args[1].as_str() == "--capture" {
+        let mut options = DriverOptions.new()
+        options.theme = theme()
+        options.scale = 2.0
+        let mut driver = Driver<Inventory, Msg>.with_options(Inventory.new(), 450.0, 266.0, options)
+        let button_id = driver.find_key("roots").unwrap()
+        assert(driver.click_id(button_id))
+        assert_eq(driver.program.model.table.visible_len(), 3)
+        images.save(&driver.screenshot().unwrap(), args[2].as_str())?
+        return Result.Ok(())
+    }
+    RunOptions<Inventory, Msg>
+        .new("Radish seed inventory")
+        .logical_size(450, 266)
+        .theme(theme())
+        .open(Inventory.new())?
+        .run()
+}

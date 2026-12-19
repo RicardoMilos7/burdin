@@ -1,0 +1,602 @@
+priv use std.env
+
+priv use drawing.{
+    QuadBatch,
+    Sampler,
+    SamplerAddress,
+    SamplerConfig,
+    SamplerFilter,
+    Texture,
+    TextureFormat,
+    TextureUsage,
+}
+priv use gpu.{Backend, Device, GpuError}
+priv use pipelines.{BindGroup, Binding, BindingType, ShaderStage}
+priv use render.{AttachmentStore, Compare, DepthLoad, RenderConfig, RenderPipeline}
+
+test "sampler configuration rejects invalid LOD and anisotropy before contacting the GPU" {
+    let mut config = SamplerConfig.new()
+    assert(config.validate().is_ok())?
+    config.lod_min = f32.NAN
+    assert(config.validate().is_err())?
+    config.lod_min = 6.0
+    config.lod_max = 4.0
+    assert(config.validate().is_err())?
+    config.lod_max = 32.0
+    config.anisotropy = 0
+    assert(config.validate().is_err())?
+    config.anisotropy = 2
+    assert(config.validate().is_err())?
+    config.min_filter = SamplerFilter.Linear
+    config.mag_filter = SamplerFilter.Linear
+    config.mip_filter = SamplerFilter.Linear
+    assert(config.validate().is_ok())?
+    config.anisotropy = 17
+    assert(config.validate().is_err())?
+}
+
+priv fn sample(device: &Device, pipeline: &RenderPipeline, src: &Texture, sampler: &Sampler): Result<
+    List<u8>,
+    GpuError,
+> {
+    let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
+    bindings.texture(0, &src.view()?)?
+    bindings.sampler(1, sampler)?
+    let group = bindings.finish()?
+    sample_bound(device, pipeline, &group)
+}
+
+priv fn sample_bound(
+    device: &Device,
+    pipeline: &RenderPipeline,
+    group: &BindGroup,
+    width: u32 = 3,
+    height: u32 = 1,
+): Result<List<u8>, GpuError> {
+    let out = device.render_target(width, height)?
+    let mut pass = device.command_encoder()?.begin_render(&out)?
+    pass.set_pipeline(pipeline)?
+    pass.set_bind_group(0, group)?
+    pass.draw(3)?
+    device.queue()?.submit(pass.end()?.finish()?)?
+    device.read_rgba(&out)
+}
+
+priv fn sampler_device(): Device {
+    let setting = env.get("CARROT_GPU_SAMPLER_BACKEND")
+    let required = setting.is_some()
+    let backend = if let Option.Some(name) = setting {
+        match name.as_str() {
+            "vulkan" => Backend.Vulkan,
+            "gl" => Backend.GL,
+            _ => panic("CARROT_GPU_SAMPLER_BACKEND must be gl or vulkan"),
+        }
+    } else {
+        Backend.Auto
+    }
+    let device = match Device.open(backend) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => {
+            if required {
+                panic(format("GPU sampler backend required: {reason}").as_str())
+            }
+            skip("GPU sampler adapter unavailable")
+        }
+    }
+    let info = device.info()
+    if required {
+        assert_eq(info.backend, backend)
+    }
+    if env.get("LIBGL_ALWAYS_SOFTWARE").is_some() && backend == Backend.GL {
+        assert(info.software)
+    }
+    println("Sampler oracle adapter: {} ({:?}, software={})", info.name, info.backend, info.software)
+    device
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "sampler addressing and linear interpolation produce the expected offscreen texels" {
+    let device = sampler_device()
+    let pixels: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 255]
+    let src = device.rgba_texture(2, 1, pixels[0..8])?
+    let shader = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_2d<f32>;
+        @group(0) @binding(1) var sampling: sampler;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            let u = array<f32,3>(1.25, 1.75, 0.45);
+            return textureSampleLevel(source, sampling, vec2f(u[u32(at.x)], 0.5), 0);
+        }}",
+    )?
+    let pipeline = device.render_pipeline(&shader, &RenderConfig.new())?
+    let nearest = sample(&device, &pipeline, &src, &device.sampler(false)?)?
+    assert_eq(nearest, List<u8>.from([0, 0, 255, 255, 0, 0, 255, 255, 255, 0, 0, 255]))?
+    let mut config = SamplerConfig.new()
+    assert_eq(sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?, nearest)?
+    config.address_u = SamplerAddress.Repeat
+    let repeated = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
+    assert_eq(repeated, List<u8>.from([255, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255]))?
+    config.address_u = SamplerAddress.MirrorRepeat
+    let mirrored = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
+    assert_eq(mirrored, List<u8>.from([0, 0, 255, 255, 255, 0, 0, 255, 255, 0, 0, 255]))?
+    config.min_filter = SamplerFilter.Linear
+    config.mag_filter = SamplerFilter.Linear
+    let linear = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
+    assert(linear[8] >= 152 && linear[8] <= 154 && linear[10] >= 101 && linear[10] <= 103)?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "sampler comparison reads a depth attachment with an explicit depth bind layout" {
+    let device = sampler_device()
+    let target = device.render_target(2, 2)?
+    let usage = TextureUsage.texture_binding().combine(TextureUsage.render_attachment())
+    let depth = device.texture_with_usage(2, 2, TextureFormat.Depth24Plus, usage)?
+    let queue = device.queue()?
+    queue.submit(device.command_encoder()?.begin_render_depth(&target, &depth, depth_clear: 0.5)?.end()?.finish()?)?
+
+    let shader = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_depth_2d;
+        @group(0) @binding(1) var sampling: sampler_comparison;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            let reference = select(0.75, 0.25, at.x < 1.0);
+            let d = textureSampleCompareLevel(source, sampling, vec2f(0.5, 0.5), reference);
+            return vec4f(d, 0, 0, 1);
+        }}",
+    )?
+    let bindings = [
+        Binding.new(0, BindingType.DepthTexture, ShaderStage.Fragment),
+        Binding.new(1, BindingType.ComparisonSampler, ShaderStage.Fragment),
+    ]
+    let layouts = [device.bind_group_layout(bindings[0..2])?]
+    let layout = device.pipeline_layout(layouts[0..1])?
+    let pipeline = device.render_pipeline_with_layout(&shader, &RenderConfig.new(), &layout)?
+    let mut config = SamplerConfig.new()
+    config.compare = Option.Some(Compare.Less)
+    let less = sample(&device, &pipeline, &depth, &device.sampler_with(&config)?)?
+    assert_eq(less, List<u8>.from([255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]))?
+    config.compare = Option.Some(Compare.Greater)
+    let greater = sample(&device, &pipeline, &depth, &device.sampler_with(&config)?)?
+    assert_eq(greater, List<u8>.from([0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]))?
+
+    let mut wrong = layouts[0].bindings()?
+    wrong.texture(0, &depth.view()?)?
+    wrong.sampler(1, &device.sampler(false)?)?
+    assert(wrong.finish().is_err())?
+    let again = sample(&device, &pipeline, &depth, &device.sampler_with(&config)?)?
+    let plain = [Binding.new(0, BindingType.NonFilteringSampler, ShaderStage.Fragment)]
+    let layout = device.bind_group_layout(plain[0..1])?
+    let mut unfiltered = layout.bindings()?
+    unfiltered.sampler(0, &device.sampler(false)?)?
+    assert(unfiltered.finish().is_ok())?
+    let mut filtered = layout.bindings()?
+    filtered.sampler(0, &device.sampler(true)?)?
+    assert(filtered.finish().is_err())?
+    assert_eq(greater, again)?
+}
+
+priv fn solid_mip(count: usize, color: [u8; 4]): List<u8> {
+    let mut bytes = List<u8>.with_capacity(count * 4)
+    for _i in 0..count {
+        for value in color {
+            bytes.push(value)
+        }
+    }
+    bytes
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "odd-width R8 mask samples exact red values before and after a whole upload" {
+    let device = sampler_device()
+    let bytes: [u8; 6] = [0, 1, 127, 128, 254, 255]
+    let mask = device.r8_mask(3, 2, bytes[0..6])?
+    assert_eq(mask.width(), 3)?
+    assert_eq(mask.height(), 2)?
+    let shader = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_2d<f32>;
+        @group(0) @binding(1) var sampling: sampler;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            return textureSampleLevel(source, sampling, at.xy / vec2f(3.0, 2.0), 0);
+        }}",
+    )?
+    let pipeline = device.render_pipeline(&shader, &RenderConfig.new())?
+    let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
+    bindings.texture(0, &mask.view()?)?
+    bindings.sampler(1, &device.sampler(false)?)?
+    let group = bindings.finish()?
+    let before = List<u8>.from([
+        0,
+        0,
+        0,
+        255,
+        1,
+        0,
+        0,
+        255,
+        127,
+        0,
+        0,
+        255,
+        128,
+        0,
+        0,
+        255,
+        254,
+        0,
+        0,
+        255,
+        255,
+        0,
+        0,
+        255,
+    ])
+    assert_eq(sample_bound(&device, &pipeline, &group, 3, 2)?, before)?
+
+    let next: [u8; 6] = [255, 254, 128, 127, 1, 0]
+    assert(device.update_r8_mask(&mask, next[0..5]).is_err())?
+    device.update_r8_mask(&mask, next[0..6])?
+    let after = List<u8>.from([
+        255,
+        0,
+        0,
+        255,
+        254,
+        0,
+        0,
+        255,
+        128,
+        0,
+        0,
+        255,
+        127,
+        0,
+        0,
+        255,
+        1,
+        0,
+        0,
+        255,
+        0,
+        0,
+        0,
+        255,
+    ])
+    // The existing group still samples the same allocation. Only the
+    // RGBA render target is read back, never the one-byte source itself.
+    assert_eq(sample_bound(&device, &pipeline, &group, 3, 2)?, after)?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "sampler mip interpolation and LOD clamps read public uploaded mip levels" {
+    let device = sampler_device()
+    assert(device.rgba_mip_chain(5, 3, 0).is_err())?
+    assert(device.rgba_mip_chain(5, 3, 4).is_err())?
+    let src = device.rgba_mip_chain(5, 3, 3)?
+    assert_eq(src.mip_count(), 3)?
+    assert_eq(src.mip_extent(0), Option.Some((5 as u32, 3 as u32)))?
+    assert_eq(src.mip_extent(1), Option.Some((2 as u32, 1 as u32)))?
+    assert_eq(src.mip_extent(2), Option.Some((1 as u32, 1 as u32)))?
+    assert_eq(src.mip_extent(3), Option.None)?
+    let red = solid_mip(15, [255, 0, 0, 255])
+    let blue = solid_mip(2, [0, 0, 255, 255])
+    let green = solid_mip(1, [0, 255, 0, 255])
+    assert(device.update_rgba_mip(&src, 3, green.as_slice()).is_err())?
+    assert(device.update_rgba_mip(&src, 1, green.as_slice()).is_err())?
+    device.update_rgba(&src, red.as_slice())?
+    device.update_rgba_mip(&src, 1, blue.as_slice())?
+    device.update_rgba_mip(&src, 2, green.as_slice())?
+    assert_eq(device.read_rgba(&src)?, red)?
+    let shader = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_2d<f32>;
+        @group(0) @binding(1) var sampling: sampler;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            let lod = array<f32,3>(0.0, 0.25, 2.0);
+            return textureSampleLevel(source, sampling, vec2f(0.5, 0.5), lod[u32(at.x)]);
+        }}",
+    )?
+    let pipeline = device.render_pipeline(&shader, &RenderConfig.new())?
+    let mut config = SamplerConfig.new()
+    let nearest = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
+    assert_eq(nearest, List<u8>.from([255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255]))?
+    config.mip_filter = SamplerFilter.Linear
+    let filtered = sample(&device, &pipeline, &src, &device.sampler_with(&config)?)?
+    assert(filtered[4] >= 190 && filtered[4] <= 192 && filtered[6] >= 63 && filtered[6] <= 65)?
+    assert_eq(filtered[0], 255)?
+    assert_eq(filtered[9], 255)?
+    config.lod_min = 1.0
+    config.lod_max = 1.0
+    let sampler = device.sampler_with(&config)?
+    let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
+    bindings.texture(0, &src.view()?)?
+    bindings.sampler(1, &sampler)?
+    let group = bindings.finish()?
+    assert_eq(
+        sample_bound(&device, &pipeline, &group)?,
+        List<u8>.from([0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255]),
+    )?
+    let updated = solid_mip(2, [0, 255, 0, 255])
+    device.update_rgba_mip(&src, 1, updated.as_slice())?
+    assert_eq(sample_bound(&device, &pipeline, &group)?, solid_mip(3, [0, 255, 0, 255]))?
+    assert(device.command_encoder()?.begin_render(&src).is_err())?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "quad bilinear filtering preserves atlas caching, clipping and painter order" {
+    let mut device = sampler_device()
+    let red_blue: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 255]
+    let atlas = device.rgba_texture(2, 1, red_blue[0..8])?
+    let target = device.render_target(4, 1)?
+    let mut batch = QuadBatch.new()
+    batch.image(0.0, 0.0, 4.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    device.draw_batch(&target, &batch, &atlas, 0)?
+    let nearest = device.read_rgba(&target)?
+    assert_eq(nearest[4], 255)?
+    assert_eq(nearest[6], 0)?
+    batch.set_filter(SamplerFilter.Linear)
+    device.draw_batch(&target, &batch, &atlas, 0)?
+    let linear = device.read_rgba(&target)?
+    assert_eq(linear[0], 255)?
+    assert_eq(linear[14], 255)?
+    assert((linear[4] as i32 - 191).abs() <= 1)?
+    assert((linear[6] as i32 - 64).abs() <= 1)?
+    assert((linear[8] as i32 - 64).abs() <= 1)?
+    assert((linear[10] as i32 - 191).abs() <= 1)?
+    batch.set_filter(SamplerFilter.Nearest)
+    device.draw_batch(&target, &batch, &atlas, 0)?
+    assert_eq(device.read_rgba(&target)?, nearest)?
+
+    // Color outside the damage remains unchanged. Clipping can't rescale UVs.
+    let empty = QuadBatch.new()
+    device.draw_batch(&target, &empty, &atlas, 0xffff00ff)?
+    let green: [u8; 4] = [0, 255, 0, 255]
+    let sources = [atlas, device.rgba_texture(1, 1, green[0..4])?]
+    batch.set_filter(SamplerFilter.Linear)
+    batch.clear()
+    batch.image(0.0, 0.0, 4.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    batch.bind(1)
+    batch.image(2.0, 0.0, 2.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    assert_eq(batch.draw_count(), 2)?
+    device.draw_region(&target, &batch, sources[0..2], 0, 1, 0, 2, 1)?
+    let region = device.read_rgba(&target)?
+    assert_eq(region[0], 255)?
+    assert_eq(region[1], 255)?
+    assert_eq(region[4], linear[4])?
+    assert_eq(region[6], linear[6])?
+    assert_eq(region[8], 0)?
+    assert_eq(region[9], 255)?
+    assert_eq(region[12], 255)?
+    assert_eq(region[13], 255)?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "quad bilinear sampling preserves straight and premultiplied alpha contracts" {
+    let mut device = sampler_device()
+    let pixels: [u8; 4] = [255, 0, 0, 128]
+    let straight = device.rgba_texture(1, 1, pixels[0..4])?
+    let premultiplied = device.render_target(1, 1)?
+    let mut batch = QuadBatch.new()
+    device.draw_batch(&premultiplied, &batch, &straight, 0xff000080)?
+    let target = device.render_target(1, 1)?
+    batch.set_filter(SamplerFilter.Linear)
+    batch.image(0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0xffffff80)
+    device.draw_batch(&target, &batch, &straight, 0)?
+    let first = device.read_rgba_raw(&target)?
+    device.draw_batch(&target, &batch, &premultiplied, 0)?
+    let second = device.read_rgba_raw(&target)?
+    assert((first[0] as i32 - 64).abs() <= 1)?
+    assert((second[0] as i32 - 64).abs() <= 1)?
+    assert((first[3] as i32 - 64).abs() <= 1)?
+    assert((second[3] as i32 - 64).abs() <= 1)?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "depth-only pass renders without a fragment stage and obeys load and clear" {
+    let device = sampler_device()
+    let queue = device.queue()?
+    let usage = TextureUsage.texture_binding().combine(TextureUsage.render_attachment())
+    let depth = device.texture_with_usage(2, 1, TextureFormat.Depth24Plus, usage)?
+    let color = device.render_target(2, 1)?
+    let vertex = device.shader(
+        "
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(vertices[n], 0.25, 1);
+        }}",
+    )?
+    let mut config = RenderConfig.new()
+    assert(device.render_depth_pipeline(&vertex, &config).is_err())?
+    config.depth = Option.Some(TextureFormat.Depth24Plus)
+    config.fragment_entry = "".to_string()
+    let write = device.render_depth_pipeline(&vertex, &config)?
+    let shader = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_depth_2d;
+        @group(0) @binding(1) var sampling: sampler_comparison;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array<vec2f,3>(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            let x = select(0.75, 0.25, at.x < 1.0);
+            let d = textureSampleCompareLevel(source, sampling, vec2f(x, 0.5), 0.5);
+            return vec4f(d, 0, 0, 1);
+        }}",
+    )?
+    let bindings = [
+        Binding.new(0, BindingType.DepthTexture, ShaderStage.Fragment),
+        Binding.new(1, BindingType.ComparisonSampler, ShaderStage.Fragment),
+    ]
+    let layouts = [device.bind_group_layout(bindings[0..2])?]
+    let layout = device.pipeline_layout(layouts[0..1])?
+    let reader = device.render_pipeline_with_layout(&shader, &RenderConfig.new(), &layout)?
+    assert(device.command_encoder()?.begin_depth_only(&color).is_err())?
+    assert(device.command_encoder()?.begin_depth_only(&depth, DepthLoad.Clear(f32.NAN)).is_err())?
+
+    let mut pass = device.command_encoder()?.begin_depth_only(&depth)?
+    assert(pass.set_pipeline(&reader).is_err())?
+    pass.set_pipeline(&write)?
+    pass.set_scissor(0, 0, 1, 1)?
+    pass.draw(3)?
+    queue.submit(pass.end()?.finish()?)?
+
+    let mut sampler_config = SamplerConfig.new()
+    sampler_config.compare = Option.Some(Compare.Less)
+    let sampler = device.sampler_with(&sampler_config)?
+    let split = sample(&device, &reader, &depth, &sampler)?
+    assert_eq(split, List<u8>.from([0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]))?
+    queue.submit(device.command_encoder()?.begin_depth_only(&depth, DepthLoad.Load)?.end()?.finish()?)?
+    assert_eq(sample(&device, &reader, &depth, &sampler)?, split)?
+    queue.submit(
+        device.command_encoder()?.begin_depth_only(&depth, DepthLoad.Load, AttachmentStore.Discard)?.end()?.finish()?,
+    )?
+    // Discarded contents are unspecified, so clear again before sampling.
+    queue.submit(device.command_encoder()?.begin_depth_only(&depth, DepthLoad.Clear(0.125))?.end()?.finish()?)?
+    assert_eq(sample(&device, &reader, &depth, &sampler)?, List<u8>.from([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]))?
+}
+
+#[
+    pass_env("CARROT_WGPU_LIBRARY"),
+    pass_env("CARROT_GPU_SAMPLER_BACKEND"),
+    pass_env("XDG_RUNTIME_DIR"),
+    pass_env("EGL_PLATFORM"),
+    pass_env("LIBGL_ALWAYS_SOFTWARE"),
+    pass_env("VK_DRIVER_FILES"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("LP_NUM_THREADS"),
+]
+test "odd-width RG8 samples independent channels and interpolates with existing views" {
+    let device = sampler_device()
+    let packed: [u8; 12] = [2, 240, 102, 140, 202, 40, 248, 4, 148, 104, 48, 204]
+    let texture = device.rg8_texture(3, 2, packed[0..12])?
+    assert_eq((texture.width(), texture.height()), (3, 2))?
+    let shader = device.shader(
+        "
+        @group(0) @binding(0) var source: texture_2d<f32>;
+        @group(0) @binding(1) var sampling: sampler;
+        @vertex fn vs(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {{
+            let vertices = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+            return vec4f(vertices[n], 0, 1);
+        }}
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {{
+            // In each row: texel 0, midpoint, texel 1, midpoint, texel 2.
+            let uv = vec2f((floor(at.x) * 0.5 + 0.5) / 3.0, at.y / 2.0);
+            return textureSampleLevel(source, sampling, uv, 0);
+        }}",
+    )?
+    let pipeline = device.render_pipeline(&shader, &RenderConfig.new())?
+    let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
+    bindings.texture(0, &texture.view()?)?
+    bindings.sampler(1, &device.sampler(true)?)?
+    let group = bindings.finish()?
+
+    let samples = [
+        (2, 240),
+        (52, 190),
+        (102, 140),
+        (152, 90),
+        (202, 40),
+        (248, 4),
+        (198, 54),
+        (148, 104),
+        (98, 154),
+        (48, 204),
+    ]
+    let mut before = List<u8>.with_capacity(40)
+    let mut after = List<u8>.with_capacity(40)
+    for (red, green) in samples {
+        for channel in [red as u8, green as u8, 0, 255] {
+            before.push(channel)
+        }
+        for channel in [green as u8, red as u8, 0, 255] {
+            after.push(channel)
+        }
+    }
+    assert_eq(sample_bound(&device, &pipeline, &group, 5, 2)?, before)?
+    let swapped: [u8; 12] = [240, 2, 140, 102, 40, 202, 4, 248, 104, 148, 204, 48]
+    assert(device.update_rg8_texture(&texture, swapped[0..11]).is_err())?
+    assert_eq(sample_bound(&device, &pipeline, &group, 5, 2)?, before)?
+    device.update_rg8_texture(&texture, swapped[0..12])?
+    // Only the RGBA render result is read back, and the older group remains live.
+    assert_eq(sample_bound(&device, &pipeline, &group, 5, 2)?, after)?
+}

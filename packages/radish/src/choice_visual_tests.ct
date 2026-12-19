@@ -1,0 +1,133 @@
+priv use graphics.compare_images
+
+priv use design_tokens.contrast
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{Role, accessibility}
+priv use render.Renderer
+priv use render_controls.choice_colors
+priv use render_style.{Style, Theme}
+priv use retained.Tree
+priv use tree.{Element, Kind, checkbox, radio, stack, toggle}
+
+test "choice palettes keep the enabled marks and boundaries legible in stock themes" {
+    for dark in [false, true] {
+        for high in [false, true] {
+            let theme = Theme.preferences(dark, high, false)
+            let style = Style.new()
+            assert(contrast(theme.text, theme.background) >= 4.5)?
+            assert(contrast(theme.text, theme.surface) >= 4.5)?
+            assert(contrast(theme.focus, theme.background) >= 3.0)?
+            assert(contrast(theme.focus, theme.surface) >= 3.0)?
+            for is_toggle in [false, true] {
+                for state in 0..3 {
+                    let off = choice_colors(&theme, &style, is_toggle, false, true, state == 1, state == 2)
+                    let on = choice_colors(&theme, &style, is_toggle, true, true, state == 1, state == 2)
+                    assert(contrast(off.edge, off.face) >= 3.0)?
+                    assert(contrast(off.edge, theme.background) >= 3.0)?
+                    assert(contrast(on.mark, on.face) >= 3.0)?
+                    if is_toggle {
+                        assert(contrast(off.thumb_edge, off.face) >= 3.0)?
+                    }
+                }
+                let inactive = choice_colors(&theme, &style, is_toggle, false, false, true, true)
+                let idle = choice_colors(&theme, &style, is_toggle, false, true, false, false)
+                let baseline = choice_colors(&theme, &style, is_toggle, false, false, false, false)
+                assert_eq(inactive.face, baseline.face)?
+                assert_eq(inactive.edge, baseline.edge)?
+                assert(inactive.face != idle.face)?
+            }
+        }
+    }
+}
+
+priv fn widget(kind: Kind, checked: bool = false): Element<i32> {
+    let action = match kind {
+        Kind.Radio => radio("Choice", checked),
+        Kind.Toggle => toggle("Choice", checked),
+        _ => checkbox("Choice", checked),
+    }
+    action.on_press(7).key("choice").width(116.0).height(30.0).at(8.0, 6.0)
+}
+
+test "choice focus hover press and inherited disabled repaint without moving the hit target" {
+    for kind in [Kind.Checkbox, Kind.Radio, Kind.Toggle] {
+        let mut scene = Tree<i32>.new(140.0, 42.0)
+        scene.rebuild(stack([widget(kind)]))
+        let i = scene.find_key("choice").unwrap()
+        let id = scene.nodes[i].id
+        let original = scene.nodes[i].bounds
+        let mut renderer = Renderer.new()
+        renderer.paint(&scene, 140, 42, 1.0)
+        let rest = renderer.image().unwrap()
+        let _ = scene.dispatch(Input.KeyDown(Key.Tab, Modifiers.none()))
+        assert_eq(scene.focus_id, id)?
+        renderer.paint(&scene, 140, 42, 1.0)
+        let focused = renderer.image().unwrap()
+        assert(!compare_images(&rest, &focused, 0).matches())?
+        let _ = scene.dispatch(Input.Move(100.0, 21.0))
+        renderer.paint(&scene, 140, 42, 1.0)
+        let hover = renderer.image().unwrap()
+        assert(!compare_images(&focused, &hover, 0).matches())?
+        let _ = scene.dispatch(Input.Down(100.0, 21.0))
+        renderer.paint(&scene, 140, 42, 1.0)
+        let down = renderer.image().unwrap()
+        assert(!compare_images(&hover, &down, 0).matches())?
+        assert_eq(scene.dispatch(Input.Up(100.0, 21.0)), Option.Some(7))?
+        let access = accessibility(&scene)
+        let item = access.get(id).unwrap()
+        let role = match kind {
+            Kind.Radio => Role.Radio,
+            Kind.Toggle => Role.Switch,
+            _ => Role.Checkbox,
+        }
+        assert_eq(item.role, role)?
+        assert_eq(item.checked, Option.Some(false))?
+        assert_eq(item.bounds.x, original.x)?
+        assert_eq(item.bounds.width, original.width)?
+
+        scene.rebuild(stack([widget(kind)]).disabled())
+        assert_eq(scene.nodes[i].id, id)?
+        assert(scene.hit_test(100.0, 21.0).is_none())?
+        assert(!accessibility(&scene).get(id).unwrap().can_activate)?
+        renderer.paint(&scene, 140, 42, 1.0)
+        let inherited = renderer.image().unwrap()
+        assert(!compare_images(&rest, &inherited, 0).matches())?
+        scene.rebuild(stack([widget(kind).disabled()]))
+        renderer.paint(&scene, 140, 42, 1.0)
+        assert(compare_images(&inherited, &renderer.image().unwrap(), 0).matches())?
+    }
+}
+
+test "narrow RTL high contrast switches keep the marker inside the unchanged row at 2x" {
+    let mut scene = Tree<i32>.new(48.0, 36.0)
+    let control = widget(Kind.Toggle, true).width(24.0).height(16.0)
+    scene.rebuild(stack([control]))
+    let i = scene.find_key("choice").unwrap()
+    let id = scene.nodes[i].id
+    let mut renderer = Renderer.new()
+    renderer.theme = Theme.preferences(true, true, true)
+    assert(scene.focus(id))?
+    renderer.paint(&scene, 96, 72, 2.0)
+    let first = renderer.image().unwrap()
+    scene.rebuild(stack([widget(Kind.Toggle, true).width(24.0).height(16.0).mirrored()]))
+    assert_eq(scene.focus_id, id)?
+    assert_eq(scene.nodes[i].bounds.x, 8.0)?
+    assert_eq(scene.nodes[i].bounds.width, 24.0)?
+    assert_eq(scene.nodes[i].bounds.height, 16.0)?
+    assert_eq(scene.hit_test(31.0, 14.0), Option.Some(i))?
+    renderer.paint(&scene, 96, 72, 2.0)
+    let mirrored = renderer.image().unwrap()
+    assert(!compare_images(&first, &mirrored, 0).matches())?
+    let outside = mirrored.get_pixel(0, 0).unwrap()
+    assert_eq(mirrored.get_pixel(15, 28).unwrap(), outside)?
+    assert_eq(mirrored.get_pixel(64, 28).unwrap(), outside)?
+}
+
+test "an explicit transparent checkbox face does not paint an opaque interior" {
+    let mut scene = Tree<i32>.new(140.0, 42.0)
+    scene.rebuild(stack([widget(Kind.Checkbox).styled(Style.new().background(0))]))
+    let mut renderer = Renderer.new()
+    renderer.paint(&scene, 140, 42, 1.0)
+    let image = renderer.image().unwrap()
+    assert_eq(image.get_pixel(24, 21).unwrap(), image.get_pixel(0, 0).unwrap())?
+}

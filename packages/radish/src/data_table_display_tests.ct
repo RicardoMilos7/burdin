@@ -1,0 +1,105 @@
+priv use graphics.Rgba
+
+priv use app.App
+priv use data_table.{DataTable, TableCellAlignment, TableColumn, TableEvent, TableRow}
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.Role
+priv use render_style.Style
+priv use tree.{Element, Kind}
+
+priv enum Message : Clone {
+    Table(TableEvent),
+    AlignEnd,
+    Decoration,
+}
+
+priv struct Sheet {
+    table: DataTable,
+    custom: bool,
+    decoration_calls: usize,
+}
+
+Sheet {
+    fn new(custom: bool): Sheet {
+        let cols = List<TableColumn>.from([TableColumn.new("Value", 160.0)])
+        let mut table = DataTable.new(cols, 100.0)
+        assert(table.push(TableRow.new("value", ["12"])))
+        assert(table.set_cell_formatter(0, |value: str| format("{} kg", value)))
+        Sheet { table, custom, decoration_calls: 0 }
+    }
+}
+
+Sheet : App<Message> {
+    fn view(&self): Element<Message> {
+        if self.custom {
+            return self.table.view_with_cell_renderer(
+                Message.Table,
+                |_row: &TableRow, _id: usize, _column: usize, _selected: bool| {
+                    Element<Message>
+                        .new(Kind.Button)
+                        .key("badge")
+                        .named("status badge")
+                        .width(12.0)
+                        .height(12.0)
+                        .styled(Style.new().background(0xdf0014ff))
+                        .on_press(Message.Decoration)
+                },
+            )
+        }
+        self.table.view(Message.Table)
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Table(event) => {
+                let _ = self.table.update(event)
+            }
+            Message.AlignEnd => {
+                let _ = self.table.set_cell_alignment(0, TableCellAlignment.End)
+            }
+            Message.Decoration => { self.decoration_calls += 1 }
+        }
+    }
+}
+
+test "formatted table label accessibility does not change raw editor content" {
+    let mut driver = Driver<Sheet, Message>.new(Sheet.new(false), 200.0, 130.0)
+    let cell = driver.find_role(Role.Cell, "Value: 12 kg").unwrap()
+    assert(driver.click_id(cell))?
+    assert_eq(driver.program.model.table.selected().unwrap().key.as_str(), "value")?
+    assert(driver.press(Key.Enter, Modifiers.none()))?
+    let field = driver.find_role(Role.TextInput, "Edit Value").unwrap()
+    assert_eq(driver.semantics().get(field).unwrap().value.as_str(), "12")?
+    assert(driver.press(Key.Escape, Modifiers.none()))?
+    assert(driver.find_role(Role.Cell, "Value: 12 kg").is_some())?
+}
+
+test "custom table decoration aligns in pixels and retains table input ownership" {
+    let mut driver = Driver<Sheet, Message>.new(Sheet.new(true), 200.0, 130.0)
+    let before = driver.find_key("badge").unwrap()
+    let left = driver.bounds(before).unwrap()
+    driver.program.send(Message.AlignEnd)
+    let _ = driver.program.frame()
+    let after = driver.find_key("badge").unwrap()
+    let right = driver.bounds(after).unwrap()
+    assert(right.x >= left.x + 100.0)?
+    assert_eq(right.width, left.width)?
+    let picture = driver.screenshot().unwrap()
+    assert_eq(
+        picture.get_pixel((right.x + right.width * 0.5) as u32, (right.y + right.height * 0.5) as u32),
+        Option.Some(Rgba.new(223, 0, 20, 255)),
+    )?
+    let semantics = driver.semantics()
+    let badge = semantics.get(after).unwrap()
+    assert(!badge.can_activate && !badge.can_focus)?
+    assert(!driver.click_id(after))?
+    let x = right.x + right.width * 0.5
+    let y = right.y + right.height * 0.5
+    let _ = driver.input(Input.Down(x, y))
+    let _ = driver.input(Input.Up(x, y))
+    assert_eq(driver.program.model.decoration_calls, 0)?
+    assert_eq(driver.program.model.table.selected().unwrap().key.as_str(), "value")?
+    assert(driver.press(Key.Enter, Modifiers.none()))?
+    assert(driver.find_role(Role.TextInput, "Edit Value").is_some())?
+}

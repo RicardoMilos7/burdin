@@ -35,20 +35,28 @@ static const char quad_shader[] =
     "  let color = unpack4x8unorm(rgba).wzyx;\n"
     "  return V(vec4f(ndc,0,1), mix(tex.xy, tex.zw, sample_unit), bounds, clip, color, radius, image);\n"
     "}\n"
-    "@fragment fn fs(v: V) -> @location(0) vec4f {\n"
+    "fn paint(v: V, premultiplied: bool) -> vec4f {\n"
     "  let p = v.pos.xy;\n"
     "  if any(p < v.clip.xy) || any(p >= v.clip.zw) { discard; }\n"
     "  var color = v.color;\n"
+    "  var tint_opacity = color.a;\n"
     "  if v.image != 0u { color *= textureSampleLevel(atlas, point, v.uv, 0.0); }\n"
     "  if v.radius > 0.0 {\n"
     "    let half_size = v.bounds.zw * 0.5;\n"
     "    let r = min(v.radius, min(half_size.x, half_size.y));\n"
     "    let d = abs(p - v.bounds.xy - half_size) - half_size + vec2f(r);\n"
     "    let sd = length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0) - r;\n"
-    "    color.a *= clamp(0.5 - sd, 0.0, 1.0);\n"
+    "    let coverage = clamp(0.5 - sd, 0.0, 1.0);\n"
+    "    color.a *= coverage;\n"
+    "    tint_opacity *= coverage;\n"
     "  }\n"
-    "  return vec4f(color.rgb * color.a, color.a);\n"
-    "}\n";
+    // A render target already carries its own alpha in RGB. Only tint
+    // opacity and coverage multiply a premultiplied sample.
+    "  let weight = select(color.a, tint_opacity, premultiplied && v.image != 0u);\n"
+    "  return vec4f(color.rgb * weight, color.a);\n"
+    "}\n"
+    "@fragment fn fs(v: V) -> @location(0) vec4f { return paint(v, false); }\n"
+    "@fragment fn fs_premul(v: V) -> @location(0) vec4f { return paint(v, true); }\n";
 
 // Presentation is a 1:1 texture load. If a surface exposes only sRGB
 // attachments, invert the output transfer function before hardware encoding.
@@ -61,10 +69,21 @@ static const char blit_shader[] =
     "@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
     "  return textureLoad(source, vec2i(p.xy), 0);\n"
     "}\n"
-    "@fragment fn fs_srgb(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
-    "  let c = textureLoad(source, vec2i(p.xy), 0);\n"
+    "fn inverse_srgb(c: vec4f) -> vec4f {\n"
     "  let hi = pow((c.rgb + 0.055) / 1.055, vec3f(2.4));\n"
     "  return vec4f(select(hi, c.rgb / 12.92, c.rgb <= vec3f(0.04045)), c.a);\n"
+    "}\n"
+    "fn to_straight(c: vec4f) -> vec4f {\n"
+    "  return vec4f(clamp(c.rgb / max(c.a, 0.000001), vec3f(0), vec3f(1)) * select(0.0, 1.0, c.a > 0.0), c.a);\n"
+    "}\n"
+    "@fragment fn fs_srgb(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
+    "  return inverse_srgb(textureLoad(source, vec2i(p.xy), 0));\n"
+    "}\n"
+    "@fragment fn fs_straight(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
+    "  return to_straight(textureLoad(source, vec2i(p.xy), 0));\n"
+    "}\n"
+    "@fragment fn fs_straight_srgb(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
+    "  return inverse_srgb(to_straight(textureLoad(source, vec2i(p.xy), 0)));\n"
     "}\n";
 
 // A scissored, unblended draw replaces old pixels even for alpha zero.

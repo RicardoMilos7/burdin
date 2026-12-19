@@ -5,7 +5,9 @@ priv use std.target.{Os, os}
 
 priv use window.WindowError
 
-priv use events.Modifiers
+priv use desktop_keys.{IntoShortcutKey, cocoa_native_shortcut, normalize_key, shortcut_wire}
+priv use events.{Key, Modifiers}
+priv use menu_mark.{MenuMark, MenuMarks}
 priv use platform.{Desktop, checked}
 priv use tree.{Align, Element, Kind, Semantic, button, column}
 
@@ -36,7 +38,7 @@ struct MenuCommand : Clone, Debug {
     label: String,
     id: u32,
     enabled: bool,
-    key: Option<char>,
+    key: Option<Key>,
     modifiers: Modifiers,
 }
 
@@ -46,16 +48,17 @@ MenuCommand {
         MenuCommand { label: label.to_string(), id, enabled: true, key: Option.None, modifiers: Modifiers.none() }
     }
 
-    /// Assign a letter or digit with explicit modifiers.
-    fn shortcut(self, key: char, modifiers: Modifiers): MenuCommand {
+    /// Assign a logical key with explicit modifiers. Printable char bindings
+    /// remain a convenience for common letter, digit and punctuation chords.
+    fn shortcut<K: IntoShortcutKey>(self, key: K, modifiers: Modifiers): MenuCommand {
         let mut item = self
-        item.key = Option.Some(key.to_lowercase())
+        item.key = Option.Some(normalize_key(key.into_shortcut_key()))
         item.modifiers = modifiers
         item
     }
 
     /// Cmd on macOS, Ctrl elsewhere.
-    fn primary(self, key: char): MenuCommand {
+    fn primary<K: IntoShortcutKey>(self, key: K): MenuCommand {
         let mut mods = Modifiers.none()
         mods.meta = os == Os.MacOs
         mods.ctrl = !mods.meta
@@ -94,11 +97,11 @@ MenuCommand {
         } else {
             self.label.clone()
         }
-        if native && os == Os.MacOs {
-            return label
-        }
         if let Option.Some(key) = self.key {
-            label.push_str(if native { "\t" } else { "   " })
+            if native && os == Os.MacOs && cocoa_native_shortcut(shortcut_wire(key)) {
+                return label
+            }
+            label.push_str(if native && os != Os.MacOs { "\t" } else { "   " })
             if self.modifiers.ctrl {
                 label.push_str("Ctrl+")
             }
@@ -111,7 +114,7 @@ MenuCommand {
             if self.modifiers.shift {
                 label.push_str("Shift+")
             }
-            label.push(key.to_uppercase())
+            label.push_str(key.label().as_str())
         }
         label
     }
@@ -146,7 +149,11 @@ struct MenuBar : Clone, Debug {
 }
 
 fn valid_label(value: str): bool {
-    !value.trim().is_empty() && !value.contains("\0") && !value.contains("\n") && !value.contains("\t")
+    !value.trim().is_empty()
+        && !value.contains("\0")
+        && !value.contains("\n")
+        && !value.contains("\r")
+        && !value.contains("\t")
 }
 
 MenuBar {
@@ -168,7 +175,7 @@ MenuBar {
             return false
         }
         let mut ids = Set<u32>.new()
-        let mut keys = Set<u32>.new()
+        let mut keys = Set<u64>.new()
         for section in self.sections {
             if !valid_label(section.title.as_str()) || section.commands.is_empty() {
                 return false
@@ -179,10 +186,11 @@ MenuBar {
                 }
                 ids.insert(item.id)
                 if let Option.Some(key) = item.key {
-                    if !(key >= 'a' && key <= 'z') && !(key >= '0' && key <= '9') {
+                    let symbol = shortcut_wire(key)
+                    if symbol == 0 {
                         return false
                     }
-                    let signature = ((key as u32) << 4) | item.bits()
+                    let signature = ((symbol as u64) << 4) | item.bits() as u64
                     if keys.contains(&signature) {
                         return false
                     }
@@ -191,6 +199,23 @@ MenuBar {
             }
         }
         true
+    }
+
+    /// Match an enabled logical accelerator without installing a native menu.
+    /// Useful for headless tests and application-owned window adapters.
+    fn shortcut_command(&self, key: Key, mods: Modifiers): Option<u32> {
+        let symbol = shortcut_wire(key)
+        if symbol == 0 {
+            return Option.None
+        }
+        for section in self.sections {
+            for item in section.commands {
+                if item.enabled && item.modifiers == mods && shortcut_wire(item.key.unwrap_or(Key.Other)) == symbol {
+                    return Option.Some(item.id)
+                }
+            }
+        }
+        Option.None
     }
 
     /// Replace the window's native menu and shortcuts. A failed replacement
@@ -219,7 +244,7 @@ MenuBar {
             for item in section.commands {
                 let native = accelerators || os != Os.MacOs
                 let name = CString.from(item.caption(native).as_str())
-                let code = if accelerators { item.key.unwrap_or('\0') as u32 } else { 0 as u32 }
+                let code = if accelerators { shortcut_wire(item.key.unwrap_or(Key.Other)) } else { 0 as u32 }
                 let enabled: i32 = if item.enabled { 1 } else { 0 }
                 checked(unsafe { carrot_ui_menu_item(id, name.as_ptr(), item.id, code, item.bits(), enabled) })?
             }
@@ -262,6 +287,16 @@ MenuBar {
     /// Client-side window menu using ordinary focusable, named controls.
     /// `wrap` turns MenuSignal into the app's message type.
     fn view<M>(&self, wrap: Fn(MenuSignal): M): Element<M> {
+        self.client_view(Option.None, wrap)
+    }
+
+    /// Render application-owned check/radio state in the client-area menu.
+    /// This does not alter the legacy native menu installation.
+    fn view_marked<M>(&self, marks: &MenuMarks, wrap: Fn(MenuSignal): M): Element<M> {
+        self.client_view(Option.Some(marks), wrap)
+    }
+
+    priv fn client_view<M>(&self, marks: Option<&MenuMarks>, wrap: Fn(MenuSignal): M): Element<M> {
         let mut titles = List<Element<M>>.new()
         for i in 0..self.sections.len() {
             titles.push(
@@ -276,13 +311,29 @@ MenuBar {
         if let Option.Some(index) = self.opened {
             if index < self.sections.len() {
                 let section = &self.sections[index]
+                let mut gutter = false
+                if let Option.Some(state) = marks {
+                    if !state.is_empty() {
+                        for item in section.commands {
+                            if state.get(item.id) != MenuMark.None {
+                                gutter = true
+                                break
+                            }
+                        }
+                    }
+                }
                 let mut entries = List<Element<M>>.new()
                 for item in section.commands {
                     let caption = item.caption(false)
+                    let semantic = if gutter {
+                        Semantic.MarkedMenuItem(marks.unwrap().get(item.id))
+                    } else {
+                        Semantic.MenuItem
+                    }
                     entries.push(
                         button(caption.as_str())
                             .on_press(wrap(MenuSignal.Command(item.id)))
-                            .semantic(Semantic.MenuItem)
+                            .semantic(semantic)
                             .named(item.label.as_str())
                             .disabled(!item.enabled),
                     )

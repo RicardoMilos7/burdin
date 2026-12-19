@@ -1,10 +1,12 @@
 use commands.{Buffer, BufferUsage, CommandEncoder}
-use drawing.{Texture, TextureFormat}
+use drawing.{MultisampledColor, Texture, TextureFormat, texture_format_id}
 use ffi
 use gpu.{Device, GpuError, Handle, checked, handle, invalid}
 use pipelines.{BindGroup, BindGroupLayout, PipelineLayout, ShaderModule}
 
-/// A cached graphics pipeline for one color format and optional depth/stencil.
+priv use timing.TimestampQueries
+
+/// A cached graphics pipeline for one color format or a depth-only pass.
 ///
 /// ```
 /// use gpu.RenderPipeline
@@ -43,6 +45,41 @@ enum VertexFormat : Copy, Clone, Eq, Debug {
     Unorm8x4,
     Uint32,
     Sint32,
+    Uint8,
+    Uint8x2,
+    Uint8x4,
+    Sint8,
+    Sint8x2,
+    Sint8x4,
+    Unorm8,
+    Unorm8x2,
+    Snorm8,
+    Snorm8x2,
+    Snorm8x4,
+    Uint16,
+    Uint16x2,
+    Uint16x4,
+    Sint16,
+    Sint16x2,
+    Sint16x4,
+    Unorm16,
+    Unorm16x2,
+    Unorm16x4,
+    Snorm16,
+    Snorm16x2,
+    Snorm16x4,
+    Float16,
+    Float16x2,
+    Float16x4,
+    Uint32x2,
+    Uint32x3,
+    Uint32x4,
+    Sint32x2,
+    Sint32x3,
+    Sint32x4,
+    // lint: allow(non_pascal_case)
+    Unorm10_10_10_2,
+    Unorm8x4BGRA,
 }
 
 /// Width of a vertex index.
@@ -97,6 +134,165 @@ enum BlendMode : Copy, Clone, Eq, Debug {
     Straight,
 }
 
+/// Portable WebGPU factors. Dual-source blending is not included.
+enum BlendFactor : Copy, Clone, Eq, Debug {
+    Zero,
+    One,
+    Src,
+    OneMinusSrc,
+    SrcAlpha,
+    OneMinusSrcAlpha,
+    Dst,
+    OneMinusDst,
+    DstAlpha,
+    OneMinusDstAlpha,
+    SrcAlphaSaturated,
+    Constant,
+    OneMinusConstant,
+}
+
+/// Operation applied to the weighted source and destination components.
+enum BlendOperation : Copy, Clone, Eq, Debug {
+    Add,
+    Subtract,
+    ReverseSubtract,
+    Min,
+    Max,
+}
+
+priv fn factor_id(value: BlendFactor): u32 {
+    match value {
+        BlendFactor.Zero => 1,
+        BlendFactor.One => 2,
+        BlendFactor.Src => 3,
+        BlendFactor.OneMinusSrc => 4,
+        BlendFactor.SrcAlpha => 5,
+        BlendFactor.OneMinusSrcAlpha => 6,
+        BlendFactor.Dst => 7,
+        BlendFactor.OneMinusDst => 8,
+        BlendFactor.DstAlpha => 9,
+        BlendFactor.OneMinusDstAlpha => 10,
+        BlendFactor.SrcAlphaSaturated => 11,
+        BlendFactor.Constant => 12,
+        BlendFactor.OneMinusConstant => 13,
+    }
+}
+
+priv fn operation_id(value: BlendOperation): u32 {
+    match value {
+        BlendOperation.Add => 1,
+        BlendOperation.Subtract => 2,
+        BlendOperation.ReverseSubtract => 3,
+        BlendOperation.Min => 4,
+        BlendOperation.Max => 5,
+    }
+}
+
+/// One blend equation. Min and Max require One for both factors.
+struct BlendComponent : Copy, Clone, Eq, Debug {
+    src: BlendFactor,
+    dst: BlendFactor,
+    operation: BlendOperation,
+}
+
+BlendComponent {
+    fn new(src: BlendFactor, dst: BlendFactor, operation: BlendOperation = BlendOperation.Add): BlendComponent {
+        BlendComponent { src: src, dst: dst, operation: operation }
+    }
+
+    fn replace(): BlendComponent {
+        BlendComponent.new(BlendFactor.One, BlendFactor.Zero)
+    }
+
+    priv fn raw(self): BlendWire {
+        BlendWire { src: factor_id(self.src), dst: factor_id(self.dst), op: operation_id(self.operation) }
+    }
+}
+
+/// Separate equations for RGB and alpha.
+struct BlendState : Copy, Clone, Eq, Debug {
+    color: BlendComponent,
+    alpha: BlendComponent,
+}
+
+BlendState {
+    fn new(color: BlendComponent, alpha: BlendComponent): BlendState {
+        BlendState { color: color, alpha: alpha }
+    }
+}
+
+/// Select the target channels the pipeline is allowed to change.
+struct ColorWrites : Copy, Clone, Eq, Debug {
+    priv bits: u32,
+}
+
+ColorWrites {
+    fn all(): ColorWrites {
+        ColorWrites { bits: 15 }
+    }
+    fn none(): ColorWrites {
+        ColorWrites { bits: 0 }
+    }
+    fn rgb(): ColorWrites {
+        ColorWrites { bits: 7 }
+    }
+    fn red(): ColorWrites {
+        ColorWrites { bits: 1 }
+    }
+    fn green(): ColorWrites {
+        ColorWrites { bits: 2 }
+    }
+    fn blue(): ColorWrites {
+        ColorWrites { bits: 4 }
+    }
+    fn alpha(): ColorWrites {
+        ColorWrites { bits: 8 }
+    }
+
+    fn combine(self, other: ColorWrites): ColorWrites {
+        ColorWrites { bits: self.bits | other.bits }
+    }
+}
+
+/// A single attachment's blend and write mask. With no blend, enabled
+/// channels are simply replaced by the corresponding fragment output.
+struct ColorTargetConfig : Copy, Clone, Eq, Debug {
+    writes: ColorWrites,
+    blend: Option<BlendState>,
+}
+
+priv struct BlendWire : Copy repr(C) {
+    src: u32,
+    dst: u32,
+    op: u32,
+}
+
+priv struct ColorOptionsRaw : Copy repr(C) {
+    mask: u32,
+    enabled: u32,
+    rgb: BlendWire,
+    alpha: BlendWire,
+}
+
+ColorTargetConfig {
+    fn new(): ColorTargetConfig {
+        ColorTargetConfig { writes: ColorWrites.all(), blend: Option.None }
+    }
+
+    priv fn raw(self): ColorOptionsRaw {
+        let replace = BlendComponent.replace().raw()
+        match self.blend {
+            Option.None => ColorOptionsRaw { mask: self.writes.bits, enabled: 0, rgb: replace, alpha: replace },
+            Option.Some(blend) => ColorOptionsRaw {
+                mask: self.writes.bits,
+                enabled: 1,
+                rgb: blend.color.raw(),
+                alpha: blend.alpha.raw(),
+            },
+        }
+    }
+}
+
 /// Depth test comparison.
 ///
 /// ```
@@ -113,6 +309,67 @@ enum Compare : Copy, Clone, Eq, Debug {
     NotEqual,
     GreaterEqual,
     Always,
+}
+
+priv fn compare_id(value: Compare): u32 {
+    match value {
+        Compare.Never => 1,
+        Compare.Less => 2,
+        Compare.Equal => 3,
+        Compare.LessEqual => 4,
+        Compare.Greater => 5,
+        Compare.NotEqual => 6,
+        Compare.GreaterEqual => 7,
+        Compare.Always => 8,
+    }
+}
+
+/// A pipeline's constant and slope-scaled offset for Depth24Plus triangles.
+/// Positive values generally move standard-depth fragments farther away;
+/// negative values move them closer. Constant units depend on the adapter's
+/// underlying depth representation. This is not a normalized depth offset.
+/// There is no bias clamp in this portable configuration.
+struct DepthBias : Copy, Clone, Debug {
+    constant: i32,
+    slope_scale: f32,
+}
+
+DepthBias {
+    /// Set a constant offset and an optional multiplier of the triangle's
+    /// depth slope. Pipeline creation rejects a non-finite multiplier.
+    ///
+    /// ```
+    /// use gpu.DepthBias
+    /// let bias = DepthBias.new(2, 1.0)
+    /// assert_eq(bias.constant, 2)
+    /// ```
+    fn new(constant: i32 = 0, slope_scale: f32 = 0.0): DepthBias {
+        DepthBias { constant: constant, slope_scale: slope_scale }
+    }
+
+    #[track_caller]
+    priv fn validate(self, config: &RenderConfig, operation: str): Result<(), GpuError> {
+        if config.depth != Option.Some(TextureFormat.Depth24Plus)
+            || (config.topology != Topology.Triangles && config.topology != Topology.TriangleStrip) {
+            return Result.Err(invalid(operation, "depth bias requires Depth24Plus and a triangle topology"))
+        }
+        if !self.slope_scale.is_finite() {
+            return Result.Err(invalid(operation, "depth bias slope scale must be finite"))
+        }
+        Result.Ok(())
+    }
+}
+
+/// Load existing depth or clear an attachment before drawing.
+enum DepthLoad : Copy, Clone, Debug {
+    Load,
+    Clear(f32),
+}
+
+/// What to do with an attachment after the render pass.
+enum AttachmentStore : Copy, Clone, Eq, Debug {
+    Store,
+    Discard,
 }
 
 /// Optional 8-bit stencil masking with a dynamic reference.
@@ -141,7 +398,9 @@ struct VertexAttribute : Copy repr(C) {
 }
 
 VertexAttribute {
-    /// Specify a WGSL location, data format and byte offset.
+    /// An offset must be aligned to the smaller of four bytes and the
+    /// format width. The entire attribute must fit in the record. Normalized
+    /// and half-precision formats are read as f32 components by the shader.
     ///
     /// ```
     /// use gpu.{VertexAttribute, VertexFormat}
@@ -156,9 +415,66 @@ VertexAttribute {
             VertexFormat.Unorm8x4 => 4,
             VertexFormat.Uint32 => 5,
             VertexFormat.Sint32 => 6,
+            VertexFormat.Uint8 => 7,
+            VertexFormat.Uint8x2 => 8,
+            VertexFormat.Uint8x4 => 9,
+            VertexFormat.Sint8 => 10,
+            VertexFormat.Sint8x2 => 11,
+            VertexFormat.Sint8x4 => 12,
+            VertexFormat.Unorm8 => 13,
+            VertexFormat.Unorm8x2 => 14,
+            VertexFormat.Snorm8 => 15,
+            VertexFormat.Snorm8x2 => 16,
+            VertexFormat.Snorm8x4 => 17,
+            VertexFormat.Uint16 => 18,
+            VertexFormat.Uint16x2 => 19,
+            VertexFormat.Uint16x4 => 20,
+            VertexFormat.Sint16 => 21,
+            VertexFormat.Sint16x2 => 22,
+            VertexFormat.Sint16x4 => 23,
+            VertexFormat.Unorm16 => 24,
+            VertexFormat.Unorm16x2 => 25,
+            VertexFormat.Unorm16x4 => 26,
+            VertexFormat.Snorm16 => 27,
+            VertexFormat.Snorm16x2 => 28,
+            VertexFormat.Snorm16x4 => 29,
+            VertexFormat.Float16 => 30,
+            VertexFormat.Float16x2 => 31,
+            VertexFormat.Float16x4 => 32,
+            VertexFormat.Uint32x2 => 33,
+            VertexFormat.Uint32x3 => 34,
+            VertexFormat.Uint32x4 => 35,
+            VertexFormat.Sint32x2 => 36,
+            VertexFormat.Sint32x3 => 37,
+            VertexFormat.Sint32x4 => 38,
+            VertexFormat.Unorm10_10_10_2 => 39,
+            VertexFormat.Unorm8x4BGRA => 40,
         }
         VertexAttribute { location: location, format: kind, offset: offset }
     }
+}
+
+/// One dense vertex-buffer slot. Use the same slot number in a render
+/// pass as the layout's position in the slice passed to the device.
+struct VertexBufferLayout {
+    stride: u64,
+    per_instance: bool,
+    attributes: List<VertexAttribute>,
+}
+
+VertexBufferLayout {
+    /// Define attributes that advance once per vertex or once per instance.
+    fn new(stride: u64, attributes: List<VertexAttribute>, per_instance: bool = false): VertexBufferLayout {
+        VertexBufferLayout { stride: stride, attributes: attributes, per_instance: per_instance }
+    }
+}
+
+priv struct VertexStream : Copy repr(C) {
+    stride: u64,
+    first: u32,
+    count: u32,
+    step: u32,
+    reserved: u32,
 }
 
 /// Graphics state. Start with procedural triangles and override just the
@@ -200,15 +516,6 @@ priv struct RenderOptions : Copy repr(C) {
     stride: u64,
 }
 
-priv fn format_id(format: TextureFormat): u32 {
-    match format {
-        TextureFormat.Rgba8Unorm => 0,
-        TextureFormat.Bgra8Unorm => 2,
-        TextureFormat.Depth24Plus => 3,
-        TextureFormat.Depth24PlusStencil8 => 4,
-    }
-}
-
 RenderConfig {
     /// Defaults to vs and fs entry points, no vertex buffer, RGBA8,
     /// triangle list, no blending, no face culling and no depth buffer.
@@ -237,34 +544,25 @@ RenderConfig {
     }
 
     #[track_caller]
-    priv fn options(&self): Result<RenderOptions, GpuError> {
-        if self.vertex_entry.len() == 0 || self.fragment_entry.len() == 0 {
+    priv fn options(&self, depth_only: bool = false): Result<RenderOptions, GpuError> {
+        if self.vertex_entry.len() == 0 || (!depth_only && self.fragment_entry.len() == 0) {
             return Result.Err(invalid("Device.render_pipeline", "vertex and fragment entry points cannot be empty"))
         }
         let depth: u32 = match self.depth {
             Option.None => 0,
-            Option.Some(format) => format_id(format),
+            Option.Some(format) => texture_format_id(format),
         }
         if self.depth.is_some() && depth < 3 {
             return Result.Err(invalid("Device.render_pipeline", "expected a depth/stencil format"))
         }
-        let compare: u32 = match self.compare {
-            Compare.Never => 1,
-            Compare.Less => 2,
-            Compare.Equal => 3,
-            Compare.LessEqual => 4,
-            Compare.Greater => 5,
-            Compare.NotEqual => 6,
-            Compare.GreaterEqual => 7,
-            Compare.Always => 8,
-        }
+        let compare = compare_id(self.compare)
         let strip: u32 = match self.strip_index {
             Option.None => 0,
             Option.Some(IndexFormat.Uint16) => 1,
             Option.Some(IndexFormat.Uint32) => 2,
         }
         Result.Ok(RenderOptions {
-            color: format_id(self.color),
+            color: texture_format_id(self.color),
             depth: depth,
             write: if self.depth_write { 1 } else { 0 },
             compare: compare,
@@ -297,13 +595,45 @@ RenderConfig {
     }
 }
 
+priv enum GraphicsSamples : Copy, Clone, Eq {
+    Single,
+    Four,
+    AlphaToCoverage,
+}
+
+#[track_caller]
+priv fn validate_alpha_to_coverage(config: &RenderConfig, operation: str): Result<(), GpuError> {
+    if config.fragment_entry.is_empty() {
+        return Result.Err(invalid(operation, "alpha-to-coverage requires a fragment entry point"))
+    }
+    if (config.color != TextureFormat.Rgba8Unorm && config.color != TextureFormat.Bgra8Unorm)
+        || config.depth.is_some()
+        || config.stencil != StencilMode.Off {
+        return Result.Err(invalid(operation, "alpha-to-coverage requires RGBA8 or BGRA8 with no depth/stencil"))
+    }
+    Result.Ok(())
+}
+
 Device {
     #[track_caller]
-    priv unsafe fn graphics(&self, shader: &ShaderModule, config: &RenderConfig, layout: CPtr<CVoid>): Result<
-        RenderPipeline,
-        GpuError,
-    > {
-        let options = config.options()?
+    priv unsafe fn graphics(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: CPtr<CVoid>,
+        color: CPtr<CVoid>,
+        depth_only: bool = false,
+        sampling: GraphicsSamples = GraphicsSamples.Single,
+    ): Result<RenderPipeline, GpuError> {
+        let operation = match sampling {
+            GraphicsSamples.Single => "Device.render_pipeline",
+            GraphicsSamples.Four => "Device.render_pipeline_multisampled",
+            GraphicsSamples.AlphaToCoverage => "Device.render_pipeline_alpha_to_coverage",
+        }
+        if sampling == GraphicsSamples.AlphaToCoverage {
+            validate_alpha_to_coverage(config, operation)?
+        }
+        let options = config.options(depth_only)?
         let vertex = config.vertex_entry.as_bytes()
         let fragment = config.fragment_entry.as_bytes()
         let attributes: CPtr<CVoid> = if config.attributes.len() == 0 {
@@ -311,19 +641,274 @@ Device {
         } else {
             &config.attributes[0] as CPtr<CVoid>
         }
-        let ptr = ffi.cgp_render_pipeline(
-            self.handle.ptr,
-            shader.handle.ptr,
-            layout,
-            &vertex[0] as CPtr<u8>,
-            vertex.len(),
-            &fragment[0] as CPtr<u8>,
-            fragment.len(),
-            &options as CPtr<CVoid>,
-            attributes,
-            config.attributes.len(),
-        )
-        Result.Ok(RenderPipeline { handle: handle(ptr, "Device.render_pipeline")? })
+        let ptr = if depth_only {
+            ffi.cgp_render_pipeline_depth(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &options as CPtr<CVoid>,
+                attributes,
+                config.attributes.len(),
+                CPtr.null(),
+                0,
+            )
+        } else if sampling != GraphicsSamples.Single {
+            ffi.cgp_render_pipeline_multisampled_options(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &fragment[0] as CPtr<u8>,
+                fragment.len(),
+                &options as CPtr<CVoid>,
+                attributes,
+                config.attributes.len(),
+                if sampling == GraphicsSamples.AlphaToCoverage { 1 } else { 0 },
+            )
+        } else if color == CPtr.null() {
+            ffi.cgp_render_pipeline(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &fragment[0] as CPtr<u8>,
+                fragment.len(),
+                &options as CPtr<CVoid>,
+                attributes,
+                config.attributes.len(),
+            )
+        } else {
+            ffi.cgp_render_pipeline_color(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &fragment[0] as CPtr<u8>,
+                fragment.len(),
+                &options as CPtr<CVoid>,
+                attributes,
+                config.attributes.len(),
+                CPtr.null(),
+                0,
+                color,
+            )
+        }
+        Result.Ok(RenderPipeline { handle: handle(ptr, operation)? })
+    }
+
+    #[track_caller]
+    priv unsafe fn graphics_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: CPtr<CVoid>,
+        streams: [VertexBufferLayout],
+        color: CPtr<CVoid>,
+        depth_only: bool = false,
+    ): Result<RenderPipeline, GpuError> {
+        let operation = "Device.render_pipeline_streams"
+        if config.stride != 0 || config.per_instance || !config.attributes.is_empty() {
+            return Result.Err(invalid(operation, "explicit vertex streams cannot be mixed with legacy fields"))
+        }
+        let limits = self.resource_limits()?
+        if streams.is_empty() || streams.len() > limits.max_vertex_buffers as usize {
+            return Result.Err(invalid(operation, "expected one or more vertex streams within the device limit"))
+        }
+        let options = config.options(depth_only)?
+        let vertex = config.vertex_entry.as_bytes()
+        let fragment = config.fragment_entry.as_bytes()
+        let mut attrs = List<VertexAttribute>.new()
+        let mut raw = List<VertexStream>.with_capacity(streams.len())
+        for i in 0..streams.len() {
+            let stream = &streams[i]
+            let count = stream.attributes.len()
+            let first = attrs.len()
+            if count == 0 || count > limits.max_vertex_attributes as usize - first {
+                return Result.Err(invalid(operation, "each stream needs attributes within the total device limit"))
+            }
+            raw.push(VertexStream {
+                stride: stream.stride,
+                first: first as u32,
+                count: count as u32,
+                step: if stream.per_instance { 1 } else { 0 },
+                reserved: 0,
+            })
+            for j in 0..count {
+                attrs.push(stream.attributes[j])
+            }
+        }
+        let ptr = if depth_only {
+            ffi.cgp_render_pipeline_depth(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &options as CPtr<CVoid>,
+                &attrs[0] as CPtr<CVoid>,
+                attrs.len(),
+                &raw[0] as CPtr<CVoid>,
+                raw.len(),
+            )
+        } else if color == CPtr.null() {
+            ffi.cgp_render_pipeline_streams(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &fragment[0] as CPtr<u8>,
+                fragment.len(),
+                &options as CPtr<CVoid>,
+                &attrs[0] as CPtr<CVoid>,
+                attrs.len(),
+                &raw[0] as CPtr<CVoid>,
+                raw.len(),
+            )
+        } else {
+            ffi.cgp_render_pipeline_color(
+                self.handle.ptr,
+                shader.handle.ptr,
+                layout,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                &fragment[0] as CPtr<u8>,
+                fragment.len(),
+                &options as CPtr<CVoid>,
+                &attrs[0] as CPtr<CVoid>,
+                attrs.len(),
+                &raw[0] as CPtr<CVoid>,
+                raw.len(),
+                color,
+            )
+        }
+        Result.Ok(RenderPipeline { handle: handle(ptr, operation)? })
+    }
+
+    /// Build a pipeline with separate streams for mesh and instance data.
+    /// Slots are dense from zero, strides are nonzero multiples of four,
+    /// and shader locations must be unique across all layouts. Leave the
+    /// legacy stride, per_instance and attributes fields at their defaults.
+    #[track_caller]
+    fn render_pipeline_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics_streams(shader, config, CPtr.null(), streams, CPtr.null()) }
+    }
+
+    /// Use explicit shared group layouts with independent vertex inputs.
+    #[track_caller]
+    fn render_pipeline_with_layout_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics_streams(shader, config, layout.handle.ptr, streams, CPtr.null()) }
+    }
+
+    /// Configure one color attachment's blend and write mask. Use Replace
+    /// in the legacy blend field; current attachment formats are unchanged.
+    #[track_caller]
+    fn render_pipeline_color(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        color: ColorTargetConfig,
+    ): Result<RenderPipeline, GpuError> {
+        let wire = color.raw()
+        unsafe { self.graphics(shader, config, CPtr.null(), &wire as CPtr<CVoid>) }
+    }
+
+    /// Configure one color attachment with explicit resource group layouts.
+    #[track_caller]
+    fn render_pipeline_with_layout_color(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        color: ColorTargetConfig,
+        layout: &PipelineLayout,
+    ): Result<RenderPipeline, GpuError> {
+        let wire = color.raw()
+        unsafe { self.graphics(shader, config, layout.handle.ptr, &wire as CPtr<CVoid>) }
+    }
+
+    /// Configure one color attachment while using separate vertex streams.
+    #[track_caller]
+    fn render_pipeline_color_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        color: ColorTargetConfig,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        let wire = color.raw()
+        unsafe { self.graphics_streams(shader, config, CPtr.null(), streams, &wire as CPtr<CVoid>) }
+    }
+
+    /// Configure one color attachment, explicit groups and vertex streams.
+    #[track_caller]
+    fn render_pipeline_with_layout_color_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        color: ColorTargetConfig,
+        layout: &PipelineLayout,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        let wire = color.raw()
+        unsafe { self.graphics_streams(shader, config, layout.handle.ptr, streams, &wire as CPtr<CVoid>) }
+    }
+
+    /// Build a vertex-only pipeline for a Depth24Plus pass, with no
+    /// fragment stage or stencil. The configured compare and write state
+    /// still apply. The fragment entry and color format are ignored.
+    #[track_caller]
+    fn render_depth_pipeline(&self, shader: &ShaderModule, config: &RenderConfig): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null(), true) }
+    }
+
+    /// Build a depth-only pipeline with explicit resource group layouts.
+    #[track_caller]
+    fn render_depth_pipeline_with_layout(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, layout.handle.ptr, CPtr.null(), true) }
+    }
+
+    /// Build a depth-only pipeline with separate streams.
+    #[track_caller]
+    fn render_depth_pipeline_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics_streams(shader, config, CPtr.null(), streams, CPtr.null(), true) }
+    }
+
+    /// Build a depth-only pipeline with explicit group layouts and streams.
+    #[track_caller]
+    fn render_depth_pipeline_with_layout_streams(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+        streams: [VertexBufferLayout],
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics_streams(shader, config, layout.handle.ptr, streams, CPtr.null(), true) }
     }
 
     /// Build a graphics pipeline, inferring resource groups from the shader.
@@ -336,7 +921,124 @@ Device {
     /// ```
     #[track_caller]
     fn render_pipeline(&self, shader: &ShaderModule, config: &RenderConfig): Result<RenderPipeline, GpuError> {
-        unsafe { self.graphics(shader, config, CPtr.null()) }
+        unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null()) }
+    }
+
+    #[track_caller]
+    priv fn graphics_bias(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        bias: DepthBias,
+        depth_only: bool,
+    ): Result<RenderPipeline, GpuError> {
+        let operation = if depth_only {
+            "Device.render_depth_pipeline_with_bias"
+        } else {
+            "Device.render_pipeline_with_bias"
+        }
+        bias.validate(config, operation)?
+        let options = config.options(depth_only)?
+        let vertex = config.vertex_entry.as_bytes()
+        let fragment = config.fragment_entry.as_bytes()
+        let ptr = unsafe {
+            let fragment_ptr: CPtr<u8> = if depth_only { CPtr.null() } else { &fragment[0] as CPtr<u8> }
+            let attributes: CPtr<CVoid> = if config.attributes.is_empty() {
+                CPtr.null()
+            } else {
+                &config.attributes[0] as CPtr<CVoid>
+            }
+            ffi.cgp_render_pipeline_bias(
+                self.handle.ptr,
+                shader.handle.ptr,
+                &vertex[0] as CPtr<u8>,
+                vertex.len(),
+                fragment_ptr,
+                if depth_only { 0 } else { fragment.len() },
+                &options as CPtr<CVoid>,
+                attributes,
+                config.attributes.len(),
+                if depth_only { 1 } else { 0 },
+                bias.constant,
+                bias.slope_scale,
+            )
+        }
+        unsafe { Result.Ok(RenderPipeline { handle: handle(ptr, operation)? }) }
+    }
+
+    /// Build a single-sample color and Depth24Plus pipeline with triangle
+    /// depth bias. Uses the same inferred groups, single vertex stream and
+    /// legacy blend state as render_pipeline. Depth compare/write still apply.
+    #[track_caller]
+    fn render_pipeline_with_bias(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        bias: DepthBias,
+    ): Result<RenderPipeline, GpuError> {
+        self.graphics_bias(shader, config, bias, false)
+    }
+
+    /// Build a biased vertex-only Depth24Plus pipeline for begin_depth_only.
+    /// Uses an inferred layout and the same vertex input as render_depth_pipeline.
+    #[track_caller]
+    fn render_depth_pipeline_with_bias(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        bias: DepthBias,
+    ): Result<RenderPipeline, GpuError> {
+        self.graphics_bias(shader, config, bias, true)
+    }
+
+    /// Build a four-sample pipeline for a color-only resolve pass. The
+    /// depth format must be None and stencil Off. Legacy single-stream vertex
+    /// input and BlendMode work as on a regular color pipeline.
+    #[track_caller]
+    fn render_pipeline_multisampled(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null(), false, GraphicsSamples.Four) }
+    }
+
+    /// Build a four-sample color pipeline with explicit resource group layouts.
+    /// The resources themselves remain single-sampled.
+    #[track_caller]
+    fn render_pipeline_multisampled_with_layout(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, layout.handle.ptr, CPtr.null(), false, GraphicsSamples.Four) }
+    }
+
+    /// Build a four-sample RGBA8/BGRA8 pipeline whose fragment alpha at
+    /// location zero controls sample coverage. The shader must output RGBA
+    /// there and not output its own sample mask. Use begin_render_resolve
+    /// without depth or stencil. Intermediate alpha coverage varies by
+    /// implementation. This does not change blend or color encoding.
+    #[track_caller]
+    fn render_pipeline_alpha_to_coverage(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, CPtr.null(), CPtr.null(), false, GraphicsSamples.AlphaToCoverage) }
+    }
+
+    /// Build a four-sample alpha-to-coverage pipeline with an explicit
+    /// resource group layout. The same shader and attachment rules apply.
+    #[track_caller]
+    fn render_pipeline_alpha_to_coverage_with_layout(
+        &self,
+        shader: &ShaderModule,
+        config: &RenderConfig,
+        layout: &PipelineLayout,
+    ): Result<RenderPipeline, GpuError> {
+        unsafe { self.graphics(shader, config, layout.handle.ptr, CPtr.null(), false, GraphicsSamples.AlphaToCoverage) }
     }
 
     /// Use explicit shared group layouts instead of shader inference.
@@ -354,7 +1056,7 @@ Device {
         config: &RenderConfig,
         layout: &PipelineLayout,
     ): Result<RenderPipeline, GpuError> {
-        unsafe { self.graphics(shader, config, layout.handle.ptr) }
+        unsafe { self.graphics(shader, config, layout.handle.ptr, CPtr.null()) }
     }
 }
 
@@ -399,7 +1101,9 @@ CommandEncoder {
         Result.Ok(RenderPass { handle: handle(ptr, "CommandEncoder.begin_render")?, encoder: self })
     }
 
-    /// Clear a color attachment to 0xRRGGBBAA and begin rendering.
+    /// Clear a color attachment to straight 0xRRGGBBAA and begin rendering.
+    /// The clear is stored in the texture's declared alpha convention;
+    /// custom shader outputs are not converted.
     ///
     /// ```
     /// use gpu.{CommandEncoder, Texture}
@@ -410,6 +1114,46 @@ CommandEncoder {
     #[track_caller]
     fn begin_render(self, target: &Texture, clear: u32 = 0): Result<RenderPass, GpuError> {
         unsafe { self.render(target, CPtr.null(), clear, 1.0, 0, false) }
+    }
+
+    /// Clear a four-sample color attachment and resolve it into `target`
+    /// at pass end. The target needs render attachment usage and the same
+    /// device, size, format and alpha encoding. Only its resolved contents
+    /// are preserved; the multisample source is discarded. Clear uses
+    /// straight 0xRRGGBBAA, like begin_render.
+    #[track_caller]
+    fn begin_render_resolve(
+        self,
+        source: &MultisampledColor,
+        target: &Texture,
+        clear: u32 = 0,
+    ): Result<RenderPass, GpuError> {
+        let owner = unsafe {
+            handle(
+                ffi.cgp_render_pass_resolve(self.handle.ptr, source.handle.ptr, target.handle.ptr, clear),
+                "CommandEncoder.begin_render_resolve",
+            )
+        }?
+        Result.Ok(RenderPass { handle: owner, encoder: self })
+    }
+
+    /// Begin a clear color pass and record timestamps at its two boundaries.
+    #[track_caller]
+    fn begin_render_timed(
+        self,
+        target: &Texture,
+        queries: &TimestampQueries,
+        first: u32,
+        last: u32,
+        clear: u32 = 0,
+    ): Result<RenderPass, GpuError> {
+        let owner = unsafe {
+            handle(
+                ffi.cgp_render_pass_timed(self.handle.ptr, target.handle.ptr, clear, queries.handle.ptr, first, last),
+                "CommandEncoder.begin_render_timed",
+            )
+        }?
+        Result.Ok(RenderPass { handle: owner, encoder: self })
     }
 
     /// Begin rendering over an existing color attachment without clearing.
@@ -423,6 +1167,26 @@ CommandEncoder {
     #[track_caller]
     fn load_render(self, target: &Texture): Result<RenderPass, GpuError> {
         unsafe { self.render(target, CPtr.null(), 0, 1.0, 0, true) }
+    }
+
+    /// Open a pass with no color attachments and one writable Depth24Plus
+    /// target. Discarded depth contents must not be used by later passes.
+    #[track_caller]
+    fn begin_depth_only(
+        self,
+        depth: &Texture,
+        load: DepthLoad = DepthLoad.Clear(1.0),
+        store: AttachmentStore = AttachmentStore.Store,
+    ): Result<RenderPass, GpuError> {
+        let (clear, load_flag): (f32, u32) = match load {
+            DepthLoad.Load => (1.0, 1),
+            DepthLoad.Clear(value) => (value, 0),
+        }
+        let discard: u32 = if store == AttachmentStore.Discard { 1 } else { 0 }
+        let ptr = unsafe {
+            ffi.cgp_render_pass_depth_only(self.handle.ptr, depth.handle.ptr, clear, load_flag, discard)
+        }
+        Result.Ok(RenderPass { handle: unsafe { handle(ptr, "CommandEncoder.begin_depth_only") }?, encoder: self })
     }
 
     /// Clear matching color and depth/stencil attachments. Clear depth
@@ -485,6 +1249,46 @@ RenderPass {
     #[track_caller]
     fn set_bind_group(&mut self, index: u32, group: &BindGroup): Result<(), GpuError> {
         checked(unsafe { ffi.cgp_group(self.handle.ptr, index, group.handle.ptr) }, "RenderPass.set_bind_group")
+    }
+
+    /// Set a group with one byte offset per dynamic uniform, in ascending
+    /// binding-number order. Offsets must meet the device's uniform alignment.
+    /// The static bound size does not shrink when the offset is applied.
+    #[track_caller]
+    fn set_bind_group_offsets(&mut self, index: u32, group: &BindGroup, offsets: [u32]): Result<(), GpuError> {
+        if offsets.is_empty() {
+            return self.set_bind_group(index, group)
+        }
+        let status = unsafe {
+            ffi.cgp_group_offsets(self.handle.ptr, index, group.handle.ptr, (&offsets[0]) as CPtr<u32>, offsets.len())
+        }
+        checked(status, "RenderPass.set_bind_group_offsets")
+    }
+
+    /// Supply normalized RGBA factors for pipelines using Constant or
+    /// OneMinusConstant. The value survives pipeline switches in this pass.
+    #[track_caller]
+    fn set_blend_constant(&mut self, red: f64, green: f64, blue: f64, alpha: f64): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_blend_constant(self.handle.ptr, red, green, blue, alpha) },
+            "RenderPass.set_blend_constant",
+        )
+    }
+
+    /// Bind a vertex stream at a specific slot. Zero size means the
+    /// remainder. Bind all required slots before issuing the draw.
+    #[track_caller]
+    fn set_vertex_buffer_slot(
+        &mut self,
+        slot: u32,
+        buffer: &Buffer,
+        offset: u64 = 0,
+        size: u64 = 0,
+    ): Result<(), GpuError> {
+        checked(
+            unsafe { ffi.cgp_vertex_slot(self.handle.ptr, slot, buffer.handle.ptr, offset, size) },
+            "RenderPass.set_vertex_buffer_slot",
+        )
     }
 
     /// Bind an interleaved vertex or instance stream. Zero size means the remainder.
@@ -703,8 +1507,49 @@ RenderPipeline {
     }
 }
 
+test "alpha-to-coverage preflights supported color-only fragment descriptors" {
+    let operation = "Device.render_pipeline_alpha_to_coverage"
+    let mut config = RenderConfig.new()
+    validate_alpha_to_coverage(&config, operation)?
+    config.color = TextureFormat.Bgra8Unorm
+    validate_alpha_to_coverage(&config, operation)?
+    config.color = TextureFormat.Depth24Plus
+    assert(validate_alpha_to_coverage(&config, operation).is_err())?
+    config.color = TextureFormat.Rgba8Unorm
+    config.depth = Option.Some(TextureFormat.Depth24Plus)
+    assert(validate_alpha_to_coverage(&config, operation).is_err())?
+    config.depth = Option.None
+    config.stencil = StencilMode.Write
+    assert(validate_alpha_to_coverage(&config, operation).is_err())?
+    config.stencil = StencilMode.Off
+    config.fragment_entry = String.new()
+    assert(validate_alpha_to_coverage(&config, operation).is_err())?
+}
+
+test "depth bias accepts finite triangle offsets without querying a device" {
+    let mut config = RenderConfig.new()
+    let bias = DepthBias.new(-3, 0.75)
+    let operation = "Device.render_pipeline_with_bias"
+    assert(bias.validate(&config, operation).is_err())?
+    config.depth = Option.Some(TextureFormat.Depth24PlusStencil8)
+    assert(bias.validate(&config, operation).is_err())?
+    config.depth = Option.Some(TextureFormat.Depth24Plus)
+    bias.validate(&config, operation)?
+    config.topology = Topology.TriangleStrip
+    DepthBias.new(2, -0.75).validate(&config, operation)?
+    DepthBias.new().validate(&config, operation)?
+    assert(DepthBias.new(2, f32.NAN).validate(&config, operation).is_err())?
+    assert(DepthBias.new(2, f32.INFINITY).validate(&config, operation).is_err())?
+    config.topology = Topology.Lines
+    assert(bias.validate(&config, operation).is_err())?
+    config.topology = Topology.Points
+    assert(bias.validate(&config, operation).is_err())?
+}
+
 test "indexed vertices, scissor, depth and stencil" {
     assert_eq(VertexAttribute.size(), 16)?
+    assert_eq(VertexStream.size(), 24)?
+    assert_eq(ColorOptionsRaw.size(), 32)?
     assert_eq(RenderOptions.size(), 48)?
     if let Result.Ok(device) = Device.open() {
         let queue = device.queue()?

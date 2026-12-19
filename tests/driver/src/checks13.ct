@@ -322,7 +322,7 @@ fn check_math(_args: &List<String>): i32 {
     match fs.read_dir(format("{}/packages/math/src", root).as_str()) {
         Result.Ok(entries) => {
             for entry in entries.iter() {
-                if entry.ends_with(".ct")
+                if entry.ends_with(".ct") && entry.as_str() != "graphics.ct"
                     && read_text(format("{}/packages/math/src/{}", root, entry).as_str()).contains("f32") {
                     mentions_f32 = true
                 }

@@ -2,11 +2,12 @@
 priv use std.cstring.CString
 
 priv use platform.Desktop
-priv use platform_access.{AccessNode, Role, accessibility}
+priv use platform_access.{AccessNode, Role, accessibility_with_invalid_fields}
 priv use retained.Tree
 
 extern "C" {
     priv fn carrot_ui_access_status(id: u32): i32
+    priv fn carrot_ui_access_provider_info(probe: i32, out: CPtr<u8>, capacity: usize): i32
     priv fn carrot_ui_access_begin(id: u32, count: usize, focus: u64): i32
     priv fn carrot_ui_access_node(
         id: u32,
@@ -27,6 +28,27 @@ extern "C" {
     priv fn carrot_ui_access_range(id: u32, minimum: f64, maximum: f64, step: f64)
     priv fn carrot_ui_access_scroll(id: u32, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32)
     priv fn carrot_ui_access_commit(id: u32): i32
+    priv fn carrot_ui_native_access_begin(id: u64, count: usize, focus: u64): i32
+    priv fn carrot_ui_native_access_node(
+        id: u64,
+        node: u64,
+        parent: usize,
+        role: i32,
+        flags: u32,
+        name: CPtr<CChar>,
+        description: CPtr<CChar>,
+        value: CPtr<CChar>,
+        number: f64,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        level: usize,
+    ): i32
+    priv fn carrot_ui_native_access_range(id: u64, minimum: f64, maximum: f64, step: f64)
+    priv fn carrot_ui_native_access_scroll(id: u64, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32)
+    priv fn carrot_ui_native_access_abort(id: u64)
+    priv fn carrot_ui_native_access_commit(id: u64): i32
 }
 
 /// Whether an adapter is installed and an assistive client is listening.
@@ -43,6 +65,124 @@ fn accessibility_status(host: &Desktop): AccessStatus {
         2 => AccessStatus.Active,
         _ => AccessStatus.Unavailable,
     }
+}
+
+/// Native library discovery, separate from an attached/active accessibility client.
+enum AccessProviderState : Copy, Clone, Eq, Debug {
+    NotProbed,
+    Available,
+    InvalidPath,
+    LoadFailed,
+    MissingSymbol,
+}
+
+/// Owned provider diagnostic. Available means the pinned symbol set loaded,
+/// not that source provenance, runtime version or a screen reader was verified.
+struct AccessProviderInfo : Clone, Debug {
+    state: AccessProviderState,
+    detail: String,
+}
+
+AccessProviderInfo {
+    /// Explain library discovery together with one native adapter's state.
+    fn describe(&self, adapter: AccessStatus): String {
+        let attachment = match adapter {
+            AccessStatus.Active => "native adapter active",
+            AccessStatus.Idle => "native adapter attached; no active assistive client",
+            AccessStatus.Unavailable => if self.state == AccessProviderState.Available {
+                "provider loaded, but no native adapter attached; check live window ownership/backend and platform adapter initialization"
+            } else {
+                "native adapter unavailable; rendering remains available"
+            }
+        }
+        format("{}\n{}", attachment, self.detail)
+    }
+}
+
+priv fn provider_state(raw: i32): AccessProviderState {
+    match raw {
+        0 => AccessProviderState.NotProbed,
+        1 => AccessProviderState.Available,
+        2 => AccessProviderState.InvalidPath,
+        4 => AccessProviderState.MissingSymbol,
+        _ => AccessProviderState.LoadFailed,
+    }
+}
+
+priv fn provider_detail(bytes: [u8]): String {
+    let mut end: usize = 0
+    while end < bytes.len() && bytes[end] != 0 {
+        end += 1
+    }
+    // OS loader messages are not guaranteed UTF-8. Bounded decoding also
+    // handles a truncated multibyte path without borrowing the native buffer.
+    String.from_utf8_lossy(bytes[0..end])
+}
+
+priv fn provider_info(probe: bool): AccessProviderInfo {
+    let mut bytes: [u8; 8192] = [0; 8192]
+    let raw = unsafe {
+        carrot_ui_access_provider_info(if probe { 1 } else { 0 }, &mut bytes[0] as CPtr<u8>, bytes.len())
+    }
+    AccessProviderInfo {
+        state: provider_state(raw),
+        detail: if raw < 0 {
+            "AccessKit diagnostic bridge rejected its output buffer".to_string()
+        } else {
+            provider_detail(bytes[0..bytes.len()])
+        },
+    }
+}
+
+/// Inspect the last discovery result without loading AccessKit.
+///
+/// ```
+/// use radish.{AccessProviderInfo, accesskit_provider_status}
+/// let info: AccessProviderInfo = accesskit_provider_status()
+/// assert(!info.detail.is_empty())
+/// ```
+fn accesskit_provider_status(): AccessProviderInfo {
+    provider_info(false)
+}
+
+/// Explicitly load the local optional AccessKit provider and check its required
+/// symbols, without a window or adapter creation. Native code may execute
+/// while loading a library: use only an audited provider. Failures are retryable;
+/// an already loaded provider is kept for live adapter safety.
+///
+/// ```
+/// use radish.{AccessProviderInfo, probe_accesskit_provider}
+/// fn explicit_provider_check(): AccessProviderInfo {
+///     probe_accesskit_provider()
+/// }
+/// ```
+fn probe_accesskit_provider(): AccessProviderInfo {
+    provider_info(true)
+}
+
+/// Explain a Desktop adapter and its provider without another load attempt.
+///
+/// ```
+/// use radish.{Desktop, accessibility_diagnostics}
+/// fn report(host: &Desktop): String {
+///     accessibility_diagnostics(host)
+/// }
+/// ```
+fn accessibility_diagnostics(host: &Desktop): String {
+    accesskit_provider_status().describe(accessibility_status(host))
+}
+
+test "accessibility provider state codes remain distinct from adapter activation" {
+    assert_eq(provider_state(0), AccessProviderState.NotProbed)?
+    assert_eq(provider_state(1), AccessProviderState.Available)?
+    assert_eq(provider_state(2), AccessProviderState.InvalidPath)?
+    assert_eq(provider_state(3), AccessProviderState.LoadFailed)?
+    assert_eq(provider_state(4), AccessProviderState.MissingSymbol)?
+    let info = AccessProviderInfo { state: AccessProviderState.Available, detail: "test fixture".to_string() }
+    assert(info.describe(AccessStatus.Unavailable).as_str().contains("no native adapter attached"))?
+    assert(info.describe(AccessStatus.Idle).as_str().contains("no active assistive client"))?
+    let invalid = [65 as u8, 0xff, 0, 66]
+    assert_eq(provider_detail(invalid[0..invalid.len()]).as_str(), "A�")?
 }
 
 // These are bridge-local tags, not AccessKit's ABI discriminants.
@@ -82,6 +222,8 @@ priv fn role_number(role: Role): i32 {
         Role.TreeItem => 31,
         Role.ComboOption => 32,
         Role.SpinButton => 33,
+        Role.MenuItemCheckbox => 34,
+        Role.MenuItemRadio => 35,
     }
 }
 
@@ -133,6 +275,139 @@ priv fn properties(node: &AccessNode): u32 {
     flags
 }
 
+// Use one retained-tree serializer for desktop adapters on either transport.
+// This type is package-private: callers never construct an adapter from a token.
+priv enum AccessProjection : Copy, Clone {
+    Desktop(u32),
+    Native(u64),
+}
+
+AccessProjection {
+    priv fn begin(self, count: usize, focus: u64): bool {
+        unsafe {
+            match self {
+                AccessProjection.Desktop(id) => carrot_ui_access_begin(id, count, focus) != 0,
+                AccessProjection.Native(id) => carrot_ui_native_access_begin(id, count, focus) != 0,
+            }
+        }
+    }
+
+    priv fn node(self, n: &AccessNode, parent: usize, scale: f64, invalid: bool): bool {
+        let label = CString.from(n.name.as_str())
+        let description = CString.from(n.description.as_str())
+        let value = CString.from(n.value.as_str())
+        let bounds = n.bounds
+        let role = role_number(n.role)
+        // Bit 14 is the matching optional field state in host_access.h.
+        let flags = properties(n) | (if invalid { 16384 } else { 0 })
+        let number = n.number.unwrap_or(0.0)
+        let level = n.level.unwrap_or(0)
+        unsafe {
+            match self {
+                AccessProjection.Desktop(id) =>
+                    carrot_ui_access_node(
+                        id,
+                        n.id as u64,
+                        parent,
+                        role,
+                        flags,
+                        label.as_ptr(),
+                        description.as_ptr(),
+                        value.as_ptr(),
+                        number,
+                        bounds.x * scale,
+                        bounds.y * scale,
+                        bounds.width * scale,
+                        bounds.height * scale,
+                        level,
+                    ) !=
+                    0,
+                AccessProjection.Native(id) =>
+                    carrot_ui_native_access_node(
+                        id,
+                        n.id as u64,
+                        parent,
+                        role,
+                        flags,
+                        label.as_ptr(),
+                        description.as_ptr(),
+                        value.as_ptr(),
+                        number,
+                        bounds.x * scale,
+                        bounds.y * scale,
+                        bounds.width * scale,
+                        bounds.height * scale,
+                        level,
+                    ) !=
+                    0,
+            }
+        }
+    }
+
+    priv fn range(self, minimum: f64, maximum: f64, step: f64) {
+        unsafe {
+            match self {
+                AccessProjection.Desktop(id) => carrot_ui_access_range(id, minimum, maximum, step),
+                AccessProjection.Native(id) => carrot_ui_native_access_range(id, minimum, maximum, step),
+            }
+        }
+    }
+
+    priv fn scroll(self, x: f64, y: f64, xmax: f64, ymax: f64, enabled: i32) {
+        unsafe {
+            match self {
+                AccessProjection.Desktop(id) => carrot_ui_access_scroll(id, x, y, xmax, ymax, enabled),
+                AccessProjection.Native(id) => carrot_ui_native_access_scroll(id, x, y, xmax, ymax, enabled),
+            }
+        }
+    }
+
+    priv fn abort(self) {
+        if let AccessProjection.Native(id) = self {
+            unsafe { carrot_ui_native_access_abort(id) }
+        }
+    }
+
+    priv fn commit(self): bool {
+        unsafe {
+            match self {
+                AccessProjection.Desktop(id) => carrot_ui_access_commit(id) != 0,
+                AccessProjection.Native(id) => carrot_ui_native_access_commit(id) != 0,
+            }
+        }
+    }
+}
+
+priv fn project_accessibility<M>(target: AccessProjection, tree: &Tree<M>, scale: f64): bool {
+    let (snapshot, invalid_fields) = accessibility_with_invalid_fields(tree)
+    if !target.begin(snapshot.nodes.len(), snapshot.focus as u64) {
+        return false
+    }
+    let mut i: usize = 0
+    let mut invalid_index: usize = 0
+    while i < snapshot.nodes.len() {
+        let n = &snapshot.nodes[i]
+        let parent: usize = if i == 0 { 0 } else { n.parent + 1 }
+        let invalid = invalid_index < invalid_fields.len() && invalid_fields[invalid_index] == n.id
+        if invalid {
+            invalid_index += 1
+        }
+        if !target.node(n, parent, scale, invalid) {
+            target.abort()
+            return false
+        }
+        if let (Option.Some(low), Option.Some(high), Option.Some(step)) = (n.minimum, n.maximum, n.step) {
+            target.range(low, high, step)
+        }
+        if let Option.Some((x, y, xmax, ymax)) = n.scroll {
+            let enabled: i32 = if n.enabled { 1 } else { 0 }
+            target.scroll(x * scale, y * scale, xmax * scale, ymax * scale, enabled)
+        }
+        i += 1
+    }
+    target.commit()
+}
+
 /// Submit a full frame to a listening accessibility client. Embedders should
 /// call this after layout, including on Redraw (a reader may have just
 /// connected). Returns false without projecting the tree when inactive.
@@ -140,50 +415,5 @@ fn update_accessibility<M>(host: &Desktop, tree: &Tree<M>, scale: f64): bool {
     if accessibility_status(host) != AccessStatus.Active {
         return false
     }
-    let id = host.id().raw as u32
-    let snapshot = accessibility(tree)
-    if unsafe { carrot_ui_access_begin(id, snapshot.nodes.len(), snapshot.focus as u64) } == 0 {
-        return false
-    }
-    let mut i: usize = 0
-    while i < snapshot.nodes.len() {
-        let n = &snapshot.nodes[i]
-        let label = CString.from(n.name.as_str())
-        let description = CString.from(n.description.as_str())
-        let value = CString.from(n.value.as_str())
-        let parent: usize = if i == 0 { 0 } else { n.parent + 1 }
-        let bounds = n.bounds
-        let ok = unsafe {
-            carrot_ui_access_node(
-                id,
-                n.id as u64,
-                parent,
-                role_number(n.role),
-                properties(n),
-                label.as_ptr(),
-                description.as_ptr(),
-                value.as_ptr(),
-                n.number.unwrap_or(0.0),
-                bounds.x * scale,
-                bounds.y * scale,
-                bounds.width * scale,
-                bounds.height * scale,
-                n.level.unwrap_or(0),
-            )
-        }
-        if ok == 0 {
-            return false
-        }
-        if n.role == Role.SpinButton {
-            unsafe {
-                carrot_ui_access_range(id, n.minimum.unwrap_or(0.0), n.maximum.unwrap_or(0.0), n.step.unwrap_or(1.0))
-            }
-        }
-        if let Option.Some((x, y, xmax, ymax)) = n.scroll {
-            let enabled: i32 = if n.enabled { 1 } else { 0 }
-            unsafe { carrot_ui_access_scroll(id, x * scale, y * scale, xmax * scale, ymax * scale, enabled) }
-        }
-        i += 1
-    }
-    unsafe { carrot_ui_access_commit(id) != 0 }
+    project_accessibility(AccessProjection.Desktop(host.id().raw as u32), tree, scale)
 }

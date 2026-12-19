@@ -20,12 +20,33 @@ extern "C" {
     priv fn cgp_name(object: CPtr<CVoid>): CPtr<CChar>
     priv fn cgp_features(object: CPtr<CVoid>): u32
     priv fn cgp_limit(object: CPtr<CVoid>, field: u32): u64
+    priv fn cgp_resource_limits(object: CPtr<CVoid>, out: CPtr<u64>, count: usize): i32
     priv fn cgp_queue(device: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_health(device: CPtr<CVoid>): i32
-    priv fn cgp_texture(device: CPtr<CVoid>, width: u32, height: u32, kind: u32): CPtr<CVoid>
+    priv fn cgp_texture_config(device: CPtr<CVoid>, width: u32, height: u32, format: u32, usage: u32, alpha: u32): CPtr<
+        CVoid,
+    >
+    priv fn cgp_multisampled_color(device: CPtr<CVoid>, width: u32, height: u32, format: u32, alpha: u32): CPtr<CVoid>
+    priv fn cgp_texture_mips(device: CPtr<CVoid>, width: u32, height: u32, levels: u32, alpha: u32): CPtr<CVoid>
+    priv fn cgp_r8_mask(device: CPtr<CVoid>, width: u32, height: u32, bytes: CPtr<u8>, count: usize): CPtr<CVoid>
+    priv fn cgp_upload_r8_mask(device: CPtr<CVoid>, texture: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
+    priv fn cgp_rg8_texture(device: CPtr<CVoid>, width: u32, height: u32, bytes: CPtr<u8>, count: usize): CPtr<CVoid>
+    priv fn cgp_upload_rg8_texture(device: CPtr<CVoid>, texture: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
+    priv fn cgp_bc1_mips(device: CPtr<CVoid>, width: u32, height: u32, levels: u32): CPtr<CVoid>
     priv fn cgp_view(texture: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_sampler(device: CPtr<CVoid>, linear: i32): CPtr<CVoid>
+    priv fn cgp_sampler_config(device: CPtr<CVoid>, options: CPtr<u32>, count: usize, lod_min: f32, lod_max: f32): CPtr<
+        CVoid,
+    >
     priv fn cgp_upload(device: CPtr<CVoid>, texture: CPtr<CVoid>, bytes: CPtr<u8>, count: usize): i32
+    priv fn cgp_upload_mip(device: CPtr<CVoid>, texture: CPtr<CVoid>, level: u32, bytes: CPtr<u8>, count: usize): i32
+    priv fn cgp_upload_bc1_mip(
+        device: CPtr<CVoid>,
+        texture: CPtr<CVoid>,
+        level: u32,
+        bytes: CPtr<u8>,
+        count: usize,
+    ): i32
     priv fn cgp_upload_region(
         device: CPtr<CVoid>,
         texture: CPtr<CVoid>,
@@ -52,6 +73,47 @@ extern "C" {
         background: u32,
         clear: i32,
     ): i32
+    priv fn cgp_draw_filtered(
+        device: CPtr<CVoid>,
+        target: CPtr<CVoid>,
+        atlas: CPtr<CVoid>,
+        instances: CPtr<CVoid>,
+        count: usize,
+        background: u32,
+        clear: i32,
+        filter: u32,
+    ): i32
+    priv fn cgp_paint_regions_filtered(
+        device: CPtr<CVoid>,
+        target: CPtr<CVoid>,
+        atlases: CPtr<CPtr<CVoid>>,
+        atlas_count: usize,
+        runs: CPtr<CVoid>,
+        run_count: usize,
+        instances: CPtr<CVoid>,
+        count: usize,
+        background: u32,
+        clear: i32,
+        regions: CPtr<CVoid>,
+        region_count: usize,
+        filter: u32,
+    ): i32
+    priv fn cgp_paint_regions_blended(
+        device: CPtr<CVoid>,
+        target: CPtr<CVoid>,
+        atlases: CPtr<CPtr<CVoid>>,
+        atlas_count: usize,
+        runs: CPtr<CVoid>,
+        run_count: usize,
+        instances: CPtr<CVoid>,
+        count: usize,
+        background: u32,
+        clear: i32,
+        regions: CPtr<CVoid>,
+        region_count: usize,
+        filter: u32,
+        blend: u32,
+    ): i32
     priv fn cgp_paint_regions(
         device: CPtr<CVoid>,
         target: CPtr<CVoid>,
@@ -69,6 +131,18 @@ extern "C" {
     priv fn cgp_surface(device: CPtr<CVoid>, platform: i32, display: u64, window: u64, width: u32, height: u32): CPtr<
         CVoid,
     >
+    priv fn cgp_surface_with(
+        device: CPtr<CVoid>,
+        platform: i32,
+        display: u64,
+        window: u64,
+        width: u32,
+        height: u32,
+        requested: CPtr<u32>,
+        count: usize,
+    ): CPtr<CVoid>
+    priv fn cgp_surface_caps(surface: CPtr<CVoid>, values: CPtr<u32>, count: usize): i32
+    priv fn cgp_surface_settings(surface: CPtr<CVoid>, values: CPtr<u32>, count: usize): i32
     priv fn cgp_resize(surface: CPtr<CVoid>, device: CPtr<CVoid>, width: u32, height: u32): i32
     priv fn cgp_present(surface: CPtr<CVoid>, device: CPtr<CVoid>, target: CPtr<CVoid>): i32
     priv fn cgp_buffer(device: CPtr<CVoid>, size: u64, usage: u32): CPtr<CVoid>
@@ -98,11 +172,31 @@ extern "C" {
     priv fn cgp_pop_scope(device: CPtr<CVoid>): i32
     priv fn cgp_lost(device: CPtr<CVoid>): CPtr<CChar>
     priv fn cgp_timestamp_period(raw_queue: CPtr<CVoid>): f32
+    priv fn cgp_queue_timestamp_period(queue: CPtr<CVoid>): f32
+    priv fn cgp_timestamp_queries(device: CPtr<CVoid>, count: u32): CPtr<CVoid>
+    priv fn cgp_resolve_timestamps(
+        encoder: CPtr<CVoid>,
+        query_set: CPtr<CVoid>,
+        first: u32,
+        count: u32,
+        destination: CPtr<CVoid>,
+        offset: u64,
+    ): i32
+    priv fn cgp_compute_pass_timed(encoder: CPtr<CVoid>, queries: CPtr<CVoid>, first: u32, last: u32): CPtr<CVoid>
+    priv fn cgp_render_pass_timed(
+        encoder: CPtr<CVoid>,
+        color: CPtr<CVoid>,
+        clear: u32,
+        queries: CPtr<CVoid>,
+        first: u32,
+        last: u32,
+    ): CPtr<CVoid>
     priv fn cgp_shader(device: CPtr<CVoid>, source: CPtr<u8>, count: usize): CPtr<CVoid>
     priv fn cgp_layout(device: CPtr<CVoid>, bindings: CPtr<CVoid>, count: usize): CPtr<CVoid>
     priv fn cgp_pipeline_layout(device: CPtr<CVoid>, layouts: CPtr<CPtr<CVoid>>, count: usize): CPtr<CVoid>
     priv fn cgp_bindings(layout: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_bind(builder: CPtr<CVoid>, binding: u32, resource: CPtr<CVoid>, offset: u64, size: u64): i32
+    priv fn cgp_bind_storage_texture(builder: CPtr<CVoid>, binding: u32, view: CPtr<CVoid>): i32
     priv fn cgp_bind_group(builder: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_compute_pipeline(
         device: CPtr<CVoid>,
@@ -115,6 +209,7 @@ extern "C" {
     priv fn cgp_compute_pass(encoder: CPtr<CVoid>): CPtr<CVoid>
     priv fn cgp_pipeline(pass: CPtr<CVoid>, pipeline: CPtr<CVoid>): i32
     priv fn cgp_group(pass: CPtr<CVoid>, index: u32, group: CPtr<CVoid>): i32
+    priv fn cgp_group_offsets(pass: CPtr<CVoid>, index: u32, group: CPtr<CVoid>, offsets: CPtr<u32>, count: usize): i32
     priv fn cgp_dispatch(pass: CPtr<CVoid>, x: u32, y: u32, z: u32): i32
     priv fn cgp_indirect(pass: CPtr<CVoid>, buffer: CPtr<CVoid>, offset: u64, indexed: i32): i32
     priv fn cgp_end(pass: CPtr<CVoid>): i32
@@ -130,6 +225,93 @@ extern "C" {
         attributes: CPtr<CVoid>,
         count: usize,
     ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_bias(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        fragment: CPtr<u8>,
+        fragment_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+        depth_only: u32,
+        constant: i32,
+        slope_scale: f32,
+    ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_multisampled(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        layout: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        fragment: CPtr<u8>,
+        fragment_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+    ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_multisampled_options(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        layout: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        fragment: CPtr<u8>,
+        fragment_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+        alpha_to_coverage: u32,
+    ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_streams(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        layout: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        fragment: CPtr<u8>,
+        fragment_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+        streams: CPtr<CVoid>,
+        slots: usize,
+    ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_color(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        layout: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        fragment: CPtr<u8>,
+        fragment_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+        streams: CPtr<CVoid>,
+        slots: usize,
+        color: CPtr<CVoid>,
+    ): CPtr<CVoid>
+    priv fn cgp_render_pipeline_depth(
+        device: CPtr<CVoid>,
+        shader: CPtr<CVoid>,
+        layout: CPtr<CVoid>,
+        vertex: CPtr<u8>,
+        vertex_len: usize,
+        options: CPtr<CVoid>,
+        attributes: CPtr<CVoid>,
+        count: usize,
+        streams: CPtr<CVoid>,
+        slots: usize,
+    ): CPtr<CVoid>
+    priv fn cgp_render_pass_depth_only(
+        encoder: CPtr<CVoid>,
+        depth: CPtr<CVoid>,
+        clear: f32,
+        load: u32,
+        discard: u32,
+    ): CPtr<CVoid>
     priv fn cgp_render_pass(
         encoder: CPtr<CVoid>,
         color: CPtr<CVoid>,
@@ -139,7 +321,11 @@ extern "C" {
         stencil_clear: u32,
         load: i32,
     ): CPtr<CVoid>
+    priv fn cgp_render_pass_resolve(encoder: CPtr<CVoid>, color: CPtr<CVoid>, resolve: CPtr<CVoid>, clear: u32): CPtr<
+        CVoid,
+    >
     priv fn cgp_vertex(pass: CPtr<CVoid>, buffer: CPtr<CVoid>, offset: u64, size: u64): i32
+    priv fn cgp_vertex_slot(pass: CPtr<CVoid>, slot: u32, buffer: CPtr<CVoid>, offset: u64, size: u64): i32
     priv fn cgp_index(pass: CPtr<CVoid>, buffer: CPtr<CVoid>, wide: i32, offset: u64, size: u64): i32
     priv fn cgp_scissor(pass: CPtr<CVoid>, x: u32, y: u32, width: u32, height: u32): i32
     priv fn cgp_viewport(
@@ -151,6 +337,7 @@ extern "C" {
         near_value: f32,
         far_value: f32,
     ): i32
+    priv fn cgp_blend_constant(pass: CPtr<CVoid>, red: f64, green: f64, blue: f64, alpha: f64): i32
     priv fn cgp_stencil(pass: CPtr<CVoid>, value: u32): i32
     priv fn cgp_vertices(
         pass: CPtr<CVoid>,

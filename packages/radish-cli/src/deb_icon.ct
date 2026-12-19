@@ -1,0 +1,238 @@
+//! Sanitize a verified static RGB/RGBA PNG for Debian's desktop icon slot.
+//! The input image is never opened by a desktop, executed, displayed, or
+//! written back to the original stage.
+
+priv use std.fs
+
+priv use compress.crc32
+priv use compress.zlib
+priv use crypto.sha256.sha256
+priv use tempfile.TempDir
+
+priv use verified.VerifiedFile
+
+priv const MAX_FILE: usize = 2 * 1024 * 1024
+priv const MAX_SIDE: u32 = 512
+priv const MAX_CHUNKS: usize = 1024
+priv const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+
+priv enum Chunks : Copy, Clone, Eq {
+    Header,
+    BeforePixels,
+    Pixels,
+    AfterPixels,
+}
+
+priv fn be_u32(bytes: [u8], at: usize): u32 {
+    ((bytes[at] as u32) << 24) | ((bytes[at + 1] as u32) << 16) | ((bytes[at + 2] as u32) << 8) | (bytes[at + 3] as u32)
+}
+
+priv fn put_be_u32(out: &mut List<u8>, n: u32) {
+    out.push((n >> 24) as u8)
+    out.push((n >> 16) as u8)
+    out.push((n >> 8) as u8)
+    out.push(n as u8)
+}
+
+priv fn put_chunk(out: &mut List<u8>, tag: str, data: [u8]) {
+    put_be_u32(out, data.len() as u32)
+    let start = out.len()
+    out.extend_from_slice(tag.as_bytes())
+    out.extend_from_slice(data)
+    let check = crc32(out.as_slice()[start..out.len()])
+    put_be_u32(out, check)
+}
+
+priv fn row_layout(ihdr: [u8]): Result<(usize, usize), String> {
+    if ihdr.len() != 13 {
+        return Result.Err("Debian icon requires a complete PNG IHDR".to_string())
+    }
+    let width = be_u32(ihdr, 0)
+    let height = be_u32(ihdr, 4)
+    let channels: usize = if ihdr[9] == 2 { 3 } else if ihdr[9] == 6 { 4 } else { 0 }
+    if width == 0
+        || width > MAX_SIDE
+        || height == 0
+        || height > MAX_SIDE
+        || channels == 0
+        || ihdr[8] != 8
+        || ihdr[10] != 0
+        || ihdr[11] != 0
+        || ihdr[12] != 0 {
+        return Result.Err("Debian icon must be non-interlaced 8-bit RGB or RGBA PNG, at most 512×512".to_string())
+    }
+    Result.Ok((1 + width as usize * channels, height as usize))
+}
+
+priv fn canonical_png(ihdr: [u8], filtered: [u8]): List<u8> {
+    // Retaining validated filtered scanlines preserves every RGB/RGBA
+    // sample. There is no palette conversion or implicit alpha change.
+    let compressed = zlib.compress(filtered, 6)
+    let mut out = List<u8>.with_capacity(compressed.len() + 57)
+    out.extend_from_slice(SIGNATURE[0..8])
+    put_chunk(&mut out, "IHDR", ihdr)
+    put_chunk(&mut out, "IDAT", compressed.as_slice())
+    put_chunk(&mut out, "IEND", "".as_bytes())
+    out
+}
+
+priv fn finish_png(ihdr: [u8], compressed: [u8]): Result<List<u8>, String> {
+    let (row, height) = row_layout(ihdr)?
+    // Both dimensions already fit the fixed bound, so this is at most
+    // 1,049,088 decoded bytes, plus the inflater's single-match slack.
+    let scanlines = zlib
+        .decompress_exact(compressed, row * height)
+        .map_err(|_| "Debian icon PNG does not contain one complete stream of the expected scanlines".to_string())?
+    for y in 0..height {
+        if scanlines[y * row] > 4 {
+            return Result.Err("Debian icon PNG uses an invalid row filter".to_string())
+        }
+    }
+    let clean = canonical_png(ihdr, scanlines.as_slice())
+    if clean.len() > MAX_FILE {
+        return Result.Err("repacked Debian icon exceeds 2 MiB".to_string())
+    }
+    Result.Ok(clean)
+}
+
+priv fn ascii_letter(byte: u8): bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+}
+
+priv fn clean_png(bytes: [u8]): Result<List<u8>, String> {
+    if bytes.len() < SIGNATURE.len() || bytes.len() > MAX_FILE || !bytes.starts_with(SIGNATURE[0..8]) {
+        return Result.Err("Debian icon must be a PNG no larger than 2 MiB".to_string())
+    }
+    let mut next = SIGNATURE.len()
+    let mut state = Chunks.Header
+    let mut header = List<u8>.with_capacity(13)
+    let mut compressed = List<u8>.new()
+    for _ in 0..MAX_CHUNKS {
+        let remaining = bytes.len() - next
+        if remaining < 12 {
+            return Result.Err("incomplete Debian icon PNG chunk".to_string())
+        }
+        let size = be_u32(bytes, next) as usize
+        if size > remaining - 12 {
+            return Result.Err("incomplete Debian icon PNG chunk".to_string())
+        }
+        let payload = next + 8
+        let end = payload + size
+        let tag = bytes[next + 4..payload]
+        if !tag.iter().all(|byte| ascii_letter(byte))
+            || tag[2] & 32 != 0
+            || crc32(bytes[next + 4..end]) != be_u32(bytes, end) {
+            return Result.Err("invalid Debian icon PNG chunk name or CRC".to_string())
+        }
+        if state == Chunks.Header {
+            if !tag.starts_with("IHDR".as_bytes()) {
+                return Result.Err("Debian icon PNG must start with IHDR".to_string())
+            }
+            let _ = row_layout(bytes[payload..end])?
+            header.extend_from_slice(bytes[payload..end])
+            state = Chunks.BeforePixels
+        } else if tag.starts_with("IDAT".as_bytes()) {
+            if state == Chunks.AfterPixels {
+                return Result.Err("Debian icon PNG needs consecutive IDAT chunks".to_string())
+            }
+            compressed.extend_from_slice(bytes[payload..end])
+            state = Chunks.Pixels
+        } else if tag.starts_with("IEND".as_bytes()) {
+            if size != 0 || end + 4 != bytes.len() || compressed.is_empty() {
+                return Result.Err("invalid Debian icon PNG ending or missing pixel data".to_string())
+            }
+            return finish_png(header.as_slice(), compressed.as_slice())
+        } else {
+            // Reject unknown critical chunks, animation, and color-key
+            // transparency rather than silently changing their meaning.
+            if tag[0] & 32 == 0
+                || tag.starts_with("acTL".as_bytes())
+                || tag.starts_with("fcTL".as_bytes())
+                || tag.starts_with("fdAT".as_bytes())
+                || tag.starts_with("tRNS".as_bytes()) {
+                return Result.Err("Debian icon requires static truecolor PNG with any alpha stored in RGBA".to_string())
+            }
+            if state == Chunks.Pixels {
+                state = Chunks.AfterPixels
+            }
+        }
+        next = end + 4
+    }
+    Result.Err("Debian icon PNG exceeds 1024 chunks".to_string())
+}
+
+/// Read only the verified caller-owned asset, then return a fresh PNG made
+/// from its validated scanlines. The original asset and its manifest digest
+/// are left unchanged; the caller uses the result for the separate icon slot.
+fn package_icon(meta: &VerifiedFile): Result<List<u8>, String> {
+    if !meta.relative.as_str().to_ascii_lowercase().ends_with(".png") {
+        return Result.Err("use a staged .png asset for a Debian icon".to_string())
+    }
+    if meta.size == 0 || meta.size > MAX_FILE as u64 || meta.path.is_empty() || meta.path.contains("\0") {
+        return Result.Err("Debian icon must be a regular PNG file no larger than 2 MiB".to_string())
+    }
+    let path = meta.path.as_str()
+    let info = fs.metadata(path).map_err(|_| "could not inspect staged Debian icon".to_string())?
+    if !info.is_file() || info.size != meta.size {
+        return Result.Err("staged Debian icon changed before packaging".to_string())
+    }
+    let mut file = fs.File.open(path).map_err(|_| "could not open staged Debian icon".to_string())?
+    let mut data = List<u8>.with_capacity(meta.size as usize)
+    file
+        .read_exact(&mut data, meta.size as usize)
+        .map_err(|_| "could not read the verified Debian icon bytes".to_string())?
+    let mut extra = List<u8>.with_capacity(1)
+    if file.read(&mut extra, 1).map_err(|_| "could not finish reading the Debian icon".to_string())? != 0
+        || sha256(data.as_slice()).to_hex() != meta.sha256 {
+        return Result.Err("staged Debian icon bytes no longer match the verified SHA-256".to_string())
+    }
+    file.close().map_err(|_| "could not close staged Debian icon".to_string())?
+    clean_png(data.as_slice())
+}
+
+priv fn fixture_ihdr(color: u8): [u8; 13] {
+    [0, 0, 0, 2, 0, 0, 0, 1, 8, color, 0, 0, 0]
+}
+
+priv fn fixture_png(ihdr: [u8], scanline: [u8]): List<u8> {
+    let compressed = zlib.compress(scanline, 6)
+    let mid = compressed.len() / 2
+    let mut out = SIGNATURE[0..8].to_list()
+    put_chunk(&mut out, "IHDR", ihdr)
+    put_chunk(&mut out, "tEXt", "Title\0Fixture note".as_bytes())
+    put_chunk(&mut out, "IDAT", compressed.as_slice()[0..mid])
+    put_chunk(&mut out, "IDAT", compressed.as_slice()[mid..compressed.len()])
+    put_chunk(&mut out, "IEND", "".as_bytes())
+    out
+}
+
+test "Debian package icons preserve RGB and RGBA samples while stripping PNG metadata" {
+    let rgb: [u8; 7] = [1, 255, 128, 0, 1, 0, 255]
+    let rgba: [u8; 9] = [1, 255, 128, 0, 0, 1, 0, 255, 255]
+    let rgb_ihdr = fixture_ihdr(2)
+    let rgba_ihdr = fixture_ihdr(6)
+    let rgb_png = fixture_png(rgb_ihdr[0..13], rgb[0..7])
+    let rgba_png = fixture_png(rgba_ihdr[0..13], rgba[0..9])
+    let clean_rgb = clean_png(rgb_png.as_slice()).unwrap()
+    let clean_rgba = clean_png(rgba_png.as_slice()).unwrap()
+    assert_eq(clean_rgb, canonical_png(rgb_ihdr[0..13], rgb[0..7]))?
+    assert_eq(clean_rgba, canonical_png(rgba_ihdr[0..13], rgba[0..9]))?
+    assert_eq(clean_png(clean_rgba.as_slice()).unwrap(), clean_rgba)?
+}
+
+test "Debian package icon snapshots read and preserve an independently hashed staged asset" {
+    let dir = TempDir.new().unwrap()
+    let path = dir.join("icon.PNG")
+    let header = fixture_ihdr(6)
+    let pixels: [u8; 9] = [0, 255, 0, 0, 0, 0, 255, 0, 255]
+    let bytes = fixture_png(header[0..13], pixels[0..9])
+    fs.write(path.as_str(), bytes.as_slice()).unwrap()
+    let entry = VerifiedFile {
+        relative: "resources/assets/icon.PNG".to_string(),
+        path: path.clone(),
+        size: bytes.len() as u64,
+        sha256: sha256(bytes.as_slice()).to_hex(),
+    }
+    assert_eq(package_icon(&entry).unwrap(), canonical_png(header[0..13], pixels[0..9]))?
+    assert_eq(fs.read(path.as_str()).unwrap(), bytes)?
+}

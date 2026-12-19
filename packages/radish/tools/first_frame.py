@@ -1,7 +1,7 @@
 """Measure the first-frame fixture. No downloads or build steps.
 
 Build examples/first_frame.ct in release mode, strip a copy, then pass that
-copy here. Use --native to run on a desktop instead of SDL's dummy driver.
+copy here. Use --native to run on a desktop instead of the headless window backend.
 The first launch is reported separately; it is not necessarily a cold cache.
 """
 
@@ -22,13 +22,12 @@ def measure(binary: Path, gpu: bool, native: bool, count: int, strict_surface: b
     env = os.environ.copy()
     env["RADISH_STARTUP_GPU"] = "1" if gpu else "0"
     if native:
-        # Honour an explicit X11/Wayland selection but not a left-over dummy
-        # driver from the headless test suite.
-        for key in ("SDL_VIDEO_DRIVER", "SDL_VIDEODRIVER"):
-            if env.get(key) == "dummy":
-                del env[key]
+        # Honour an explicit X11/Wayland selection but not a left-over
+        # headless one from the test suite.
+        if env.get("CARROT_WINDOW_BACKEND") == "headless":
+            del env["CARROT_WINDOW_BACKEND"]
     else:
-        env.update(SDL_VIDEO_DRIVER="dummy", SDL_VIDEODRIVER="dummy", GSETTINGS_BACKEND="memory")
+        env.update(CARROT_WINDOW_BACKEND="headless", GSETTINGS_BACKEND="memory")
     backend = None
     wall = []
     app = []

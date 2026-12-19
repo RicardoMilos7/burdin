@@ -1,0 +1,33 @@
+//! Time one offscreen clear using the device's pass-boundary timestamp feature.
+use std.env
+
+use gpu.{Backend, BufferUsage, Features, Instance, MapMode}
+
+fn main(): Result<()> {
+    let args = env.args()
+    let backend = if args.len() > 1 && args[1].as_str() == "GL" { Backend.GL } else { Backend.Auto }
+    let instance = Instance.new(backend)?
+    let adapter = instance.request_adapter()?
+    if !adapter.features().timestamp_query {
+        println("The selected adapter does not support timestamp_query.")
+        return Result.Ok(())
+    }
+    let mut features = Features.none()
+    features.timestamp_query = true
+    let device = adapter.request_device(features)?
+    let target = device.render_target(64, 64)?
+    let queries = device.timestamp_queries(2)?
+    let resolved = device.buffer(16, BufferUsage.query_resolve())?
+    let mut readback = device.buffer(16, BufferUsage.readback())?
+    let pass = device.command_encoder()?.begin_render_timed(&target, &queries, 0, 1, 0x341124ff)?
+    let mut encoder = pass.end()?
+    encoder.resolve_timestamps(&queries, 0, 2, &resolved)?
+    encoder.copy_buffer(&resolved, 0, &readback, 0, 16)?
+    let queue = device.queue()?
+    queue.submit(encoder.finish()?)?
+    readback.map_async(MapMode.Read)?
+    let elapsed = queue.timestamp_delta_ns(readback.timestamp_ticks(0)?, readback.timestamp_ticks(8)?)?
+    println("Adapter {}: offscreen clear pass {} ns (timestamps may be coarse)", device.info().name, elapsed)
+    readback.unmap()?
+    Result.Ok(())
+}

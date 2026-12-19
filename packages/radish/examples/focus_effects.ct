@@ -1,0 +1,53 @@
+//! Request focus from Elm updates instead of toggling autofocus flags.
+use radish.{App, Driver, Effect, Element, Key, MenuCommand, Modifiers, button, column, row, run, text_input}
+
+enum Message : Clone {
+    Find,
+    Submit,
+    Clear,
+}
+
+struct Demo {}
+
+Demo : App<Message> {
+    fn view(&self): Element<Message> {
+        let find = MenuCommand.new("Find", 1).primary('k').modifiers
+        column([
+            row([
+                button("Focus search").on_press(Message.Find).shortcut(Key.Letter('k'), find).key("find"),
+                button("Submit").on_press(Message.Submit).key("submit"),
+                button("Clear focus").on_press(Message.Clear).key("clear"),
+            ]).spacing(10.0),
+            text_input<Message>("", "Search").key("search"),
+            text_input<Message>("", "Required field").key("field"),
+        ]).padding(10.0).spacing(10.0)
+    }
+
+    fn update_effect(&mut self, message: Message): Effect<Message> {
+        match message {
+            Message.Find => Effect<Message>.focus("search"),
+            Message.Submit => Effect<Message>.focus("field"),
+            Message.Clear => Effect<Message>.blur(),
+        }
+    }
+}
+
+fn main(): Result<()> {
+    run<Demo, Message>(Demo {}, "Radish model-issued focus", 480, 200)
+}
+
+test "focus effects target a mounted input after shortcut and form validation" {
+    let mut driver = Driver<Demo, Message>.new(Demo {}, 480.0, 200.0)
+    let primary = MenuCommand.new("Find", 1).primary('k').modifiers
+    assert(driver.focus("find"))?
+    let _ = driver.press(Key.Letter('k'), primary)
+    assert_eq(driver.focused_key(), Option.Some("search"))?
+    let search = driver.find_key("search").unwrap()
+    assert(driver.semantics().get(search).unwrap().focused)?
+    assert(driver.focus("submit"))?
+    let _ = driver.press(Key.Enter, Modifiers.none())
+    assert_eq(driver.focused_key(), Option.Some("field"))?
+    driver.program.send(Message.Clear)
+    let _ = driver.program.frame()
+    assert_eq(driver.focused_key(), Option.None)?
+}

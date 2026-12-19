@@ -1,0 +1,135 @@
+//! Line-number gutter tests use small, ordinary documents and no desktop host.
+priv use editor.Editor
+priv use editor_widget.{text_area, text_input}
+priv use events.{Input, Key, Modifiers}
+priv use render.Renderer
+priv use render_list.DisplayList
+priv use retained.Tree
+priv use tree.Rect
+
+priv fn logical_box(rect: Rect): (f64, f64, f64, f64) {
+    (rect.x, rect.y, rect.width, rect.height)
+}
+
+priv fn numbers(frame: &DisplayList, ink: u32): List<f64> {
+    let mut rows = List<f64>.new()
+    for quad in frame.commands.iter() {
+        if quad.image.is_some() && quad.color == ink {
+            rows.push(quad.y)
+        }
+    }
+    rows
+}
+
+test "hard line metadata is one-based and does not expose password line positions" {
+    let mut editor = Editor.new("one\r\n\ntwo\n", true)
+    assert_eq(editor.hard_line_number_at_start(0), Option.Some(1))?
+    assert_eq(editor.hard_line_number_at_start(5), Option.Some(2))?
+    assert_eq(editor.hard_line_number_at_start(6), Option.Some(3))?
+    assert_eq(editor.hard_line_number_at_start(10), Option.Some(4))?
+    assert(editor.hard_line_number_at_start(1).is_none())?
+    assert(editor.hard_line_number_at_start(usize.MAX).is_none())?
+    assert(Editor.new("one").hard_line_number_at_start(0).is_none())?
+    editor.secret = true
+    assert(editor.hard_line_number_at_start(0).is_none())?
+    assert(editor.hard_line_number_at_start(5).is_none())?
+}
+
+test "line number gutter paints visible hard starts, not soft wraps" {
+    let mut scene = Tree<i32>.new(180.0, 144.0)
+    scene.set_scale(1.25)
+    let value = "alpha beta gamma delta\nZ\n"
+    scene.rebuild(text_area<i32>(value).line_numbers())
+    let (body, gutter) = scene.nodes[0].editor_regions()
+    let gutter = gutter.unwrap()
+    assert_eq(gutter.x + gutter.width, body.x)?
+    let editor = scene.nodes[0].editor().unwrap()
+    let view = editor.viewport(body, 16.0)
+    assert(view.lines.len() > 3)?
+    assert(view.lines[1].start > 0 && view.lines[1].start < 23)?
+    let mut renderer = Renderer.new()
+    let frame = renderer.record(&scene, 225, 180, 1.25)
+    let ys = numbers(&frame, renderer.theme.muted)
+    assert_eq(ys.len(), 3)?
+    let mut at: usize = 0
+    for row in view.lines.iter() {
+        if row.start == 0 || row.start == 23 || row.start == 25 {
+            let py = ys[at]
+            assert(py >= row.y * 1.25 && py < (row.y + row.height) * 1.25)?
+            at += 1
+        }
+    }
+    assert_eq(at, 3)?
+
+    scene.resize(180.0, 48.0)
+    let area = scene.nodes[0].editor_area()
+    assert(scene.nodes[0].editing[0].scroll_rows(area, 1))?
+    let editor = scene.nodes[0].editor().unwrap()
+    let view = editor.viewport(area, 16.0)
+    let first = &view.lines[0]
+    assert(first.start > 0 && first.start < 23)?
+    let frame = renderer.record(&scene, 225, 60, 1.25)
+    for py in numbers(&frame, renderer.theme.muted) {
+        assert(py >= (first.y + first.height) * 1.25)?
+    }
+}
+
+test "gutter and editor share pointer selection and IME geometry through an opt-in change" {
+    let mut scene = Tree<i32>.new(180.0, 100.0)
+    scene.set_scale(1.25)
+    let value = "one\ntwo"
+    scene.rebuild(text_area<i32>(value).key("notes").line_numbers())
+    let id = scene.nodes[0].id
+    assert(scene.focus(id))?
+    let (body, gutter) = scene.nodes[0].editor_regions()
+    let gutter = gutter.unwrap()
+    let view = scene.nodes[0].editor().unwrap().viewport(body, 16.0)
+    let x = body.x + 0.25
+    let y = view.lines[1].y + 2.0
+    let _ = scene.dispatch(Input.Down(x, y))
+    let _ = scene.dispatch(Input.Up(x, y))
+    assert_eq(scene.nodes[0].editor().unwrap().cursor, 4)?
+    let _ = scene.dispatch(Input.Preedit("ime".to_string()))
+    let after = scene.nodes[0].editor().unwrap().viewport(body, 16.0)
+    assert(!after.preedit.is_empty())?
+    let ime = scene.ime_rect().unwrap()
+    assert_eq(logical_box(ime), logical_box(after.caret.intersection(scene.nodes[0].clip)))?
+    assert(ime.x >= body.x && ime.x >= gutter.x + gutter.width)?
+
+    scene.rebuild(text_area<i32>(value).key("notes").line_numbers(false))
+    assert_eq(scene.nodes[0].id, id)?
+    assert_eq(scene.focus_id, id)?
+    assert_eq(scene.nodes[0].editor().unwrap().cursor, 4)?
+    assert_eq(scene.nodes[0].editor().unwrap().preedit.as_str(), "ime")?
+    let (plain, off) = scene.nodes[0].editor_regions()
+    assert(off.is_none())?
+    assert_eq(plain.width, body.width + gutter.width)?
+
+    // Composition must end before the ordinary clipboard keys are routed.
+    let _ = scene.dispatch(Input.KeyDown(Key.Escape, Modifiers.none()))
+    scene.rebuild(text_area<i32>(value).key("notes").line_numbers())
+    assert(scene.nodes[0].editor_regions().1.is_some())?
+    let mut control = Modifiers.none()
+    control.ctrl = true
+    let _ = scene.dispatch(Input.KeyDown(Key.Letter('a'), control))
+    let _ = scene.dispatch(Input.KeyDown(Key.Letter('c'), control))
+    assert_eq(scene.clipboard.as_str(), value)?
+}
+
+test "gutter mirrors for RTL and stays off for narrow single-line and password widgets" {
+    let mut scene = Tree<i32>.new(180.0, 96.0)
+    scene.rebuild(text_area<i32>("one\ntwo").line_numbers().mirrored().map<i32>(|message| message))
+    let (body, gutter) = scene.nodes[0].editor_regions()
+    assert_eq(body.x + body.width, gutter.unwrap().x)?
+    scene.resize(66.0, 96.0)
+    assert(scene.nodes[0].editor_regions().1.is_none())?
+    scene.resize(180.0, 96.0)
+    scene.rebuild(text_input<i32>("one").line_numbers())
+    assert(scene.nodes[0].editor_regions().1.is_none())?
+    scene.rebuild(text_area<i32>("one\ntwo").line_numbers().password())
+    assert(scene.nodes[0].editor_regions().1.is_none())?
+    assert(scene.nodes[0].editor().unwrap().hard_line_number_at_start(0).is_none())?
+    let mut renderer = Renderer.new()
+    let frame = renderer.record(&scene, 180, 96, 1.0)
+    assert(numbers(&frame, renderer.theme.muted).is_empty())?
+}

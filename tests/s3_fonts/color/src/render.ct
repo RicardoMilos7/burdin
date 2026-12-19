@@ -14,6 +14,7 @@ priv use radish.{
     Renderer,
     Software,
     TextAtlas,
+    TextPositioning,
     Tree,
     accessibility,
     text,
@@ -102,6 +103,9 @@ priv fn compare_gpu(atlas: &mut TextAtlas, mixed: DisplayList) {
 
 fn check_renderer(font: Font, require_gpu: bool) {
     let mut atlas = TextAtlas.with_font(font)
+    // This exercises quarter-pixel color tile phases, an explicit opt-in since
+    // horizontal origins snap by default.
+    assert(atlas.set_text_positioning(TextPositioning.QuarterCoverage))
     let gray = line(&mut atlas, 0.0, 0x112233ff)
     let expected = paint(&gray)
     assert_eq(expected.get_pixel(15, 6).unwrap(), Rgba.rgb(17, 34, 51))

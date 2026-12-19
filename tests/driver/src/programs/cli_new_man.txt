@@ -3,7 +3,7 @@
 carrot\-new \- Create a new package
 .SH SYNOPSIS
 .nf
-carrot new <name> [\-\-lib | \-\-bin]
+carrot new <name> [\-\-lib | \-\-bin | \-\-radish]
 .fi
 .SH ALIASES
 n
@@ -19,9 +19,12 @@ Create a library: src/lib.ct, which `carrot test` runs and other packages `use`
 \fB\-\-bin\fR
 Create a program: src/main.ct, which `carrot run` runs (the default)
 .TP
+\fB\-\-radish\fR
+Create a Radish desktop starter with a headless test and local assets
+.TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .SH NOTES
-Creates <name>/carrot.toml, <name>/src/main.ct (or <name>/src/lib.ct with \-\-lib), and <name>/.gitignore. It refuses a path that already exists.
+Creates <name>/carrot.toml, <name>/src/main.ct (or <name>/src/lib.ct with \-\-lib), and <name>/.gitignore. The Radish template also adds assets and local staging metadata. It refuses a path that already exists.
 .SH "SEE ALSO"
 \fBcarrot\fR(1)

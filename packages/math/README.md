@@ -48,8 +48,8 @@ fn main() {
 
 ## Decisions
 
-- **`f64` only.** There is no `f32` version and no generic float interface. The standard library has the `f32`
-  functions; a generic interface would need a bound that std does not declare.
+- **`f64` numerics.** There is no generic float interface or single-precision copy of the numerical APIs. The dedicated
+  graphics helpers below use `f32` storage for GPU interop.
 - **Fixed-size and heap-backed matrices, both.** `Matrix<R, C>` is the default for small matrices: no allocation, the
   shape is checked by the compiler, and it is a value. `DynMatrix` is for a size the program only learns when it
   runs. Both use the same elimination with partial pivoting, so one correct implementation serves both.
@@ -73,3 +73,26 @@ which loses accuracy near `0` and `pi` (about `1e-8` at a parallel pair), so com
 `tests/math` holds about 2,400 known-answer cases in seven fixture files (`carrot_test_driver regen_math` writes them with
 exact rational arithmetic). `carrot_test_driver check_math` runs them. `tests/s3_math` holds the conformance programs, including
 the end-to-end `usage` case and the panic cases. The rules are in `spec/math.md`.
+
+
+## Graphics matrices for WGSL
+
+Use `Vec3f` for explicitly single-precision positions and `Mat4f` for
+a right-handed view or projection. A camera looks along its local -Z;
+depth after division is 0 at near and 1 at far ([WebGPU coordinate systems](https://www.w3.org/TR/webgpu/#coordinate-systems)). Upload
+`projection.times(&view).column_major()` in the required uniform slot,
+without transposing ([WGSL matrix types](https://www.w3.org/TR/WGSL/#matrix-types)). The slice carries 16 floats, not a byte encoder or a
+complete uniform buffer. The original f64 `Matrix` uses its own ordering.
+
+```shell
+carrot run packages/math/examples/gpu_camera.ct
+```
+
+`Quatf.from_axis_angle(axis, radians)` builds a right-handed rotation, or
+returns `None` for a zero axis or nonfinite inputs. Positive rotation about
++Z turns +X toward +Y. Use `turn.to_mat4()` as an active model transform, so
+`projection.times(&view).times(&model)` applies model, then view, then
+projection. `turn.times(&other)` checks and renormalizes the product,
+applying `other` first. `turn.inverse()` undoes the rotation. Quaternion
+interpolation, normal matrices, matrix inverse, and left-handed constructors
+are outside these helpers.

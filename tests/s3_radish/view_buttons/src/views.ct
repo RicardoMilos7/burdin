@@ -1,0 +1,63 @@
+// Views with eight buttons whose messages are an app enum or i32. The enum makes
+// each Element<Msg> large enough that [Element<Msg>; 8] crosses the large-aggregate
+// threshold, so the call between column and the view spans codegen units with a
+// rewritten signature (issue #1646).
+use radish.{App, Driver, Element, button, column}
+
+enum Msg : Clone {
+    Digit(i32),
+    Op(i32),
+    Equals,
+    Clear,
+    Backspace,
+}
+
+struct Calc {
+    d: String,
+}
+
+Calc : App<Msg> {
+    fn view(&self): Element<Msg> {
+        column([
+            button("7").on_press(Msg.Digit(7)).key("7"),
+            button("8").on_press(Msg.Digit(8)).key("8"),
+            button("9").on_press(Msg.Digit(9)).key("9"),
+            button("/").on_press(Msg.Op(1)).key("div"),
+            button("4").on_press(Msg.Digit(4)).key("4"),
+            button("5").on_press(Msg.Digit(5)).key("5"),
+            button("6").on_press(Msg.Digit(6)).key("6"),
+            button("*").on_press(Msg.Op(2)).key("mul"),
+        ])
+    }
+
+    fn update(&mut self, msg: Msg) {}
+}
+
+struct Plain {}
+
+Plain : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            button("7").on_press(7).key("7"),
+            button("8").on_press(8).key("8"),
+            button("9").on_press(9).key("9"),
+            button("/").on_press(1).key("div"),
+            button("4").on_press(4).key("4"),
+            button("5").on_press(5).key("5"),
+            button("6").on_press(6).key("6"),
+            button("*").on_press(2).key("mul"),
+        ])
+    }
+
+    fn update(&mut self, msg: i32) {}
+}
+
+fn msg_click(key: str): bool {
+    let mut app = Driver<Calc, Msg>.new(Calc { d: String.new() }, 320.0, 180.0)
+    app.click(key)
+}
+
+fn i32_click(key: str): bool {
+    let mut app = Driver<Plain, i32>.new(Plain {}, 320.0, 180.0)
+    app.click(key)
+}

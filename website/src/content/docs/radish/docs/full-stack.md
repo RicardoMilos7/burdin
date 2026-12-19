@@ -15,7 +15,7 @@ worker turns the HTTP outcome back into a message.
 ## Run it locally
 
 Use a Carrot source checkout containing Radish, the system's SQLite and OpenSSL
-libraries, and SDL3 for the desktop window. From the repository root, start the
+libraries, and a desktop session for the window. From the repository root, start the
 service in one terminal and the desktop client in another:
 
 ```shell
@@ -91,3 +91,70 @@ from this path, after the test has created and updated tasks over HTTP.
 
 Radish doesn't supply an embedded browser, automatic desktop updates, or a
 backend hosting service.
+
+
+## Receive a continuing feed
+
+A normal `App` can subscribe without replacing the runner or polling from a
+timer. Use `Effect.subscribe(key, channel)` for a dedicated channel, or
+`Effect.stream(key, source)` for your own nonblocking `Source`. Every ready
+message follows the ordinary bounded UI poll, not just the first reply.
+
+```carrot
+use std.channel.Channel
+use radish.{App, Driver, Effect, Element, button, column, text}
+
+enum FeedMsg : Clone { Value(i32), Stop }
+struct Feed {
+    initial: Option<Channel<FeedMsg>>,
+    total: i32,
+}
+Feed : App<FeedMsg> {
+    fn view(&self): Element<FeedMsg> {
+        let total = self.total
+        column([text<FeedMsg>("Total: {total}"), button("Stop feed").on_press(FeedMsg.Stop)])
+    }
+    fn init_effect(&mut self): Effect<FeedMsg> {
+        if let Option.Some(channel) = self.initial.take() {
+            return Effect<FeedMsg>.subscribe("feed", channel)
+        }
+        Effect<FeedMsg>.none()
+    }
+    fn update_effect(&mut self, message: FeedMsg): Effect<FeedMsg> {
+        match message {
+            FeedMsg.Value(value) => { self.total += value }
+            FeedMsg.Stop => { return Effect<FeedMsg>.cancel_task("feed") }
+        }
+        Effect<FeedMsg>.none()
+    }
+}
+fn main() {
+    let channel = Channel<FeedMsg>.bounded(8)
+    let model = Feed { initial: Option.Some(channel.clone()), total: 0 }
+    let mut driver = Driver<Feed, FeedMsg>.new(model, 240.0, 100.0)
+    assert(channel.send(FeedMsg.Value(2)).is_ok())
+    assert(channel.send(FeedMsg.Value(3)).is_ok())
+    driver.advance(0)
+    assert_eq(driver.program.model.total, 5)
+    driver.program.send(FeedMsg.Stop)
+    assert(channel.send(FeedMsg.Value(4)).is_err())
+}
+```
+
+In a desktop program, pass the same model to `radish.run` instead of `Driver`.
+The channel producer can be a worker handling a socket, file watcher or other
+blocking source. Only its messages cross into the model. The UI side only
+uses nonblocking receives and yields at the existing per-frame poll budget.
+
+A stream key shares the task namespace with one-shot requests. Replacement
+and `cancel_task` discard queued stale replies; `Effect.map` scopes both
+messages and cancellation. Returning `Effect.cancel_scope("child")` removes
+all streams owned by that child without cancelling its siblings.
+
+**Channels are dedicated subscription resources.** Cancellation, replacement
+or dropping the program closes the channel, so blocked producers wake with an
+error. A normal producer close drains already queued messages first. Don't
+attach the same channel to multiple subscriptions; a cancelled subscription
+would close all handles. Custom `Source` implementations own their own drop
+cleanup. Cancellation suppresses delivery; it does not forcibly stop arbitrary
+worker code or undo its side effects.

@@ -1,0 +1,173 @@
+//! Paint and inspect ordinary retained fields; no native text, editing events or desktop.
+
+priv use graphics.{Image, Rgba, compare_images}
+
+priv use design_tokens.{contrast, danger_solid}
+priv use editor_widget.{text_area, text_input}
+priv use platform_access.{Role, accessibility}
+priv use render.Renderer
+priv use render_controls.field_edge
+priv use render_style.{Style, Theme}
+priv use retained.Tree
+priv use tree.{Element, Kind, Semantic, stack}
+
+priv fn field(kind: Kind, problem: str, style: Style): Element<i32> {
+    let control = match kind {
+        Kind.TextArea => text_area<i32>("").on_input(|_| 1).validation_error(problem),
+        Kind.ComboBox => Element<i32>.new(Kind.ComboBox, "").semantic(Semantic.ComboBox(false)).on_press(1),
+        _ => text_input<i32>("").on_input(|_| 1).validation_error(problem),
+    }
+    control.key("field").named("Field").styled(style).width(104.0).height(28.0).at(8.0, 6.0)
+}
+
+priv fn rgba(color: u32): Rgba {
+    Rgba.new((color >> 24) as u8, (color >> 16) as u8, (color >> 8) as u8, color as u8)
+}
+
+priv fn sample(image: &Image, scale: f64, x: f64, y: f64): Rgba {
+    image.get_pixel((x * scale) as u32, (y * scale) as u32).unwrap()
+}
+
+priv fn render_field(renderer: &mut Renderer, tree: &Tree<i32>, scale: f64): Image {
+    renderer.paint(tree, (128.0 * scale) as i32, (44.0 * scale) as i32, scale)
+    renderer.image().unwrap()
+}
+
+test "field palettes have legible stock borders, focus, error and placeholder contrast" {
+    for dark in [false, true] {
+        for high in [false, true] {
+            let theme = Theme.preferences(dark, high, true)
+            let problem = if high { theme.text } else { danger_solid(dark) }
+            for edge in [field_edge(&theme), theme.focus, theme.hover, theme.active, problem] {
+                assert(contrast(edge, theme.surface) >= 3.0)?
+                assert(contrast(edge, theme.background) >= 3.0)?
+            }
+            assert(contrast(theme.muted, theme.surface) >= 4.5)?
+            assert(contrast(theme.text, theme.surface) >= 4.5)?
+        }
+    }
+}
+
+test "field focus leaves hit bounds and roles unchanged at 1x, 1.5x and 2x" {
+    for dark in [false, true] {
+        for high in [false, true] {
+            for (kind, role) in [
+                (Kind.Input, Role.TextInput),
+                (Kind.TextArea, Role.MultilineTextInput),
+                (Kind.ComboBox, Role.ComboBox),
+            ] {
+                for scale in [1.0, 1.5, 2.0] {
+                    let theme = Theme.preferences(dark, high, false)
+                    let mut tree = Tree<i32>.new(128.0, 44.0)
+                    tree.set_scale(scale)
+                    tree.rebuild(stack([field(kind, "", Style.new())]))
+                    let index = tree.find_key("field").unwrap()
+                    let id = tree.nodes[index].id
+                    let before = tree.nodes[index].bounds
+                    let mut renderer = Renderer.new()
+                    renderer.theme = theme
+                    let rest = render_field(&mut renderer, &tree, scale)
+                    assert_eq(sample(&rest, scale, 54.0, 6.5), rgba(field_edge(&theme)))?
+                    tree.nodes[index].hovered = true
+                    let hover = render_field(&mut renderer, &tree, scale)
+                    assert_eq(sample(&hover, scale, 54.0, 6.5), rgba(theme.hover))?
+                    tree.nodes[index].pressed = true
+                    let pressed = render_field(&mut renderer, &tree, scale)
+                    assert_eq(sample(&pressed, scale, 54.0, 6.5), rgba(theme.active))?
+                    assert(tree.focus(id))?
+                    let focused = render_field(&mut renderer, &tree, scale)
+                    assert_eq(sample(&focused, scale, 54.0, 6.5), rgba(theme.focus))?
+                    assert_eq(sample(&focused, scale, 54.0, 8.5), rgba(theme.background))?
+                    assert_eq(sample(&focused, scale, 54.0, 12.0), rgba(theme.surface))?
+                    assert_eq(sample(&focused, scale, 54.0, 5.0), rgba(theme.background))?
+                    assert_eq((before.x, before.y, before.width, before.height), (8.0, 6.0, 104.0, 28.0))?
+                    assert_eq(tree.hit_test(110.0, 20.0), Option.Some(index))?
+                    let snapshot = accessibility(&tree)
+                    assert_eq(snapshot.focus, id)?
+                    let node = snapshot.get(id).unwrap()
+                    assert_eq(node.role, role)?
+                    assert_eq(node.name.as_str(), "Field")?
+                    assert_eq(
+                        (node.bounds.x, node.bounds.y, node.bounds.width, node.bounds.height),
+                        (
+                            before.x,
+                            before.y,
+                            before.width,
+                            before.height,
+                        ),
+                    )?
+                }
+            }
+        }
+    }
+}
+
+test "field validity keeps an independent focus ring and a non-color bottom mark" {
+    for dark in [false, true] {
+        for high in [false, true] {
+            let theme = Theme.preferences(dark, high, true)
+            let mut scene = Tree<i32>.new(128.0, 44.0)
+            scene.set_scale(2.0)
+            scene.rebuild(stack([field(Kind.Input, "", Style.new())]))
+            let index = scene.find_key("field").unwrap()
+            let id = scene.nodes[index].id
+            assert(scene.focus(id))?
+            let area = scene.nodes[index].editor_area()
+            let mut renderer = Renderer.new()
+            renderer.theme = theme
+            let clean = render_field(&mut renderer, &scene, 2.0)
+            assert_eq(sample(&clean, 2.0, 22.0, 31.5), rgba(theme.background))?
+            scene.rebuild(stack([field(Kind.Input, "Enter a name.", Style.new())]))
+            assert_eq(scene.nodes[index].id, id)?
+            assert_eq(scene.focus_id, id)?
+            let body = scene.nodes[index].editor_area()
+            assert_eq((body.x, body.y, body.width, body.height), (area.x, area.y, area.width, area.height))?
+            let invalid = render_field(&mut renderer, &scene, 2.0)
+            let problem = if high { theme.text } else { danger_solid(dark) }
+            assert_eq(sample(&invalid, 2.0, 22.0, 31.5), rgba(problem))?
+            assert_eq(sample(&invalid, 2.0, 54.0, 31.5), rgba(theme.background))?
+            assert_eq(sample(&invalid, 2.0, 22.0, 33.5), rgba(theme.focus))?
+            assert_eq(accessibility(&scene).get(id).unwrap().description.as_str(), "Enter a name.")?
+            let still = render_field(&mut renderer, &scene, 2.0)
+            assert_eq(renderer.stats.repainted_pixels, 0)?
+            assert(compare_images(&invalid, &still, 0).matches())?
+            scene.rebuild(stack([field(Kind.Input, "Enter a name.", Style.new()).mirrored()]))
+            let rtl = render_field(&mut renderer, &scene, 2.0)
+            assert_eq(sample(&rtl, 2.0, 22.0, 31.5), rgba(theme.background))?
+            assert_eq(sample(&rtl, 2.0, 92.0, 31.5), rgba(problem))?
+            assert_eq(scene.focus_id, id)?
+            scene.rebuild(stack([field(Kind.Input, "", Style.new())]))
+            assert(compare_images(&clean, &render_field(&mut renderer, &scene, 2.0), 0).matches())?
+        }
+    }
+}
+
+test "field chrome ignores inherited-disabled hover and errors and honors explicit transparent focus styling" {
+    let theme = Theme.light()
+    let mut scene = Tree<i32>.new(128.0, 44.0)
+    scene.rebuild(stack([field(Kind.TextArea, "Invalid.", Style.new())]).disabled())
+    let index = scene.find_key("field").unwrap()
+    let id = scene.nodes[index].id
+    assert(scene.hit_test(54.0, 20.0).is_none())?
+    assert(!accessibility(&scene).get(id).unwrap().can_edit)?
+    scene.nodes[index].hovered = true
+    scene.nodes[index].pressed = true
+    let mut renderer = Renderer.new()
+    renderer.theme = theme
+    let inherited = render_field(&mut renderer, &scene, 1.0)
+    assert_eq(sample(&inherited, 1.0, 54.0, 6.5), rgba(theme.border))?
+    assert_eq(sample(&inherited, 1.0, 22.0, 31.5), rgba(theme.disabled))?
+    scene.rebuild(stack([field(Kind.TextArea, "Invalid.", Style.new()).disabled()]))
+    let local = render_field(&mut renderer, &scene, 1.0)
+    assert(compare_images(&inherited, &local, 0).matches())?
+
+    let focus: u32 = 0x69168aff
+    let mut custom = Style.new().background(0)
+    custom.focus = Option.Some(focus)
+    scene.rebuild(stack([field(Kind.ComboBox, "", custom)]))
+    let combo = scene.nodes[scene.find_key("field").unwrap()].id
+    assert(scene.focus(combo))?
+    let clear = render_field(&mut renderer, &scene, 1.0)
+    assert_eq(sample(&clear, 1.0, 54.0, 6.5), rgba(focus))?
+    assert_eq(sample(&clear, 1.0, 54.0, 20.0), rgba(theme.background))?
+}

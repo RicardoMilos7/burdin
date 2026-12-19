@@ -1,0 +1,136 @@
+//! Synthetic app-owned views and byte assertions only. No desktop or PDF reader.
+priv use images.{Image, RasterPdfOptions, Rgb, Rgba}
+
+priv use app.App
+priv use driver.{Driver, DriverOptions}
+priv use raster_print.{RasterPrintBlock, RasterPrintError, RasterPrintPage, RasterPrintPlan}
+priv use tree.{Element, image, row, stack_of, text}
+
+priv fn paper(width: u32, height: u32, margin: u32): RasterPdfOptions {
+    RasterPdfOptions.new(width, height, Rgb.new(255, 255, 255), margin)
+}
+
+test "raster print plans whole rows, forced breaks and repeated bands in print points" {
+    let rows = [
+        RasterPrintBlock.new(22, break_before: true),
+        RasterPrintBlock.new(32),
+        RasterPrintBlock.new(10),
+        RasterPrintBlock.new(12, break_before: true),
+        RasterPrintBlock.new(4),
+    ]
+    let plan = RasterPrintPlan.new(paper(120, 96, 6), rows[0..5], 144, header_points: 16, footer_points: 14)?
+    let pages = plan.pages()
+    assert_eq(plan.page_pixels(), (216, 168))?
+    assert_eq(plan.scale(), 2.0)?
+    assert_eq(plan.band_points(), (16, 54, 14))?
+    assert_eq(pages.len(), 3)?
+    assert_eq(pages[0], RasterPrintPage { first_block: 0, end_block: 2, used_points: 54 })?
+    assert_eq(pages[1], RasterPrintPage { first_block: 2, end_block: 3, used_points: 10 })?
+    assert_eq(pages[2], RasterPrintPage { first_block: 3, end_block: 5, used_points: 16 })?
+    let fractional = RasterPrintPlan.new(paper(180, 100, 0), rows[0..5], 150)?
+    assert_eq(fractional.page_pixels(), (375, 209))?
+    assert_eq(fractional.pages().len(), 2)?
+}
+
+test "raster print guards paper ranges, unsplittable rows and aggregate raster caps before rendering" {
+    let blocks = [RasterPrintBlock.new(100), RasterPrintBlock.new(100, break_before: true)]
+    let letter = paper(612, 792, 36)
+    let standard = RasterPrintPlan.new(letter, blocks[0..2], 144)?
+    assert_eq(standard.page_pixels(), (1080, 1440))?
+    assert_eq(standard.pages().len(), 2)?
+    let detailed = RasterPrintPlan.new(letter, blocks[0..1], 300)?
+    assert_eq(detailed.page_pixels(), (2250, 3000))?
+    assert_eq(RasterPrintPlan.new(letter, blocks[0..2], 300).err(), Option.Some(RasterPrintError.RasterBudget))?
+    assert_eq(RasterPrintPlan.new(letter, blocks[0..2], 301).err(), Option.Some(RasterPrintError.Dpi))?
+    assert_eq(RasterPrintPlan.new(paper(120, 100, 50), blocks[0..2]).err(), Option.Some(RasterPrintError.Paper))?
+    assert_eq(
+        RasterPrintPlan.new(paper(120, 100, 0), blocks[0..2], header_points: 99, footer_points: 1).err(),
+        Option.Some(RasterPrintError.Paper),
+    )?
+    assert_eq(RasterPrintPlan.new(paper(120, 96, 0), blocks[0..2]).err(), Option.Some(RasterPrintError.BlockHeight))?
+    let small = [RasterPrintBlock.new(1, break_before: true); 33]
+    let max = RasterPrintPlan.new(paper(2, 1, 0), small[0..32], 72)?
+    assert_eq(max.pages().len(), 32)?
+    assert_eq(RasterPrintPlan.new(paper(2, 1, 0), small[0..33], 72).err(), Option.Some(RasterPrintError.RasterBudget))?
+}
+
+priv struct PrintFixture {
+    page: RasterPrintPage,
+    number: usize,
+}
+
+PrintFixture : App<i32> {
+    fn view(&self): Element<i32> {
+        let crops: [str; 4] = ["Radish", "Carrot", "Kale", "Beet"]
+        let counts: [str; 4] = ["12", "24", "18", "14"]
+        let mut elements = List<Element<i32>>.new()
+        elements.push(image<i32>("report-mark", 8.0, 8.0).at(0.0, 0.0))
+        elements.push(text<i32>("Crop and trays").at(12.0, 0.0).height(16.0))
+        for index in self.page.first_block..self.page.end_block {
+            let y = 16.0 + ((index - self.page.first_block) as f64) * 30.0
+            elements.push(row([text<i32>(crops[index]).width(70.0), text<i32>(counts[index])]).height(30.0).at(0.0, y))
+        }
+        elements.push(text<i32>(format("Page {}", self.number).as_str()).at(0.0, 76.0).height(16.0))
+        stack_of(elements)
+    }
+
+    fn update(&mut self, _message: i32) {}
+}
+
+priv fn print_has(bytes: [u8], marker: str): bool {
+    let expected = marker.as_bytes()
+    if expected.len() > bytes.len() {
+        return false
+    }
+    for start in 0..(bytes.len() - expected.len() + 1) {
+        let mut equal = true
+        for offset in 0..expected.len() {
+            if bytes[start + offset] != expected[offset] {
+                equal = false
+                break
+            }
+        }
+        if equal {
+            return true
+        }
+    }
+    false
+}
+
+test "raster print exports two deterministic headless table pages with repeated artwork and page numbers" {
+    let blocks = [RasterPrintBlock.new(30); 4]
+    let plan = RasterPrintPlan.new(paper(120, 100, 4), blocks[0..4], 144, header_points: 16, footer_points: 16)?
+    let (width, height) = plan.page_pixels()
+    let mut options = DriverOptions.new()
+    options.scale = plan.scale()
+    options.physical_pixels = true
+    let mut rasters = List<Image>.with_capacity(2)
+    for index in 0..plan.pages().len() {
+        let model = PrintFixture { page: plan.pages()[index], number: index + 1 }
+        let mut driver = Driver<PrintFixture, i32>.with_options(model, width as f64, height as f64, options)
+        let logo = Rgba.rgb(130, 20, 40)
+        driver.renderer.register_image("report-mark", Image.filled(2, 2, logo)?)
+        assert(driver.find_text("Crop and trays").is_some())?
+        assert(driver.find_text(format("Page {}", index + 1).as_str()).is_some())?
+        assert_eq(driver.find_text("Radish").is_some(), index == 0)?
+        assert_eq(driver.find_text("Beet").is_some(), index == 1)?
+        let image = driver.screenshot().unwrap()
+        assert_eq((image.width(), image.height()), (224, 184))?
+        assert_eq(image.get_pixel(4, 4), Option.Some(logo))?
+        let preview = plan.preview_page(&image, 120)?
+        assert_eq((preview.width(), preview.height()), (120, 100))?
+        assert_eq(preview.get_pixel(0, 0), Option.Some(Rgba.white()))?
+        assert_eq(preview.get_pixel(6, 6), Option.Some(logo))?
+        rasters.push(image)
+    }
+    let bytes = plan.encode_pdf(rasters.as_slice())?
+    assert_eq(bytes, plan.encode_pdf(rasters.as_slice())?)?
+    assert(print_has(bytes.as_slice(), "/MediaBox [0 0 120 100]"))?
+    assert(print_has(bytes.as_slice(), "/Count 2 /Kids [3 0 R 6 0 R ]"))?
+    assert(print_has(bytes.as_slice(), "/Width 224 /Height 184 /ColorSpace /DeviceRGB"))?
+    assert(print_has(bytes.as_slice(), "112.000000 0 0 92.000000 4.000000 4.000000 cm"))?
+    assert(plan.encode_pdf(rasters[0..1]).is_err())?
+    let small = List<Image>.from([Image.filled(1, 1, Rgba.white())?, Image.filled(1, 1, Rgba.white())?])
+    assert(plan.encode_pdf(small.as_slice()).is_err())?
+    assert(plan.preview_page(&small[0], 120).is_err())?
+}

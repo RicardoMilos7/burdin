@@ -1,0 +1,79 @@
+//! An opt-in typed controller route for the single-window native Radish host.
+
+priv use window.{GamepadEvent, TargetedEvent, WindowEvent, WindowId}
+
+priv use retained.Tree
+
+/// A controller packet from this native window, or the loss of its app route.
+/// Suspension does not mean the physical controller was disconnected. Clear
+/// held buttons/axes in the model and wait for fresh events.
+enum NativeGamepadEvent : Clone, Eq, Debug {
+    /// The native event with its original device ID, button/axis and value.
+    Event(GamepadEvent),
+    /// One reset after the last routed interval; no fake button releases.
+    Suspended,
+}
+
+priv struct NativeGamepadHook<M> {
+    handler: Option<Fn(NativeGamepadEvent): Option<M>>,
+    active: bool,
+}
+
+NativeGamepadHook<M> {
+    priv fn new(): NativeGamepadHook<M> {
+        NativeGamepadHook<M> { handler: Option.None, active: false }
+    }
+
+    priv fn enabled(&self): bool {
+        self.handler.is_some()
+    }
+
+    priv fn active(&self): bool {
+        self.active
+    }
+
+    priv fn set(&mut self, handler: Option<Fn(NativeGamepadEvent): Option<M>>): Option<M> {
+        let reset = self.suspend()
+        self.handler = handler
+        reset
+    }
+
+    priv fn suspend(&mut self): Option<M> {
+        if self.active {
+            self.active = false
+            if let Option.Some(handler) = self.handler {
+                return handler(NativeGamepadEvent.Suspended)
+            }
+        }
+        Option.None
+    }
+
+    priv fn offer(&mut self, owner: WindowId, packet: &TargetedEvent, allowed: bool): Option<M> {
+        if packet.window_id != owner {
+            return Option.None
+        }
+        let event = &packet.event
+        if let WindowEvent.Gamepad(gamepad) = *event {
+            if !allowed {
+                return self.suspend()
+            }
+            if let Option.Some(handler) = self.handler {
+                self.active = true
+                return handler(NativeGamepadEvent.Event(gamepad.clone()))
+            }
+        }
+        Option.None
+    }
+}
+
+// Tree.modal_index == 0 also when the root itself is a dialog. Checking the
+// retained node (not just the index) matches the normal committed input scope.
+priv fn native_gamepad_scope<M>(tree: &Tree<M>, focused: bool, visible: bool, close_idle: bool): bool {
+    if !focused || !visible || !close_idle {
+        return false
+    }
+    if let Option.Some(node) = tree.nodes.get(tree.modal_index) {
+        return !node.modal_surface()
+    }
+    true
+}

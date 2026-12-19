@@ -220,7 +220,7 @@ fn module_json(api: &Api, sources: &SourceMap, m: &Module) -> Json {
             })
             .collect(),
     );
-    Json::Obj(vec![
+    let mut fields = vec![
         ("name", Json::Str(m.display(&api.package))),
         ("segments", Json::Arr(m.path.iter().map(|s| Json::str(s)).collect())),
         ("file", Json::str(file)),
@@ -230,7 +230,11 @@ fn module_json(api: &Api, sources: &SourceMap, m: &Module) -> Json {
         ("items", Json::Arr(m.items.iter().map(|i| item_json(sources, m, i)).collect())),
         ("extensions", members_json(sources, file, &m.extensions)),
         ("reexports", reexports),
-    ])
+    ];
+    if !m.listed {
+        fields.push(("listed", Json::Bool(false)));
+    }
+    Json::Obj(fields)
 }
 
 /// The documented API as JSON text, ending in a newline.

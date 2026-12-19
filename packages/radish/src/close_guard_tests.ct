@@ -255,8 +255,7 @@ priv fn guarded_runner(dirty: bool): Runner<HostDraft, CloseEvent> {
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]
@@ -292,8 +291,7 @@ test "close guard Runner keeps a failed draft open and consumes exactly one save
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]
@@ -317,8 +315,7 @@ test "close guard Runner clean close and forced destruction never wait for a sav
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]

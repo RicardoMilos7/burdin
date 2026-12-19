@@ -23,8 +23,13 @@ DejaVu Sans Mono and DejaVu Sans 2.37, under the included license. Additional ma
 and decoded by zero runs only on demand. One extended grapheme gets one glyph, using the initial scalar after
 canonical composition where available or a replacement for unsupported characters. It is not a
 complex-script shaper. A single terminal column advances by 5/8 of the pixel size. The line height is 29/24 of the
-size, with ascent 23/24. Masks are resampled bilinearly. Invalid sizes outside [1,512], including NaN and infinity,
-select a 16-pixel default. Fixed masks and metrics let headless rendering tests run independently of installed fonts.
+size, with ascent 23/24. The base Latin masks use embedded outline-derived strikes at common physical sizes above
+10 and through 64 pixels, with the existing 24px master kept byte-for-byte. Between available strikes the decoder
+uses the nearest larger mask and averages overlapping coverage, treating the areas above and below the baseline
+separately. Larger requests resample the 64px strike. The tiny sizes (1–10px) and sparse extended masks retain
+the legacy 24px path. Advances, bearings, glyph ids, and invalid-size handling are unchanged: sizes outside
+[1,512], including NaN and infinity, select a 16-pixel default. Fixed masks and metrics let headless rendering
+tests run independently of installed fonts.
 
 ## FONT3. Native faces and ownership
 
@@ -34,19 +39,58 @@ to load either is a normal condition. `Font.system` selects a sans-serif face th
 standard font paths as a fallback), the system Fonts directory on Windows, or the system fonts collection on macOS.
 When discovery or initialization fails it returns the embedded face; `is_native()` distinguishes the two.
 
+`Font.system_checked(size)` instead returns `Result<Font, FontError>` and never selects a fallback (#1725).
+Sizes outside [1,512], including non-finite sizes, return `InvalidSize`; an unavailable provider returns
+`BackendUnavailable`; failed system-face discovery/initialization returns `InvalidFont`.
+
+Nonempty `CARROT_HARFBUZZ_LIBRARY` and `CARROT_FREETYPE_LIBRARY` independently replace normal provider lookup
+for newly opened fonts. Failure to load an explicitly named file never falls through to another provider.
+Empty/unset variables retain ordinary lookup. Windows reads these overrides through the UTF-16 process environment
+and `LoadLibraryExW`; default DLL names use `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, which excludes implicit current-directory
+and `PATH` searches. An external absolute provider path does not add its directory to the dependency search path.
+Applications must supply trusted matching libraries, dependencies and notices themselves; the bridge does not fetch.
+
 `Font.open` and `Font.from_bytes` instead report a `FontError`. Input sizes must be in [1,512] pixels and font data
-at most 256 MiB. The first face in a supplied collection is used. Each native handle owns the font bytes, library
+at most 256 MiB. Their unchanged signatures select face zero. `Font.open_index(path,size,index)` and
+`Font.from_bytes_index(bytes,size,index)` select a zero-based TTC/OTC face consistently in both engines.
+`Font.add_fallback_index(bytes,index)` appends a selected face without changing prior slot ids or family limits;
+`add_fallback` remains face zero. An unavailable index (or one exceeding 65535) returns `InvalidFaceIndex`,
+not another face; unsupported/malformed data is still `InvalidFont`. High bits are reserved for named instances,
+which these constructors do not support. See [FreeType face indices](https://freetype.org/freetype2/docs/reference/ft2-face_creation.html#ft_open_face)
+and [HarfBuzz collection indices](https://harfbuzz.github.io/harfbuzz-hb-face.html#hb-face-create).
+Each native handle owns the font bytes, library
 handles, shape buffer and reusable mask storage; Carrot copies glyph positions and coverage before reusing them.
 Font data is processed by the installed libraries. Keep them up to date; do not treat the bridge as a sandbox.
 
+`Font.info(): FontInfo` copies the primary face's family/style labels and reports its collection index/count.
+Names are descriptive (not localized family matching), at most 511 native bytes, UTF-8 decoded with replacement;
+missing names are empty. Embedded identity is Carrot Mono/Regular, index 0 of 1, native=false. No native pointer escapes.
+`Font.ascent`, `descent`, and `metrics(): FontMetrics` expose the primary unhinted physical metrics, plus the
+signed native line gap and optional underline center/thickness. Underlines use FreeType design units at the actual
+26.6-rounded native size, center positive below the y-down baseline; missing/nonpositive thickness is unavailable.
+The embedded face has gap 0 and no authoritative underline metrics. `line_height` stays ascent+descent for compatibility;
+applications may choose to add line_gap. A mixed run can exceed primary ascent/descent, so use GlyphRun for that run.
+Family/weight/style matching, synthetic styles, custom renderer injection, text effects, cap/x/strikeout metrics
+and public atlas hooks remain outside this supported slice of #1730.
+
 For native shaping, the shaper reads the face's cmap, advances, kerning and OpenType substitutions/positioning.
 Positions are scaled to 1/64 pixel before converting to Carrot `f64`. A missing character may map to the face's
-.notdef glyph. FreeType loads the outline without hinting or embedded strikes, with grayscale coverage. Unsupported
-pixel modes, invalid ids and empty glyphs produce empty masks. The bridge limits a coverage mask to 4096 per side.
+.notdef glyph. FreeType uses grayscale coverage without embedded strikes. Native faces default to `Hinting.Light`;
+`Font.with_hinting(Hinting.None|Light|Default)` consumes an owned font to choose unhinted, light-target, or normal
+hinting. Existing and future fallback faces inherit that policy. Configure before moving into caches/atlases,
+whose shared font accessor cannot change the mode. Shaping/caret advances remain HarfBuzz OT values, independent
+of raster coverage and bearings. Font-specific native hinters may interpret a requested light target differently.
+Color loads retain the chosen hint target but explicitly render in NORMAL mode for COLR blending.
+`RasterOptions` additionally supplies finite grayscale gamma [0.1,10] and contrast [0,4]. An owned
+`Font.with_raster_options` rejects invalid values with `InvalidRasterOptions`, precomputes a 256-entry immutable
+lookup table for non-default coverage, and otherwise retains no table. It maps a^(1/gamma), then contrast around
+0.5 and clamps to [0,1]; 0 and 255 remain exact. This applies only to grayscale masks, not shaped metrics or
+intrinsic COLR colors/palette opacity. RGB LCD and fractional-origin rasterization are not supplied by this slice of #1727.
+Unsupported pixel modes, invalid ids and empty glyphs produce empty masks. The bridge limits a coverage mask to 4096 per side.
 
 `pixel_size()` returns the physical size requested when opening the font, after fallback size validation.
 `rasterize_color(id, max_bytes)` opts in to the existing face's default FreeType color rendering for
-scalable COLR v0/CPAL glyphs. It uses the same slot and unhinted scale as `rasterize`. On success the
+scalable COLR v0/CPAL glyphs. It uses the same slot, hinting choice and shaping scale as `rasterize`. On success the
 owned `ColorBitmap` has signed left/top bearings and tightly packed straight-alpha sRGB RGBA8 rows.
 The bridge converts positive-pitch premultiplied BGRA8, zeroing transparent channels, before copying
 the result. A color output must fit both 1024 pixels per axis and the requested byte limit (default
@@ -146,3 +190,15 @@ whole document. `wrap_in` and `fit_line_in` keep an explicit paragraph direction
 prevents an initial neutral or numeric prefix from choosing a different base level. They do not carry
 embedding or isolate state from one row to another. These APIs implement greedy layout, not balanced
 paragraphs or dictionary hyphenation.
+
+Hinting verification: `tests/s3_fonts/vectors/src/hinting.ct` checks all three modes at 13/16/24/32px, immutable
+shaping/carets and fallback inheritance; the existing COLR conformance runs its exact pixels in every mode.
+`tests/s3_fonts/hinting_cached_immutable.ct` requires E0101 when attempting to consume a cache's shared font.
+`packages/fonts/benchmarks/hinting.c` is a reproducible native coverage probe, not a UI or GPU timing benchmark.
+
+Collection/metadata verification: `tests/s3_fonts/vectors/src/collection.ct` compares two indexed TTC faces
+to the original single-face shapes/masks, file replacement, owned labels, primary/decoration metrics and
+indexed fallback inheritance. `packages/fonts/src/metadata_tests.ct` covers deterministic embedded metadata,
+metric compatibility and index validation before provider access. The native `packages/fonts/tests/collection.c`
+probe independently checks both engines, bounded name copies and direct provider metrics; Windows object
+checks do not imply Windows execution. The TTC generator uses only committed, hash-checked licensed subsets.

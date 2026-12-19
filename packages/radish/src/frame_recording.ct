@@ -1,0 +1,305 @@
+//! Application-owned frame timing and storage. No renderer, clock, device or file is opened here.
+priv use std.mem
+
+priv use images.{ColorType, Image, ImageError}
+priv use images.encode_png as encode_png_bytes
+
+priv const RECORD_MAX_FRAMES: usize = 120
+priv const RECORD_MAX_BYTES: usize = 32 * 1024 * 1024
+priv const RECORD_MAX_PIXELS: u64 = 2 * 1024 * 1024
+priv const RECORD_MAX_AXIS: u32 = 4096
+priv const RECORD_MAX_MS: u64 = 60000
+
+/// Errors validating recording inputs or its bounded in-memory storage.
+error enum FrameRecordError : Copy, Clone, Eq, Debug {
+    /// Dimensions, cadence or budget are outside the supported bounds.
+    InvalidOptions "invalid frame recording options",
+    /// The recorder was stopped or cancelled.
+    NotRecording "frame recording is not active",
+    /// No sample was accepted; the recorder remains active.
+    Empty "no frames have been recorded",
+    /// An elapsed time went backwards or stop would leave a zero-length last frame.
+    TimeOrder "frame recording times must be monotonic with a positive last hold",
+    /// Times are limited to 60 seconds per recording.
+    TimeLimit "frame recording exceeds 60000 elapsed milliseconds",
+    /// The caller's image did not match the fixed straight RGBA8 layout.
+    InvalidFrame "frame does not match the recording's packed RGBA8 dimensions",
+    /// The frame count limit was reached.
+    FrameLimit "frame recording reached its frame limit",
+    /// Retaining a frame would exceed the pixel backing-buffer budget.
+    ByteLimit "frame recording reached its retained byte limit",
+    /// Could not reserve the bounded metadata list.
+    Allocation "cannot allocate frame recording storage",
+}
+
+/// A straight-alpha RGBA8 frame and the exact caller-supplied timing.
+/// Timestamps are rebased to the first accepted frame after stopping.
+///
+/// ```
+/// use radish.RecordedFrame
+/// fn hold_milliseconds(frame: &RecordedFrame): u64 {
+///     frame.delay_ms()
+/// }
+/// ```
+struct RecordedFrame {
+    priv image: Image,
+    priv offset_ms: u64,
+    priv delay_ms: u64,
+}
+
+RecordedFrame {
+    /// Borrow the original, caller-provided raster without copying it.
+    fn image(&self): &Image {
+        &self.image
+    }
+
+    /// Time from the first accepted frame, in milliseconds.
+    fn offset_ms(&self): u64 {
+        self.offset_ms
+    }
+
+    /// Time until the next accepted frame or explicit stop, in milliseconds.
+    fn delay_ms(&self): u64 {
+        self.delay_ms
+    }
+
+    /// Encode only this frame as PNG bytes, preserving RGBA8 and avoiding
+    /// any file or viewer. Encoder scratch and returned bytes are not retained
+    /// by the sequence and are outside the recording's pixel storage budget.
+    fn encode_png(&self): Result<List<u8>, ImageError> {
+        encode_png_bytes(&self.image)
+    }
+}
+
+/// A stopped sequence ready for optional preview or explicit export.
+/// Owns only the submitted pixels, dimensions and relative timings.
+///
+/// ```
+/// use radish.RecordedFrames
+/// fn is_empty(recording: &RecordedFrames): bool {
+///     recording.frames().is_empty()
+/// }
+/// ```
+struct RecordedFrames {
+    priv width: u32,
+    priv height: u32,
+    priv duration: u64,
+    priv retained: usize,
+    priv frames: List<RecordedFrame>,
+}
+
+RecordedFrames {
+    /// Stable frame width and height in physical pixels.
+    fn dimensions(&self): (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Elapsed time from the first accepted frame through explicit stop.
+    fn duration_ms(&self): u64 {
+        self.duration
+    }
+
+    /// Total retained backing-buffer capacities, not PNG sizes or metadata.
+    fn retained_bytes(&self): usize {
+        self.retained
+    }
+
+    /// Frames in timestamp order. No capture is taken by reading this slice.
+    fn frames(&self): [RecordedFrame] {
+        self.frames.as_slice()
+    }
+}
+
+/// An explicit, paced in-memory buffer for images the app already owns.
+/// No windows, desktop pixels, input, raw model fields, paths, or metadata
+/// are collected automatically. Drop or cancel an unwanted recording.
+///
+/// ```
+/// use radish.FrameRecorder
+/// let recorder = FrameRecorder.start(80, 48, interval_ms: 100).unwrap()
+/// assert(recorder.wants_frame(0).unwrap())
+/// ```
+struct FrameRecorder {
+    priv width: u32,
+    priv height: u32,
+    priv frame_bytes: usize,
+    priv interval_ms: u64,
+    priv max_frames: usize,
+    priv max_bytes: usize,
+    priv retained: usize,
+    priv latest_offer: Option<u64>,
+    priv active: bool,
+    priv frames: List<RecordedFrame>,
+}
+
+FrameRecorder {
+    /// Start an empty recording without asking for a frame. Supported bounds
+    /// are 1–4096 per axis, at most 2 Mi pixels per frame, 1–120 frames, and
+    /// at most 32 MiB of retained pixel buffers. Cadence is a minimum spacing
+    /// of 1–59,999 ms. A smaller app-set budget can tighten these limits.
+    fn start(
+        width: u32,
+        height: u32,
+        interval_ms: u64 = 33,
+        max_frames: usize = RECORD_MAX_FRAMES,
+        max_bytes: usize = RECORD_MAX_BYTES,
+    ): Result<FrameRecorder, FrameRecordError> {
+        if width == 0
+            || height == 0
+            || width > RECORD_MAX_AXIS
+            || height > RECORD_MAX_AXIS
+            || interval_ms == 0
+            || interval_ms >= RECORD_MAX_MS
+            || max_frames == 0
+            || max_frames > RECORD_MAX_FRAMES
+            || max_bytes == 0
+            || max_bytes > RECORD_MAX_BYTES {
+            return Result.Err(FrameRecordError.InvalidOptions)
+        }
+        let pixels = (width as u64) * (height as u64)
+        if pixels > RECORD_MAX_PIXELS {
+            return Result.Err(FrameRecordError.InvalidOptions)
+        }
+        let frame_bytes = (pixels * 4) as usize
+        if frame_bytes > max_bytes {
+            return Result.Err(FrameRecordError.ByteLimit)
+        }
+        // Every stored frame costs at least frame_bytes. A larger backing
+        // buffer costs its actual capacity, so it only lowers this slot bound.
+        let slots = max_frames.min(max_bytes / frame_bytes)
+        let frames = List<RecordedFrame>.try_with_capacity(slots).map_err(|_| FrameRecordError.Allocation)?
+        Result.Ok(FrameRecorder {
+            width,
+            height,
+            frame_bytes,
+            interval_ms,
+            max_frames,
+            max_bytes,
+            retained: 0,
+            latest_offer: Option.None,
+            active: true,
+            frames,
+        })
+    }
+
+    /// Whether this recorder is still accepting frames.
+    fn is_active(&self): bool {
+        self.active
+    }
+
+    /// Retained backing-buffer capacities for the current recording.
+    fn retained_bytes(&self): usize {
+        self.retained
+    }
+
+    /// Number of accepted frames; stopping transfers them to `RecordedFrames`.
+    fn frame_count(&self): usize {
+        self.frames.len()
+    }
+
+    /// Preflight elapsed time and minimum remaining pixel budget before
+    /// painting or capturing. `Ok(false)` means it is too soon; no state is
+    /// changed by this query. The offered image may have extra capacity,
+    /// which `push_frame` validates separately.
+    fn wants_frame(&self, elapsed_ms: u64): Result<bool, FrameRecordError> {
+        self.check_time(elapsed_ms)?
+        if elapsed_ms >= RECORD_MAX_MS {
+            return Result.Err(FrameRecordError.TimeLimit)
+        }
+        if self.frames.len() >= self.max_frames {
+            return Result.Err(FrameRecordError.FrameLimit)
+        }
+        if self.frame_bytes > self.max_bytes - self.retained {
+            return Result.Err(FrameRecordError.ByteLimit)
+        }
+        if let Option.Some(last) = self.frames.last() {
+            return Result.Ok(elapsed_ms - last.offset_ms >= self.interval_ms)
+        }
+        Result.Ok(true)
+    }
+
+    /// Move an already rendered frame into the recording, without copying.
+    /// A frame offered too soon is dropped and returns `Ok(false)`; an
+    /// invalid frame in a due slot or full buffer returns an error without
+    /// altering accepted frames. Every call consumes its supplied image, so use `wants_frame`
+    /// before creating or moving an image. Successfully offered times
+    /// (including skipped frames) must never go backwards.
+    fn push_frame(&mut self, elapsed_ms: u64, image: Image): Result<bool, FrameRecordError> {
+        if !self.wants_frame(elapsed_ms)? {
+            self.latest_offer = Option.Some(elapsed_ms)
+            return Result.Ok(false)
+        }
+        if image.width() != self.width
+            || image.height() != self.height
+            || image.color_type() != ColorType.Rgba8
+            || image.as_bytes().len() != self.frame_bytes {
+            return Result.Err(FrameRecordError.InvalidFrame)
+        }
+        let bytes = image.data.capacity()
+        if bytes > self.max_bytes - self.retained {
+            return Result.Err(FrameRecordError.ByteLimit)
+        }
+        let count = self.frames.len()
+        if count > 0 {
+            let previous = self.frames[count - 1].offset_ms
+            self.frames[count - 1].delay_ms = elapsed_ms - previous
+        }
+        self.frames.push(RecordedFrame { image, offset_ms: elapsed_ms, delay_ms: 0 })
+        self.latest_offer = Option.Some(elapsed_ms)
+        self.retained = self.retained + bytes
+        Result.Ok(true)
+    }
+
+    /// Stop with an explicit elapsed time and transfer pixels to the returned
+    /// sequence. The last hold must be positive. Empty or invalid stops leave
+    /// the recorder active so the app may retry or cancel. There is no blank
+    /// pre-roll before the first accepted frame and no frame interpolation.
+    fn stop(&mut self, elapsed_ms: u64): Result<RecordedFrames, FrameRecordError> {
+        self.check_time(elapsed_ms)?
+        if self.frames.is_empty() {
+            return Result.Err(FrameRecordError.Empty)
+        }
+        let last = self.frames.len() - 1
+        let last_time = self.frames[last].offset_ms
+        if elapsed_ms <= last_time {
+            return Result.Err(FrameRecordError.TimeOrder)
+        }
+        self.frames[last].delay_ms = elapsed_ms - last_time
+        let first = self.frames[0].offset_ms
+        for index in 0..self.frames.len() {
+            self.frames[index].offset_ms = self.frames[index].offset_ms - first
+        }
+        let sequence = RecordedFrames {
+            width: self.width,
+            height: self.height,
+            duration: elapsed_ms - first,
+            retained: self.retained,
+            frames: mem.take(&mut self.frames),
+        }
+        self.retained = 0
+        self.active = false
+        Result.Ok(sequence)
+    }
+
+    /// Stop and discard all accepted pixels, with no export.
+    fn cancel(&mut self) {
+        self.frames = List<RecordedFrame>.new()
+        self.retained = 0
+        self.active = false
+    }
+
+    priv fn check_time(&self, elapsed_ms: u64): Result<(), FrameRecordError> {
+        if !self.active {
+            return Result.Err(FrameRecordError.NotRecording)
+        }
+        if elapsed_ms > RECORD_MAX_MS {
+            return Result.Err(FrameRecordError.TimeLimit)
+        }
+        if let Option.Some(previous) = self.latest_offer {
+            if elapsed_ms < previous {
+                return Result.Err(FrameRecordError.TimeOrder)
+            }
+        }
+        Result.Ok(())
+    }
+}

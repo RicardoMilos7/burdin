@@ -65,9 +65,23 @@ then receive logical rectangles top-down. A row or column accounts for insets an
 gaps before distributing free space by grow weight, or shortages by shrink weight
 times base length. Saturated min/max constraints free their remainder for peers.
 Wrap flows into lines. A grid resolves fixed and auto columns before sharing the
-balance among fractional tracks. A stack overlays children in paint order.
+balance among fractional tracks. Fractional tracks honor the greatest explicit
+child minimum width in their column: tracks below that floor are frozen before the
+remaining weighted balance is shared. Minimum overflow stays ordered and is
+clipped by the parent. Auto tracks retain intrinsic sizing. A fixed track keeps
+its declared extent; an oversized cell retains its minimum bounds but clips
+paint and hit testing to that track. `layout_grid_min_tests.ct` covers these
+rules, weighted/gapped and zero-weight tracks, RTL, and a many-column case.
+A stack overlays children in paint order.
 `.at(x, y)` removes a child from normal flow and positions it relative to the
 parent's content box. `.mirrored()` reflects child x coordinates locally.
+
+A width-sensitive positioned child resolves its automatic height for its final
+requested and constrained width, just like a child in flow. Explicit heights
+and min/max limits still apply. The containing box clips overflow, and an
+absolute child's size does not contribute to its parent's normal-flow measure.
+`layout_position_tests.ct` covers wraps, grids, columns, nested overlays,
+constraints, pixels/hit testing, and unchanged bounded modal placement.
 
 `scroll(child)` measures beyond the viewport, clips its content and retains
 bounded offsets by ID. `resize` and `set_scale` do not require a new view.
@@ -84,6 +98,13 @@ a backend should present. A host should call `advance(delta_ms)` with elapsed
 monotonic milliseconds, use `next_delay_ms(idle_budget)` to bound its wait,
 and only present at its next display opportunity. `after` and `every` return
 cancellable tokens. Missed repeated timer intervals coalesce to one message.
+`Effect.every_elapsed` keeps the same phase and shared timer budget, but reports
+`FrameTime { now_ms, elapsed_ms, ticks }`. Elapsed time is measured from timer
+installation or the previous delivery, while ticks counts the due periodic
+intervals represented by this delivery. Replacing the scoped key resets both
+the elapsed baseline and phase; named or scope cancellation retires the timer.
+Use elapsed milliseconds for time-based animation rather than multiplying a
+fixed increment by the number of handler calls.
 
 `perform` starts a command and non-blockingly joins its task before delivering
 the result. `subscribe` consumes a dedicated channel; close it to signal end of
@@ -91,6 +112,13 @@ stream. `cancel(token)` stops receiving and closes that channel, waking blocked
 producers. It never interrupts arbitrary running user code. The channel bridge
 requires `M: Send`; the model, view and callbacks remain on the UI thread.
 `Derived<K,V>` compares an Eq key before recalculating a derived value.
+
+A normal close request still runs the reducer and its effects. After
+destruction, `Runner` and `WindowSet` deliver `CloseEvent.Destroyed`
+for final model cleanup without submitting its returned effect. The stopped
+window releases its pending timers and subscriptions. Already-started work
+may finish, but its replies no longer update that window. See
+`runner_teardown_tests.ct`.
 
 Input coordinates use logical pixels. A positive wheel delta scrolls the viewport
 right/down. Pointer capture belongs to the initial target until release, blur or
@@ -104,6 +132,13 @@ never leaves the active modal, and painting, keyboard traversal and accessible
 actions are independent of this flag. The default is false. `NoticeQueue.view`
 opts in for its host, not for the cards. See `core_tests.ct` and `notices_tests.ct`.
 
+Wheel events over disabled controls can still move a built-in scroll viewport
+at an enabled ancestor. They neither invoke the disabled control's handler
+nor scroll a viewport inside its disabled subtree. The nearest eligible
+ancestor must remain within the active modal and propagation stops; disabled
+menu and list rows still allow their in-scope menu or list to scroll. See
+`disabled_wheel_tests.ct`.
+
 When a wheel event moves a built-in viewport, an existing hover follows
 the control now under the wheel coordinates. Leave precedes Enter, and the
 new tooltip delay starts at that transition. A wheel at the scroll limit,
@@ -111,7 +146,12 @@ a model-consumed wheel, keyboard reveal and assistive scrolling do not
 synthesize pointer transitions. See `wheel_hover_tests.ct`.
 
 `on_event` can consume a signal with `Option.Some(message)`; `Option.None` allows
-normal bubbling and defaults.
+normal bubbling and defaults. `on_local_event` instead receives pointer positions
+relative to the current node bounds plus a zero-origin allocation rectangle;
+scroll deltas and non-pointer input are unchanged. Each ancestor receives its own
+conversion of the original event, and captured drags may be outside the rectangle.
+Legacy `on_event`/`Widget.event` stay in window coordinates; `custom_local` opts a
+widget into `Widget.event_local`. See `render_canvas_tests.ct`.
 `stop_bubbling` limits the ancestor walk. Tab cycles through enabled focusable
 nodes, Shift+Tab reverses, and a focus scope bounds the cycle. Buttons support
 Enter, Space and explicit shortcut chords. Sliders map pointer and key changes
@@ -194,6 +234,19 @@ and ten complete insertion/undo pairs at the document midpoint.
 ## UI7. Deterministic interaction
 
 `Driver<A,M>.new(model, width, height)` constructs a headless Radish session.
+Its source-compatible defaults are scale 1, logical dimensions, the embedded
+font and the light theme. `Driver.with_options(model, width, height, options)`
+applies `DriverOptions` before consuming the first frame (#1733). Options set
+`scale`, `system_fonts`, `theme`, and `physical_pixels`; the latter divides input
+width/height by scale. Bounds, hit testing and `Driver.resize` stay in logical
+units, while screenshot dimensions are `ceil(logical size * scale)`. Invalid
+scales use 1. `DriverOptions.desktop(scale, theme)` requests system fonts and an
+explicit desktop palette, without querying a display or changing the default
+profile. Layout/editors and renderer share the same font-selection flag, and
+the tree takes the palette's reduced-motion preference. Native fonts may fall
+back when the optional provider is unavailable, so portable pixel goldens should
+use the embedded profile. Native window and font-provider verification remains
+separate from these synthetic configuration tests.
 There is no native window or OS message queue. `find_text`, `find_role` and
 `find_key` return stable IDs; `bounds(id)` and `semantics().get(id)` observe the
 current frame rather than retaining stale geometry. Use `click(key)` or
@@ -241,8 +294,24 @@ Only the top modal subtree accepts input. Wheel gestures can pass from an
 inner scroller at its edge to an enclosing one, up to and including the
 active modal. They never scroll an ancestor behind a dialog or menu, even
 when all its content fits (`modal_wheel_tests.ct`, `menu_overflow_tests.ct`).
-Escape and outside presses request dismissal; unmount restores the preceding
-focus if the widget still exists.
+After any IME preedit is handled, Escape goes to the focused control within
+the active modal. An unconsumed Escape falls back to the modal's dismissal
+policy, without routing the same key twice. Outside presses also respect that
+policy. Unmount restores the preceding focus if the widget still exists.
+See `modal_escape_tests.ct` and `popover_tests.ct`.
+
+A `ComboBox.view` keeps a thirty-logical-pixel trigger in flow and mounts
+its open option menu as an anchored, window-clamped popover. Its search
+header stays outside the option scroller. Only selection commits a candidate;
+Escape or outside press closes and restores the trigger. Tab and Shift+Tab
+close and continue form traversal, explicit valid focus changes keep their
+destination, and window blur clears focus. An outside press is consumed.
+`Popover.local` scopes an anchor key to the panel's immediate parent, and
+`PopoverDismiss.Transient` additionally retires on focus departure or a hidden
+anchor. Other dismissal policies keep their existing behavior. Synthesized
+dismissals drain through bounded ordinary Program/WindowSet frame turns.
+See `combo_overlay_tests.ct` and `data_combo_tests.ct`.
+
 `.autofocus()` requests focus on mount or a false-to-true edge. A `.tooltip(text)`
 appears at the end of `tree.tooltip_delay` milliseconds of uninterrupted
 hover, without keeping the window awake while idle.

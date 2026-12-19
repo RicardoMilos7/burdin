@@ -1,0 +1,126 @@
+// Manual-only sample. The app does not emulate pointer/keyboard input or rumble.
+use std.env
+
+use window.{BackendKind, GamepadAxis, GamepadButton, GamepadEvent, GamepadId}
+
+use radish.{App, Element, NativeGamepadEvent, NativeRunner, Program, RenderMode, button, column, dialog, stack, text}
+
+enum Message : Clone {
+    Increment,
+    Modal(bool),
+    Controller(NativeGamepadEvent),
+}
+
+struct Counter {
+    count: u32,
+    modal: bool,
+    held: Option<GamepadId>,
+    axis: Option<(GamepadId, f64)>,
+}
+
+Counter : App<Message> {
+    fn view(&self): Element<Message> {
+        let stick = if let Option.Some((id, value)) = self.axis {
+            format("Pad {} left stick X: {}", id.raw, value)
+        } else {
+            "Move a stick to show a fresh axis event.".to_string()
+        }
+        let content = column([
+            text<Message>("{self.count} increments"),
+            text<Message>(if self.held.is_some() { "South held" } else { "South neutral" }),
+            text<Message>(stick.as_str()),
+            button("Increment").on_press(Message.Increment),
+            button("Open modal").on_press(Message.Modal(true)),
+        ]).spacing(10.0).padding(16.0)
+        if self.modal {
+            return stack([
+                content,
+                dialog(
+                    "Controller route suspended",
+                    button("Close modal").on_press(Message.Modal(false)),
+                    Message.Modal(false),
+                ),
+            ])
+        }
+        content
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Increment => self.count = self.count.saturating_add(1),
+            Message.Modal(show) => self.modal = show,
+            Message.Controller(NativeGamepadEvent.Suspended) => {
+                self.held = Option.None
+                self.axis = Option.None
+            }
+            Message.Controller(NativeGamepadEvent.Event(event)) => {
+                // Model-level guard also covers packets in the same batch
+                // before the framework commits a newly requested modal.
+                if self.modal {
+                    return
+                }
+                match event {
+                    GamepadEvent.ButtonChanged { id, button, pressed, .. } => {
+                        if button == GamepadButton.South {
+                            if pressed {
+                                if self.held != Option.Some(id) {
+                                    self.count = self.count.saturating_add(1)
+                                }
+                                self.held = Option.Some(id)
+                            } else if self.held == Option.Some(id) {
+                                self.held = Option.None
+                            }
+                        }
+                    }
+                    GamepadEvent.AxisChanged { id, axis, value } => {
+                        if axis == GamepadAxis.LeftStickX {
+                            self.axis = Option.Some((id, value))
+                        }
+                    }
+                    GamepadEvent.Disconnected(id) => {
+                        if self.held == Option.Some(id) {
+                            self.held = Option.None
+                        }
+                        if let Option.Some((source, _)) = self.axis {
+                            if source == id {
+                                self.axis = Option.None
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 2 || args[1].as_str() == "--help" {
+        println("Usage: native_gamepad_actions x11|wayland|win32|cocoa")
+        return Result.Ok(())
+    }
+    let backend = match args[1].as_str() {
+        "x11" => BackendKind.X11,
+        "wayland" => BackendKind.Wayland,
+        "win32" => BackendKind.Win32,
+        "cocoa" => BackendKind.Cocoa,
+        _ => {
+            eprintln("Choose x11, wayland, win32 or cocoa.")
+            return Result.Ok(())
+        }
+    }
+    let program = Program<Counter, Message>.new(
+        Counter { count: 0, modal: false, held: Option.None, axis: Option.None },
+        470.0,
+        280.0,
+    )
+    let mut runner = NativeRunner<Counter, Message>.open(
+        program,
+        "Radish native controller actions",
+        backend,
+        RenderMode.Software,
+    )?
+    runner.on_gamepad(|event: NativeGamepadEvent| Option.Some(Message.Controller(event)))
+    runner.run()
+}

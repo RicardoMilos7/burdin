@@ -1,0 +1,303 @@
+//! Floating selectors use the regular Elm path, not host-specific popup code.
+priv use graphics.compare_images
+
+priv use app.App
+priv use data_combo.{Choice, ComboBox, ComboEvent}
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_windows.{WindowApp, WindowSet}
+priv use tree.{Element, Rect, button, column_of, spacer, stack}
+priv use widgets.dialog
+
+priv enum Message : Clone {
+    City(ComboEvent),
+    Other(ComboEvent),
+    Before,
+    After,
+    Ignore,
+}
+priv struct Form {
+    city: ComboBox,
+    other: ComboBox,
+    actions: usize,
+    padding: f64,
+    second: bool,
+    modal: bool,
+}
+priv fn choices(label: str): ComboBox {
+    let mut combo = ComboBox.new(label, 120.0, 30.0)
+    for i in 0..20 {
+        assert(combo.push(Choice.new("choice-{i}", "Choice {i}", i != 18)))
+    }
+    combo
+}
+priv fn form(searchable: bool = true, padding: f64 = 0.0): Form {
+    let mut city = choices("City")
+    city.searchable = searchable
+    assert(city.select("choice-0"))
+    Form { city, other: choices("Other"), actions: 0, padding, second: false, modal: false }
+}
+Form : App<Message> {
+    fn view(&self): Element<Message> {
+        let mut parts = List<Element<Message>>.new()
+        parts.push(button("Before").on_press(Message.Before).key("before").height(30.0).shrink(0.0))
+        if self.padding > 0.0 {
+            parts.push(spacer<Message>().height(self.padding).shrink(0.0))
+        }
+        parts.push(self.city.view(180.0, Message.City).key("city").shrink(0.0))
+        parts.push(button("After").on_press(Message.After).key("after").height(30.0).shrink(0.0))
+        if self.second {
+            parts.push(self.other.view(180.0, Message.Other).key("other").shrink(0.0))
+        }
+        let view = column_of(parts)
+        if self.modal {
+            return stack([
+                button("Behind dialog").on_press(Message.Ignore).key("behind"),
+                dialog("Edit address", view, Message.Ignore),
+            ])
+        }
+        view
+    }
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.City(event) => {
+                let _ = self.city.update(event)
+            }
+            Message.Other(event) => {
+                let _ = self.other.update(event)
+            }
+            Message.Before | Message.After => { self.actions += 1 }
+            Message.Ignore => {}
+        }
+    }
+}
+priv fn child(d: &Driver<Form, Message>, owner: str, key: str): usize {
+    let parent = d.find_key(owner).unwrap()
+    d.find_key_in(parent, key).unwrap()
+}
+priv fn same_bounds(a: Rect, b: Rect) {
+    assert_eq(a.x, b.x)
+    assert_eq(a.y, b.y)
+    assert_eq(a.width, b.width)
+    assert_eq(a.height, b.height)
+}
+priv fn unchanged(d: &Driver<Form, Message>) {
+    assert(!d.program.model.city.is_open())
+    assert_eq(d.program.model.city.selected().unwrap().key.as_str(), "choice-0")
+    assert_eq(d.program.model.actions, 0)
+}
+
+test "combo popup floats without moving following controls and restores exact CPU pixels" {
+    for searchable in [false, true] {
+        let mut d = Driver<Form, Message>.new(form(searchable), 220.0, 240.0)
+        let trigger = child(&d, "city", "control")
+        assert(d.focus_id(trigger))?
+        let after = d.bounds(d.find_key("after").unwrap()).unwrap()
+        let closed = d.screenshot().unwrap()
+        d.program.send(Message.City(ComboEvent.Toggle))
+        assert(d.program.frame())?
+        same_bounds(after, d.bounds(d.find_key("after").unwrap()).unwrap())
+        let popup = child(&d, "city", "popup")
+        let bounds = d.bounds(popup).unwrap()
+        assert(bounds.height > 30.0 && bounds.width > 0.0)?
+        let opened = d.screenshot().unwrap()
+        assert(compare_images(&opened, &closed, 0).differing_pixels > 100)?
+        let _ = d.press(Key.Escape, Modifiers.none())
+        unchanged(&d)
+        assert_eq(d.program.tree.focus_id, trigger)?
+        assert(d.matches(&closed))?
+    }
+}
+
+test "combo popup clamps narrow and short windows and flips above a low anchor" {
+    for (width, height, pad) in [(180.0, 150.0, 0.0), (150.0, 180.0, 60.0), (100.0, 150.0, 0.0)] {
+        let mut d = Driver<Form, Message>.new(form(true, pad), width, height)
+        let after = d.bounds(d.find_key("after").unwrap()).unwrap()
+        let trigger = child(&d, "city", "control")
+        let anchor = d.bounds(trigger).unwrap()
+        d.program.send(Message.City(ComboEvent.Toggle))
+        assert(d.program.frame())?
+        same_bounds(after, d.bounds(d.find_key("after").unwrap()).unwrap())
+        let popup = d.bounds(child(&d, "city", "popup")).unwrap()
+        assert(popup.x >= 0.0 && popup.y >= 0.0)?
+        assert(popup.x + popup.width <= width && popup.y + popup.height <= height)?
+        if pad > 0.0 {
+            assert(popup.y < anchor.y)?
+        }
+        let query = child(&d, "city", "query")
+        let header = d.bounds(query).unwrap()
+        assert(header.width > 0.0 && header.height == 30.0)?
+        assert(d.screenshot().is_some())?
+        let _ = d.press(Key.Down, Modifiers.none())
+        let candidate = child(&d, "city", "choice-1")
+        let i = d.program.tree.index_of(candidate).unwrap()
+        assert(d.program.tree.nodes[i].clip.height > 0.0)?
+    }
+}
+
+test "combo outside press Tab reverse Tab focus and window blur dismiss without selecting" {
+    for mode in 0..6 {
+        let mut d = Driver<Form, Message>.new(form(), 220.0, 240.0)
+        let trigger = child(&d, "city", "control")
+        d.program.send(Message.City(ComboEvent.Toggle))
+        let _ = d.program.frame()
+        assert(d.program.model.city.is_open())?
+        let expected = match mode {
+            0 => {
+                let before = d.bounds(d.find_key("before").unwrap()).unwrap()
+                let _ = d.input(Input.Down(before.x + 5.0, before.y + 5.0))
+                let _ = d.input(Input.Up(before.x + 5.0, before.y + 5.0))
+                trigger
+            }
+            1 => {
+                let _ = d.press(Key.Tab, Modifiers.none())
+                d.find_key("after").unwrap()
+            }
+            2 => {
+                let mut shift = Modifiers.none()
+                shift.shift = true
+                let _ = d.press(Key.Tab, shift)
+                d.find_key("before").unwrap()
+            }
+            3 => {
+                assert(d.focus("after"))?
+                d.find_key("after").unwrap()
+            }
+            4 => {
+                let _ = d.input(Input.Blur)
+                0
+            }
+            _ => {
+                assert(d.program.tree.focus(0))?
+                assert_eq(d.program.next_delay_ms(250), 0)?
+                let _ = d.program.frame()
+                0
+            }
+        }
+        unchanged(&d)
+        assert_eq(d.program.tree.focus_id, expected)?
+    }
+}
+
+test "component local anchors do not collide and invalid background focus cannot escape a dialog" {
+    let mut model = form()
+    model.second = true
+    let mut d = Driver<Form, Message>.new(model, 220.0, 300.0)
+    let city = child(&d, "city", "control")
+    let other = child(&d, "other", "control")
+    assert(city != other)?
+    assert(d.click_id(other))?
+    assert(d.program.model.other.is_open() && !d.program.model.city.is_open())?
+    let popup = child(&d, "other", "popup")
+    let index = d.program.tree.index_of(popup).unwrap()
+    assert_eq(d.program.tree.nodes[index].popover_anchor, other)?
+    assert(!d.focus_id(usize.MAX))?
+    assert(d.program.model.other.is_open())?
+
+    let mut model = form()
+    model.modal = true
+    assert(model.city.update(ComboEvent.Toggle))?
+    let mut dialog = Driver<Form, Message>.new(model, 260.0, 260.0)
+    assert(!dialog.focus("behind"))?
+    assert(dialog.program.model.city.is_open())?
+    assert(dialog.focus("after"))?
+    unchanged(&dialog)
+    assert_eq(dialog.program.tree.focus_id, dialog.find_key("after").unwrap())?
+}
+
+test "short combo retains search header and reveals keyboard candidate while virtual wheel browsing stays passive" {
+    let mut d = Driver<Form, Message>.new(form(), 180.0, 150.0)
+    d.program.send(Message.City(ComboEvent.Toggle))
+    let _ = d.program.frame()
+    let query = child(&d, "city", "query")
+    let header = d.bounds(query).unwrap()
+    let _ = d.press(Key.Down, Modifiers.none())
+    let _ = d.press(Key.PageDown, Modifiers.none())
+    assert_eq(d.program.tree.focus_id, query)?
+    let _ = d.press(Key.End, Modifiers.none())
+    // End belongs to the text editor, not option navigation.
+    assert(d.program.model.city.highlighted().unwrap().key.as_str() != "choice-19")?
+    d.program.send(Message.City(ComboEvent.Navigate(Key.End)))
+    let _ = d.program.frame()
+    let last = child(&d, "city", "choice-19")
+    let index = d.program.tree.index_of(last).unwrap()
+    assert_eq(d.program.tree.nodes[index].clip.height, 30.0)?
+    same_bounds(header, d.bounds(query).unwrap())
+    assert(d.program.tree.nodes.len() < 32)?
+    let selected = d.program.model.city.highlighted().unwrap().key.clone()
+    let popup = d.bounds(child(&d, "city", "popup")).unwrap()
+    let x = popup.x + 12.0
+    let y = popup.y + popup.height - 12.0
+    let _ = d.input(Input.Scroll(x, y, 0.0, -60.0))
+    assert(d.program.model.city.is_open())?
+    assert_eq(d.program.model.city.highlighted().unwrap().key.as_str(), selected.as_str())?
+    assert_eq(d.program.tree.focus_id, query)?
+    same_bounds(header, d.bounds(query).unwrap())
+    let last = child(&d, "city", "choice-19")
+    let index = d.program.tree.index_of(last).unwrap()
+    assert_eq(d.program.tree.nodes[index].clip.height, 0.0)?
+    let _ = d.press(Key.Up, Modifiers.none())
+    assert_eq(d.program.model.city.highlighted().unwrap().key.as_str(), "choice-17")?
+    let candidate = child(&d, "city", "choice-17")
+    let index = d.program.tree.index_of(candidate).unwrap()
+    assert_eq(d.program.tree.nodes[index].clip.height, 30.0)?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.city.selected().unwrap().key.as_str(), "choice-17")?
+    assert(!d.program.model.city.is_open())?
+}
+
+test "wheel adapts a short combo without remounting surviving keyed options" {
+    let mut d = Driver<Form, Message>.new(form(), 180.0, 150.0)
+    d.program.send(Message.City(ComboEvent.Toggle))
+    let _ = d.program.frame()
+    let row = child(&d, "city", "choice-1")
+    let popup = d.bounds(child(&d, "city", "popup")).unwrap()
+    let _ = d.input(Input.Scroll(popup.x + 12.0, popup.y + popup.height - 12.0, 0.0, 30.0))
+    assert_eq(child(&d, "city", "choice-1"), row)?
+    let index = d.program.tree.index_of(row).unwrap()
+    assert_eq(d.program.tree.nodes[index].clip.height, 30.0)?
+    assert(d.program.model.city.selected().unwrap().key.as_str() == "choice-0")?
+}
+
+test "a transient combo whose anchor is clipped away closes through the ordinary frame and stays closed on restore" {
+    let mut d = Driver<Form, Message>.new(form(), 220.0, 240.0)
+    d.program.send(Message.City(ComboEvent.Toggle))
+    let _ = d.program.frame()
+    assert(d.program.model.city.is_open())?
+    d.resize(220.0, 25.0, 1.0)
+    unchanged(&d)
+    assert_eq(d.program.tree.focus_id, 0)?
+    d.resize(220.0, 240.0, 1.0)
+    unchanged(&d)
+    let city = d.find_key("city").unwrap()
+    assert(d.find_key_in(city, "popup").is_none())?
+}
+
+priv struct Windows {
+    form: Form,
+}
+Windows : WindowApp<Message> {
+    fn view(&self, key: usize): Element<Message> {
+        let _ = key
+        self.form.view()
+    }
+    fn update(&mut self, key: usize, message: Message) {
+        let _ = key
+        self.form.update(message)
+    }
+}
+
+test "WindowSet delivers explicit focus dismissal queues on its normal frame pump" {
+    let mut group = WindowSet<Windows, Message>.new(Windows { form: form() })
+    assert(group.mount(1, 220, 240))?
+    group.send(1, Message.City(ComboEvent.Toggle))
+    group.frame().unwrap()
+    let index = group.panes[0].tree.find_key("after").unwrap()
+    let after = group.panes[0].tree.nodes[index].id
+    assert(group.panes[0].tree.focus(after))?
+    assert_eq(group.next_delay_ms(), 0)?
+    group.frame().unwrap()
+    assert(!group.model.form.city.is_open())?
+    assert_eq(group.tree(1).unwrap().focus_id, after)?
+    assert_eq(group.model.form.actions, 0)?
+}

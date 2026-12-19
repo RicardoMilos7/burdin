@@ -1,0 +1,54 @@
+priv use backend_cocoa.cocoa_keycode_to_keycode
+priv use backend_wayland.wayland_scancode_to_keycode
+priv use backend_win32.{win32_key_to_keycode, win32_message_to_event, win32_vk_to_keycode}
+priv use backend_x11.x11_keysym_to_keycode
+priv use events.{KeyCode, KeyState, WindowEvent}
+
+// Deterministic OS ABI conversion tests, not desktop session validation.
+test "desktop key Win32 keeps keypad when Num Lock is off" {
+    assert_eq(win32_vk_to_keycode(0x74), KeyCode.F5)?
+    assert_eq(win32_vk_to_keycode(0x87), KeyCode.F24)?
+    assert_eq(win32_vk_to_keycode(0x5D), KeyCode.ContextMenu)?
+    assert_eq(win32_vk_to_keycode(0x61), KeyCode.Keypad1)?
+    assert_eq(win32_key_to_keycode(0x23, 0x4F), KeyCode.Keypad1)?
+    assert_eq(win32_key_to_keycode(0x23, 0xE04F), KeyCode.End)?
+    assert_eq(win32_key_to_keycode(0x2E, 0x53), KeyCode.KeypadDecimal)?
+    assert_eq(win32_key_to_keycode(0x2E, 0xE053), KeyCode.Delete)?
+    assert_eq(win32_key_to_keycode(0x0D, 0x1C), KeyCode.Enter)?
+    assert_eq(win32_key_to_keycode(0x0D, 0xE01C), KeyCode.KeypadEnter)?
+    if let Option.Some(WindowEvent.Keyboard(event)) = win32_message_to_event(0x0104, 0x0D, 0x011C0000) {
+        assert_eq(event.code, KeyCode.KeypadEnter)?
+        assert_eq(event.state, KeyState.Pressed)?
+    } else {
+        assert(false)?
+    }
+}
+
+test "desktop key X11 and Wayland translate named and distinct keypad keys" {
+    assert_eq(x11_keysym_to_keycode(0xFFC2), KeyCode.F5)?
+    assert_eq(x11_keysym_to_keycode(0xFFD5), KeyCode.F24)?
+    assert_eq(x11_keysym_to_keycode(0xFF67), KeyCode.ContextMenu)?
+    assert_eq(x11_keysym_to_keycode(0xFFB1), KeyCode.Keypad1)?
+    assert_eq(x11_keysym_to_keycode(0xFF9C), KeyCode.Keypad1)?
+    assert_eq(x11_keysym_to_keycode(0xFF57), KeyCode.End)?
+    assert_eq(x11_keysym_to_keycode(0xFF9F), KeyCode.KeypadDecimal)?
+    assert_eq(x11_keysym_to_keycode(0xFFFF), KeyCode.Delete)?
+    assert_eq(wayland_scancode_to_keycode(63), KeyCode.F5)?
+    assert_eq(wayland_scancode_to_keycode(194), KeyCode.F24)?
+    assert_eq(wayland_scancode_to_keycode(139), KeyCode.ContextMenu)?
+    assert_eq(wayland_scancode_to_keycode(79), KeyCode.Keypad1)?
+    assert_eq(wayland_scancode_to_keycode(96), KeyCode.KeypadEnter)?
+    assert_eq(wayland_scancode_to_keycode(28), KeyCode.Enter)?
+}
+
+test "desktop key Cocoa keeps keypad and legacy function aliases independent" {
+    assert_eq(cocoa_keycode_to_keycode(0x60), KeyCode.F5)?
+    assert_eq(cocoa_keycode_to_keycode(0x6A), KeyCode.F16)?
+    assert_eq(cocoa_keycode_to_keycode(0x69), KeyCode.PrintScreen)?
+    assert_eq(cocoa_keycode_to_keycode(0x6E), KeyCode.ContextMenu)?
+    assert_eq(cocoa_keycode_to_keycode(0x53), KeyCode.Keypad1)?
+    assert_eq(cocoa_keycode_to_keycode(0x4C), KeyCode.KeypadEnter)?
+    assert_eq(cocoa_keycode_to_keycode(0x24), KeyCode.Enter)?
+    assert_eq(cocoa_keycode_to_keycode(0x5F), KeyCode.KeypadComma)?
+    assert_eq(cocoa_keycode_to_keycode(0xFFFF), KeyCode.Unknown(0xFFFF))?
+}

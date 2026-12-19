@@ -1,6 +1,8 @@
 // Build replacements off-screen, then atomically replace the installed menu.
 // On Linux the bar is in the Carrot client area. All three ports deliver
 // DesktopAction.Command IDs; accelerators work even with submenus closed.
+#include "host_keyboard.h"
+
 typedef struct Shortcut {
     struct Shortcut *next;
     uint32_t symbol, mods, command;
@@ -179,6 +181,8 @@ int carrot_ui_menu_item(uint32_t id, const char *label, uint32_t command, uint32
     Host *h = lookup(id);
     if (!h || !h->pending_menu || !command || command > 65535) return fail("Invalid window menu item");
     NativeMenu *menu = h->pending_menu;
+    if (symbol && !ui_menu_symbol(symbol)) return fail("Invalid window menu shortcut");
+    bool client_shortcut = true;
 #ifdef _WIN32
     wchar_t *text = wide(label);
     bool ok = text && menu->section && AppendMenuW(menu->section, MF_STRING | (enabled ? 0 : MF_GRAYED), command, text);
@@ -187,7 +191,8 @@ int carrot_ui_menu_item(uint32_t id, const char *label, uint32_t command, uint32
 #elif defined(__APPLE__)
     if (!menu->section) return fail("Missing Cocoa submenu");
     Obj pool = get_object(objc.get("NSAutoreleasePool"), "new");
-    char key[] = {(char)symbol, 0};
+    char key[4];
+    client_shortcut = !ui_cocoa_key_equivalent(symbol, key);
     Obj item = mac_item(label, objc.sel("carrotCommand:"), key);
     set_object(item, "setTarget:", menu_target);
     mac_action(item, "setTag:", ((uintptr_t)h->token << 32) | command);
@@ -200,14 +205,12 @@ int carrot_ui_menu_item(uint32_t id, const char *label, uint32_t command, uint32
 #else
     (void)label;
 #endif
-#ifndef __APPLE__
-    if (symbol && enabled) {
+    if (symbol && enabled && client_shortcut) {
         Shortcut *key = malloc(sizeof(*key));
         if (!key) return fail("Cannot allocate menu shortcut");
         *key = (Shortcut){menu->keys, symbol, mods, command};
         menu->keys = key;
     }
-#endif
     return 1;
 }
 
@@ -226,23 +229,17 @@ int carrot_ui_menu_commit(uint32_t id) {
     NativeMenu *previous = h->menu;
     h->menu = h->pending_menu;
     h->pending_menu = NULL;
-    if (sdl.GetWindowFlags(h->window) & UI_FOCUSED) focus_menu(h);
+    if (h->focused) focus_menu(h);
     destroy_menu(previous);
     return 1;
 }
 
-static bool menu_key(Host *h, HostEvent *ev, double *out) {
-    if (!h->menu || ev->key.repeat) return false;
-    uint32_t bits = ev->key.mod;
-    uint32_t mods = ((bits & 3) ? 1 : 0) | ((bits & 0xC0) ? 2 : 0) |
-                    ((bits & 0x300) ? 4 : 0) | ((bits & 0xC00) ? 8 : 0);
-    uint32_t symbol = ev->key.key;
-    if (symbol >= 'A' && symbol <= 'Z') symbol += 'a' - 'A';
-    for (Shortcut *key = h->menu->keys; key; key = key->next) {
-        if (key->symbol == symbol && key->mods == mods) {
-            out[1] = key->command;
-            return true;
-        }
-    }
-    return false;
+// Match a fresh key press against the shortcuts the OS does not dispatch
+// itself. Returns the command, or 0 to leave the key to the focused control.
+uint32_t carrot_ui_menu_key(uint32_t id, uint32_t symbol, uint32_t mods) {
+    Host *h = find_host(id);
+    if (!h || !h->menu || h->children || !symbol) return 0;
+    for (Shortcut *key = h->menu->keys; key; key = key->next)
+        if (key->symbol == symbol && key->mods == mods) return key->command;
+    return 0;
 }

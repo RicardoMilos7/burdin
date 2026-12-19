@@ -419,14 +419,56 @@ Pose {
     }
 }
 
+// Mount requests only exist in the sparse deferred metadata and animation set.
+struct Entrance : Copy, Clone {
+    x: f64,
+    y: f64,
+    motion: Motion,
+}
+
+Entrance {
+    priv fn valid(x: f64, y: f64, motion: Motion): Option<Entrance> {
+        if x.is_finite() && y.is_finite() && (x != 0.0 || y != 0.0) && motion.enabled() {
+            return Option.Some(Entrance { x, y, motion })
+        }
+        Option.None
+    }
+}
+
+priv enum EntryTrack : Copy, Clone {
+    Pending(Entrance),
+    Running(f64, f64),
+}
+
 priv struct Transition {
     index: usize,
+    portal: bool,
     start: Pose,
     target: Pose,
     clock: Timeline,
 }
 
 Transition {
+    priv fn current_bounds(&self): Rect {
+        if !self.clock.running() {
+            return self.target.bounds
+        }
+        let t = self.clock.progress()
+        if t == 0.0 {
+            return self.start.bounds
+        }
+        mix_rect(self.start.bounds, self.target.bounds, t)
+    }
+
+    priv fn apply_current<M>(&self, node: &mut Node<M>) {
+        let pose = self.current()
+        if self.portal {
+            pose.apply(node)
+        } else {
+            node.element.style = pose.style
+        }
+    }
+
     priv fn current(&self): Pose {
         if !self.clock.running() {
             return self.target
@@ -438,14 +480,31 @@ Transition {
         let bounds = mix_rect(self.start.bounds, self.target.bounds, t)
         Pose {
             bounds,
-            clip: mix_rect(self.start.clip, self.target.clip, t).intersection(bounds),
+            clip: if self.portal {
+                mix_rect(self.start.clip, self.target.clip, t).intersection(bounds)
+            } else {
+                self.target.clip
+            },
             style: mix_style(self.start.style, self.target.style, t),
         }
     }
 }
 
-/// Implicit style and layout transitions indexed by stable widget IDs. A tree owns one of these. Only widgets
-/// that opt into a transition retain snapshots; only currently moving widgets are visited on a clock tick.
+priv struct Geometry : Copy, Clone {
+    index: usize,
+    id: usize,
+    bounds: Rect,
+    clip: Rect,
+}
+
+priv struct ProjectionFrame : Copy, Clone {
+    end: usize,
+    x: f64,
+    y: f64,
+}
+
+/// Implicit style and layout transitions indexed by stable widget IDs. A tree owns one of these. Clock ticks
+/// visit only active widgets and the ordinary subtrees that they move.
 ///
 /// ```
 /// # use radish.AnimationSet
@@ -453,7 +512,11 @@ Transition {
 /// ```
 struct AnimationSet {
     priv tracks: Map<usize, Transition>,
+    priv entrances: Map<usize, EntryTrack>,
     priv active: List<usize>,
+    priv projected: List<Geometry>,
+    priv parents: List<ProjectionFrame>,
+    priv viewport: Option<Rect>,
 }
 
 AnimationSet {
@@ -464,7 +527,14 @@ AnimationSet {
     /// let _ = AnimationSet.new()
     /// ```
     fn new(): AnimationSet {
-        AnimationSet { tracks: Map<usize, Transition>.new(), active: List<usize>.new() }
+        AnimationSet {
+            tracks: Map<usize, Transition>.new(),
+            entrances: Map<usize, EntryTrack>.new(),
+            active: List<usize>.new(),
+            projected: List<Geometry>.new(),
+            parents: List<ProjectionFrame>.new(),
+            viewport: Option.None,
+        }
     }
 
     /// Does the renderer need another frame?
@@ -477,49 +547,165 @@ AnimationSet {
         !self.active.is_empty()
     }
 
+    priv fn set_viewport(&mut self, viewport: Rect) {
+        self.viewport = Option.Some(viewport)
+    }
+
+    // Keep only rectangles changed during projection. Sampled child bounds
+    // and clips must never become the next measured layout.
+    priv fn restore_geometry<M>(&mut self, nodes: &mut List<Node<M>>) {
+        for i in 0..self.projected.len() {
+            let saved = self.projected[i]
+            if saved.index < nodes.len() && nodes[saved.index].id == saved.id {
+                nodes[saved.index].bounds = saved.bounds
+                nodes[saved.index].clip = saved.clip
+            }
+        }
+        self.projected.clear()
+    }
+
     /// Restore the measured target before layout or reconciliation. The animation clock and its start pose
     /// stay intact. Repeated calls before the next sync are harmless.
     fn restore<M>(&mut self, nodes: &mut List<Node<M>>) {
+        self.restore_geometry(nodes)
         for id in self.active {
             if let Option.Some(track) = self.tracks.get(&id) {
                 if track.index < nodes.len() && nodes[track.index].id == id {
-                    track.target.apply(&mut nodes[track.index])
+                    if track.portal {
+                        track.target.apply(&mut nodes[track.index])
+                    } else {
+                        nodes[track.index].element.style = track.target.style
+                    }
                 }
             }
         }
         self.active.clear()
     }
 
-    /// Reconcile after layout. Mounting paints immediately. A target change samples the current value first;
-    /// a rebuild with the same target continues the existing clock, even after reordering keyed siblings.
+    priv fn request_entrance(&mut self, id: usize, entrance: Entrance) {
+        self.entrances.insert(id, EntryTrack.Pending(entrance))
+    }
+
+    priv fn entry(&self, id: usize): Option<EntryTrack> {
+        if !self.entrances.is_empty() {
+            if let Option.Some(value) = self.entrances.get(&id) {
+                return Option.Some(*value)
+            }
+        }
+        Option.None
+    }
+
+    /// Reconcile after layout. Unless opted in to an entrance, a mount paints
+    /// immediately. Rebuilding the same identity preserves its running clock.
     fn sync<M>(&mut self, nodes: &mut List<Node<M>>, changes: &List<Change>, reduced_motion: bool) {
         self.active.clear()
-        if !self.tracks.is_empty() {
+        if !self.tracks.is_empty() || !self.entrances.is_empty() {
             for change in *changes {
                 if change.phase == Phase.Unmount {
                     let _ = self.tracks.remove(&change.id)
+                    if !self.entrances.is_empty() {
+                        let _ = self.entrances.remove(&change.id)
+                    }
                 }
             }
         }
+        let mut portal_end: usize = 0
         for i in 0..nodes.len() {
+            if i >= portal_end && nodes[i].element.popover.is_some() {
+                portal_end = nodes[i].end
+            }
+            let portal = i < portal_end
             let id = nodes[i].id
             let motion = nodes[i].element.motion
-            if !motion.enabled() {
+            let entry = self.entry(id)
+            if !motion.enabled() && entry.is_none() {
                 if !self.tracks.is_empty() {
                     let _ = self.tracks.remove(&id)
                 }
                 continue
             }
-            let target = Pose { bounds: nodes[i].bounds, clip: nodes[i].clip, style: nodes[i].element.style }
-            if reduced_motion || !self.sync_existing(nodes, i, target, motion) {
-                self.tracks.insert(id, Transition { index: i, start: target, target, clock: Timeline.new(Motion.None) })
+            let b = nodes[i].bounds
+            // Capture before projection; parent motion alone must not
+            // retarget a child's own transition.
+            let bounds = if i == 0 || portal {
+                b
+            } else {
+                let p = nodes[nodes[i].parent].bounds
+                Rect.new(b.x - p.x, b.y - p.y, b.width, b.height)
+            }
+            let clip = if portal { nodes[i].clip } else { Rect.new(0.0, 0.0, 0.0, 0.0) }
+            let target = Pose { bounds, clip, style: nodes[i].element.style }
+            if let Option.Some(request) = entry {
+                if !portal && !reduced_motion && self.sync_entrance(id, i, target, request) {
+                    continue
+                }
+                let _ = self.entrances.remove(&id)
+                let _ = self.tracks.remove(&id)
+                if !motion.enabled() {
+                    continue
+                }
+            }
+            if reduced_motion || !self.sync_existing(nodes, i, target, motion, portal) {
+                self.tracks.insert(
+                    id,
+                    Transition { index: i, portal, start: target, target, clock: Timeline.new(Motion.None) },
+                )
             }
         }
+        self.project(nodes)
     }
 
-    priv fn sync_existing<M>(&mut self, nodes: &mut List<Node<M>>, index: usize, target: Pose, motion: Motion): bool {
+    priv fn sync_entrance(&mut self, id: usize, index: usize, target: Pose, request: EntryTrack): bool {
+        let (x, y) = match request {
+            EntryTrack.Pending(entry) => (entry.x, entry.y),
+            EntryTrack.Running(x, y) => (x, y),
+        }
+        let b = target.bounds
+        let start_x = b.x + x
+        let start_y = b.y + y
+        if !start_x.is_finite() || !start_y.is_finite() || (start_x == b.x && start_y == b.y) {
+            return false
+        }
+        let start = Pose {
+            bounds: Rect.new(start_x, start_y, b.width, b.height),
+            clip: target.clip,
+            style: target.style,
+        }
+        match request {
+            EntryTrack.Pending(entry) => {
+                let clock = Timeline.new(entry.motion)
+                self.tracks.insert(id, Transition { index, portal: false, start, target, clock })
+                self.entrances.insert(id, EntryTrack.Running(x, y))
+            }
+            EntryTrack.Running(_, _) => {
+                let track = self.tracks.get_mut(&id) orelse return false
+                if !track.clock.running() {
+                    return false
+                }
+                // Scroll/reflow changes the target, not the elapsed entry time.
+                // Only translate; keep layout dimensions and current styles.
+                track.index = index
+                track.start = start
+                track.target = target
+            }
+        }
+        self.active.push(id)
+        true
+    }
+
+    priv fn sync_existing<M>(
+        &mut self,
+        nodes: &mut List<Node<M>>,
+        index: usize,
+        target: Pose,
+        motion: Motion,
+        portal: bool,
+    ): bool {
         let id = nodes[index].id
         if let Option.Some(track) = self.tracks.get_mut(&id) {
+            if track.portal != portal {
+                return false
+            }
             track.index = index
             if !track.target.same(target) {
                 track.start = track.current()
@@ -527,7 +713,7 @@ AnimationSet {
                 track.clock = Timeline.new(if track.start.same(target) { Motion.None } else { motion })
             }
             if track.clock.running() {
-                track.current().apply(&mut nodes[index])
+                track.apply_current(&mut nodes[index])
                 self.active.push(id)
             }
             return true
@@ -541,7 +727,7 @@ AnimationSet {
             if index < nodes.len() && nodes[index].id == id {
                 let changed = track.clock.advance(seconds, reduced)
                 if changed {
-                    track.current().apply(&mut nodes[index])
+                    track.apply_current(&mut nodes[index])
                 }
                 return (changed, track.clock.running())
             }
@@ -549,7 +735,120 @@ AnimationSet {
         (false, false)
     }
 
-    /// Advance only active transitions, compacting their indices in place. A final settled frame is dirty too.
+    priv fn projection_root<M>(&self, nodes: &List<Node<M>>, id: usize, covered: usize): Option<usize> {
+        if let Option.Some(track) = self.tracks.get(&id) {
+            let i = track.index
+            if !track.portal
+                && i >= covered
+                && i < nodes.len()
+                && nodes[i].id == id
+                && !same_rect(track.current_bounds(), track.target.bounds) {
+                return Option.Some(i)
+            }
+        }
+        Option.None
+    }
+
+    priv fn project<M>(&mut self, nodes: &mut List<Node<M>>) {
+        if self.active.is_empty() || nodes.is_empty() {
+            return
+        }
+        let viewport = self.viewport.unwrap_or(nodes[0].clip)
+        let mut covered: usize = 0
+        // Active IDs stay in preorder after clock compaction. Project an
+        // overlapping subtree once, composing nested local translations.
+        for i in 0..self.active.len() {
+            let id = self.active[i]
+            if let Option.Some(root) = self.projection_root(&*nodes, id, covered) {
+                covered = nodes[root].end
+                self.project_subtree(nodes, root, covered, viewport, i)
+            }
+        }
+    }
+
+    priv fn project_subtree<M>(
+        &mut self,
+        nodes: &mut List<Node<M>>,
+        root: usize,
+        end: usize,
+        viewport: Rect,
+        first_active: usize,
+    ) {
+        let mut i = root
+        let mut active = first_active
+        while i < end {
+            let next = nodes[i].end
+            if nodes[i].element.popover.is_some() {
+                // Anchored panels are laid out separately in the viewport.
+                // Skip any tracks in their span before resuming the preorder join.
+                while active < self.active.len() {
+                    let track = self.tracks.get(&self.active[active]).unwrap()
+                    if track.index >= next {
+                        break
+                    }
+                    active += 1
+                }
+                i = next
+                continue
+            }
+            while !self.parents.is_empty() && self.parents[self.parents.len() - 1].end <= i {
+                let _ = self.parents.pop()
+            }
+            let (dx, dy) = if self.parents.is_empty() {
+                (0.0, 0.0)
+            } else {
+                let parent = self.parents[self.parents.len() - 1]
+                (parent.x, parent.y)
+            }
+            let id = nodes[i].id
+            let base = nodes[i].bounds
+            let mut bounds = Rect.new(base.x + dx, base.y + dy, base.width, base.height)
+            // Joining only active IDs also finds entrance-only tracks without
+            // adding a flag or a map lookup to every ordinary descendant.
+            if active < self.active.len() && self.active[active] == id {
+                let track = self.tracks.get(&id).unwrap()
+                let sampled = track.current_bounds()
+                bounds = Rect.new(
+                    bounds.x + (sampled.x - track.target.bounds.x),
+                    bounds.y + (sampled.y - track.target.bounds.y),
+                    sampled.width,
+                    sampled.height,
+                )
+                active += 1
+            }
+            let ancestor = if i == 0 {
+                viewport
+            } else {
+                let p = nodes[i].parent
+                let b = nodes[p].bounds
+                let d = nodes[p].element.inset
+                Rect.new(b.x + d, b.y + d, b.width - 2.0 * d, b.height - 2.0 * d).intersection(nodes[p].clip)
+            }
+            // A descendant clipped out at its destination can still be visible
+            // and interactive in flight. Intersect the sampled rectangles.
+            let clip = bounds.intersection(ancestor)
+            let base_clip = nodes[i].clip
+            if !same_rect(base, bounds) || !same_rect(base_clip, clip) {
+                // lint: allow(large_copy_in_loop)
+                self.projected.push(Geometry { index: i, id, bounds: base, clip: base_clip })
+                nodes[i].bounds = bounds
+                nodes[i].clip = clip
+            }
+            if next > i + 1 {
+                self.parents.push(ProjectionFrame { end: next, x: bounds.x - base.x, y: bounds.y - base.y })
+            }
+            i += 1
+        }
+        self.parents.clear()
+    }
+
+    priv fn needs_idle_pose<M>(&self, id: usize, nodes: &List<Node<M>>): bool {
+        let track = self.tracks.get(&id) orelse return false
+        let index = track.index
+        index < nodes.len() && nodes[index].id == id && nodes[index].element.motion.enabled()
+    }
+
+    /// Advance active transitions and their projected subtrees. A settled frame is dirty too.
     fn advance<M>(&mut self, nodes: &mut List<Node<M>>, seconds: f64, reduced_motion: bool): bool {
         let mut dirty = false
         let mut count: usize = 0
@@ -560,9 +859,18 @@ AnimationSet {
             if active {
                 self.active[count] = id
                 count += 1
+            } else if !self.entrances.is_empty() && self.entrances.remove(&id).is_some() {
+                // Only an explicit update transition needs an idle baseline.
+                if !self.needs_idle_pose(id, &*nodes) {
+                    let _ = self.tracks.remove(&id)
+                }
             }
         }
         self.active.truncate(count)
+        if dirty {
+            self.restore_geometry(nodes)
+            self.project(nodes)
+        }
         dirty
     }
 }

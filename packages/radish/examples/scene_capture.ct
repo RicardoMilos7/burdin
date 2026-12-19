@@ -1,0 +1,50 @@
+//! Save an explicit software repaint of the app to a PNG, not a desktop screenshot.
+use std.env
+
+use images
+
+use radish.{App, Driver, Element, Program, RenderMode, Runner, SceneCapture, Scissor, column, text}
+
+struct Sample {}
+
+Sample : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            text<i32>("Radish capture"),
+            text<i32>("Only the app scene goes into this PNG."),
+        ]).padding(18.0).spacing(10.0)
+    }
+
+    fn update(&mut self, _message: i32) {}
+}
+
+error enum ExampleError : Copy, Clone, Debug {
+    Usage "usage: scene_capture (--headless | --desktop) OUTPUT.png",
+    Closed "the capture window closed before its first frame",
+}
+
+fn capture(headless: bool): Result<SceneCapture> {
+    if headless {
+        let driver = Driver<Sample, i32>.new(Sample {}, 320.0, 120.0)
+        let mut renderer = radish.Renderer.new()
+        return Result.Ok(renderer.capture_scene(&driver.program.tree, 320, 120, 1.0, Option.None)?)
+    }
+    let app = Program<Sample, i32>.new(Sample {}, 320.0, 120.0)
+    let mut runner = Runner<Sample, i32>.open(app, "Radish capture", RenderMode.Auto)?
+    if !runner.step(0)? {
+        return Result.Err(ExampleError.Closed)
+    }
+    // Crop edges are physical pixels, not layout units. Pass None for the full frame.
+    let region = Option.Some(Scissor.new(0, 0, 280, 100))
+    Result.Ok(runner.capture_scene(region)?)
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() != 3 || !(args[1].as_str() == "--headless" || args[1].as_str() == "--desktop") {
+        return Result.Err(ExampleError.Usage)
+    }
+    let frame = capture(args[1].as_str() == "--headless")?
+    images.save(&frame.image, args[2].as_str())?
+    Result.Ok(())
+}

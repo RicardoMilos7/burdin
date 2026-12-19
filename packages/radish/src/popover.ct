@@ -16,6 +16,8 @@ enum PopoverDismiss : Copy, Clone, Eq, Debug {
     Escape,
     Outside,
     Manual,
+    /// Escape/outside plus Tab, window blur and explicit focus leaving the panel.
+    Transient,
 }
 
 /// Placement and dismissal policy for a panel attached to a mounted widget.
@@ -30,6 +32,7 @@ enum PopoverDismiss : Copy, Clone, Eq, Debug {
 struct Popover : Clone {
     priv key: String,
     priv id: usize,
+    priv local_key: bool,
     priv preferred: Side,
     priv alignment: Align,
     priv spacing: f64,
@@ -64,11 +67,20 @@ Popover {
         Popover {
             key: anchor.to_string(),
             id: 0,
+            local_key: false,
             preferred: Side.Below,
             alignment: Align.Start,
             spacing: 6.0,
             policy: PopoverDismiss.Any,
         }
+    }
+
+    /// Resolve within the panel's immediate parent, for reusable components
+    /// whose internal anchor keys repeat in different instances.
+    fn local(anchor: str): Popover {
+        let mut options = Popover.new(anchor)
+        options.local_key = true
+        options
     }
 
     /// Use a stable mounted ID directly when keys repeat in separate subtrees.
@@ -99,7 +111,8 @@ Popover {
         options
     }
 
-    /// Select Escape, an outside press, either (Any), or application-only dismissal.
+    /// Select Escape, an outside press, either (Any), application-only dismissal,
+    /// or Transient for a selector that also closes when focus leaves.
     fn dismissal(self, value: PopoverDismiss): Popover {
         let mut options = self
         options.policy = value
@@ -166,13 +179,19 @@ Popover {
     /// assert_eq(view.children.len(), 2)
     /// ```
     fn show<M>(self, body: Element<M>, dismiss: M): Element<M> {
+        self.show_content(scroll(body), dismiss)
+    }
+
+    // Keep composition inside the window-level panel, but let compound
+    // controls provide a fixed header beside a separately scrollable body.
+    priv fn show_content<M>(self, body: Element<M>, dismiss: M): Element<M> {
         let mut panel = Element<M>
             .new(Kind.Dialog)
             .named("Popover")
             .at(0.0, 0.0)
             .align_children(Align.Stretch)
             .padding(8.0)
-            .child(scroll(body))
+            .child(body)
             .on_dismiss(dismiss)
             .stop_bubbling()
         panel.popover = Option.Some(Shared.new(self))
@@ -198,7 +217,9 @@ Element<M> {
     priv fn same_anchor(&self, before: &Element<M>): bool {
         if let Option.Some(now) = self.popover.clone() {
             if let Option.Some(old) = before.popover.clone() {
-                return old.get().id == now.get().id && old.get().key == now.get().key
+                return old.get().id == now.get().id
+                    && old.get().key == now.get().key
+                    && old.get().local_key == now.get().local_key
             }
             return false
         }
@@ -225,6 +246,9 @@ Tree<M> {
                 scope = i
                 break
             }
+        }
+        if options.local_key {
+            scope = self.nodes[panel].parent.max(scope)
         }
         let bound = self.nodes[panel].popover_anchor
         let id = if bound != 0 { bound } else { options.id }
@@ -267,6 +291,20 @@ Tree<M> {
         self.nodes[panel].popover_anchor = id
         self.nodes[panel].return_focus = id
         let visible = self.nodes[anchor].clip
+        if let Option.Some((x, y)) = self.editor_menu_point(panel) {
+            if visible.width <= 0.0 || visible.height <= 0.0 {
+                return empty
+            }
+            let width = self.nodes[panel].natural_width.min(viewport.width)
+            let opening = Rect.new(viewport.x, viewport.y, width, viewport.height)
+            let height = self.panel_height(panel, opening).min(viewport.height)
+            return Rect.new(
+                x.clamp(viewport.x, viewport.x + viewport.width - width),
+                y.clamp(viewport.y, viewport.y + viewport.height - height),
+                width,
+                height,
+            )
+        }
         let mut rtl = self.nodes[panel].element.rtl
         let mut parent = anchor
         loop {
@@ -306,6 +344,44 @@ Tree<M> {
         modal
     }
 
+    priv fn transient_panel(&self, index: usize): bool {
+        if let Option.Some(options) = self.nodes[index].element.popover.clone() {
+            return options.get().policy == PopoverDismiss.Transient && !self.nodes[index].popover_closed
+        }
+        false
+    }
+
+    // The nearest enclosing modal, not the whole background page, owns the
+    // focus destination when a nested transient panel is left explicitly.
+    priv fn outer_panel_scope(&self, panel: usize): usize {
+        if let Option.Some(scope) = self.editor_menu_scope(panel) {
+            return scope
+        }
+        let mut owner = self.nodes[panel].parent
+        loop {
+            if owner == 0 || self.nodes[owner].modal_surface() {
+                return owner
+            }
+            owner = self.nodes[owner].parent
+        }
+    }
+
+    // Take the owned message once so Tree.focus need not add a Clone bound.
+    // Latch before layout can restore the anchor or recursively resolve focus.
+    priv fn retire_transient(&mut self, panel: usize): Option<M> {
+        if self.editor_menu_scope(panel).is_some() {
+            let _ = self.close_editor_menu(true)
+            return Option.None
+        }
+        if !self.transient_panel(panel) {
+            return Option.None
+        }
+        self.nodes[panel].popover_closed = true
+        let message = self.nodes[panel].element.dismiss_message.take()
+        self.arrange()
+        message
+    }
+
     priv fn restore_panel_focus(&mut self, id: usize) {
         if let Option.Some(index) = self.index_of(id) {
             let clip = self.nodes[index].clip
@@ -316,9 +392,29 @@ Tree<M> {
         }
     }
 
+    // A selector whose anchor disappears cannot keep a stale open model.
+    // Queue at most once without cloning or recursively entering layout.
+    priv fn retire_hidden_transients(&mut self) {
+        if let Option.Some(menu) = self.editor_menu {
+            if self.nodes[menu.root].popover_hidden() {
+                let _ = self.close_editor_menu(true)
+            }
+        }
+        for i in 0..self.popovers.len() {
+            let panel = self.popovers[i]
+            if self.nodes[panel].popover_hidden() && self.transient_panel(panel) {
+                self.nodes[panel].popover_closed = true
+                if let Option.Some(message) = self.nodes[panel].element.dismiss_message.take() {
+                    self.queued.push(message)
+                }
+            }
+        }
+    }
+
     // Layout-only changes (resize, scroll or animation) can hide or re-expose an anchor
     // without going through view reconciliation. Keep modal capture and keyboard scope live.
     priv fn sync_panel_scope(&mut self) {
+        self.retire_hidden_transients()
         let next = self.find_modal()
         let old = self.modal_index
         if next == old {
@@ -345,6 +441,10 @@ Tree<M> {
 
 Tree<M> where M: Clone {
     priv fn dismiss_surface(&mut self, index: usize, outside: bool): Option<M> {
+        if self.editor_menu_scope(index).is_some() {
+            let _ = self.close_editor_menu(true)
+            return Option.None
+        }
         if let Option.Some(settings) = self.nodes[index].element.popover.clone() {
             let policy = settings.get().policy
             if self.nodes[index].popover_closed

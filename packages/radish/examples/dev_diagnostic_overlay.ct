@@ -1,0 +1,50 @@
+// Headless fixture: run this in Dev and again with `carrot run --release`.
+use std.build
+
+use radish.{
+    AccessAction,
+    DevDiagnostic,
+    DevDiagnosticAction,
+    DevDiagnosticError,
+    Input,
+    Key,
+    Kind,
+    Modifiers,
+    Tree,
+    access_action,
+    button,
+    dev_diagnostic_overlay,
+}
+
+fn main() {
+    let result = DevDiagnostic.new(
+        7,
+        "Preview unavailable",
+        "Build a fresh preview from the editor.",
+        "src/preview.ct:12",
+    )
+    if build.profile == Profile.Dev || build.profile == Profile.Test {
+        let report = result.unwrap()
+        let base = button("Keep editing").on_press(DevDiagnosticAction.Dismiss(0)).key("edit")
+        let mut tree = Tree<DevDiagnosticAction>.new(360.0, 240.0)
+        tree.rebuild(dev_diagnostic_overlay(base, Option.Some(&report), 360.0, 240.0, |action| action))
+        let retry = tree.nodes[tree.find_key("dev-diagnostic-retry:7").unwrap()].id
+        let request = access_action(&mut tree, retry, AccessAction.Activate).unwrap()
+        assert_eq(request, DevDiagnosticAction.Retry(report.ticket()))
+        let escape = tree.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())).unwrap()
+        assert_eq(escape, DevDiagnosticAction.Dismiss(report.ticket()))
+        println("Dev diagnostic produced typed retry and dismissal without taking either action.")
+    } else {
+        assert_eq(result.err(), Option.Some(DevDiagnosticError.Disabled))
+        let base = button("Keep editing").on_press(9).key("edit")
+        let view = dev_diagnostic_overlay(base, Option.None, 360.0, 240.0, |_| {
+            panic("A non-development build must not map an overlay action")
+        })
+        assert_eq(view.kind, Kind.Button)
+        assert_eq(view.key_name.as_str(), "edit")
+        assert_eq(view.label.as_str(), "Keep editing")
+        assert_eq(view.message, Option.Some(9))
+        assert(view.children.is_empty())
+        println("Diagnostic entry points are inert in profile {build.profile_name}.")
+    }
+}

@@ -1,6 +1,7 @@
 ---
 import RadishLayout from '../../components/RadishLayout.astro';
 import Code from '../../components/Code.astro';
+import { counterSource } from '../../components/radish/architecture-example';
 const base = import.meta.env.BASE_URL;
 const title = 'Architecture';
 const description = 'How Radish turns Carrot values into a retained layout tree and deterministic pixels.';
@@ -66,26 +67,6 @@ const backends = [
         copy: 'Draws without loading a GPU provider. Ideal for reproducible captures and for isolating a rendering difference.',
     },
 ];
-const counterSource = `use radish.{Element, Tree, button, column, row, text}
-
-enum Msg : Clone { Decrement, Increment }
-
-fn view(count: i64): Element<Msg> {
-    column([
-        text<Msg>("Count: {count}").key("count"),
-        row([
-            button("-").on_press(Msg.Decrement).key("down"),
-            button("+").on_press(Msg.Increment).key("up"),
-        ]).spacing(8.0),
-    ]).padding(16.0)
-}
-
-fn main() {
-    let mut scene = Tree<Msg>.new(320.0, 180.0)
-    scene.rebuild(view(0))
-    scene.layout()
-    assert(scene.find_key("up").is_some())
-}`;
 ---
 
 <RadishLayout {title} {description} page="architecture">
@@ -164,7 +145,7 @@ fn main() {
                 <p class="dui-eyebrow"><span aria-hidden="true"></span> 04 / THE BACKENDS</p>
                 <div class="dui-section-heading">
                     <h2 id="arch-backends-title">Pick the path<br />that fits the job.</h2>
-                    <p>Desktop windows need SDL 3.2 or newer. Headless tests need neither SDL nor a GPU provider.</p>
+                    <p>Desktop windows use what the operating system provides. Headless tests need neither a display nor a GPU provider.</p>
                 </div>
             </header>
             <div class="arch-backend-grid">

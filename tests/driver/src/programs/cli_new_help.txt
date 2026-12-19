@@ -1,13 +1,14 @@
 Create a new package
 
-Usage: carrot new <name> [--lib | --bin]
+Usage: carrot new <name> [--lib | --bin | --radish]
 
 Arguments:
   <name>  The package directory to create
 
 Options:
-      --lib   Create a library: src/lib.ct, which `carrot test` runs and other packages `use`
-      --bin   Create a program: src/main.ct, which `carrot run` runs (the default)
-  -h, --help  Print help
+      --lib     Create a library: src/lib.ct, which `carrot test` runs and other packages `use`
+      --bin     Create a program: src/main.ct, which `carrot run` runs (the default)
+      --radish  Create a Radish desktop starter with a headless test and local assets
+  -h, --help    Print help
 
-Creates <name>/carrot.toml, <name>/src/main.ct (or <name>/src/lib.ct with --lib), and <name>/.gitignore. It refuses a path that already exists.
+Creates <name>/carrot.toml, <name>/src/main.ct (or <name>/src/lib.ct with --lib), and <name>/.gitignore. The Radish template also adds assets and local staging metadata. It refuses a path that already exists.

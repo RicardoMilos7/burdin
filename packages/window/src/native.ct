@@ -1,0 +1,3105 @@
+//! Real OS desktop transport and headless fallback for the window package (#1639).
+priv use std.cstring.CString
+priv use std.env
+priv use std.target.{Os, os}
+
+priv use backend_cocoa.cocoa_keycode_to_keycode
+priv use backend_wayland.wayland_scancode_to_keycode
+priv use backend_win32.win32_key_to_keycode
+priv use backend_x11.x11_keysym_to_keycode
+priv use events.{
+    DragDropEvent,
+    GamepadAxis,
+    GamepadButton,
+    GamepadEvent,
+    GamepadId,
+    ImeEvent,
+    KeyCode,
+    KeyEvent,
+    KeyState,
+    Modifiers,
+    MouseButton,
+    ScrollDelta,
+    TouchEvent,
+    TouchPhase,
+    WindowEvent,
+}
+priv use types.{
+    BackendKind,
+    CursorGrabMode,
+    CursorIcon,
+    FullscreenMode,
+    PhysicalPosition,
+    PhysicalSize,
+    RawDisplayHandle,
+    RawWindowHandle,
+    VideoMode,
+    WindowConfig,
+    WindowError,
+    WindowId,
+}
+priv use window.TargetedEvent
+
+extern "C" {
+    priv fn carrot_window_error(): CPtr<CChar>
+    priv fn carrot_window_x11_text_locale(): i32
+    priv fn carrot_window_supported(backend: i32): i32
+    priv fn carrot_window_open(backend: i32): u64
+    priv fn carrot_window_open_headless(): u64
+    priv fn carrot_window_close(token: u64)
+    priv fn carrot_window_capabilities(token: u64): u32
+    priv fn carrot_window_create(token: u64, title: CPtr<CChar>, values: CPtr<i32>, count: usize): u64
+    priv fn carrot_window_destroy(token: u64, window: u64): i32
+    priv fn carrot_window_metrics(token: u64, window: u64, values: CPtr<f64>): i32
+    priv fn carrot_window_monitor_work_area(token: u64, window: u64, edges: CPtr<i32>, count: usize): i32
+    priv fn carrot_window_appkit_screen_work_area(token: u64, window: u64, edges: CPtr<f64>, count: usize): i32
+    priv fn carrot_window_handles(token: u64, window: u64, values: CPtr<u64>): i32
+    priv fn carrot_window_title(token: u64, window: u64, title: CPtr<CChar>): i32
+    priv fn carrot_window_size(token: u64, window: u64, width: i32, height: i32): i32
+    priv fn carrot_window_visible(token: u64, window: u64, visible: i32): i32
+    priv fn carrot_window_present(token: u64, window: u64, width: i32, height: i32, bytes: CPtr<u8>, length: usize): i32
+    priv fn carrot_window_clipboard_get(
+        token: u64,
+        window: u64,
+        bytes: CPtr<u8>,
+        capacity: usize,
+        written: CPtr<usize>,
+    ): i32
+    priv fn carrot_window_clipboard_set(token: u64, window: u64, text: CPtr<CChar>, length: usize): i32
+    priv fn carrot_window_edit(token: u64, window: u64, active: i32, x: f64, y: f64, width: f64, height: f64): i32
+    priv fn carrot_window_dialog(
+        token: u64,
+        window: u64,
+        request: u32,
+        kind: i32,
+        filters: CPtr<CChar>,
+        length: usize,
+        location: CPtr<CChar>,
+    ): i32
+    priv fn carrot_window_cursor(token: u64, window: u64, icon: i32, visible: i32, grab: i32): i32
+    priv fn carrot_window_manage(token: u64, window: u64, action: i32, a: i32, b: i32): i32
+    priv fn carrot_window_gamepad_rumble_supported(token: u64, window: u64, device: u32): i32
+    priv fn carrot_window_gamepad_rumble(
+        token: u64,
+        window: u64,
+        device: u32,
+        low: u16,
+        high: u16,
+        milliseconds: u32,
+    ): i32
+    priv fn carrot_window_metal(token: u64, window: u64, acquire: i32, layer: CPtr<u64>): i32
+    priv fn carrot_window_poll(token: u64, values: CPtr<i64>, coords: CPtr<f64>, text: CPtr<u8>, capacity: usize): i32
+    priv fn carrot_window_dark(token: u64): i32
+    priv fn carrot_window_geometry(token: u64, window: u64, fields: CPtr<i32>): i32
+    priv fn carrot_window_set_icon(token: u64, window: u64, size: i32, rgba: CPtr<u8>, length: usize): i32
+    priv fn carrot_window_hit_regions(token: u64, window: u64, regions: CPtr<i32>, count: usize): i32
+    priv fn carrot_window_wait(token: u64, timeout_ms: i32): i32
+    priv fn carrot_window_free(bytes: CPtr<u8>)
+    priv fn carrot_window_image_get(token: u64, window: u64, info: CPtr<i32>, length: CPtr<usize>): CPtr<u8>
+    priv fn carrot_window_image_set(
+        token: u64,
+        window: u64,
+        width: i32,
+        height: i32,
+        rgba: CPtr<u8>,
+        rgba_length: usize,
+        png: CPtr<u8>,
+        png_length: usize,
+    ): i32
+    priv fn carrot_window_message(
+        token: u64,
+        window: u64,
+        style: i32,
+        title: CPtr<CChar>,
+        message: CPtr<CChar>,
+    ): i32
+    priv fn carrot_window_tray_show(
+        token: u64,
+        window: u64,
+        tooltip: CPtr<CChar>,
+        width: i32,
+        height: i32,
+        rgba: CPtr<u8>,
+        length: usize,
+    ): i32
+    priv fn carrot_window_tray_icon(
+        token: u64,
+        window: u64,
+        width: i32,
+        height: i32,
+        rgba: CPtr<u8>,
+        length: usize,
+    ): i32
+    priv fn carrot_window_tray_tooltip(token: u64, window: u64, tooltip: CPtr<CChar>): i32
+    priv fn carrot_window_tray_add(
+        token: u64,
+        window: u64,
+        item: u32,
+        label: CPtr<CChar>,
+        command: u32,
+        enabled: i32,
+        checked: i32,
+    ): i32
+    priv fn carrot_window_tray_update(
+        token: u64,
+        window: u64,
+        item: u32,
+        label: CPtr<CChar>,
+        enabled: i32,
+        checked: i32,
+    ): i32
+    priv fn carrot_window_tray_remove(token: u64, window: u64, item: u32): i32
+    priv fn carrot_window_tray_hide(token: u64, window: u64): i32
+    priv fn carrot_window_headless_theme(token: u64, dark: i32): i32
+    priv fn carrot_window_headless_drag(
+        token: u64,
+        window: u64,
+        action: i32,
+        x: f64,
+        y: f64,
+        paths: CPtr<CChar>,
+        length: usize,
+    ): i32
+    priv fn carrot_window_headless_tray(token: u64, window: u64, command: u32): i32
+    priv fn carrot_window_headless_message(
+        token: u64,
+        title: CPtr<CPtr<CChar>>,
+        message: CPtr<CPtr<CChar>>,
+    ): i32
+    priv fn carrot_window_headless_role(token: u64, window: u64, x: f64, y: f64): i32
+}
+
+priv fn native_error(): WindowError {
+    WindowError.BackendError(unsafe { CStr.to_string(carrot_window_error()) })
+}
+priv fn native_checked(result: i32): Result<(), WindowError> {
+    if result == 0 {
+        return Result.Err(native_error())
+    }
+    Result.Ok(())
+}
+priv fn backend_number(backend: BackendKind): i32 {
+    match backend {
+        BackendKind.Win32 => 1,
+        BackendKind.Cocoa => 2,
+        BackendKind.Wayland => 3,
+        BackendKind.X11 => 4,
+        BackendKind.Headless => 0,
+    }
+}
+priv fn native_title(title: str): Result<CString, WindowError> {
+    if title.contains("\0") || title.len() > 1048576 {
+        return Result.Err(WindowError.CreationFailed("title contains NUL or exceeds 1 MiB".to_string()))
+    }
+    Result.Ok(CString.from(title))
+}
+
+/// Live native framebuffer metrics. Sizes are physical pixels. Scale is pixels
+/// per logical layout unit, not a caller-supplied estimate.
+/// The legacy position field is kept as reported, including the placeholder
+/// (0, 0) on Wayland. Use NativeEventLoop.desktop_position to distinguish an
+/// unavailable position from a genuine origin and to know its coordinate space.
+///
+/// ```
+/// use window.{NativeEventLoop, NativeMetrics, WindowId}
+/// fn size(host: &NativeEventLoop, id: WindowId): Result<NativeMetrics> {
+///     Result.Ok(host.metrics(id)?)
+/// }
+/// ```
+struct NativeMetrics : Copy, Clone, Debug {
+    size: PhysicalSize,
+    position: PhysicalPosition,
+    scale: f64,
+    visible: bool,
+    maximized: bool,
+}
+
+/// An integer desktop position as reported by the native backend. These
+/// coordinate spaces are not interchangeable with each other or with physical
+/// client coordinates. Both axes are signed; x increases right and y down.
+enum NativeDesktopPosition : Copy, Clone, Eq, Debug {
+    /// The upper-left of Win32's GetWindowRect in its virtual-screen units.
+    /// It can include invisible resize borders and be DPI-virtualized when the
+    /// per-monitor thread context is unavailable.
+    Win32Frame {
+        x: i32,
+        y: i32,
+    },
+    /// The NSWindow frame's upper-left in whole AppKit points, measured down
+    /// from the first screen's top edge. Existing integer reporting rounds to
+    /// nearest with ties toward positive infinity; these are not Retina pixels.
+    AppKitFramePoints {
+        x: i32,
+        y: i32,
+    },
+    /// The client area's origin translated to this X connection's root window.
+    /// These are X11 root pixels, not window-manager decoration coordinates.
+    X11ClientRootPixels {
+        x: i32,
+        y: i32,
+    },
+}
+
+priv fn native_desktop_position(kind: BackendKind, position: PhysicalPosition): Option<NativeDesktopPosition> {
+    match kind {
+        BackendKind.Win32 => Option.Some(NativeDesktopPosition.Win32Frame { x: position.x, y: position.y }),
+        BackendKind.Cocoa => Option.Some(NativeDesktopPosition.AppKitFramePoints { x: position.x, y: position.y }),
+        BackendKind.X11 => Option.Some(NativeDesktopPosition.X11ClientRootPixels { x: position.x, y: position.y }),
+        BackendKind.Wayland | BackendKind.Headless => Option.None,
+    }
+}
+
+/// The reported usable rectangle of a Win32 monitor, in signed Win32
+/// virtual-screen coordinates. Right and bottom are exclusive. These are not
+/// normalized logical units or a guarantee of physical pixels across DPI modes.
+struct Win32MonitorWorkArea : Copy, Clone, Eq, Debug {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+/// A caller-owned outer frame in the same Win32 screen units and DPI
+/// context as its target work area. Right and bottom are exclusive.
+struct Win32FrameRect : Copy, Clone, Eq, Debug {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+Win32MonitorWorkArea {
+    /// Propose a frame inside this area. Move it as little as possible on
+    /// each axis; only shrink an axis when it is too large to fit. Invalid
+    /// rectangles return None. This is pure geometry, not a window command.
+    ///
+    /// ```
+    /// use window.{Win32FrameRect, Win32MonitorWorkArea}
+    /// let area = Win32MonitorWorkArea { left: -800, top: 0, right: 0, bottom: 600 }
+    /// let saved = Win32FrameRect { left: -850, top: 200, right: -650, bottom: 400 }
+    /// let fitted = area.fit_frame(saved).unwrap()
+    /// assert_eq((fitted.left, fitted.top, fitted.right, fitted.bottom), (-800, 200, -600, 400))
+    /// ```
+    fn fit_frame(&self, frame: Win32FrameRect): Option<Win32FrameRect> {
+        // i32 edges and the difference of any two such edges are exact in f64.
+        let x =
+            fit_native_frame_axis(self.left as f64, self.right as f64, frame.left as f64, frame.right as f64)
+            orelse return Option.None
+        let y =
+            fit_native_frame_axis(self.top as f64, self.bottom as f64, frame.top as f64, frame.bottom as f64)
+            orelse return Option.None
+        Option.Some(Win32FrameRect { left: x.0 as i32, top: y.0 as i32, right: x.1 as i32, bottom: y.1 as i32 })
+    }
+}
+
+priv fn native_monitor_work_area(status: i32, edges: &[i32; 4]): Result<Option<Win32MonitorWorkArea>, WindowError> {
+    match status {
+        1 => {
+            if edges[0] >= edges[2] || edges[1] >= edges[3] {
+                return Result.Err(WindowError.BackendError("Invalid native monitor work-area edges".to_string()))
+            }
+            Result.Ok(
+                Option.Some(Win32MonitorWorkArea { left: edges[0], top: edges[1], right: edges[2], bottom: edges[3] }),
+            )
+        }
+        0 => Result.Ok(Option.None),
+        -1 => Result.Err(native_error()),
+        -2 => Result.Err(
+            WindowError.UnsupportedPlatform("Native monitor work area is only available on Win32".to_string()),
+        ),
+        _ => Result.Err(WindowError.BackendError("Unknown native monitor work-area result".to_string())),
+    }
+}
+
+/// The reported visible frame of an AppKit screen in signed, fractional
+/// desktop points. X increases right, and Y increases down from the first
+/// screen's top edge. Right and bottom are exclusive; these are not pixels.
+struct AppKitScreenWorkArea : Copy, Clone, Eq, Debug {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+/// A caller-owned outer frame in AppKit points, with Y increasing down
+/// from the first screen's top edge. Right and bottom are exclusive.
+struct AppKitFrameRect : Copy, Clone, Eq, Debug {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+AppKitScreenWorkArea {
+    /// Propose a fitted frame without integer rounding or backing-scale
+    /// conversion. Invalid or unrepresentable geometry returns None.
+    /// No window, display or system settings are changed.
+    fn fit_frame(&self, frame: AppKitFrameRect): Option<AppKitFrameRect> {
+        let x = fit_native_frame_axis(self.left, self.right, frame.left, frame.right) orelse return Option.None
+        let y = fit_native_frame_axis(self.top, self.bottom, frame.top, frame.bottom) orelse return Option.None
+        Option.Some(AppKitFrameRect { left: x.0, top: y.0, right: x.1, bottom: y.1 })
+    }
+}
+
+priv fn fit_native_frame_axis(low: f64, high: f64, start: f64, end: f64): Option<(f64, f64)> {
+    let room = high - low
+    let span = end - start
+    if !room.is_finite() || !span.is_finite() || room <= 0.0 || span <= 0.0 {
+        return Option.None
+    }
+    if start >= low && end <= high {
+        return Option.Some((start, end))
+    }
+    if span >= room {
+        return Option.Some((low, high))
+    }
+    let (a, b) = if start < low { (low, low + span) } else { (high - span, high) }
+    if !a.is_finite() || !b.is_finite() || a >= b {
+        return Option.None
+    }
+    // Keep even fractionally rounded edges within the chosen work area.
+    Option.Some((a.max(low), b.min(high)))
+}
+
+priv fn native_appkit_screen_work_area(
+    status: i32,
+    edges: &[f64; 4],
+): Result<Option<AppKitScreenWorkArea>, WindowError> {
+    match status {
+        1 => {
+            if !edges[0].is_finite()
+                || !edges[1].is_finite()
+                || !edges[2].is_finite()
+                || !edges[3].is_finite()
+                || edges[0] >= edges[2]
+                || edges[1] >= edges[3] {
+                return Result.Err(WindowError.BackendError("Invalid native AppKit work-area edges".to_string()))
+            }
+            Result.Ok(
+                Option.Some(AppKitScreenWorkArea { left: edges[0], top: edges[1], right: edges[2], bottom: edges[3] }),
+            )
+        }
+        0 => Result.Ok(Option.None),
+        -1 => Result.Err(native_error()),
+        -2 => Result.Err(
+            WindowError.UnsupportedPlatform("Native screen work area is only available on AppKit".to_string()),
+        ),
+        _ => Result.Err(WindowError.BackendError("Unknown native AppKit work-area result".to_string())),
+    }
+}
+
+/// Result of a software frame attempt with a native transport. Submission
+/// is not proof of compositor display; a deferred frame can be retried.
+///
+/// ```
+/// use window.NativePresent
+/// assert(NativePresent.Submitted != NativePresent.Deferred)
+/// ```
+enum NativePresent : Copy, Clone, Eq, Debug {
+    Submitted,
+    Deferred,
+}
+
+priv struct NativeDrop {
+    id: u64,
+    paths: List<String>,
+    bytes: usize,
+    partial: String,
+    rejected: bool,
+}
+
+priv struct NativeTextFragment {
+    id: u64,
+    kind: i64,
+    text: String,
+    rejected: bool,
+}
+
+priv fn native_window_config(kind: BackendKind, config: &WindowConfig): Result<[i32; 9], WindowError> {
+    if !(
+        config.size.width > 0.0
+            && config.size.width <= 32768.0
+            && config.size.height > 0.0
+            && config.size.height <= 32768.0
+    ) {
+        return Result.Err(
+            WindowError.CreationFailed("native window dimensions must be finite and in 1..32768".to_string()),
+        )
+    }
+    if config.transparent
+        || (config.fullscreen != FullscreenMode.None && config.fullscreen != FullscreenMode.Borderless)
+        || config.scale_factor != 1.0 {
+        return Result.Err(
+            WindowError.UnsupportedPlatform(
+                "native initial exclusive fullscreen, transparency and forced scale are not implemented yet".to_string(),
+            ),
+        )
+    }
+    if config.maximized && !config.resizable {
+        return Result.Err(
+            WindowError.UnsupportedPlatform("initial native maximization requires a resizable window".to_string()),
+        )
+    }
+    if config.always_on_top && kind == BackendKind.Wayland {
+        return Result.Err(
+            WindowError.UnsupportedPlatform("Wayland xdg-shell has no always-on-top request".to_string()),
+        )
+    }
+    if config.fullscreen == FullscreenMode.Borderless {
+        if config.maximized {
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "initial native fullscreen and maximization are mutually exclusive".to_string(),
+                ),
+            )
+        }
+        if kind == BackendKind.Cocoa && !(config.decorations && config.resizable) {
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "initial AppKit fullscreen requires a titled, resizable window".to_string(),
+                ),
+            )
+        }
+    }
+    let mut values: [i32; 9] = [0; 9]
+    values[0] = (config.size.width + 0.5) as i32
+    values[1] = (config.size.height + 0.5) as i32
+    if let Option.Some(minimum) = config.min_size {
+        if !(minimum.width > 0.0 && minimum.width <= 32768.0 && minimum.height > 0.0 && minimum.height <= 32768.0) {
+            return Result.Err(WindowError.CreationFailed("invalid native minimum size".to_string()))
+        }
+        values[2] = (minimum.width + 0.5) as i32
+        values[3] = (minimum.height + 0.5) as i32
+    }
+    if let Option.Some(maximum) = config.max_size {
+        if !(maximum.width > 0.0 && maximum.width <= 32768.0 && maximum.height > 0.0 && maximum.height <= 32768.0) {
+            return Result.Err(WindowError.CreationFailed("invalid native maximum size".to_string()))
+        }
+        values[4] = (maximum.width + 0.5) as i32
+        values[5] = (maximum.height + 0.5) as i32
+    }
+    if config.maximized {
+        values[8] = values[8] | 16
+    }
+    if config.always_on_top {
+        values[8] = values[8] | 32
+    }
+    if config.fullscreen == FullscreenMode.Borderless {
+        values[8] = values[8] | 64
+    }
+    if config.visible {
+        values[8] = values[8] | 1
+    }
+    if config.resizable {
+        values[8] = values[8] | 2
+    }
+    if config.decorations {
+        values[8] = values[8] | 4
+    }
+    if let Option.Some(position) = config.position {
+        if !(
+            position.x >= -2147483648.0
+                && position.x <= 2147483647.0
+                && position.y >= -2147483648.0
+                && position.y <= 2147483647.0
+        ) {
+            return Result.Err(WindowError.CreationFailed("invalid native window position".to_string()))
+        }
+        values[6] = position.x as i32
+        values[7] = position.y as i32
+        values[8] = values[8] | 8
+    }
+    Result.Ok(values)
+}
+
+/// Owns opt-in OS windows. Create, pump and drop it on the process
+/// main thread. This is the staged #1639 migration, not full backend parity.
+/// GPU surfaces must drop before their window or this owner. Native handles
+/// borrow these resources and never refer to synthetic EventLoop IDs.
+///
+/// ```
+/// use window.{BackendKind, NativeEventLoop}
+/// // Deterministic/headless apps keep using EventLoop.headless().
+/// assert(!NativeEventLoop.supported(BackendKind.Headless))
+/// ```
+struct NativeEventLoop {
+    priv token: u64,
+    // Raw pointers are neither Send nor Sync: this owner cannot cross threads.
+    priv thread_affine: CPtr<u8>,
+    priv kind: BackendKind,
+    priv drops: List<NativeDrop>,
+    priv text_fragments: List<NativeTextFragment>,
+    priv text_bytes: usize,
+    priv dialogs: List<NativePendingDialog>,
+    priv answers: List<NativeDialogAnswer>,
+    priv selections: List<NativeFileSelectionAnswer>,
+}
+
+NativeEventLoop {
+    /// Whether this compiler includes an implementation for the requested OS
+    /// transport. This does not open a display or prove a session is available.
+    ///
+    /// ```
+    /// use window.{BackendKind, NativeEventLoop}
+    /// assert(!NativeEventLoop.supported(BackendKind.Headless))
+    /// ```
+    fn supported(backend: BackendKind): bool {
+        unsafe { carrot_window_supported(backend_number(backend)) != 0 }
+    }
+
+    /// Open an explicit native transport. Failure is reported, not silently
+    /// replaced with synthetic handles or another backend.
+    ///
+    /// ```
+    /// use window.{BackendKind, NativeEventLoop}
+    /// assert(NativeEventLoop.open(BackendKind.Headless).is_err())
+    /// ```
+    fn open(backend: BackendKind): Result<NativeEventLoop, WindowError> {
+        if !NativeEventLoop.supported(backend) {
+            return Result.Err(
+                WindowError.UnsupportedPlatform("native transport is not implemented for this backend".to_string()),
+            )
+        }
+        let token = unsafe { carrot_window_open(backend_number(backend)) }
+        if token == 0 {
+            return Result.Err(native_error())
+        }
+        Result.Ok(
+            NativeEventLoop {
+                token: token,
+                thread_affine: unsafe { 0 as CPtr<u8> },
+                kind: backend,
+                drops: List<NativeDrop>.new(),
+                text_fragments: List<NativeTextFragment>.new(),
+                text_bytes: 0,
+                dialogs: List<NativePendingDialog>.new(),
+                answers: List<NativeDialogAnswer>.new(),
+                selections: List<NativeFileSelectionAnswer>.new(),
+            },
+        )
+    }
+
+    /// Open a deterministic in-memory headless transport for tests and CI.
+    ///
+    /// ```
+    /// use window.{BackendKind, NativeEventLoop}
+    /// let host = NativeEventLoop.open_headless().unwrap()
+    /// assert_eq(host.backend(), BackendKind.Headless)
+    /// ```
+    fn open_headless(): Result<NativeEventLoop, WindowError> {
+        let token = unsafe { carrot_window_open_headless() }
+        if token == 0 {
+            return Result.Err(native_error())
+        }
+        Result.Ok(
+            NativeEventLoop {
+                token: token,
+                thread_affine: unsafe { 0 as CPtr<u8> },
+                kind: BackendKind.Headless,
+                drops: List<NativeDrop>.new(),
+                text_fragments: List<NativeTextFragment>.new(),
+                text_bytes: 0,
+                dialogs: List<NativePendingDialog>.new(),
+                answers: List<NativeDialogAnswer>.new(),
+                selections: List<NativeFileSelectionAnswer>.new(),
+            },
+        )
+    }
+
+    /// Detect the preferred native desktop backend for the current session.
+    /// Honors `CARROT_WINDOW_BACKEND` (`wayland`, `x11`, `win32`, `cocoa`, `headless`).
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// let _ = NativeEventLoop.detect_backend()
+    /// ```
+    fn detect_backend(): BackendKind {
+        if let Option.Some(override_val) = env.get("CARROT_WINDOW_BACKEND") {
+            match override_val.as_str() {
+                "wayland" => return BackendKind.Wayland,
+                "x11" => return BackendKind.X11,
+                "win32" | "windows" => return BackendKind.Win32,
+                "cocoa" | "macos" => return BackendKind.Cocoa,
+                "headless" => return BackendKind.Headless,
+                _ => (),
+            }
+        }
+        if os == Os.Windows {
+            return BackendKind.Win32
+        }
+        if os == Os.MacOs {
+            return BackendKind.Cocoa
+        }
+        if os == Os.Linux {
+            if let Option.Some(wl) = env.get("WAYLAND_DISPLAY") {
+                if !wl.is_empty() {
+                    return BackendKind.Wayland
+                }
+            }
+            if let Option.Some(x11) = env.get("DISPLAY") {
+                if !x11.is_empty() {
+                    return BackendKind.X11
+                }
+            }
+        }
+        BackendKind.Headless
+    }
+
+    /// Open the detected desktop backend, falling back from Wayland to X11 on Linux
+    /// when `DISPLAY` is available and no explicit override was set. Opens headless
+    /// when `CARROT_WINDOW_BACKEND=headless` is set.
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// fn launch(): Result<NativeEventLoop, window.WindowError> {
+    ///     NativeEventLoop.open_auto()
+    /// }
+    /// ```
+    fn open_auto(): Result<NativeEventLoop, WindowError> {
+        let detected = NativeEventLoop.detect_backend()
+        if detected == BackendKind.Headless {
+            if let Option.Some(override_val) = env.get("CARROT_WINDOW_BACKEND") {
+                if override_val.as_str() == "headless" || override_val.as_str() == "dummy" {
+                    return NativeEventLoop.open_headless()
+                }
+            }
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "No desktop display found (set WAYLAND_DISPLAY, DISPLAY, or CARROT_WINDOW_BACKEND=headless)".to_string(),
+                ),
+            )
+        }
+        match NativeEventLoop.open(detected) {
+            Result.Ok(host) => Result.Ok(host),
+            Result.Err(err) => {
+                if detected == BackendKind.Wayland && env.get("CARROT_WINDOW_BACKEND").is_none() {
+                    if let Option.Some(x11) = env.get("DISPLAY") {
+                        if !x11.is_empty() {
+                            return NativeEventLoop.open(BackendKind.X11)
+                        }
+                    }
+                }
+                Result.Err(err)
+            }
+        }
+    }
+
+    /// Query whether the OS desktop prefers a dark color scheme.
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// let host = NativeEventLoop.open_headless().unwrap()
+    /// assert(!host.dark_mode())
+    /// ```
+    fn dark_mode(&self): bool {
+        unsafe { carrot_window_dark(self.token) == 1 }
+    }
+
+    /// Query observed geometry `(x, y, width, height, flags)` for a live window.
+    /// Flags use `1=position, 2=minimized, 4=maximized, 8=fullscreen, 16=topmost, 32=decorated`.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Geo", 320.0, 240.0)).unwrap()
+    /// let (_, _, w, h, _) = host.geometry(id).unwrap()
+    /// assert_eq(w, 320)
+    /// assert_eq(h, 240)
+    /// ```
+    fn geometry(&self, window: WindowId): Result<(i32, i32, i32, i32, u32), WindowError> {
+        let mut fields: [i32; 5] = [0; 5]
+        native_checked(unsafe { carrot_window_geometry(self.token, window.as_u64(), &mut fields[0] as CPtr<i32>) })?
+        Result.Ok((fields[0], fields[1], fields[2], fields[3], fields[4] as u32))
+    }
+
+    /// Set a runtime minimum client size in logical pixels (`0, 0` clears).
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Min", 320.0, 240.0)).unwrap()
+    /// host.set_min_size(id, 200, 150).unwrap()
+    /// ```
+    fn set_min_size(&mut self, window: WindowId, width: i32, height: i32): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, window.as_u64(), 8, width, height) })
+    }
+
+    /// Set a runtime maximum client size in logical pixels (`0, 0` clears).
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Max", 320.0, 240.0)).unwrap()
+    /// host.set_max_size(id, 1280, 960).unwrap()
+    /// ```
+    fn set_max_size(&mut self, window: WindowId, width: i32, height: i32): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, window.as_u64(), 9, width, height) })
+    }
+
+    /// Request restoration from minimized, maximized, or fullscreen state.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Restore", 320.0, 240.0)).unwrap()
+    /// host.restore_window(id).unwrap()
+    /// ```
+    fn restore_window(&mut self, window: WindowId): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, window.as_u64(), 10, 0, 0) })
+    }
+
+    /// Toggle native window decorations at runtime where supported.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Deco", 320.0, 240.0)).unwrap()
+    /// host.set_decorations(id, false).unwrap()
+    /// ```
+    fn set_decorations(&mut self, window: WindowId, decorated: bool): Result<(), WindowError> {
+        let flag: i32 = if decorated { 1 } else { 0 }
+        native_checked(unsafe { carrot_window_manage(self.token, window.as_u64(), 11, flag, 0) })
+    }
+
+    /// Set a square RGBA window icon where supported by the desktop.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Icon", 320.0, 240.0)).unwrap()
+    /// let px: [u8; 4] = [255, 128, 0, 255]
+    /// host.set_icon(id, 1, px[0..4]).unwrap()
+    /// ```
+    fn set_icon(&mut self, window: WindowId, size: i32, rgba: [u8]): Result<(), WindowError> {
+        if rgba.is_empty() {
+            return Result.Err(WindowError.BackendError("Window icon RGBA buffer cannot be empty".to_string()))
+        }
+        let res = unsafe { carrot_window_set_icon(self.token, window.as_u64(), size, &rgba[0] as CPtr<u8>, rgba.len()) }
+        if res == -1 {
+            return Result.Err(
+                WindowError.UnsupportedPlatform("Window icon is not supported on this backend".to_string()),
+            )
+        }
+        native_checked(res)
+    }
+
+    /// Replace a window's hit-test regions (`[x, y, w, h, role, ...]`), in the
+    /// window's client units. Role 0 is an ordinary client area, 1 moves the
+    /// window, and 2 to 9 resize it from the NW, N, NE, E, SE, S, SW and W
+    /// edges. The first region that contains the pointer wins. At most 16
+    /// regions are accepted, and an empty slice removes them all. A double click
+    /// on a move region does what it does on the system's title bar.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Hit", 320.0, 240.0)).unwrap()
+    /// let regions: [i32; 5] = [0, 0, 320, 32, 1]
+    /// host.set_hit_regions(id, regions[0..5]).unwrap()
+    /// ```
+    fn set_hit_regions(&mut self, window: WindowId, regions: [i32]): Result<(), WindowError> {
+        if regions.len() % 5 != 0 {
+            return Result.Err(WindowError.BackendError("Hit regions must be multiples of 5 i32 values".to_string()))
+        }
+        let count = regions.len() / 5
+        let res = unsafe {
+            let ptr = if count == 0 { 0 as CPtr<i32> } else { &regions[0] as CPtr<i32> }
+            carrot_window_hit_regions(self.token, window.as_u64(), ptr, count)
+        }
+        if res == -1 {
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "Custom hit-test regions are not supported on this backend".to_string(),
+                ),
+            )
+        }
+        native_checked(res)
+    }
+
+    /// Wait up to `timeout_ms` milliseconds for OS events to arrive before polling.
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let _ = host.wait_events(0)
+    /// ```
+    fn wait_events(&mut self, timeout_ms: i32): bool {
+        unsafe { carrot_window_wait(self.token, timeout_ms) > 0 }
+    }
+
+    /// The explicitly selected backend.
+    ///
+    /// ```
+    /// use window.{BackendKind, NativeEventLoop}
+    /// fn selected(host: &NativeEventLoop): BackendKind {
+    ///     host.backend()
+    /// }
+    /// ```
+    fn backend(&self): BackendKind {
+        self.kind
+    }
+
+    /// Implemented transport capabilities: lifecycle=1, handles=2, software=4,
+    /// pointer=8, keyboard=16, committed text=32, preedit=64, live HiDPI=128,
+    /// clipboard=256, dialogs=512, file drops=1024, cursor=2048, window controls=4096, tray=32768,
+    /// image clipboard=65536, message boxes=131072, drag position=262144, theme changes=524288,
+    /// hit regions=1048576. Missing bits mean missing
+    /// implementation, not a successful no-op. They are not platform test claims.
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// fn can_blit(host: &NativeEventLoop): bool {
+    ///     (host.capabilities() & 4) != 0
+    /// }
+    /// ```
+    fn capabilities(&self): u32 {
+        unsafe { carrot_window_capabilities(self.token) }
+    }
+
+    /// Probe haptics for a controller reported to this focused native window.
+    /// No motor runs as a result of this call. Only Win32 XInput 1.4 currently
+    /// reports support; absent devices or unsupported transports return false.
+    ///
+    /// ```
+    /// use window.{GamepadId, NativeEventLoop, WindowId}
+    /// fn has_haptics(host: &NativeEventLoop, id: WindowId, pad: GamepadId): Result<bool> {
+    ///     Result.Ok(host.gamepad_rumble_supported(id, pad)?)
+    /// }
+    /// ```
+    fn gamepad_rumble_supported(&self, id: WindowId, pad: GamepadId): Result<bool, WindowError> {
+        let result = unsafe { carrot_window_gamepad_rumble_supported(self.token, id.as_u64(), pad.raw) }
+        if result < 0 {
+            return Result.Err(native_error())
+        }
+        Result.Ok(result != 0)
+    }
+
+    /// Explicitly play or replace a short Win32 controller pulse. `low` and
+    /// `high` are the low/high frequency motor levels (0..65535). A nonzero
+    /// pulse must run for 1..2000 milliseconds; `(0, 0, 0)` stops it early.
+    /// Use only a pad from the receiving window's current gamepad route.
+    /// An accepted command is not proof of physical feedback. Focus loss,
+    /// disconnect and native teardown send a stop command; expiry does not wait
+    /// for the application event queue. No input event implicitly starts it.
+    ///
+    /// ```
+    /// use window.{GamepadId, NativeEventLoop, WindowId}
+    /// fn pulse(host: &NativeEventLoop, id: WindowId, pad: GamepadId): Result<()> {
+    ///     Result.Ok(host.rumble_gamepad(id, pad, 12000, 7000, 100)?)
+    /// }
+    /// ```
+    fn rumble_gamepad(&self, id: WindowId, pad: GamepadId, low: u16, high: u16, milliseconds: u32): Result<
+        (),
+        WindowError,
+    > {
+        let result = unsafe { carrot_window_gamepad_rumble(self.token, id.as_u64(), pad.raw, low, high, milliseconds) }
+        if result == 0 {
+            return Result.Err(
+                WindowError.UnsupportedPlatform(
+                    "Gamepad rumble is unavailable for this controller or backend".to_string(),
+                ),
+            )
+        }
+        if result < 0 {
+            return Result.Err(native_error())
+        }
+        Result.Ok(())
+    }
+
+    /// Create a real window. Initial geometry and limits use logical units.
+    /// Unsupported configuration fails explicitly; no silent synthetic
+    /// fullscreen, transparency or user-forced DPI state is created.
+    /// Initial maximization requires resizable=true. Initial topmost is available
+    /// on Win32, AppKit and supported X11 window managers, not Wayland xdg-shell.
+    /// State requests are prepared before first show; metrics report native state,
+    /// not a guarantee that a window manager honored the request.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig, WindowId}
+    /// fn create(host: &mut NativeEventLoop): Result<WindowId> {
+    ///     Result.Ok(host.create_window(WindowConfig.new("Native Carrot", 640.0, 480.0))?)
+    /// }
+    /// ```
+    fn create_window(&mut self, config: WindowConfig): Result<WindowId, WindowError> {
+        let values = native_window_config(self.kind, &config)?
+        let title = native_title(config.title.as_str())?
+        let id = unsafe { carrot_window_create(self.token, title.as_ptr(), (&values[0]) as CPtr<i32>, values.len()) }
+        if id == 0 {
+            return Result.Err(native_error())
+        }
+        Result.Ok(WindowId.new(id))
+    }
+
+    /// Query the current native client area rather than cached resize events.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, NativeMetrics, WindowId}
+    /// fn metrics(host: &NativeEventLoop, id: WindowId): Result<NativeMetrics> {
+    ///     Result.Ok(host.metrics(id)?)
+    /// }
+    /// ```
+    fn metrics(&self, id: WindowId): Result<NativeMetrics, WindowError> {
+        let mut values: [f64; 7] = [0.0; 7]
+        native_checked(unsafe { carrot_window_metrics(self.token, id.as_u64(), (&mut values[0]) as CPtr<f64>) })?
+        Result.Ok(
+            NativeMetrics {
+                size: PhysicalSize.new(values[0] as u32, values[1] as u32),
+                position: PhysicalPosition.new(values[2] as i32, values[3] as i32),
+                scale: values[4],
+                visible: values[5] != 0.0,
+                maximized: values[6] != 0.0,
+            },
+        )
+    }
+
+    /// Query the live window's reported global position. A valid Wayland
+    /// window returns None; query failures, stale or foreign IDs still fail.
+    /// A real reported (0, 0) is Some, not a placeholder. This does not move
+    /// the window or guarantee that requested placement was honored.
+    ///
+    /// ```
+    /// use window.{NativeDesktopPosition, NativeEventLoop, WindowId}
+    /// fn where_is_it(host: &NativeEventLoop, id: WindowId): Result<Option<NativeDesktopPosition>> {
+    ///     Result.Ok(host.desktop_position(id)?)
+    /// }
+    /// ```
+    fn desktop_position(&self, id: WindowId): Result<Option<NativeDesktopPosition>, WindowError> {
+        // Validate ownership and liveness even when the backend has no global
+        // position. Do not return None from a backend-only early exit.
+        let live = self.metrics(id)?
+        Result.Ok(native_desktop_position(self.kind, live.position))
+    }
+
+    /// Report the usable rectangle of the Win32 monitor with the largest
+    /// intersection with this shown, nonminimized window. No intersection,
+    /// hidden, or minimized returns None. Other backends return
+    /// WindowError.UnsupportedPlatform, and stale handles or failed native
+    /// queries return errors. This does not move the window or expose a handle.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, Win32MonitorWorkArea, WindowId}
+    /// fn work_area(host: &NativeEventLoop, id: WindowId): Result<Option<Win32MonitorWorkArea>> {
+    ///     Result.Ok(host.monitor_work_area(id)?)
+    /// }
+    /// ```
+    fn monitor_work_area(&self, id: WindowId): Result<Option<Win32MonitorWorkArea>, WindowError> {
+        let mut edges: [i32; 4] = [0; 4]
+        let status = unsafe {
+            carrot_window_monitor_work_area(self.token, id.as_u64(), (&mut edges[0]) as CPtr<i32>, edges.len())
+        }
+        native_monitor_work_area(status, &edges)
+    }
+
+    /// Report the current visible frame of the AppKit screen containing most
+    /// of the owned window. Hidden, minimized, or offscreen windows return
+    /// None. Other backends return UnsupportedPlatform and stale handles or
+    /// failed queries return errors. This does not move or reveal a window.
+    ///
+    /// ```
+    /// use window.{AppKitScreenWorkArea, NativeEventLoop, WindowId}
+    /// fn screen_area(host: &NativeEventLoop, id: WindowId): Result<Option<AppKitScreenWorkArea>> {
+    ///     Result.Ok(host.appkit_screen_work_area(id)?)
+    /// }
+    /// ```
+    fn appkit_screen_work_area(&self, id: WindowId): Result<Option<AppKitScreenWorkArea>, WindowError> {
+        let mut edges: [f64; 4] = [0.0; 4]
+        let status = unsafe {
+            carrot_window_appkit_screen_work_area(self.token, id.as_u64(), (&mut edges[0]) as CPtr<f64>, edges.len())
+        }
+        native_appkit_screen_work_area(status, &edges)
+    }
+
+    // Each supported native backend has two indispensable handles in the
+    // bridge record. Optional values such as an X11 visual ID stay optional.
+    priv fn live_handle_values(&self, id: WindowId): Result<[u64; 4], WindowError> {
+        let mut values: [u64; 4] = [0; 4]
+        native_checked(unsafe { carrot_window_handles(self.token, id.as_u64(), (&mut values[0]) as CPtr<u64>) })?
+        validate_live_handles(self.kind, &values)?
+        Result.Ok(values)
+    }
+
+    /// Borrow real OS surface handles. They become invalid when the window or
+    /// event loop closes. Raw handles are for unsafe platform/GPU interop only.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, RawWindowHandle, WindowId}
+    /// fn handle(host: &NativeEventLoop, id: WindowId): Result<RawWindowHandle> {
+    ///     Result.Ok(host.raw_window_handle(id)?)
+    /// }
+    /// ```
+    fn raw_window_handle(&self, id: WindowId): Result<RawWindowHandle, WindowError> {
+        let values = self.live_handle_values(id)?
+        Result.Ok(
+            match self.kind {
+                BackendKind.Win32 => RawWindowHandle.Win32 { hwnd: values[0], hinstance: values[1] },
+                BackendKind.Cocoa => RawWindowHandle.AppKit { ns_window: values[0], ns_view: values[1] },
+                BackendKind.Wayland => RawWindowHandle.Wayland { display: values[0], surface: values[1] },
+                BackendKind.X11 => RawWindowHandle.Xlib { display: values[0], window: values[1], visual_id: values[2] },
+                BackendKind.Headless => return Result.Err(WindowError.InvalidHandle),
+            },
+        )
+    }
+
+    /// Borrow the corresponding live OS display connection.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, RawDisplayHandle, WindowId}
+    /// fn handle(host: &NativeEventLoop, id: WindowId): Result<RawDisplayHandle> {
+    ///     Result.Ok(host.raw_display_handle(id)?)
+    /// }
+    /// ```
+    fn raw_display_handle(&self, id: WindowId): Result<RawDisplayHandle, WindowError> {
+        let values = self.live_handle_values(id)?
+        Result.Ok(
+            match self.kind {
+                BackendKind.Win32 => RawDisplayHandle.Windows,
+                BackendKind.Cocoa => RawDisplayHandle.AppKit,
+                BackendKind.Wayland => RawDisplayHandle.Wayland { display: values[0] },
+                BackendKind.X11 => RawDisplayHandle.Xlib { display: values[0], screen: values[3] as i32 },
+                BackendKind.Headless => return Result.Err(WindowError.InvalidHandle),
+            },
+        )
+    }
+
+    /// Change a live window title. NUL and over-1-MiB titles are rejected.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn rename(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_title(id, "Native Carrot")?)
+    /// }
+    /// ```
+    fn set_title(&self, id: WindowId, title: str): Result<(), WindowError> {
+        let name = native_title(title)?
+        native_checked(unsafe { carrot_window_title(self.token, id.as_u64(), name.as_ptr()) })
+    }
+
+    /// Request a physical client size; the backend applies the window's limits.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, PhysicalSize, WindowId}
+    /// fn resize(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_inner_size(id, PhysicalSize.new(640, 480))?)
+    /// }
+    /// ```
+    fn set_inner_size(&self, id: WindowId, size: PhysicalSize): Result<(), WindowError> {
+        if size.width == 0 || size.height == 0 || size.width > 32768 || size.height > 32768 {
+            return Result.Err(WindowError.BackendError("native extent is outside 1..32768".to_string()))
+        }
+        native_checked(unsafe { carrot_window_size(self.token, id.as_u64(), size.width as i32, size.height as i32) })
+    }
+
+    /// Show or hide a real window without destroying its resource ID.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn hide(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_visible(id, false)?)
+    /// }
+    /// ```
+    fn set_visible(&self, id: WindowId, visible: bool): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_visible(self.token, id.as_u64(), if visible { 1 } else { 0 }) })
+    }
+
+    /// Blit exact-size straight-alpha RGBA8 to an opaque native window. Alpha
+    /// composites over black. Reject stale extents, malformed lengths and frames
+    /// over 256 MiB instead of accessing caller memory out of bounds.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, PhysicalSize, WindowId}
+    /// fn paint(host: &NativeEventLoop, id: WindowId, size: PhysicalSize, rgba: [u8]): Result<()> {
+    ///     Result.Ok(host.present_rgba(id, size, rgba)?)
+    /// }
+    /// ```
+    fn present_rgba(&self, id: WindowId, size: PhysicalSize, rgba: [u8]): Result<(), WindowError> {
+        if self.try_present_rgba(id, size, rgba)? == NativePresent.Deferred {
+            return Result.Err(
+                WindowError.BackendError("native software frame deferred; retry after polling".to_string()),
+            )
+        }
+        Result.Ok(())
+    }
+
+    /// Try exactly one software frame. The compositor may not be configured
+    /// yet or may still own all of its software buffers.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, NativePresent, PhysicalSize, WindowId}
+    /// fn submit(host: &NativeEventLoop, id: WindowId, size: PhysicalSize, pixels: [u8]): Result<NativePresent> {
+    ///     Result.Ok(host.try_present_rgba(id, size, pixels)?)
+    /// }
+    /// ```
+    fn try_present_rgba(&self, id: WindowId, size: PhysicalSize, rgba: [u8]): Result<NativePresent, WindowError> {
+        let bytes = (size.width as u64) * (size.height as u64) * 4
+        if size.width == 0
+            || size.height == 0
+            || size.width > 32768
+            || size.height > 32768
+            || bytes > 268435456
+            || bytes != rgba.len() as u64 {
+            return Result.Err(WindowError.BackendError("native RGBA extent or length is invalid".to_string()))
+        }
+        let result = unsafe {
+            carrot_window_present(
+                self.token,
+                id.as_u64(),
+                size.width as i32,
+                size.height as i32,
+                (&rgba[0]) as CPtr<u8>,
+                rgba.len(),
+            )
+        }
+        match result {
+            1 => Result.Ok(NativePresent.Submitted),
+            2 => Result.Ok(NativePresent.Deferred),
+            _ => Result.Err(native_error()),
+        }
+    }
+
+    /// Retire a window and discard its queued input/drop payloads. Drop every
+    /// GPU surface borrowing it before calling this method.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn close(host: &mut NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.close_window(id)?)
+    /// }
+    /// ```
+    fn close_window(&mut self, id: WindowId): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_destroy(self.token, id.as_u64()) })?
+        self.remove_drop(id.as_u64())
+        self.remove_text(id.as_u64())
+        self.remove_dialogs(id.as_u64())
+        Result.Ok(())
+    }
+
+    priv fn remove_text(&mut self, id: u64) {
+        let mut i: usize = 0
+        while i < self.text_fragments.len() {
+            if self.text_fragments[i].id == id {
+                let part = self.text_fragments.remove(i)
+                self.text_bytes -= part.text.len()
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    priv fn clear_text(&mut self) {
+        self.text_fragments.clear()
+        self.text_bytes = 0
+    }
+
+    priv fn decode_text(&mut self, id: u64, kind: i64, continuation: i64, text: String): Result<
+        Option<String>,
+        WindowError,
+    > {
+        if continuation < 0 || continuation > 1 {
+            self.remove_text(id)
+            return Result.Err(WindowError.BackendError("Invalid native text fragment flag".to_string()))
+        }
+        let mut index: usize = 0
+        while index < self.text_fragments.len() {
+            if self.text_fragments[index].id == id && self.text_fragments[index].kind == kind {
+                break
+            }
+            index += 1
+        }
+        if index == self.text_fragments.len() {
+            if continuation == 0 {
+                return Result.Ok(Option.Some(text))
+            }
+            if self.text_fragments.len() >= 64 {
+                self.clear_text()
+                return Result.Err(WindowError.BackendError("Too many native text fragment streams".to_string()))
+            }
+            self.text_fragments.push(NativeTextFragment { id, kind, text: String.new(), rejected: false })
+        }
+        if !self.text_fragments[index].rejected {
+            if text.len() > 1048576 - self.text_bytes {
+                self.text_bytes -= self.text_fragments[index].text.len()
+                self.text_fragments[index].text = String.new()
+                self.text_fragments[index].rejected = true
+            } else {
+                self.text_bytes += text.len()
+                self.text_fragments[index].text.push_str(text.as_str())
+            }
+        }
+        if continuation != 0 {
+            return Result.Ok(Option.None)
+        }
+        let part = self.text_fragments.remove(index)
+        self.text_bytes -= part.text.len()
+        Result.Ok(if part.rejected { Option.None } else { Option.Some(part.text) })
+    }
+
+    priv fn remove_drop(&mut self, id: u64) {
+        let mut i: usize = 0
+        while i < self.drops.len() {
+            if self.drops[i].id == id {
+                self.drops.remove(i)
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    priv fn drop_event(&mut self, id: u64, kind: i64, continuation: bool, text: String): Option<WindowEvent> {
+        if kind == 16 {
+            self.remove_drop(id)
+            self.drops.push(
+                NativeDrop { id: id, paths: List<String>.new(), bytes: 0, partial: String.new(), rejected: false },
+            )
+            return Option.None
+        }
+        let mut index: usize = 0
+        while index < self.drops.len() {
+            if self.drops[index].id == id {
+                break
+            }
+            index = index + 1
+        }
+        if index == self.drops.len() {
+            return Option.None
+        }
+        if kind == 18 {
+            let drop = self.drops.remove(index)
+            if drop.rejected || !drop.partial.is_empty() || drop.paths.is_empty() {
+                return Option.None
+            }
+            return Option.Some(WindowEvent.DragDrop(DragDropEvent.Dropped(drop.paths)))
+        }
+        if self.drops[index].rejected {
+            return Option.None
+        }
+        let count = self.drops[index].paths.len()
+        let bytes = self.drops[index].bytes + text.len() + if continuation { 0 } else { 1 }
+        if text.contains("\0") || count >= 256 || bytes > 1048576 {
+            self.drops[index].rejected = true
+            self.drops[index].paths.clear()
+            self.drops[index].partial.clear()
+            return Option.None
+        }
+        self.drops[index].partial.push_str(text.as_str())
+        self.drops[index].bytes = bytes
+        if !continuation {
+            if self.drops[index].partial.is_empty() {
+                self.drops[index].rejected = true
+                self.drops[index].paths.clear()
+                return Option.None
+            }
+            let path = self.drops[index].partial.clone()
+            self.drops[index].partial.clear()
+            self.drops[index].paths.push(path)
+        }
+        Option.None
+    }
+
+    /// Drain at most 256 native messages without waiting for user input.
+    /// Events keep their original native window IDs. Unfinished file drops are
+    /// accumulated per window and delivered only on a complete bounded gesture.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, TargetedEvent}
+    /// fn events(host: &mut NativeEventLoop): Result<List<TargetedEvent>> {
+    ///     Result.Ok(host.poll_events()?)
+    /// }
+    /// ```
+    fn poll_events(&mut self): Result<List<TargetedEvent>, WindowError> {
+        let mut out = List<TargetedEvent>.new()
+        for _ in 0..256 {
+            let mut values: [i64; 8] = [0; 8]
+            let mut coords: [f64; 2] = [0.0; 2]
+            let mut bytes: [u8; 1024] = [0; 1024]
+            let result = unsafe {
+                carrot_window_poll(
+                    self.token,
+                    (&mut values[0]) as CPtr<i64>,
+                    (&mut coords[0]) as CPtr<f64>,
+                    (&mut bytes[0]) as CPtr<u8>,
+                    bytes.len(),
+                )
+            }
+            if result == 0 {
+                break
+            }
+            if result < 0 {
+                // A failed pump may have lost a frame boundary; never finish a
+                // previously partial drop with only the surviving paths.
+                self.drops.clear()
+                self.clear_text()
+                return Result.Err(native_error())
+            }
+            if values[7] < 0 || values[7] >= 1024 {
+                self.drops.clear()
+                self.clear_text()
+                return Result.Err(WindowError.BackendError("native event text exceeds bounds".to_string()))
+            }
+            let text = match str.from_utf8(bytes[0..(values[7] as usize)]) {
+                Result.Ok(value) => value.to_string(),
+                Result.Err(_) => {
+                    self.drops.clear()
+                    self.clear_text()
+                    return Result.Err(WindowError.BackendError("native event contains invalid UTF-8".to_string()))
+                }
+            }
+            let id = values[0] as u64
+            if values[1] == 2 {
+                self.remove_drop(id)
+                self.remove_text(id)
+                self.remove_dialogs(id)
+            }
+            if values[1] == 19 {
+                self.accept_dialog(id, values[5] as u32, values[2] as i32, values[3] != 0, values[4] != 0, text)
+                continue
+            }
+            let event = if values[1] >= 16 && values[1] <= 18 {
+                self.drop_event(id, values[1], values[2] != 0, text)
+            } else if values[1] == 13 || values[1] == 14 || values[1] == 20 {
+                if let Option.Some(joined) = self.decode_text(id, values[1], values[5], text)? {
+                    native_event(self.kind, &values, &coords, joined)
+                } else {
+                    Option.None
+                }
+            } else {
+                native_event(self.kind, &values, &coords, text)
+            }
+            if let Option.Some(event) = event {
+                out.push(TargetedEvent { window_id: WindowId.new(id), event: event })
+            }
+        }
+        Result.Ok(out)
+    }
+}
+
+NativeEventLoop : Drop {
+    fn drop(&mut self) {
+        if self.token != 0 {
+            unsafe { carrot_window_close(self.token) }
+        }
+    }
+}
+
+priv fn native_gamepad_button(code: i64): GamepadButton {
+    match code {
+        0 => GamepadButton.South,
+        1 => GamepadButton.East,
+        2 => GamepadButton.West,
+        3 => GamepadButton.North,
+        4 => GamepadButton.LeftBumper,
+        5 => GamepadButton.RightBumper,
+        6 => GamepadButton.LeftTrigger,
+        7 => GamepadButton.RightTrigger,
+        8 => GamepadButton.Select,
+        9 => GamepadButton.Start,
+        10 => GamepadButton.Mode,
+        11 => GamepadButton.LeftThumb,
+        12 => GamepadButton.RightThumb,
+        13 => GamepadButton.DPadUp,
+        14 => GamepadButton.DPadDown,
+        15 => GamepadButton.DPadLeft,
+        16 => GamepadButton.DPadRight,
+        _ => GamepadButton.Unknown(code as u16),
+    }
+}
+priv fn native_gamepad_axis(code: i64): GamepadAxis {
+    match code {
+        0 => GamepadAxis.LeftStickX,
+        1 => GamepadAxis.LeftStickY,
+        2 => GamepadAxis.RightStickX,
+        3 => GamepadAxis.RightStickY,
+        4 => GamepadAxis.LeftTrigger,
+        5 => GamepadAxis.RightTrigger,
+        _ => GamepadAxis.Unknown(code as u16),
+    }
+}
+priv fn native_gamepad(values: &[i64; 8], coords: &[f64; 2], text: String): Option<GamepadEvent> {
+    let id = GamepadId.new(values[5] as u32)
+    let value = coords[0]
+    Option.Some(
+        match values[2] {
+            0 => GamepadEvent.Connected { id, name: text },
+            1 => GamepadEvent.Disconnected(id),
+            2 => {
+                if !value.is_finite() {
+                    return Option.None
+                }
+                GamepadEvent.ButtonChanged {
+                    id,
+                    button: native_gamepad_button(values[6]),
+                    pressed: values[3] != 0,
+                    value: value.clamp(0.0, 1.0),
+                }
+            }
+            3 => {
+                if !value.is_finite() {
+                    return Option.None
+                }
+                let axis = native_gamepad_axis(values[6])
+                let minimum = if axis == GamepadAxis.LeftTrigger || axis == GamepadAxis.RightTrigger {
+                    0.0
+                } else {
+                    -1.0
+                }
+                GamepadEvent.AxisChanged { id, axis, value: value.clamp(minimum, 1.0) }
+            }
+            _ => return Option.None,
+        },
+    )
+}
+
+/// Decode a raw native OS key event `(code, scan)` into a portable `KeyCode`
+/// using the specified backend's translation table.
+///
+/// ```
+/// use window.{BackendKind, KeyCode, decode_native_key}
+/// assert_eq(decode_native_key(BackendKind.X11, 0xFF1B, 0), KeyCode.Escape)
+/// ```
+fn decode_native_key(backend: BackendKind, code: u32, scan: u32): KeyCode {
+    match backend {
+        BackendKind.Win32 => win32_key_to_keycode(code, scan),
+        BackendKind.Cocoa => cocoa_keycode_to_keycode(code as u16),
+        BackendKind.Wayland => if code == 0xFF67 {
+            // XKB names the standard context menu key even for
+            // devices which report it as the evdev Compose key.
+            KeyCode.ContextMenu
+        } else {
+            wayland_scancode_to_keycode(scan)
+        }
+        BackendKind.X11 => x11_keysym_to_keycode(code),
+        BackendKind.Headless => KeyCode.Unknown(code),
+    }
+}
+
+priv fn native_event(backend: BackendKind, values: &[i64; 8], coords: &[f64; 2], text: String): Option<WindowEvent> {
+    let flags = values[4] as u32
+    let modifiers = Modifiers {
+        shift: flags & 1 != 0,
+        ctrl: flags & 2 != 0,
+        alt: flags & 4 != 0,
+        super_key: flags & 8 != 0,
+        caps_lock: flags & 16 != 0,
+        num_lock: flags & 32 != 0,
+    }
+    let state = if values[2] != 0 { KeyState.Pressed } else { KeyState.Released }
+    Option.Some(
+        match values[1] {
+            1 => WindowEvent.CloseRequested,
+            2 => WindowEvent.Destroyed,
+            3 => WindowEvent.Resized(PhysicalSize.new(values[2] as u32, values[3] as u32)),
+            4 => WindowEvent.Moved(PhysicalPosition.new(values[2] as i32, values[3] as i32)),
+            5 => WindowEvent.Focused(values[2] != 0),
+            6 => WindowEvent.RedrawRequested,
+            7 => {
+                let code = decode_native_key(backend, values[5] as u32, values[6] as u32)
+                WindowEvent.Keyboard(
+                    KeyEvent {
+                        code: code,
+                        state: state,
+                        repeat: values[3] != 0,
+                        modifiers: modifiers,
+                        text: Option.None,
+                    },
+                )
+            }
+            8 => WindowEvent.CursorMoved { position: PhysicalPosition.new(coords[0] as i32, coords[1] as i32) },
+            9 => WindowEvent.CursorEntered,
+            10 => WindowEvent.CursorLeft,
+            11 => WindowEvent.MouseInput {
+                button: match values[2] {
+                    1 => MouseButton.Left,
+                    2 => MouseButton.Middle,
+                    3 => MouseButton.Right,
+                    4 => MouseButton.Back,
+                    5 => MouseButton.Forward,
+                    other => MouseButton.Other(other as u16),
+                },
+                state: if values[3] != 0 { KeyState.Pressed } else { KeyState.Released },
+                modifiers: modifiers,
+            },
+            12 => WindowEvent.MouseWheel {
+                delta: if values[2] != 0 {
+                    ScrollDelta.PixelDelta { x: coords[0], y: coords[1] }
+                } else {
+                    ScrollDelta.LineDelta { x: coords[0], y: coords[1] }
+                },
+                modifiers: modifiers,
+            },
+            13 => WindowEvent.TextInput(text),
+            14 => WindowEvent.Ime(
+                ImeEvent.Preedit {
+                    text: text,
+                    cursor_start: if values[2] < 0 { Option.None } else { Option.Some(values[2] as u64) },
+                    cursor_end: if values[3] < 0 { Option.None } else { Option.Some(values[3] as u64) },
+                },
+            ),
+            15 => WindowEvent.ScaleFactorChanged {
+                scale_factor: coords[0],
+                new_inner_size: PhysicalSize.new(values[2] as u32, values[3] as u32),
+            },
+            20 => WindowEvent.Ime(ImeEvent.Commit(text)),
+            21 => {
+                if !coords[0].is_finite() || !coords[1].is_finite() {
+                    return Option.None
+                }
+                let phase = match values[2] {
+                    0 => TouchPhase.Started,
+                    1 => TouchPhase.Moved,
+                    2 => TouchPhase.Ended,
+                    3 => TouchPhase.Cancelled,
+                    _ => return Option.None,
+                }
+                WindowEvent.Touch(TouchEvent {
+                    id: values[5] as u64,
+                    phase,
+                    position: PhysicalPosition.new(coords[0] as i32, coords[1] as i32),
+                    force: Option.None,
+                })
+            }
+            22 => WindowEvent.Gamepad(native_gamepad(values, coords, text) orelse return Option.None),
+            23 => {
+                if !coords[0].is_finite() || !coords[1].is_finite() {
+                    return Option.None
+                }
+                WindowEvent.CursorDelta { dx: coords[0], dy: coords[1] }
+            }
+            24 | 25 => {
+                if !coords[0].is_finite() || !coords[1].is_finite() {
+                    return Option.None
+                }
+                let position = PhysicalPosition.new(coords[0] as i32, coords[1] as i32)
+                WindowEvent.DragDrop(
+                    if values[1] == 24 { DragDropEvent.Entered(position) } else { DragDropEvent.Moved(position) },
+                )
+            }
+            26 => WindowEvent.DragDrop(DragDropEvent.Left),
+            27 => WindowEvent.ThemeChanged { dark: values[2] != 0 },
+            28 => WindowEvent.TrayCommand(values[5] as u32),
+            _ => return Option.None,
+        },
+    )
+}
+
+test "native input keeps IME commits touch identity and normalized gamepads" {
+    let mut event: [i64; 8] = [0; 8]
+    let xy: [f64; 2] = [-12.0, 40.0]
+    event[1] = 20
+    assert_eq(
+        native_event(BackendKind.Wayland, &event, &xy, "入力".to_string()),
+        Option.Some(WindowEvent.Ime(ImeEvent.Commit("入力".to_string()))),
+    )?
+    event[1] = 21
+    event[2] = 3
+    event[5] = 17
+    assert_eq(
+        native_event(BackendKind.Wayland, &event, &xy, String.new()),
+        Option.Some(WindowEvent.Touch(TouchEvent {
+                id: 17,
+                phase: TouchPhase.Cancelled,
+                position: PhysicalPosition.new(-12, 40),
+                force: Option.None,
+            })),
+    )?
+    event[1] = 22
+    event[2] = 3
+    event[6] = 4
+    assert_eq(
+        native_event(BackendKind.Wayland, &event, &xy, String.new()),
+        Option.Some(WindowEvent.Gamepad(GamepadEvent.AxisChanged {
+                id: GamepadId.new(17),
+                axis: GamepadAxis.LeftTrigger,
+                value: 0.0,
+            })),
+    )?
+}
+
+test "native locked pointer deltas preserve sign and fraction without becoming positions" {
+    let mut values: [i64; 8] = [0; 8]
+    let coords: [f64; 2] = [-0.625, 3.125]
+    values[1] = 23
+    assert_eq(
+        native_event(BackendKind.Wayland, &values, &coords, String.new()),
+        Option.Some(WindowEvent.CursorDelta { dx: -0.625, dy: 3.125 }),
+    )?
+    let invalid: [f64; 2] = [f64.INFINITY, 3.125]
+    assert(native_event(BackendKind.Wayland, &values, &invalid, String.new()).is_none())?
+    let absolute: [f64; 2] = [-12.0, 40.0]
+    values[1] = 8
+    assert_eq(
+        native_event(BackendKind.Wayland, &values, &absolute, String.new()),
+        Option.Some(WindowEvent.CursorMoved { position: PhysicalPosition.new(-12, 40) }),
+    )?
+}
+
+test "native event adapter keeps signed positions window input modifiers and Unicode" {
+    let mut values: [i64; 8] = [0; 8]
+    let coords: [f64; 2] = [-12.0, 40.0]
+    values[1] = 4
+    values[2] = -120
+    values[3] = 30
+    assert_eq(
+        native_event(BackendKind.X11, &values, &coords, String.new()),
+        Option.Some(WindowEvent.Moved(PhysicalPosition.new(-120, 30))),
+    )?
+    values[1] = 7
+    values[2] = 1
+    values[3] = 1
+    values[4] = 1 | 2 | 8
+    values[5] = 0x61
+    let expected = KeyEvent
+        .pressed(
+            KeyCode.KeyA,
+            Modifiers { shift: true, ctrl: true, alt: false, super_key: true, caps_lock: false, num_lock: false },
+        )
+        .with_repeat(true)
+    assert_eq(
+        native_event(BackendKind.X11, &values, &coords, String.new()),
+        Option.Some(WindowEvent.Keyboard(expected)),
+    )?
+    values[1] = 13
+    assert_eq(
+        native_event(BackendKind.X11, &values, &coords, "é 🥕".to_string()),
+        Option.Some(WindowEvent.TextInput("é 🥕".to_string())),
+    )?
+}
+
+test "native event adapter distinguishes line wheel preedit and unsupported events" {
+    let mut values: [i64; 8] = [0; 8]
+    let coords: [f64; 2] = [1.0, -2.0]
+    values[1] = 12
+    assert_eq(
+        native_event(BackendKind.X11, &values, &coords, String.new()),
+        Option.Some(
+            WindowEvent.MouseWheel { delta: ScrollDelta.LineDelta { x: 1.0, y: -2.0 }, modifiers: Modifiers.none() },
+        ),
+    )?
+    values[1] = 14
+    values[2] = -1
+    values[3] = -1
+    assert_eq(
+        native_event(BackendKind.Cocoa, &values, &coords, "かな".to_string()),
+        Option.Some(
+            WindowEvent.Ime(
+                ImeEvent.Preedit { text: "かな".to_string(), cursor_start: Option.None, cursor_end: Option.None },
+            ),
+        ),
+    )?
+    values[1] = 100
+    assert(native_event(BackendKind.X11, &values, &coords, String.new()).is_none())?
+}
+
+/// The kind of asynchronous native chooser to open.
+///
+/// ```
+/// use window.NativeDialogKind
+/// assert(NativeDialogKind.Open != NativeDialogKind.Folder)
+/// ```
+enum NativeDialogKind : Copy, Clone, Eq, Debug {
+    Open,
+    Save,
+    Folder,
+}
+
+/// A chooser answer owns its path or error text. Selection does not open,
+/// validate or grant access to that file. Cancellation is not failure.
+///
+/// ```
+/// use window.NativeDialogResult
+/// assert(NativeDialogResult.Cancelled != NativeDialogResult.Selected("a.txt".to_string()))
+/// ```
+enum NativeDialogResult : Clone, Eq, Debug {
+    Selected(String),
+    Cancelled,
+    Failed(String),
+}
+
+/// A native chooser completion paired with its original window/request IDs.
+///
+/// ```
+/// use window.{NativeDialogAnswer, NativeDialogResult, WindowId}
+/// let answer = NativeDialogAnswer { window_id: WindowId.new(1), request: 7, result: NativeDialogResult.Cancelled }
+/// assert_eq(answer.request, 7)
+/// ```
+struct NativeDialogAnswer : Clone, Eq, Debug {
+    window_id: WindowId,
+    request: u32,
+    result: NativeDialogResult,
+}
+/// Ordered results for a native multi-file open request. The transport does
+/// not open any of the paths. Unsupported or malformed selections fail as a whole.
+enum NativeFileSelectionResult : Clone, Eq, Debug {
+    Selected(List<String>),
+    Cancelled,
+    Failed(String),
+}
+
+struct NativeFileSelectionAnswer : Clone, Eq, Debug {
+    window_id: WindowId,
+    request: u32,
+    result: NativeFileSelectionResult,
+}
+
+priv struct NativePendingDialog {
+    window: u64,
+    request: u32,
+    status: i32,
+    text: String,
+    invalid: bool,
+    multiple: bool,
+    paths: List<String>,
+    bytes: usize,
+}
+
+NativePendingDialog {
+    priv fn new(window: u64, request: u32, multiple: bool): NativePendingDialog {
+        NativePendingDialog {
+            window: window,
+            request: request,
+            status: 2,
+            text: String.new(),
+            invalid: false,
+            multiple: multiple,
+            paths: List<String>.new(),
+            bytes: 0,
+        }
+    }
+}
+
+/// One validated native chooser label and extension hint. Filters are not an
+/// authorization or validation policy; applications validate selected files.
+///
+/// ```
+/// use window.NativeFileFilter
+/// assert(NativeFileFilter.new("Images", "png;jpg").is_ok())
+/// ```
+struct NativeFileFilter : Clone, Eq, Debug {
+    priv label: String,
+    priv pattern: String,
+}
+NativeFileFilter {
+    /// Accept 1..255-byte, control-free labels and semicolon-separated ASCII
+    /// extensions without a leading dot/glob, or a single `*`.
+    ///
+    /// ```
+    /// use window.NativeFileFilter
+    /// assert(NativeFileFilter.new("Archives", "tar.gz;zip").is_ok())
+    /// assert(NativeFileFilter.new("Archives", "*.zip").is_err())
+    /// ```
+    fn new(label: str, pattern: str): Result<NativeFileFilter, WindowError> {
+        if label.len() > 255 || label.trim().is_empty() || label.chars().any(|ch| ch.is_control()) {
+            return Result.Err(
+                WindowError.BackendError("native filter label must be control-free and 1..255 bytes".to_string()),
+            )
+        }
+        let mut valid = pattern == "*"
+        if !valid && pattern.len() <= 255 {
+            let mut component = false
+            valid = true
+            for ch in pattern.chars() {
+                if ch == ';' || ch == '.' {
+                    if !component {
+                        valid = false
+                        break
+                    }
+                    component = false
+                } else if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    component = true
+                } else {
+                    valid = false
+                    break
+                }
+            }
+            valid = valid && component
+        }
+        if !valid || pattern.len() > 255 {
+            return Result.Err(
+                WindowError.BackendError("native filter needs ASCII extensions such as png;jpg or *".to_string()),
+            )
+        }
+        Result.Ok(NativeFileFilter { label: label.to_string(), pattern: pattern.to_string() })
+    }
+}
+/// An image read from the system clipboard, as the desktop supplied it. Decode
+/// `Png` bytes with limits: another application wrote them.
+///
+/// ```
+/// use window.NativeImage
+/// let pixel = NativeImage.Rgba { width: 1, height: 1, pixels: List<u8>.from([255, 0, 0, 128]) }
+/// assert(pixel != NativeImage.Png(List<u8>.new()))
+/// ```
+enum NativeImage : Clone, Eq, Debug {
+    /// A complete PNG file of at most 64 MiB.
+    Png(List<u8>),
+    /// Straight-alpha RGBA8 rows from the top, `width * height * 4` bytes.
+    Rgba {
+        width: u32,
+        height: u32,
+        pixels: List<u8>,
+    },
+}
+
+/// The icon and severity of a native message box.
+///
+/// ```
+/// use window.NativeMessageStyle
+/// assert(NativeMessageStyle.Warning != NativeMessageStyle.Error)
+/// ```
+enum NativeMessageStyle : Copy, Clone, Eq, Debug {
+    Information,
+    Warning,
+    Error,
+}
+
+priv fn native_text(text: str): Result<CString, WindowError> {
+    if text.contains("\0") {
+        return Result.Err(WindowError.BackendError("native text contains NUL".to_string()))
+    }
+    Result.Ok(CString.from(text))
+}
+priv fn native_pixels(width: u32, height: u32, rgba: [u8]): Result<(), WindowError> {
+    if width == 0
+        || height == 0
+        || width > 32768
+        || height > 32768
+        || rgba.len() as u64 != width as u64 * height as u64 * 4 {
+        return Result.Err(
+            WindowError.BackendError("expected width * height * 4 bytes of RGBA8 pixels".to_string()),
+        )
+    }
+    Result.Ok(())
+}
+priv fn native_optional(result: i32): Result<(), WindowError> {
+    if result == -1 {
+        return Result.Err(WindowError.UnsupportedPlatform(unsafe { CStr.to_string(carrot_window_error()) }))
+    }
+    native_checked(result)
+}
+priv fn native_check_mark(checked: Option<bool>): i32 {
+    match checked {
+        Option.None => -1,
+        Option.Some(false) => 0,
+        Option.Some(true) => 1,
+    }
+}
+
+NativeEventLoop {
+    /// Read one bounded native clipboard snapshot. None means there is no text
+    /// format; Some("") is an actual empty text value. Unsupported services fail.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn paste(host: &NativeEventLoop, id: WindowId): Result<Option<String>> {
+    ///     Result.Ok(host.clipboard_text(id)?)
+    /// }
+    /// ```
+    fn clipboard_text(&self, id: WindowId): Result<Option<String>, WindowError> {
+        let mut bytes = List<u8>.with_capacity(1048577)
+        while bytes.len() < 1048577 {
+            bytes.push(0)
+        }
+        let mut written: usize = 0
+        let result = unsafe {
+            carrot_window_clipboard_get(
+                self.token,
+                id.as_u64(),
+                (&mut bytes[0]) as CPtr<u8>,
+                bytes.len(),
+                &mut written as CPtr<usize>,
+            )
+        }
+        if result < 0 {
+            return Result.Err(native_error())
+        }
+        if result == 0 {
+            return Result.Ok(Option.None)
+        }
+        if written > 1048576 {
+            return Result.Err(WindowError.ClipboardError("native clipboard exceeds 1 MiB".to_string()))
+        }
+        match str.from_utf8(bytes.as_slice()[0..written]) {
+            Result.Ok(text) => Result.Ok(Option.Some(text.to_string())),
+            Result.Err(_) => Result.Err(
+                WindowError.ClipboardError("native clipboard contains invalid UTF-8".to_string()),
+            ),
+        }
+    }
+
+    /// Replace the OS text clipboard only when the application explicitly calls
+    /// this method. NUL and over-1-MiB text are rejected without touching it.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn copy(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_clipboard_text(id, "Carrot")?)
+    /// }
+    /// ```
+    fn set_clipboard_text(&self, id: WindowId, text: str): Result<(), WindowError> {
+        if text.len() > 1048576 || text.contains("\0") {
+            return Result.Err(WindowError.ClipboardError("clipboard text contains NUL or exceeds 1 MiB".to_string()))
+        }
+        let value = CString.from(text)
+        native_checked(unsafe { carrot_window_clipboard_set(self.token, id.as_u64(), value.as_ptr(), text.len()) })
+    }
+
+    /// Read the system clipboard's image. None means the clipboard has no
+    /// image, such as after copying text. Images over 64 MiB of PNG or 256 MiB
+    /// of pixels fail, and so does an owner that stops answering.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Paste", 320.0, 240.0)).unwrap()
+    /// assert(host.clipboard_image(id).unwrap().is_none())
+    /// ```
+    fn clipboard_image(&self, id: WindowId): Result<Option<NativeImage>, WindowError> {
+        let mut info: [i32; 3] = [0; 3]
+        let mut length: usize = 0
+        let data = unsafe {
+            carrot_window_image_get(
+                self.token,
+                id.as_u64(),
+                (&mut info[0]) as CPtr<i32>,
+                &mut length as CPtr<usize>,
+            )
+        }
+        if unsafe { data.is_null() } {
+            if info[0] == 0 {
+                return Result.Ok(Option.None)
+            }
+            return Result.Err(WindowError.ClipboardError(unsafe { CStr.to_string(carrot_window_error()) }))
+        }
+        let mut bytes = List<u8>.with_capacity(length)
+        for i in 0..length {
+            bytes.push(unsafe { *(data + i) })
+        }
+        unsafe { carrot_window_free(data) }
+        if info[0] == 1 {
+            return Result.Ok(Option.Some(NativeImage.Png(bytes)))
+        }
+        Result.Ok(
+            Option.Some(NativeImage.Rgba { width: info[1] as u32, height: info[2] as u32, pixels: bytes }),
+        )
+    }
+
+    /// Replace the system clipboard with one image. `rgba` holds straight-alpha
+    /// rows from the top, and `png` is the same image as a PNG file. Both are
+    /// copied, and the desktop offers whichever form another application asks
+    /// for. Invalid input leaves the clipboard alone.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowError, WindowId}
+    /// fn copy(host: &NativeEventLoop, id: WindowId, pixel: [u8], png: [u8]): Result<(), WindowError> {
+    ///     host.set_clipboard_image(id, 1, 1, pixel, png)
+    /// }
+    /// ```
+    fn set_clipboard_image(&self, id: WindowId, width: u32, height: u32, rgba: [u8], png: [u8]): Result<
+        (),
+        WindowError,
+    > {
+        native_pixels(width, height, rgba)?
+        if png.is_empty() {
+            return Result.Err(WindowError.ClipboardError("a clipboard image needs its PNG encoding".to_string()))
+        }
+        let result = unsafe {
+            carrot_window_image_set(
+                self.token,
+                id.as_u64(),
+                width as i32,
+                height as i32,
+                (&rgba[0]) as CPtr<u8>,
+                rgba.len(),
+                (&png[0]) as CPtr<u8>,
+                png.len(),
+            )
+        }
+        if result == 0 {
+            return Result.Err(WindowError.ClipboardError(unsafe { CStr.to_string(carrot_window_error()) }))
+        }
+        Result.Ok(())
+    }
+
+    /// Show a message box with one button and return after the user closes it.
+    /// The title is at most 1 KiB and the message at most 64 KiB, without NUL.
+    /// A headless loop records the box and returns at once.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, NativeMessageStyle, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Editor", 320.0, 240.0)).unwrap()
+    /// host.show_message(id, NativeMessageStyle.Warning, "Unsaved", "Save your changes first.").unwrap()
+    /// ```
+    fn show_message(
+        &mut self,
+        id: WindowId,
+        style: NativeMessageStyle,
+        title: str,
+        message: str,
+    ): Result<(), WindowError> {
+        let name = native_text(title)?
+        let body = native_text(message)?
+        let code = match style {
+            NativeMessageStyle.Information => 0,
+            NativeMessageStyle.Warning => 1,
+            NativeMessageStyle.Error => 2,
+        }
+        native_checked(
+            unsafe { carrot_window_message(self.token, id.as_u64(), code, name.as_ptr(), body.as_ptr()) },
+        )
+    }
+
+    /// Create this window's tray icon with an empty menu, replacing an earlier
+    /// one. `rgba` is copied. Choosing an enabled entry sends
+    /// `WindowEvent.TrayCommand` to the window, and destroying the window
+    /// removes the icon. A desktop without a tray gives `UnsupportedPlatform`.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Player", 320.0, 240.0)).unwrap()
+    /// let pixel: [u8; 4] = [255, 128, 0, 255]
+    /// host.show_tray(id, "Player", 1, 1, pixel[0..4]).unwrap()
+    /// host.add_tray_item(id, 1, "Play", 40).unwrap()
+    /// host.add_tray_item(id, 2, "Shuffle", 41, checked: Option.Some(false)).unwrap()
+    /// host.update_tray_item(id, 2, "Shuffle", checked: Option.Some(true)).unwrap()
+    /// host.hide_tray(id).unwrap()
+    /// ```
+    fn show_tray(&mut self, id: WindowId, tooltip: str, width: u32, height: u32, rgba: [u8]): Result<(), WindowError> {
+        native_pixels(width, height, rgba)?
+        let tip = native_text(tooltip)?
+        native_optional(
+            unsafe {
+                carrot_window_tray_show(
+                    self.token,
+                    id.as_u64(),
+                    tip.as_ptr(),
+                    width as i32,
+                    height as i32,
+                    (&rgba[0]) as CPtr<u8>,
+                    rgba.len(),
+                )
+            },
+        )
+    }
+
+    /// Replace the image of an existing tray icon. Its menu stays.
+    fn set_tray_icon(&mut self, id: WindowId, width: u32, height: u32, rgba: [u8]): Result<(), WindowError> {
+        native_pixels(width, height, rgba)?
+        native_optional(
+            unsafe {
+                carrot_window_tray_icon(
+                    self.token,
+                    id.as_u64(),
+                    width as i32,
+                    height as i32,
+                    (&rgba[0]) as CPtr<u8>,
+                    rgba.len(),
+                )
+            },
+        )
+    }
+
+    /// Replace the tooltip of an existing tray icon.
+    fn set_tray_tooltip(&mut self, id: WindowId, tooltip: str): Result<(), WindowError> {
+        let tip = native_text(tooltip)?
+        native_optional(unsafe { carrot_window_tray_tooltip(self.token, id.as_u64(), tip.as_ptr()) })
+    }
+
+    /// Append an entry to the tray menu. `item` (1 to 65535) names it for later
+    /// changes, and `command` (1 to 65535) is what `WindowEvent.TrayCommand`
+    /// carries. Give `checked` to make it a checkbox. The application owns the
+    /// check mark: choosing the entry does not toggle it.
+    fn add_tray_item(
+        &mut self,
+        id: WindowId,
+        item: u32,
+        label: str,
+        command: u32,
+        enabled: bool = true,
+        checked: Option<bool> = Option.None,
+    ): Result<(), WindowError> {
+        if item == 0 {
+            return Result.Err(WindowError.BackendError("a tray item ID is from 1 to 65535".to_string()))
+        }
+        let name = native_text(label)?
+        native_optional(
+            unsafe {
+                carrot_window_tray_add(
+                    self.token,
+                    id.as_u64(),
+                    item,
+                    name.as_ptr(),
+                    command,
+                    if enabled { 1 } else { 0 },
+                    native_check_mark(checked),
+                )
+            },
+        )
+    }
+
+    /// Change an entry's label and state. `checked: None` keeps the check mark.
+    /// Only an entry created as a checkbox accepts a check mark.
+    fn update_tray_item(
+        &mut self,
+        id: WindowId,
+        item: u32,
+        label: str,
+        enabled: bool = true,
+        checked: Option<bool> = Option.None,
+    ): Result<(), WindowError> {
+        let name = native_text(label)?
+        native_optional(
+            unsafe {
+                carrot_window_tray_update(
+                    self.token,
+                    id.as_u64(),
+                    item,
+                    name.as_ptr(),
+                    if enabled { 1 } else { 0 },
+                    native_check_mark(checked),
+                )
+            },
+        )
+    }
+
+    /// Remove one entry from the tray menu.
+    fn remove_tray_item(&mut self, id: WindowId, item: u32): Result<(), WindowError> {
+        native_optional(unsafe { carrot_window_tray_remove(self.token, id.as_u64(), item) })
+    }
+
+    /// Remove this window's tray icon and menu. Without a tray it does nothing.
+    fn hide_tray(&mut self, id: WindowId): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_tray_hide(self.token, id.as_u64()) })
+    }
+
+    /// Pretend that the system changed its appearance. Like every `headless_`
+    /// method it fails on a loop connected to a desktop.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig, WindowEvent}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let _ = host.create_window(WindowConfig.new("Themed", 320.0, 240.0)).unwrap()
+    /// host.headless_set_theme(true).unwrap()
+    /// assert(host.poll_events().unwrap().iter().any(|item| item.event == WindowEvent.ThemeChanged { dark: true }))
+    /// ```
+    fn headless_set_theme(&mut self, dark: bool): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_headless_theme(self.token, if dark { 1 } else { 0 }) })
+    }
+
+    /// Pretend that another application drags files over this window.
+    fn headless_drag(&mut self, id: WindowId, x: f64, y: f64): Result<(), WindowError> {
+        native_checked(
+            unsafe { carrot_window_headless_drag(self.token, id.as_u64(), 0, x, y, CPtr.null(), 0) },
+        )
+    }
+
+    /// Pretend that the drag left this window or was cancelled.
+    fn headless_drag_leave(&mut self, id: WindowId): Result<(), WindowError> {
+        native_checked(
+            unsafe { carrot_window_headless_drag(self.token, id.as_u64(), 1, 0.0, 0.0, CPtr.null(), 0) },
+        )
+    }
+
+    /// Pretend that the user dropped these paths on this window.
+    fn headless_drop(&mut self, id: WindowId, paths: [String]): Result<(), WindowError> {
+        let mut packed = String.new()
+        for path in paths {
+            if path.contains("\0") {
+                return Result.Err(WindowError.BackendError("a dropped path contains NUL".to_string()))
+            }
+            packed.push_str(path.as_str())
+            packed.push('\0')
+        }
+        let bytes = CString.from(packed.as_str())
+        native_checked(
+            unsafe { carrot_window_headless_drag(self.token, id.as_u64(), 2, 0.0, 0.0, bytes.as_ptr(), packed.len()) },
+        )
+    }
+
+    /// Pretend that the user chose a tray entry that sends `command`.
+    fn headless_tray_command(&mut self, id: WindowId, command: u32): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_headless_tray(self.token, id.as_u64(), command) })
+    }
+
+    /// The style, title and message of the latest headless message box.
+    fn headless_message(&self): Option<(NativeMessageStyle, String, String)> {
+        unsafe {
+            let mut title: CPtr<CChar> = CPtr.null()
+            let mut message: CPtr<CChar> = CPtr.null()
+            let code = carrot_window_headless_message(
+                self.token,
+                &mut title as CPtr<CPtr<CChar>>,
+                &mut message as CPtr<CPtr<CChar>>,
+            )
+            let style = match code {
+                0 => NativeMessageStyle.Information,
+                1 => NativeMessageStyle.Warning,
+                2 => NativeMessageStyle.Error,
+                _ => return Option.None,
+            }
+            Option.Some((style, CStr.to_string(title), CStr.to_string(message)))
+        }
+    }
+
+    /// The hit-region role at a client position of a headless window.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowConfig}
+    /// let mut host = NativeEventLoop.open_headless().unwrap()
+    /// let id = host.create_window(WindowConfig.new("Frame", 320.0, 240.0)).unwrap()
+    /// let strip: [i32; 5] = [0, 0, 320, 32, 1]
+    /// host.set_hit_regions(id, strip[0..5]).unwrap()
+    /// assert_eq(host.headless_hit_role(id, 20.0, 10.0), Option.Some(1))
+    /// ```
+    fn headless_hit_role(&self, id: WindowId, x: f64, y: f64): Option<i32> {
+        let role = unsafe { carrot_window_headless_role(self.token, id.as_u64(), x, y) }
+        if role < 0 {
+            return Option.None
+        }
+        Option.Some(role)
+    }
+
+    /// Opt into native composition and candidate placement for the active editor.
+    /// Coordinates are physical client pixels. Disable on blur, hide or modal
+    /// coverage. An unsupported native text-input service returns an error.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn edit(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_editing(id, true, 12.0, 24.0, 1.0, 20.0)?)
+    /// }
+    /// ```
+    fn set_editing(&self, id: WindowId, active: bool, x: f64, y: f64, width: f64, height: f64): Result<
+        (),
+        WindowError,
+    > {
+        native_checked(
+            unsafe { carrot_window_edit(self.token, id.as_u64(), if active { 1 } else { 0 }, x, y, width, height) },
+        )
+    }
+
+    /// Open a nonblocking, single-path OS file/save/folder chooser. Pump
+    /// poll_events(), then take_dialogs(). Requests are unique per live window;
+    /// close drops late answers. Location and filters are hints, not validation.
+    ///
+    /// ```
+    /// use window.{NativeDialogKind, NativeEventLoop, NativeFileFilter, WindowId}
+    /// fn pick(host: &mut NativeEventLoop, id: WindowId): Result<()> {
+    ///     let filters = List<NativeFileFilter>.from([NativeFileFilter.new("Text", "txt").unwrap()])
+    ///     Result.Ok(host.choose_file(id, 1, NativeDialogKind.Open, filters.as_slice(), "")?)
+    /// }
+    /// ```
+    fn choose_file(
+        &mut self,
+        id: WindowId,
+        request: u32,
+        kind: NativeDialogKind,
+        filters: [NativeFileFilter],
+        location: str = "",
+    ): Result<(), WindowError> {
+        let tag = match kind {
+            NativeDialogKind.Open => 1,
+            NativeDialogKind.Save => 2,
+            NativeDialogKind.Folder => 3,
+        }
+        self.open_dialog(id, request, tag, filters, location)
+    }
+
+    /// Open an asynchronous native chooser for one or more files. Use
+    /// take_file_selections after polling. Filters and location are hints only.
+    fn choose_files(
+        &mut self,
+        id: WindowId,
+        request: u32,
+        filters: [NativeFileFilter],
+        location: str = "",
+    ): Result<(), WindowError> {
+        self.open_dialog(id, request, 4, filters, location)
+    }
+
+    priv fn open_dialog(
+        &mut self,
+        id: WindowId,
+        request: u32,
+        tag: i32,
+        filters: [NativeFileFilter],
+        location: str,
+    ): Result<(), WindowError> {
+        if self.dialogs.len() + self.answers.len() + self.selections.len() >= 128 {
+            return Result.Err(WindowError.BackendError("at most 128 native dialogs may be pending".to_string()))
+        }
+        for pending in self.dialogs.iter() {
+            if pending.window == id.as_u64() && pending.request == request {
+                return Result.Err(WindowError.BackendError("duplicate native chooser request".to_string()))
+            }
+        }
+        for answer in self.answers.iter() {
+            if answer.window_id == id && answer.request == request {
+                return Result.Err(
+                    WindowError.BackendError(
+                        "take the previous native chooser answer before reusing its request ID".to_string(),
+                    ),
+                )
+            }
+        }
+        for answer in self.selections.iter() {
+            if answer.window_id == id && answer.request == request {
+                return Result.Err(
+                    WindowError.BackendError(
+                        "take the previous native chooser answer before reusing its request ID".to_string(),
+                    ),
+                )
+            }
+        }
+        if filters.len() > 32
+            || (tag == 3 && !filters.is_empty())
+            || location.len() > 1048576
+            || location.contains("\0") {
+            return Result.Err(WindowError.BackendError("invalid native chooser filters or location".to_string()))
+        }
+        let mut packed = String.new()
+        for filter in filters.iter() {
+            packed.push_str(filter.label.as_str())
+            packed.push('\0')
+            packed.push_str(filter.pattern.as_str())
+            packed.push('\0')
+        }
+        let bytes = CString.from(packed.as_str())
+        let start = CString.from(location)
+        native_checked(
+            unsafe {
+                carrot_window_dialog(
+                    self.token,
+                    id.as_u64(),
+                    request,
+                    tag,
+                    bytes.as_ptr(),
+                    packed.len(),
+                    start.as_ptr(),
+                )
+            },
+        )?
+        self.dialogs.push(NativePendingDialog.new(id.as_u64(), request, tag == 4))
+        Result.Ok(())
+    }
+
+    /// Take completed native chooser answers. Only poll_events() pumps the OS;
+    /// this method never opens or changes a chooser, and does not wait.
+    ///
+    /// ```
+    /// use window.{NativeDialogAnswer, NativeEventLoop}
+    /// fn answers(host: &mut NativeEventLoop): List<NativeDialogAnswer> {
+    ///     host.take_dialogs()
+    /// }
+    /// ```
+    fn take_dialogs(&mut self): List<NativeDialogAnswer> {
+        let mut answers = List<NativeDialogAnswer>.new()
+        while !self.answers.is_empty() {
+            answers.push(self.answers.remove(0))
+        }
+        answers
+    }
+
+    /// Take completed native multi-file selections without pumping the OS.
+    fn take_file_selections(&mut self): List<NativeFileSelectionAnswer> {
+        let mut selections = List<NativeFileSelectionAnswer>.new()
+        while !self.selections.is_empty() {
+            selections.push(self.selections.remove(0))
+        }
+        selections
+    }
+
+    /// Explicitly acquire a CAMetalLayer on AppKit. This can switch the native
+    /// view out of software mode. Keep the layer/window alive until every GPU
+    /// surface is dropped; only then release_metal_layer or close the window.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// unsafe fn layer(host: &NativeEventLoop, id: WindowId): Result<u64> {
+    ///     Result.Ok(unsafe { host.acquire_metal_layer(id) }?)
+    /// }
+    /// ```
+    unsafe fn acquire_metal_layer(&self, id: WindowId): Result<u64, WindowError> {
+        let mut layer: u64 = 0
+        native_checked(carrot_window_metal(self.token, id.as_u64(), 1, &mut layer as CPtr<u64>))?
+        Result.Ok(layer)
+    }
+
+    /// Return a Metal view to software presentation. No GPU surface borrowing
+    /// the layer may still exist when this method runs.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// unsafe fn release(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(unsafe { host.release_metal_layer(id) }?)
+    /// }
+    /// ```
+    unsafe fn release_metal_layer(&self, id: WindowId): Result<(), WindowError> {
+        let mut layer: u64 = 0
+        native_checked(carrot_window_metal(self.token, id.as_u64(), 0, &mut layer as CPtr<u64>))
+    }
+
+    priv fn remove_dialogs(&mut self, id: u64) {
+        let mut i: usize = 0
+        while i < self.dialogs.len() {
+            if self.dialogs[i].window == id {
+                let _ = self.dialogs.remove(i)
+            } else {
+                i = i + 1
+            }
+        }
+        i = 0
+        while i < self.answers.len() {
+            if self.answers[i].window_id.as_u64() == id {
+                let _ = self.answers.remove(i)
+            } else {
+                i = i + 1
+            }
+        }
+        i = 0
+        while i < self.selections.len() {
+            if self.selections[i].window_id.as_u64() == id {
+                let _ = self.selections.remove(i)
+            } else {
+                i = i + 1
+            }
+        }
+    }
+    priv fn accept_dialog(
+        &mut self,
+        window: u64,
+        request: u32,
+        status: i32,
+        continuation: bool,
+        more_paths: bool,
+        text: String,
+    ) {
+        let mut i: usize = 0
+        while i < self.dialogs.len() {
+            if self.dialogs[i].window == window && self.dialogs[i].request == request {
+                break
+            }
+            i = i + 1
+        }
+        if i == self.dialogs.len() {
+            return
+        }
+        if self.dialogs[i].status != 2 && self.dialogs[i].status != status {
+            self.dialogs[i].invalid = true
+        }
+        self.dialogs[i].status = status
+        if text.contains("\0")
+            || self.dialogs[i].bytes + self.dialogs[i].text.len() + text.len() > 1048576
+            || status < -1
+            || status > 1
+            || (more_paths && (continuation || status != 1 || !self.dialogs[i].multiple)) {
+            self.dialogs[i].invalid = true
+        }
+        if !self.dialogs[i].invalid {
+            self.dialogs[i].text.push_str(text.as_str())
+        }
+        if continuation {
+            return
+        }
+        if self.dialogs[i].multiple && status == 1 && !self.dialogs[i].invalid {
+            let path_bytes = self.dialogs[i].text.len()
+            let total = self.dialogs[i].bytes + path_bytes + 1
+            if path_bytes == 0 || total > 1048576 || self.dialogs[i].paths.len() >= 256 {
+                self.dialogs[i].invalid = true
+            } else {
+                let path = self.dialogs[i].text.clone()
+                self.dialogs[i].paths.push(path)
+                self.dialogs[i].text = String.new()
+                self.dialogs[i].bytes = total
+            }
+        }
+        if more_paths && self.dialogs[i].multiple {
+            return
+        }
+        let pending = self.dialogs.remove(i)
+        if pending.multiple {
+            let result = if pending.invalid {
+                NativeFileSelectionResult.Failed("invalid or oversized native chooser response".to_string())
+            } else if status == 1 {
+                NativeFileSelectionResult.Selected(pending.paths)
+            } else if status == 0 {
+                NativeFileSelectionResult.Cancelled
+            } else {
+                NativeFileSelectionResult.Failed(pending.text)
+            }
+            self.selections.push(
+                NativeFileSelectionAnswer { window_id: WindowId.new(window), request: request, result: result },
+            )
+            return
+        }
+        let result = if pending.invalid || (status == 1 && pending.text.is_empty()) {
+            NativeDialogResult.Failed("invalid or oversized native chooser response".to_string())
+        } else if status == 1 {
+            NativeDialogResult.Selected(pending.text)
+        } else if status == 0 {
+            NativeDialogResult.Cancelled
+        } else {
+            NativeDialogResult.Failed(pending.text)
+        }
+        self.answers.push(NativeDialogAnswer { window_id: WindowId.new(window), request: request, result: result })
+    }
+}
+
+priv fn native_test_owner(): NativeEventLoop {
+    NativeEventLoop {
+        token: 0,
+        thread_affine: unsafe { 0 as CPtr<u8> },
+        kind: BackendKind.X11,
+        drops: List<NativeDrop>.new(),
+        text_fragments: List<NativeTextFragment>.new(),
+        text_bytes: 0,
+        dialogs: List<NativePendingDialog>.new(),
+        answers: List<NativeDialogAnswer>.new(),
+        selections: List<NativeFileSelectionAnswer>.new(),
+    }
+}
+
+test "native desktop position distinguishes every reported origin from unavailable coordinates" {
+    let zero = PhysicalPosition.new(0, 0)
+    assert_eq(
+        native_desktop_position(BackendKind.Win32, zero),
+        Option.Some(NativeDesktopPosition.Win32Frame { x: 0, y: 0 }),
+    )?
+    assert_eq(
+        native_desktop_position(BackendKind.Cocoa, zero),
+        Option.Some(NativeDesktopPosition.AppKitFramePoints { x: 0, y: 0 }),
+    )?
+    assert_eq(
+        native_desktop_position(BackendKind.X11, zero),
+        Option.Some(NativeDesktopPosition.X11ClientRootPixels { x: 0, y: 0 }),
+    )?
+    assert(native_desktop_position(BackendKind.Wayland, zero).is_none())?
+}
+
+test "native desktop position retains signed coordinates in their backend's units" {
+    let placed = PhysicalPosition.new(-1720, -164)
+    assert_eq(
+        native_desktop_position(BackendKind.Win32, placed),
+        Option.Some(NativeDesktopPosition.Win32Frame { x: -1720, y: -164 }),
+    )?
+    assert_eq(
+        native_desktop_position(BackendKind.Cocoa, placed),
+        Option.Some(NativeDesktopPosition.AppKitFramePoints { x: -1720, y: -164 }),
+    )?
+    assert_eq(
+        native_desktop_position(BackendKind.X11, placed),
+        Option.Some(NativeDesktopPosition.X11ClientRootPixels { x: -1720, y: -164 }),
+    )?
+    assert(native_desktop_position(BackendKind.Wayland, placed).is_none())?
+    assert(native_desktop_position(BackendKind.Headless, placed).is_none())?
+}
+
+test "native desktop position does not hide invalid ownership on Wayland" {
+    let mut owner = native_test_owner()
+    for kind in [BackendKind.X11, BackendKind.Wayland] {
+        owner.kind = kind
+        assert(owner.desktop_position(WindowId.new(9)).is_err())?
+    }
+}
+
+test "native monitor work area keeps signed edges and distinguishes absence and unsupported" {
+    let edges: [i32; 4] = [-1920, -200, -40, 824]
+    assert_eq(
+        native_monitor_work_area(1, &edges),
+        Result.Ok(Option.Some(Win32MonitorWorkArea { left: -1920, top: -200, right: -40, bottom: 824 })),
+    )?
+    assert_eq(native_monitor_work_area(0, &edges), Result.Ok(Option.None))?
+    assert(
+        match native_monitor_work_area(-2, &edges) {
+            Result.Err(WindowError.UnsupportedPlatform(_)) => true,
+            _ => false,
+        },
+    )?
+    let empty: [i32; 4] = [0, 0, 0, 400]
+    assert(native_monitor_work_area(1, &empty).is_err())?
+}
+
+test "Win32 fitting preserves signed edges and clips only the oversized axis" {
+    let area = Win32MonitorWorkArea { left: -1920, top: -200, right: -40, bottom: 824 }
+    let saved = Win32FrameRect { left: 60, top: -275, right: 860, bottom: 325 }
+    let fitted = Win32FrameRect { left: -840, top: -200, right: -40, bottom: 400 }
+    assert_eq(area.fit_frame(saved), Option.Some(fitted))?
+    assert_eq(area.fit_frame(fitted), Option.Some(fitted))?
+
+    let extremes = Win32MonitorWorkArea { left: i32.MIN, top: 0, right: 0, bottom: 20 }
+    let oversized = Win32FrameRect { left: i32.MIN, top: -30, right: i32.MAX, bottom: -20 }
+    let clipped = Win32FrameRect { left: i32.MIN, top: 0, right: 0, bottom: 10 }
+    assert_eq(extremes.fit_frame(oversized), Option.Some(clipped))?
+    assert(extremes.fit_frame(Win32FrameRect { left: 0, top: 0, right: 0, bottom: 10 }).is_none())?
+}
+
+test "AppKit fitting preserves fractional top-down edges and rejects unrepresentable geometry" {
+    let area = AppKitScreenWorkArea { left: -23.5, top: -2.25, right: 10.75, bottom: 18.5 }
+    let saved = AppKitFrameRect { left: -100.0, top: 17.25, right: 100.0, bottom: 22.0 }
+    let fitted = AppKitFrameRect { left: -23.5, top: 13.75, right: 10.75, bottom: 18.5 }
+    assert_eq(area.fit_frame(saved), Option.Some(fitted))?
+    assert_eq(area.fit_frame(fitted), Option.Some(fitted))?
+
+    let mut invalid = saved
+    invalid.right = f64.NAN
+    assert(area.fit_frame(invalid).is_none())?
+    invalid.left = -f64.MAX
+    invalid.right = f64.MAX
+    assert(area.fit_frame(invalid).is_none())?
+    let bad_area = AppKitScreenWorkArea { left: 0.0, top: 20.0, right: 25.0, bottom: 18.5 }
+    assert(bad_area.fit_frame(saved).is_none())?
+    let tiny = AppKitFrameRect { left: 0.0, top: 0.0, right: 1.0e-300, bottom: 1.0 }
+    let distant = AppKitScreenWorkArea { left: 64.0, top: 0.0, right: 128.0, bottom: 64.0 }
+    assert(distant.fit_frame(tiny).is_none())?
+}
+
+test "native monitor work area checks invalid ownership before unsupported status" {
+    let mut owner = native_test_owner()
+    for kind in [BackendKind.Win32, BackendKind.Wayland] {
+        owner.kind = kind
+        assert(
+            match owner.monitor_work_area(WindowId.new(9)) {
+                Result.Err(WindowError.BackendError(_)) => true,
+                _ => false,
+            },
+        )?
+    }
+}
+
+test "native AppKit screen work area retains fractional points and distinguishes status" {
+    let edges: [f64; 4] = [-1199.5, -742.25, -49.5, -22.25]
+    assert_eq(
+        native_appkit_screen_work_area(1, &edges),
+        Result.Ok(Option.Some(AppKitScreenWorkArea { left: -1199.5, top: -742.25, right: -49.5, bottom: -22.25 })),
+    )?
+    assert_eq(native_appkit_screen_work_area(0, &edges), Result.Ok(Option.None))?
+    assert(
+        match native_appkit_screen_work_area(-2, &edges) {
+            Result.Err(WindowError.UnsupportedPlatform(_)) => true,
+            _ => false,
+        },
+    )?
+    let invalid: [f64; 4] = [f64.NAN, 0.0, 1.0, 2.0]
+    let collapsed: [f64; 4] = [0.0, 0.0, 0.0, 2.0]
+    assert(native_appkit_screen_work_area(1, &invalid).is_err())?
+    assert(native_appkit_screen_work_area(1, &collapsed).is_err())?
+}
+
+test "native AppKit screen work area checks invalid ownership before unsupported status" {
+    let mut owner = native_test_owner()
+    for kind in [BackendKind.Cocoa, BackendKind.Wayland] {
+        owner.kind = kind
+        assert(
+            match owner.appkit_screen_work_area(WindowId.new(9)) {
+                Result.Err(WindowError.BackendError(_)) => true,
+                _ => false,
+            },
+        )?
+    }
+}
+
+test "native drop fragments preserve long UTF-8 paths and whole gesture bounds" {
+    let mut host = native_test_owner()
+    let _ = host.drop_event(7, 16, false, String.new())
+    let mut prefix = String.new()
+    for _ in 0..1000 {
+        prefix.push('a')
+    }
+    let _ = host.drop_event(7, 17, true, prefix.clone())
+    let _ = host.drop_event(7, 17, false, " 🥕/with spaces\nand newline.ct".to_string())
+    prefix.push_str(" 🥕/with spaces\nand newline.ct")
+    assert_eq(
+        host.drop_event(7, 18, false, String.new()),
+        Option.Some(WindowEvent.DragDrop(DragDropEvent.Dropped(List<String>.from([prefix])))),
+    )?
+    let _ = host.drop_event(7, 16, false, String.new())
+    let _ = host.drop_event(7, 17, true, "unfinished".to_string())
+    assert(host.drop_event(7, 18, false, String.new()).is_none())?
+    let _ = host.drop_event(7, 16, false, String.new())
+    for _ in 0..257 {
+        let _ = host.drop_event(7, 17, false, "path.ct".to_string())
+    }
+    assert(host.drop_event(7, 18, false, String.new()).is_none())?
+    assert(host.drops.is_empty())?
+}
+
+test "native drop windows remain isolated and retired gestures cannot finish" {
+    let mut host = native_test_owner()
+    let _ = host.drop_event(1, 16, false, String.new())
+    let _ = host.drop_event(2, 16, false, String.new())
+    let _ = host.drop_event(1, 17, false, "first".to_string())
+    let _ = host.drop_event(2, 17, false, "second".to_string())
+    host.remove_drop(1)
+    assert(host.drop_event(1, 18, false, String.new()).is_none())?
+    assert_eq(
+        host.drop_event(2, 18, false, String.new()),
+        Option.Some(WindowEvent.DragDrop(DragDropEvent.Dropped(List<String>.from(["second".to_string()])))),
+    )?
+    let _ = host.drop_event(2, 16, false, String.new())
+    let _ = host.drop_event(2, 17, false, "good".to_string())
+    let _ = host.drop_event(2, 17, false, "bad\0path".to_string())
+    assert(host.drop_event(2, 18, false, String.new()).is_none())?
+}
+
+test "native chooser assembly owns Unicode paths distinguishes cancel and ignores retired callbacks" {
+    let mut host = native_test_owner()
+    host.dialogs.push(NativePendingDialog.new(4, 9, false))
+    host.accept_dialog(5, 9, 1, false, false, "foreign".to_string())
+    assert(host.answers.is_empty())?
+    host.accept_dialog(4, 9, 1, true, false, "/home/🥕 with space/".to_string())
+    host.accept_dialog(4, 9, 1, false, false, "résumé.ct".to_string())
+    assert_eq(
+        host.take_dialogs(),
+        List<NativeDialogAnswer>.from(
+            [
+                NativeDialogAnswer {
+                    window_id: WindowId.new(4),
+                    request: 9,
+                    result: NativeDialogResult.Selected("/home/🥕 with space/résumé.ct".to_string()),
+                },
+            ],
+        ),
+    )?
+    host.dialogs.push(NativePendingDialog.new(4, 10, false))
+    host.accept_dialog(4, 10, 0, false, false, String.new())
+    assert_eq(host.take_dialogs()[0].result, NativeDialogResult.Cancelled)?
+    host.dialogs.push(NativePendingDialog.new(4, 11, false))
+    host.remove_dialogs(4)
+    host.accept_dialog(4, 11, 1, false, false, "late".to_string())
+    assert(host.take_dialogs().is_empty())?
+}
+
+test "native text fragments emit a single UTF-8 transaction and retire across windows" {
+    let mut host = native_test_owner()
+    assert(host.decode_text(4, 20, 1, "é".to_string())?.is_none())?
+    assert(host.decode_text(5, 14, 1, "も".to_string())?.is_none())?
+    assert_eq(host.decode_text(4, 20, 0, "入力".to_string())?, Option.Some("é入力".to_string()))?
+    assert_eq(host.text_bytes, 3)?
+    host.remove_text(5)
+    assert_eq(host.text_bytes, 0)?
+    assert_eq(host.decode_text(6, 14, 0, "final".to_string())?, Option.Some("final".to_string()))?
+}
+test "oversized native text is rejected as a whole and releases its shared budget" {
+    let mut host = native_test_owner()
+    host.text_bytes = 1048575
+    assert(host.decode_text(4, 20, 1, "é".to_string())?.is_none())?
+    assert(host.decode_text(4, 20, 0, "tail".to_string())?.is_none())?
+    assert_eq(host.text_bytes, 1048575)?
+    host.clear_text()
+    assert_eq(host.decode_text(4, 20, 0, "next".to_string())?, Option.Some("next".to_string()))?
+}
+
+test "native chooser rejects mixed status and empty selected paths and filters are validated" {
+    let mut host = native_test_owner()
+    host.dialogs.push(NativePendingDialog.new(4, 1, false))
+    host.accept_dialog(4, 1, 1, true, false, "partial".to_string())
+    host.accept_dialog(4, 1, -1, false, false, "error".to_string())
+    assert_eq(
+        host.take_dialogs()[0].result,
+        NativeDialogResult.Failed("invalid or oversized native chooser response".to_string()),
+    )?
+    assert(NativeFileFilter.new("Images", "png;jpg").is_ok())?
+    assert(NativeFileFilter.new("Archives", "tar.gz;zip").is_ok())?
+    assert(NativeFileFilter.new("All", "*").is_ok())?
+    assert(NativeFileFilter.new("", "txt").is_err())?
+    assert(NativeFileFilter.new("bad\nlabel", "txt").is_err())?
+    assert(NativeFileFilter.new("Images", "*.png").is_err())?
+    assert(NativeFileFilter.new("Images", "a..b").is_err())?
+    assert(NativeFileFilter.new("Images", "ñ").is_err())?
+    assert(host.set_clipboard_text(WindowId.new(1), "forbidden\0value").is_err())?
+}
+
+NativeEventLoop {
+    /// Set per-window cursor shape/visibility and requested grab together.
+    /// Unavailable shapes and grabs fail explicitly. This does not change
+    /// another application's cursor or approximate a lock. On Wayland, Locked
+    /// requests a one-shot compositor lock for a visible, active, unblocked
+    /// pointer-focused window. Success means requested, not yet active; only
+    /// compositor-confirmed motion appears as WindowEvent.CursorDelta.
+    /// Leaving the window or losing capture does not automatically relock it.
+    /// Set None before switching between Confined and Locked on Wayland.
+    ///
+    /// ```
+    /// use window.{CursorIcon, NativeEventLoop, WindowId}
+    /// fn cursor(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_cursor(id, CursorIcon.Text)?)
+    /// }
+    /// ```
+    fn set_cursor(
+        &self,
+        id: WindowId,
+        icon: CursorIcon,
+        visible: bool = true,
+        grab: CursorGrabMode = CursorGrabMode.None,
+    ): Result<(), WindowError> {
+        let shape = match icon {
+            CursorIcon.Default => 0,
+            CursorIcon.Pointer => 1,
+            CursorIcon.Text => 2,
+            CursorIcon.Crosshair => 3,
+            CursorIcon.Move => 4,
+            CursorIcon.NotAllowed => 5,
+            CursorIcon.Wait => 6,
+            CursorIcon.Progress => 7,
+            CursorIcon.Grab => 8,
+            CursorIcon.Grabbing => 9,
+            CursorIcon.ResizeN => 10,
+            CursorIcon.ResizeS => 11,
+            CursorIcon.ResizeE => 12,
+            CursorIcon.ResizeW => 13,
+            CursorIcon.ResizeNE => 14,
+            CursorIcon.ResizeNW => 15,
+            CursorIcon.ResizeSE => 16,
+            CursorIcon.ResizeSW => 17,
+            CursorIcon.ResizeNS => 18,
+            CursorIcon.ResizeEW => 19,
+            CursorIcon.ZoomIn => 20,
+            CursorIcon.ZoomOut => 21,
+        }
+        let mode = match grab {
+            CursorGrabMode.None => 0,
+            CursorGrabMode.Confined => 1,
+            CursorGrabMode.Locked => 2,
+        }
+        native_checked(
+            unsafe { carrot_window_cursor(self.token, id.as_u64(), shape, if visible { 1 } else { 0 }, mode) },
+        )
+    }
+
+    /// Request a global placement in native desktop coordinates (AppKit points,
+    /// Win32 screen coordinates in the selected DPI context). The window
+    /// manager may constrain it; the request need not match a later report.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, PhysicalPosition, WindowId}
+    /// fn move_window(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_position(id, PhysicalPosition.new(-20, 40))?)
+    /// }
+    /// ```
+    fn set_position(&self, id: WindowId, position: PhysicalPosition): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, id.as_u64(), 1, position.x, position.y) })
+    }
+
+    /// Request borderless fullscreen or restoration. Exclusive video-mode
+    /// switching is explicitly unsupported until its native lifecycle is ready.
+    ///
+    /// ```
+    /// use window.{FullscreenMode, NativeEventLoop, WindowId}
+    /// fn restore(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_fullscreen(id, FullscreenMode.None)?)
+    /// }
+    /// ```
+    fn set_fullscreen(&self, id: WindowId, mode: FullscreenMode): Result<(), WindowError> {
+        let fullscreen = match mode {
+            FullscreenMode.None => 0,
+            FullscreenMode.Borderless => 1,
+            FullscreenMode.Exclusive(_) => return Result.Err(
+                WindowError.UnsupportedPlatform("native exclusive video-mode switching is not implemented".to_string()),
+            ),
+        }
+        native_checked(unsafe { carrot_window_manage(self.token, id.as_u64(), 2, fullscreen, 0) })
+    }
+
+    /// Request maximize/restoration; observe native metrics/events for the result.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn maximize(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_maximized(id, true)?)
+    /// }
+    /// ```
+    fn set_maximized(&self, id: WindowId, maximized: bool): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, id.as_u64(), 3, if maximized { 1 } else { 0 }, 0) })
+    }
+
+    /// Ask the desktop to minimize a visible native toplevel. A native modal
+    /// parent/child relationship must first be detached. This does not use a
+    /// hide request or destroy the window, and does not prove the window manager
+    /// accepted it. On Wayland, restore using the compositor's window controls.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn minimize(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.request_minimize(id)?)
+    /// }
+    /// ```
+    fn request_minimize(&self, id: WindowId): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, id.as_u64(), 7, 0, 0) })
+    }
+
+    /// Request topmost status only for this native window. A backend without a
+    /// supported protocol returns an error rather than a model-only success.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn topmost(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.set_always_on_top(id, true)?)
+    /// }
+    /// ```
+    fn set_always_on_top(&self, id: WindowId, topmost: bool): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, id.as_u64(), 4, if topmost { 1 } else { 0 }, 0) })
+    }
+
+    /// Request foreground focus. OS activation policy can reject the request;
+    /// successful dispatch is not a guarantee of lasting keyboard focus.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn activate(host: &NativeEventLoop, id: WindowId): Result<()> {
+    ///     Result.Ok(host.focus_window(id)?)
+    /// }
+    /// ```
+    fn focus_window(&self, id: WindowId): Result<(), WindowError> {
+        native_checked(unsafe { carrot_window_manage(self.token, id.as_u64(), 5, 0, 0) })
+    }
+
+    /// Establish actual native window modality, not just a parent label. Parent
+    /// and child must share this loop; cycles and parent-close-before-child are
+    /// rejected. None detaches according to the host's native modality rules.
+    ///
+    /// ```
+    /// use window.{NativeEventLoop, WindowId}
+    /// fn modal(host: &NativeEventLoop, child: WindowId, parent: WindowId): Result<()> {
+    ///     Result.Ok(host.set_modal_parent(child, Option.Some(parent))?)
+    /// }
+    /// ```
+    fn set_modal_parent(&self, child: WindowId, parent: Option<WindowId>): Result<(), WindowError> {
+        let token = match parent {
+            Option.Some(id) => id.as_u64(),
+            Option.None => 0,
+        }
+        native_checked(
+            unsafe { carrot_window_manage(self.token, child.as_u64(), 6, token as i32, (token >> 32) as i32) },
+        )
+    }
+}
+
+NativeEventLoop {
+    /// Explicitly initialize Linux XIM's LC_CTYPE and locale modifiers from the
+    /// environment. Call only at startup before any windows, other threads or
+    /// locale-sensitive libraries. Normal native open never changes the locale.
+    /// The caller is responsible for exclusive process-wide locale ownership.
+    ///
+    /// ```
+    /// use window.NativeEventLoop
+    /// unsafe fn startup_locale(): Result<()> {
+    ///     Result.Ok(unsafe { NativeEventLoop.configure_x11_text_locale() }?)
+    /// }
+    /// ```
+    unsafe fn configure_x11_text_locale(): Result<(), WindowError> {
+        if !NativeEventLoop.supported(BackendKind.X11) {
+            return Result.Err(
+                WindowError.UnsupportedPlatform("X11 text locale setup is only available on Linux".to_string()),
+            )
+        }
+        native_checked(carrot_window_x11_text_locale())
+    }
+}
+
+test "desktop key native records preserve Win32 keypad flags and Wayland menu symbols" {
+    let coords: [f64; 2] = [0.0, 0.0]
+    let keypad: [i64; 8] = [1, 7, 1, 0, 0, 0x0D, 0xE01C, 0]
+    if let Option.Some(WindowEvent.Keyboard(event)) = native_event(BackendKind.Win32, &keypad, &coords, String.new()) {
+        assert_eq(event.code, KeyCode.KeypadEnter)?
+    } else {
+        assert(false)?
+    }
+    let menu: [i64; 8] = [1, 7, 1, 0, 0, 0xFF67, 127, 0]
+    if let Option.Some(WindowEvent.Keyboard(event)) = native_event(BackendKind.Wayland, &menu, &coords, String.new()) {
+        assert_eq(event.code, KeyCode.ContextMenu)?
+    } else {
+        assert(false)?
+    }
+}
+
+test "native initial managed state encoding and unsupported requests" {
+    let config = WindowConfig
+        .new("Native startup", 640.0, 400.0)
+        .with_visible(false)
+        .with_maximized(true)
+        .with_always_on_top(true)
+    let windows = native_window_config(BackendKind.Win32, &config)?
+    let cocoa = native_window_config(BackendKind.Cocoa, &config)?
+    let x11 = native_window_config(BackendKind.X11, &config)?
+    assert_eq(windows[8], 2 | 4 | 16 | 32)?
+    for i in 0..windows.len() {
+        assert_eq(windows[i], cocoa[i])?
+        assert_eq(windows[i], x11[i])?
+    }
+    assert(native_window_config(BackendKind.Wayland, &config).is_err())?
+    let wayland = config.with_always_on_top(false)
+    assert_eq(native_window_config(BackendKind.Wayland, &wayland)?[8], 2 | 4 | 16)?
+    let fixed = wayland.with_resizable(false)
+    assert(native_window_config(BackendKind.Win32, &fixed).is_err())?
+    let fullscreen = WindowConfig
+        .new("Fullscreen", 640.0, 400.0)
+        .with_visible(false)
+        .with_fullscreen(FullscreenMode.Borderless)
+    for backend in [BackendKind.Win32, BackendKind.Wayland, BackendKind.X11, BackendKind.Cocoa] {
+        assert_eq(native_window_config(backend, &fullscreen)?[8], 2 | 4 | 64)?
+        assert(native_window_config(backend, &fullscreen.clone().with_maximized(true)).is_err())?
+    }
+    assert(native_window_config(BackendKind.Cocoa, &fullscreen.clone().with_decorations(false)).is_err())?
+    assert(native_window_config(BackendKind.Cocoa, &fullscreen.clone().with_resizable(false)).is_err())?
+    let exclusive = fullscreen.with_fullscreen(FullscreenMode.Exclusive(VideoMode.new(1920, 1080, 60000, 32)))
+    assert(native_window_config(BackendKind.Win32, &exclusive).is_err())?
+    assert_eq(native_window_config(BackendKind.Win32, &WindowConfig.new("Normal", 320.0, 200.0))?[8], 7)?
+}
+
+test "native multi-file dialog delivers a whole ordered selection" {
+    let mut host = native_test_owner()
+    host.dialogs.push(NativePendingDialog.new(4, 7, true))
+    host.accept_dialog(4, 7, 1, true, false, "/home/🥕 with space/".to_string())
+    host.accept_dialog(4, 7, 1, false, true, "one\n.txt".to_string())
+    host.accept_dialog(5, 7, 1, false, false, "foreign".to_string())
+    assert(host.take_file_selections().is_empty())?
+    host.accept_dialog(4, 7, 1, false, false, "/home/two.txt".to_string())
+    assert_eq(
+        host.take_file_selections(),
+        List<NativeFileSelectionAnswer>.from([
+            NativeFileSelectionAnswer {
+                window_id: WindowId.new(4),
+                request: 7,
+                result: NativeFileSelectionResult.Selected(
+                    List<String>.from(["/home/🥕 with space/one\n.txt".to_string(), "/home/two.txt".to_string()]),
+                ),
+            },
+        ]),
+    )?
+    assert(host.take_dialogs().is_empty())?
+}
+
+test "native multi-file dialog never returns a malformed selection prefix" {
+    let mut host = native_test_owner()
+    host.dialogs.push(NativePendingDialog.new(4, 7, true))
+    host.accept_dialog(4, 7, 1, false, true, "valid".to_string())
+    host.accept_dialog(4, 7, 0, false, false, String.new())
+    assert_eq(
+        host.take_file_selections()[0].result,
+        NativeFileSelectionResult.Failed("invalid or oversized native chooser response".to_string()),
+    )?
+    host.dialogs.push(NativePendingDialog.new(4, 8, true))
+    for _ in 0..256 {
+        host.accept_dialog(4, 8, 1, false, true, "valid".to_string())
+    }
+    host.accept_dialog(4, 8, 1, false, false, "last".to_string())
+    assert_eq(
+        host.take_file_selections()[0].result,
+        NativeFileSelectionResult.Failed("invalid or oversized native chooser response".to_string()),
+    )?
+}
+
+priv fn validate_live_handles(kind: BackendKind, values: &[u64; 4]): Result<(), WindowError> {
+    if kind == BackendKind.Headless || values[0] == 0 || values[1] == 0 {
+        return Result.Err(WindowError.InvalidHandle)
+    }
+    Result.Ok(())
+}
+
+test "native presentation handle records reject missing host values before exposure" {
+    for kind in [BackendKind.Cocoa, BackendKind.Win32, BackendKind.X11, BackendKind.Wayland] {
+        assert_eq(validate_live_handles(kind, &[0, 12, 0, 0]), Result.Err(WindowError.InvalidHandle))?
+        assert_eq(validate_live_handles(kind, &[11, 0, 0, 0]), Result.Err(WindowError.InvalidHandle))?
+        assert(validate_live_handles(kind, &[11, 12, 0, 0]).is_ok())?
+    }
+    assert_eq(validate_live_handles(BackendKind.Headless, &[11, 12, 0, 0]), Result.Err(WindowError.InvalidHandle))?
+}

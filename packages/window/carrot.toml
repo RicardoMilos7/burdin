@@ -4,4 +4,7 @@ version = "0.1.0"
 edition = "2027"
 
 [target.windows.link]
-libs = ["user32"]
+libs = ["user32", "gdi32", "shell32", "imm32", "ole32", "uuid"]
+
+[target.linux.link]
+libs = ["dl", "pthread"]

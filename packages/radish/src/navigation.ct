@@ -6,6 +6,7 @@ priv use std.mem
 
 priv use app.Effect
 priv use events.{Input, Key}
+priv use reveal.DeferredView
 priv use tree.{Align, Element, stack}
 
 /// Stable until this entry is replaced, popped, or evicted. Back restores
@@ -209,15 +210,21 @@ priv fn restore<M>(item: &mut Element<M>, key: str) {
     }
     if let Option.Some(build) = item.deferred.take() {
         let wanted = key.to_string()
-        let deferred: FnOnce(): List<Element<M>> = || {
-            let mut children = build()
-            for i in 0..children.len() {
-                restore(&mut children[i], wanted.as_str())
+        let deferred: FnOnce(): DeferredView<M> = || {
+            let view = build()
+            let children = match view.children {
+                Option.Some(items) => {
+                    let mut children = items
+                    for i in 0..children.len() {
+                        restore(&mut children[i], wanted.as_str())
+                    }
+                    Option.Some(children)
+                }
+                Option.None => Option.None,
             }
-            children
+            DeferredView<M> { children, reveal: view.reveal, entrance: view.entrance }
         }
         item.deferred = Option.Some(deferred)
-        return
     }
     for i in 0..item.children.len() {
         restore(&mut item.children[i], key)

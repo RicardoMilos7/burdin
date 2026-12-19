@@ -3,18 +3,26 @@
 priv use std.cstring.CString
 
 priv use window.{
+    BackendKind,
     DragDropEvent,
     ImeEvent,
     KeyCode,
     KeyState,
     MouseButton,
+    NativeDialogAnswer,
+    NativeDialogResult,
+    NativeFileSelectionAnswer,
+    NativeFileSelectionResult,
     PhysicalPosition,
     ScrollDelta,
+    TargetedEvent,
     TouchPhase,
     WindowEvent,
     WindowId,
+    decode_native_key,
 }
 
+priv use desktop_keys.shortcut_wire
 priv use events.{Input, Key, Modifiers}
 priv use platform_access.AccessAction
 
@@ -22,7 +30,9 @@ extern "C" {
     priv fn carrot_ui_next(wait_ms: i32, fields: CPtr<f64>): u32
     priv fn carrot_ui_event_text(): CPtr<CChar>
     priv fn carrot_ui_event_drop_path(index: usize): CPtr<CChar>
+    priv fn carrot_ui_event_dialog_path(index: usize): CPtr<CChar>
     priv fn carrot_ui_enable_drop_preview(window: u32)
+    priv fn carrot_ui_menu_key(id: u32, symbol: u32, mods: u32): u32
 }
 
 // Keep the defensive count check paired with the native drop limit.
@@ -31,6 +41,41 @@ priv const DROP_MAX_PATHS: usize = 256
 /// An asynchronous file or folder chooser answer. Cancellation is not an error.
 enum DialogResult : Clone, Eq, Debug {
     Selected(String),
+    Cancelled,
+    Failed(String),
+}
+
+/// A multi-select open dialog's answer. A successful answer from a host
+/// owns its paths in platform order and is never empty or truncated.
+/// Match the request ID before changing model state. This example handles
+/// synthetic answers without opening a chooser or any of the paths.
+///
+/// ```
+/// use radish.{DesktopAction, FileSelectionResult}
+/// fn selection(request: u32, event: DesktopAction, paths: &mut List<String>): str {
+///     match event {
+///         DesktopAction.FileSelection(id, result) if id == request => match result {
+///             FileSelectionResult.Selected(chosen) => {
+///                 *paths = chosen
+///                 "selected"
+///             },
+///             FileSelectionResult.Cancelled => "cancelled",
+///             FileSelectionResult.Failed(_) => "failed",
+///         },
+///         _ => "ignored",
+///     }
+/// }
+/// let mut paths = List<String>.new()
+/// let chosen = FileSelectionResult.Selected(List<String>.from(["notes b.txt".to_string(), "notes a.txt".to_string()]))
+/// assert_eq(selection(8, DesktopAction.FileSelection(7, chosen.clone()), &mut paths), "ignored")
+/// assert(paths.is_empty())
+/// assert_eq(selection(8, DesktopAction.FileSelection(8, chosen), &mut paths), "selected")
+/// assert_eq(selection(9, DesktopAction.FileSelection(9, FileSelectionResult.Cancelled), &mut paths), "cancelled")
+/// assert_eq(paths[0].as_str(), "notes b.txt")
+/// assert_eq(paths[1].as_str(), "notes a.txt")
+/// ```
+enum FileSelectionResult : Clone, Eq, Debug {
+    Selected(List<String>),
     Cancelled,
     Failed(String),
 }
@@ -53,6 +98,8 @@ enum DesktopAction : Clone, Debug {
     DropText(String),
     Close,
     Quit,
+    /// A multi-select file chooser answered the request with this ID.
+    FileSelection(u32, FileSelectionResult),
 }
 
 /// Lifecycle-aware input for guarded hosts. Existing exhaustive DesktopAction
@@ -66,10 +113,6 @@ enum DesktopSignal : Clone, Debug {
 /// coordinates, not the payload type, acceptance, or an OS cursor decision.
 /// Backends that only report completed drops send no preview.
 /// Ended reports a known end; a backend can reject a drag without reporting one.
-/// Use SDL's default compositor scale policy on Wayland.
-/// With `SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1`, SDL 3.2.28 may report
-/// a different position for a drop preview and an ordinary pointer on a
-/// fractionally scaled display.
 enum DropPreview : Copy, Clone, Eq, Debug {
     Over(f64, f64),
     Ended,
@@ -107,10 +150,33 @@ priv fn enable_drop_preview(id: WindowId) {
     unsafe { carrot_ui_enable_drop_preview(id.raw as u32) }
 }
 
-/// One item from the process-wide queue. Theme and Quit have WindowId(0).
+/// Action with its original destination. Theme and Quit have WindowId(0).
+/// Native chooser results keep the window ID of the original request.
 struct DesktopEvent : Clone, Debug {
     window_id: WindowId,
     action: DesktopAction,
+}
+
+priv fn native_dialog_event(answer: NativeDialogAnswer): DesktopEvent {
+    let window_id = answer.window_id
+    let request = answer.request
+    let result = match answer.result {
+        NativeDialogResult.Selected(path) => DialogResult.Selected(path),
+        NativeDialogResult.Cancelled => DialogResult.Cancelled,
+        NativeDialogResult.Failed(text) => DialogResult.Failed(text),
+    }
+    DesktopEvent { window_id, action: DesktopAction.File(request, result) }
+}
+
+priv fn native_file_selection_event(answer: NativeFileSelectionAnswer): DesktopEvent {
+    let window_id = answer.window_id
+    let request = answer.request
+    let result = match answer.result {
+        NativeFileSelectionResult.Selected(paths) => FileSelectionResult.Selected(paths),
+        NativeFileSelectionResult.Cancelled => FileSelectionResult.Cancelled,
+        NativeFileSelectionResult.Failed(text) => FileSelectionResult.Failed(text),
+    }
+    DesktopEvent { window_id, action: DesktopAction.FileSelection(request, result) }
 }
 
 priv fn key(code: KeyCode): Key {
@@ -165,33 +231,67 @@ priv fn key(code: KeyCode): Key {
         KeyCode.KeyX => Key.Letter('x'),
         KeyCode.KeyY => Key.Letter('y'),
         KeyCode.KeyZ => Key.Letter('z'),
-        _ => Key.Other,
-    }
-}
-
-// SDL shortcuts follow the active keyboard layout. Physical USB scancodes
-// still identify navigation keys, including keypad Enter.
-priv fn sdl_key(scan: u32, symbol: u32): Key {
-    if (symbol >= 97 && symbol <= 122) || (symbol >= 65 && symbol <= 90) || (symbol >= 48 && symbol <= 57) {
-        if let Option.Some(ch) = symbol.to_char() {
-            return Key.Letter(ch.to_ascii_lowercase())
-        }
-    }
-    match scan {
-        40 | 88 => Key.Enter,
-        41 => Key.Escape,
-        42 => Key.Backspace,
-        43 => Key.Tab,
-        44 => Key.Space,
-        74 => Key.Home,
-        75 => Key.PageUp,
-        76 => Key.Delete,
-        77 => Key.End,
-        78 => Key.PageDown,
-        79 => Key.Right,
-        80 => Key.Left,
-        81 => Key.Down,
-        82 => Key.Up,
+        KeyCode.F1 => Key.F1,
+        KeyCode.F2 => Key.F2,
+        KeyCode.F3 => Key.F3,
+        KeyCode.F4 => Key.F4,
+        KeyCode.F5 => Key.F5,
+        KeyCode.F6 => Key.F6,
+        KeyCode.F7 => Key.F7,
+        KeyCode.F8 => Key.F8,
+        KeyCode.F9 => Key.F9,
+        KeyCode.F10 => Key.F10,
+        KeyCode.F11 => Key.F11,
+        KeyCode.F12 => Key.F12,
+        KeyCode.Insert => Key.Insert,
+        KeyCode.PrintScreen => Key.PrintScreen,
+        KeyCode.CapsLock => Key.CapsLock,
+        KeyCode.NumLock => Key.NumLock,
+        KeyCode.ScrollLock => Key.ScrollLock,
+        KeyCode.Pause => Key.Pause,
+        KeyCode.F13 => Key.F13,
+        KeyCode.F14 => Key.F14,
+        KeyCode.F15 => Key.F15,
+        KeyCode.F16 => Key.F16,
+        KeyCode.F17 => Key.F17,
+        KeyCode.F18 => Key.F18,
+        KeyCode.F19 => Key.F19,
+        KeyCode.F20 => Key.F20,
+        KeyCode.F21 => Key.F21,
+        KeyCode.F22 => Key.F22,
+        KeyCode.F23 => Key.F23,
+        KeyCode.F24 => Key.F24,
+        KeyCode.ContextMenu => Key.ContextMenu,
+        KeyCode.Keypad0 => Key.Keypad0,
+        KeyCode.Keypad1 => Key.Keypad1,
+        KeyCode.Keypad2 => Key.Keypad2,
+        KeyCode.Keypad3 => Key.Keypad3,
+        KeyCode.Keypad4 => Key.Keypad4,
+        KeyCode.Keypad5 => Key.Keypad5,
+        KeyCode.Keypad6 => Key.Keypad6,
+        KeyCode.Keypad7 => Key.Keypad7,
+        KeyCode.Keypad8 => Key.Keypad8,
+        KeyCode.Keypad9 => Key.Keypad9,
+        KeyCode.KeypadEnter => Key.KeypadEnter,
+        KeyCode.KeypadAdd => Key.KeypadAdd,
+        KeyCode.KeypadSubtract => Key.KeypadSubtract,
+        KeyCode.KeypadMultiply => Key.KeypadMultiply,
+        KeyCode.KeypadDivide => Key.KeypadDivide,
+        KeyCode.KeypadDecimal => Key.KeypadDecimal,
+        KeyCode.KeypadComma => Key.KeypadComma,
+        KeyCode.KeypadEqual => Key.KeypadEqual,
+        KeyCode.KeypadClear => Key.KeypadClear,
+        KeyCode.Minus => Key.Letter('-'),
+        KeyCode.Equal => Key.Letter('='),
+        KeyCode.BracketLeft => Key.Letter('['),
+        KeyCode.BracketRight => Key.Letter(']'),
+        KeyCode.Backslash => Key.Letter('\\'),
+        KeyCode.Semicolon => Key.Letter(';'),
+        KeyCode.Quote => Key.Letter('\''),
+        KeyCode.Backquote => Key.Letter('`'),
+        KeyCode.Comma => Key.Letter(','),
+        KeyCode.Period => Key.Letter('.'),
+        KeyCode.Slash => Key.Letter('/'),
         _ => Key.Other,
     }
 }
@@ -218,12 +318,24 @@ WindowInput {
     /// Set display scale and logical pixels per scroll line.
     fn new(scale: f64 = 1.0, line_height: f64 = 32.0): WindowInput {
         WindowInput {
-            scale: if scale > 0.0 { scale } else { 1.0 },
+            scale: if scale > 0.0 && scale.is_finite() { scale } else { 1.0 },
             x: 0.0,
             y: 0.0,
             line_height,
             touch: Option.None,
         }
+    }
+
+    /// Apply the live display scale without losing the last physical
+    /// pointer position. An unchanged or invalid scale does not move it.
+    fn set_scale(&mut self, scale: f64): bool {
+        if !scale.is_finite() || scale <= 0.0 || self.scale == scale {
+            return false
+        }
+        self.x = self.x * self.scale / scale
+        self.y = self.y * self.scale / scale
+        self.scale = scale
+        true
     }
 
     /// Preserve the distinction between a close request and destruction.
@@ -311,11 +423,7 @@ WindowInput {
                 Option.Some(DesktopAction.Focused(focused))
             }
             WindowEvent.ScaleFactorChanged { scale_factor, .. } => {
-                if scale_factor > 0.0 {
-                    self.x = self.x * self.scale / scale_factor
-                    self.y = self.y * self.scale / scale_factor
-                    self.scale = scale_factor
-                }
+                let _ = self.set_scale(scale_factor)
                 Option.Some(DesktopAction.Resize)
             }
             WindowEvent.Resized(_) => Option.Some(DesktopAction.Resize),
@@ -323,8 +431,193 @@ WindowInput {
             WindowEvent.RedrawRequested => Option.Some(DesktopAction.Redraw),
             WindowEvent.CloseRequested | WindowEvent.Destroyed => Option.Some(DesktopAction.Close),
             WindowEvent.DragDrop(DragDropEvent.Dropped(paths)) => Option.Some(DesktopAction.Files(paths.clone())),
+            WindowEvent.ThemeChanged { .. } => Option.Some(DesktopAction.Theme),
+            WindowEvent.TrayCommand(command) => Option.Some(DesktopAction.Command(command)),
             _ => Option.None,
         }
+    }
+}
+
+// Polling may destroy the native surface before returning the events
+// already queued for that ID. Detect terminal events before doing any
+// handle-sensitive work for that window, including earlier in the batch.
+priv fn native_batch_destroyed(events: [TargetedEvent], id: WindowId): bool {
+    for item in events {
+        if item.window_id == id && item.event == WindowEvent.Destroyed {
+            return true
+        }
+    }
+    false
+}
+
+priv struct WindowRoute {
+    input: WindowInput,
+    app_key: Option<usize>,
+}
+
+/// One input adapter per live WindowId from a single event pump.
+/// This registry does not own windows, invoke a platform API or replace
+/// their individual models, renderers, accessibility or close policies.
+/// Retire destroyed windows before translating a batch: their handles
+/// are already gone, even for records before the destruction.
+///
+/// ```
+/// use radish.{DesktopAction, DesktopSignal, Input, WindowInputRoutes}
+/// use window.{PhysicalPosition, TargetedEvent, WindowEvent, WindowId}
+/// // Synthetic IDs and event data for a headless test, not OS handles.
+/// let closed = WindowId.new(10)
+/// let live = WindowId.new(11)
+/// let mut routes = WindowInputRoutes.new()
+/// assert(routes.register(closed, 1.0))
+/// assert(routes.register(live, 2.0))
+/// let batch = [
+///     TargetedEvent { window_id: closed, event: WindowEvent.RedrawRequested },
+///     TargetedEvent { window_id: live, event: WindowEvent.CursorMoved { position: PhysicalPosition.new(25, 16) } },
+///     TargetedEvent { window_id: closed, event: WindowEvent.Destroyed },
+/// ]
+/// assert_eq(routes.retire_destroyed(batch[0..3]), List<WindowId>.from([closed]))
+/// assert(routes.translate(&batch[0]).is_none())
+/// if let Option.Some((id, DesktopSignal.Action(DesktopAction.Input(Input.Move(x, y))))) = routes.translate(&batch[1]) {
+///     assert_eq((id, x, y), (live, 12.5, 8.0))
+/// } else {
+///     assert(false)
+/// }
+/// assert(routes.translate(&batch[2]).is_none()) // no duplicate teardown
+/// ```
+struct WindowInputRoutes {
+    priv inputs: Map<WindowId, WindowRoute>,
+    priv keys: Map<usize, WindowId>,
+}
+
+WindowInputRoutes {
+    /// Create an empty registry for one event loop. Register only IDs
+    /// returned by that loop; do not keep a registry across loop lifetimes.
+    ///
+    /// ```
+    /// use radish.WindowInputRoutes
+    /// use window.WindowId
+    /// let mut routes = WindowInputRoutes.new()
+    /// assert(routes.register(WindowId.new(1), 2.0))
+    /// assert(!routes.register(WindowId.new(1), 1.0))
+    /// assert(routes.retire(WindowId.new(1)))
+    /// ```
+    fn new(): WindowInputRoutes {
+        WindowInputRoutes { inputs: Map<WindowId, WindowRoute>.new(), keys: Map<usize, WindowId>.new() }
+    }
+
+    /// Add a new live ID without resetting a duplicate's pointer or touch.
+    /// WindowId zero is never a native destination.
+    fn register(&mut self, id: WindowId, scale: f64): bool {
+        self.add_route(id, scale, Option.None)
+    }
+
+    /// Bind a nonzero app key to one live native window. Both keys and
+    /// WindowIds are unique among live routes. Reopening a key requires
+    /// retiring its old route and passing the freshly created WindowId.
+    /// Incoming packets still route by native ID, never by a reusable key.
+    fn register_keyed(&mut self, key: usize, id: WindowId, scale: f64): bool {
+        self.add_route(id, scale, Option.Some(key))
+    }
+
+    /// Resolve an app-owned command to the current lifetime of its window.
+    /// This is a local lookup, not a native handle or an OS liveness query.
+    fn window_for_key(&self, key: usize): Option<WindowId> {
+        let id = self.keys.get(&key) orelse return Option.None
+        Option.Some(*id)
+    }
+
+    priv fn add_route(&mut self, id: WindowId, scale: f64, key: Option<usize>): bool {
+        if id.as_u64() == 0 || self.inputs.contains_key(&id) {
+            return false
+        }
+        if let Option.Some(value) = key {
+            if value == 0 || self.keys.contains_key(&value) {
+                return false
+            }
+            self.keys.insert(value, id)
+        }
+        self.inputs.insert(id, WindowRoute { input: WindowInput.new(scale), app_key: key })
+        true
+    }
+
+    /// Verify the destination of a separately drained native chooser reply.
+    /// The owner should also check its own request ID.
+    fn contains(&self, id: WindowId): bool {
+        self.inputs.contains_key(&id)
+    }
+
+    priv fn app_key(&self, id: WindowId): Option<usize> {
+        let route = self.inputs.get(&id) orelse return Option.None
+        route.app_key
+    }
+
+    /// Address a drained single-path chooser reply to its live app key.
+    /// Use only replies from the loop that registered these IDs, after
+    /// retiring terminal events and any accepted closes. Unknown, unkeyed
+    /// and retired IDs return None. This never opens or validates a path.
+    /// Match the model's pending request ID. Before delivering a queued
+    /// result, also recheck the returned event's WindowId against
+    /// window_for_key(key); a reused app key is a different lifetime.
+    /// Do not reuse a request ID in one lifetime while a reply may be queued.
+    fn route_dialog_answer(&self, answer: NativeDialogAnswer): Option<(usize, DesktopEvent)> {
+        let key = self.app_key(answer.window_id) orelse return Option.None
+        Option.Some((key, native_dialog_event(answer)))
+    }
+
+    /// Address a drained multi-file chooser reply, preserving path order.
+    /// Use the same retirement and request checks as route_dialog_answer.
+    fn route_file_selection_answer(&self, answer: NativeFileSelectionAnswer): Option<(usize, DesktopEvent)> {
+        let key = self.app_key(answer.window_id) orelse return Option.None
+        Option.Some((key, native_file_selection_event(answer)))
+    }
+
+    /// Apply authoritative metrics to one window's adapter only.
+    fn set_scale(&mut self, id: WindowId, scale: f64): bool {
+        if let Option.Some(route) = self.inputs.get_mut(&id) {
+            return route.input.set_scale(scale)
+        }
+        false
+    }
+
+    /// Forget an explicitly closed window. Queued events for it won't be
+    /// routed to a sibling or to a future window with the same app key.
+    fn retire(&mut self, id: WindowId): bool {
+        let route = self.inputs.remove(&id) orelse return false
+        if let Option.Some(key) = route.app_key {
+            let _ = self.keys.remove(&key)
+        }
+        true
+    }
+
+    /// Before translating a drained batch, retire its destroyed IDs in
+    /// batch order and return them for one-time model/resource teardown.
+    /// The native handle is already gone even for earlier records in the
+    /// same batch. Don't query metrics or otherwise use any retired handle.
+    /// An ordinary close request does not retire its target.
+    fn retire_destroyed(&mut self, events: [TargetedEvent]): List<WindowId> {
+        let mut retired = List<WindowId>.new()
+        for item in events {
+            if item.event == WindowEvent.Destroyed && self.retire(item.window_id) {
+                retired.push(item.window_id)
+            }
+        }
+        retired
+    }
+
+    /// Return the original live ID with its logical input or lifecycle
+    /// signal. For callers receiving one event at a time, destruction also
+    /// retires its route here. Batch callers use retire_destroyed first.
+    fn translate(&mut self, event: &TargetedEvent): Option<(WindowId, DesktopSignal)> {
+        let id = event.window_id
+        if event.event == WindowEvent.Destroyed {
+            if self.retire(id) {
+                return Option.Some((id, DesktopSignal.Destroyed))
+            }
+            return Option.None
+        }
+        let route = self.inputs.get_mut(&id) orelse return Option.None
+        let signal = route.input.translate_signal(&event.event) orelse return Option.None
+        Option.Some((id, signal))
     }
 }
 
@@ -342,16 +635,41 @@ priv fn native_drop_path(index: usize): Option<String> {
     }
 }
 
-priv fn collect_file_drop<F: Fn(usize): Option<String>>(count: usize, copy_path: F): Option<DesktopAction> {
+priv fn native_dialog_path(index: usize): Option<String> {
+    unsafe {
+        let path = carrot_ui_event_dialog_path(index)
+        if path.is_null() {
+            return Option.None
+        }
+        Option.Some(CStr.to_string(path))
+    }
+}
+
+priv fn collect_paths<F: Fn(usize): Option<String>>(count: usize, copy_path: F): Option<List<String>> {
     if count == 0 || count > DROP_MAX_PATHS {
         return Option.None
     }
     let mut paths = List<String>.with_capacity(count)
     for i in 0..count {
         let path = copy_path(i) orelse return Option.None
+        if path.is_empty() {
+            return Option.None
+        }
         paths.push(path)
     }
+    Option.Some(paths)
+}
+
+priv fn collect_file_drop<F: Fn(usize): Option<String>>(count: usize, copy_path: F): Option<DesktopAction> {
+    let paths = collect_paths(count, copy_path) orelse return Option.None
     Option.Some(DesktopAction.Files(paths))
+}
+
+priv fn selection<F: Fn(usize): Option<String>>(count: usize, copy_path: F): FileSelectionResult {
+    match collect_paths(count, copy_path) {
+        Option.Some(paths) => FileSelectionResult.Selected(paths),
+        Option.None => FileSelectionResult.Failed("Could not copy the full file selection".to_string()),
+    }
 }
 
 priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
@@ -372,6 +690,14 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
         // Copy the full native batch before polling another event, which
         // can invalidate its paths. A failed copy never emits a prefix.
         0x20005 => return collect_file_drop(data[1] as usize, native_drop_path),
+        0x20006 => {
+            let result = match data[2] as i32 {
+                0 => FileSelectionResult.Cancelled,
+                1 => selection(data[4] as usize, native_dialog_path),
+                _ => FileSelectionResult.Failed(event_text()),
+            }
+            DesktopAction.FileSelection(data[1] as u32, result)
+        }
         0x20002 => {
             let code = match data[1] as i32 {
                 1 => AccessAction.Focus,
@@ -401,22 +727,28 @@ priv fn decode(tag: u32, data: [f64; 8]): Option<DesktopAction> {
         0x20d => DesktopAction.Input(Input.Move(-1.0, -1.0)),
         0x20e | 0x20f => DesktopAction.Focused(tag == 0x20e),
         0x210 => DesktopAction.Close,
-        0x300 | 0x301 => {
-            let code = sdl_key(data[1] as u32, data[4] as u32)
-            let bits = data[2] as u32
-            let mods = Modifiers {
-                shift: (bits & 3) != 0,
-                ctrl: (bits & 0xC0) != 0,
-                alt: (bits & 0x300) != 0,
-                meta: (bits & 0xC00) != 0,
+        0x20007 | 0x20008 => {
+            let backend = match data[1] as i32 {
+                1 => BackendKind.Win32,
+                2 => BackendKind.Cocoa,
+                3 => BackendKind.Wayland,
+                4 => BackendKind.X11,
+                _ => BackendKind.Headless,
             }
-            // Navigation keys still repeat, modified command letters do not.
-            if tag == 0x300 && data[3] != 0.0 && (mods.ctrl || mods.alt || mods.meta) {
+            let code = key(decode_native_key(backend, data[2] as u32, data[3] as u32))
+            let bits = data[4] as u32
+            let mods = Modifiers {
+                shift: (bits & 1) != 0,
+                ctrl: (bits & 2) != 0,
+                alt: (bits & 4) != 0,
+                meta: (bits & 8) != 0,
+            }
+            if tag == 0x20007 && data[5] != 0.0 && (mods.ctrl || mods.alt || mods.meta) {
                 if let Key.Letter(_) = code {
                     return Option.None
                 }
             }
-            key_input(code, mods, tag == 0x300)
+            key_input(code, mods, tag == 0x20007)
         }
         0x302 => DesktopAction.Input(Input.Preedit(event_text())),
         0x303 => DesktopAction.Input(Input.Text(event_text())),
@@ -483,7 +815,18 @@ priv fn next_routed_signal(wait_ms: i32, with_preview: bool): Option<RoutedSigna
         if tag == 0x219 {
             return Option.Some(RoutedSignal.Destroyed(id))
         }
-        let action = decode(tag, data)
+        let mut action = decode(tag, data)
+        // An installed menu's shortcut outranks the focused control. A held key fires it once.
+        if let Option.Some(DesktopAction.Input(Input.KeyDown(key, _))) = action {
+            if tag == 0x20007 && data[5] == 0.0 {
+                // Bits 0 to 3 are Shift, Control, Alt and Meta; the rest are lock states.
+                let mods = data[4] as u32 & 15
+                let command = unsafe { carrot_ui_menu_key(id.raw as u32, shortcut_wire(key), mods) }
+                if command != 0 {
+                    action = Option.Some(DesktopAction.Command(command))
+                }
+            }
+        }
         let preview = if with_preview && id.raw != 0 { decode_drop_preview(tag, data) } else { Option.None }
         if action.is_some() || preview.is_some() {
             return Option.Some(RoutedSignal.Live(id, action, preview))
@@ -582,11 +925,8 @@ test "native input keeps fractional coordinates and scroll sign at high DPI" {
         assert(false)?
     }
     assert(decode(0x402, [3.0, 30.0, 100.0, 3.0, 0.0, 1.0, 0.0, 0.0]).is_none())?
-    assert_eq(sdl_key(20, 97), Key.Letter('a'))?
-    assert_eq(sdl_key(20, 65), Key.Letter('a'))?
-    assert_eq(sdl_key(88, 0), Key.Enter)?
-    assert_eq(sdl_key(30, 49), Key.Letter('1'))?
-    assert(decode(0x300, [5.0, 20.0, 64.0, 1.0, 65.0, 0.0, 0.0, 0.0]).is_none())?
+    // A held command letter does not repeat: 65 is Win32's A, 2 is Control.
+    assert(decode(0x20007, [5.0, 1.0, 65.0, 30.0, 2.0, 1.0, 0.0, 0.0]).is_none())?
 }
 
 test "window input tracks pointer position and composition per window" {
@@ -606,6 +946,254 @@ test "window input tracks pointer position and composition per window" {
         assert_eq(value.as_str(), "mañana")?
     } else {
         assert(false)?
+    }
+}
+
+priv fn routed_event(
+    routes: &mut WindowInputRoutes,
+    id: WindowId,
+    event: WindowEvent,
+): Option<(WindowId, DesktopSignal)> {
+    routes.translate(&TargetedEvent { window_id: id, event })
+}
+
+test "native window input routes preserve separate pointer scale and IME identity" {
+    let first = WindowId.new(7)
+    let second = WindowId.new(23)
+    let mut routes = WindowInputRoutes.new()
+    assert(!routes.register(WindowId.new(0), 1.0))?
+    assert(routes.register(first, 2.0) && routes.register(second, 1.0))?
+    let _ = routed_event(&mut routes, first, WindowEvent.CursorMoved { position: PhysicalPosition.new(21, 30) })
+    let _ = routed_event(&mut routes, second, WindowEvent.CursorMoved { position: PhysicalPosition.new(9, 13) })
+    assert(!routes.register(first, 1.0))?
+    assert(routes.set_scale(first, 4.0))?
+    assert(!routes.set_scale(second, 0.0))?
+    let press = WindowEvent.MouseInput {
+        button: MouseButton.Left,
+        state: KeyState.Pressed,
+        modifiers: window.Modifiers.none(),
+    }
+    if let Option.Some((id, DesktopSignal.Action(DesktopAction.Input(Input.Down(x, y))))) = routed_event(
+        &mut routes,
+        first,
+        press.clone(),
+    ) {
+        assert_eq((id, x, y), (first, 5.25, 7.5))?
+    } else {
+        assert(false)?
+    }
+    if let Option.Some((id, DesktopSignal.Action(DesktopAction.Input(Input.Down(x, y))))) = routed_event(
+        &mut routes,
+        second,
+        press,
+    ) {
+        assert_eq((id, x, y), (second, 9.0, 13.0))?
+    } else {
+        assert(false)?
+    }
+    let preedit = WindowEvent.Ime(ImeEvent.Preedit {
+        text: "café".to_string(),
+        cursor_start: Option.None,
+        cursor_end: Option.None,
+    })
+    if let Option.Some((id, DesktopSignal.Action(DesktopAction.Input(Input.Preedit(value))))) = routed_event(
+        &mut routes,
+        first,
+        preedit,
+    ) {
+        assert_eq(id, first)?
+        assert_eq(value.as_str(), "café")?
+    } else {
+        assert(false)?
+    }
+    let commit = WindowEvent.Ime(ImeEvent.Commit("🥕".to_string()))
+    if let Option.Some((id, DesktopSignal.Action(DesktopAction.Input(Input.Text(value))))) = routed_event(
+        &mut routes,
+        second,
+        commit,
+    ) {
+        assert_eq(id, second)?
+        assert_eq(value.as_str(), "🥕")?
+    } else {
+        assert(false)?
+    }
+}
+
+test "native terminal batches retire even earlier handle-sensitive events without closing siblings" {
+    let first = WindowId.new(7)
+    let second = WindowId.new(23)
+    let absent = WindowId.new(91)
+    let mut routes = WindowInputRoutes.new()
+    assert(routes.register(first, 2.0) && routes.register(second, 1.0))?
+    let events = List<TargetedEvent>.from([
+        TargetedEvent { window_id: first, event: WindowEvent.Resized(window.PhysicalSize.new(800, 600)) },
+        TargetedEvent { window_id: second, event: WindowEvent.CloseRequested },
+        TargetedEvent { window_id: absent, event: WindowEvent.Destroyed },
+        TargetedEvent { window_id: first, event: WindowEvent.Destroyed },
+        TargetedEvent { window_id: first, event: WindowEvent.RedrawRequested },
+        TargetedEvent { window_id: first, event: WindowEvent.Destroyed },
+    ])
+    assert(native_batch_destroyed(events.as_slice(), first))?
+    assert(!native_batch_destroyed(events.as_slice(), second))?
+    assert_eq(routes.retire_destroyed(events.as_slice()), List<WindowId>.from([first]))?
+    assert(routes.retire_destroyed(events.as_slice()).is_empty())?
+    let mut handled: usize = 0
+    for event in events.iter() {
+        if let Option.Some((id, DesktopSignal.Action(DesktopAction.Close))) = routes.translate(&event) {
+            assert_eq(id, second)?
+            handled += 1
+        } else {
+            assert(!routes.contains(event.window_id))?
+        }
+    }
+    assert_eq(handled, 1)?
+    assert(routes.contains(second))?
+    assert(!routes.set_scale(first, 2.0))?
+    if let Option.Some((id, DesktopSignal.Destroyed)) = routed_event(&mut routes, second, WindowEvent.Destroyed) {
+        assert_eq(id, second)?
+    } else {
+        assert(false)?
+    }
+    assert(routed_event(&mut routes, second, WindowEvent.RedrawRequested).is_none())?
+}
+
+test "native app keys keep old packets from inheriting reopened routes" {
+    let owner = WindowId.new(7)
+    let old = WindowId.new(18014398509482107)
+    let replacement = WindowId.new(18014398509482108)
+    let unkeyed = WindowId.new(91)
+    let mut routes = WindowInputRoutes.new()
+    assert(routes.register_keyed(1, owner, 1.0))?
+    assert(routes.register_keyed(2, old, 2.0))?
+    assert(routes.register(unkeyed, 1.0))?
+    assert(!routes.register_keyed(0, replacement, 1.0))?
+    assert(!routes.register_keyed(2, replacement, 1.0))?
+    assert(!routes.register_keyed(3, old, 1.0))?
+    assert(!routes.register_keyed(3, unkeyed, 1.0))?
+    assert_eq(routes.window_for_key(2), Option.Some(old))?
+    assert(routed_event(&mut routes, old, WindowEvent.CloseRequested).is_some())?
+    assert_eq(routes.window_for_key(2), Option.Some(old))?
+    let terminal = List<TargetedEvent>.from([
+        TargetedEvent { window_id: old, event: WindowEvent.RedrawRequested },
+        TargetedEvent { window_id: old, event: WindowEvent.Destroyed },
+    ])
+    assert_eq(routes.retire_destroyed(terminal.as_slice()), List<WindowId>.from([old]))?
+    assert(routes.window_for_key(2).is_none())?
+    assert(routes.register_keyed(2, replacement, 3.0))?
+    for packet in terminal.iter() {
+        assert(routes.translate(&packet).is_none())?
+    }
+    assert(!routes.retire(old))?
+    assert_eq(routes.window_for_key(1), Option.Some(owner))?
+    assert_eq(routes.window_for_key(2), Option.Some(replacement))?
+    assert(routed_event(&mut routes, replacement, WindowEvent.RedrawRequested).is_some())?
+}
+
+test "keyed native chooser answers preserve owner request status and path order" {
+    let a = WindowId.new(17)
+    let b = WindowId.new(18014398509482107)
+    let mut routes = WindowInputRoutes.new()
+    assert(routes.register_keyed(1, a, 1.0))?
+    assert(routes.register_keyed(2, b, 2.0))?
+    let same_request: u32 = 7
+    let single_cases = List<(NativeDialogResult, DialogResult)>.from([
+        (NativeDialogResult.Selected("report.txt".to_string()), DialogResult.Selected("report.txt".to_string())),
+        (NativeDialogResult.Cancelled, DialogResult.Cancelled),
+        (NativeDialogResult.Failed("not available".to_string()), DialogResult.Failed("not available".to_string())),
+    ])
+    for (result, expected) in single_cases.into_iter() {
+        let (key, event) = routes
+            .route_dialog_answer(
+                NativeDialogAnswer { window_id: a, request: same_request, result: result },
+            )
+            .unwrap()
+        assert_eq((key, event.window_id), (1, a))?
+        if let DesktopAction.File(id, payload) = event.action {
+            assert_eq((id, payload), (same_request, expected))?
+        } else {
+            assert(false)?
+        }
+    }
+
+    let names = List<String>.from(["b.txt".to_string(), "a.txt".to_string()])
+    let multiple_cases = List<(NativeFileSelectionResult, FileSelectionResult)>.from([
+        (NativeFileSelectionResult.Selected(names.clone()), FileSelectionResult.Selected(names)),
+        (NativeFileSelectionResult.Cancelled, FileSelectionResult.Cancelled),
+        (
+            NativeFileSelectionResult.Failed("no chooser".to_string()),
+            FileSelectionResult.Failed("no chooser".to_string()),
+        ),
+    ])
+    for (result, expected) in multiple_cases.into_iter() {
+        let (key, event) = routes
+            .route_file_selection_answer(
+                NativeFileSelectionAnswer { window_id: b, request: same_request, result: result },
+            )
+            .unwrap()
+        assert_eq((key, event.window_id), (2, b))?
+        if let DesktopAction.FileSelection(id, payload) = event.action {
+            assert_eq((id, payload), (same_request, expected))?
+        } else {
+            assert(false)?
+        }
+    }
+}
+
+test "keyed native chooser answers skip terminal generations and never follow an app key" {
+    let sibling = WindowId.new(17)
+    let retired = WindowId.new(23)
+    let replacement = WindowId.new(37)
+    let unkeyed = WindowId.new(49)
+    let same_request: u32 = 8
+    let mut routes = WindowInputRoutes.new()
+    assert(routes.register_keyed(1, sibling, 1.0))?
+    assert(routes.register_keyed(2, retired, 1.0))?
+    assert(routes.register(unkeyed, 1.0))?
+    let old_answer = NativeDialogAnswer {
+        window_id: retired,
+        request: same_request,
+        result: NativeDialogResult.Cancelled,
+    }
+    let (key, held) = routes.route_dialog_answer(old_answer.clone()).unwrap()
+    let terminal = List<TargetedEvent>.from([
+        TargetedEvent { window_id: retired, event: WindowEvent.CloseRequested },
+        TargetedEvent { window_id: retired, event: WindowEvent.Destroyed },
+    ])
+    assert_eq(routes.retire_destroyed(terminal.as_slice()), List<WindowId>.from([retired]))?
+    assert(routes.route_dialog_answer(old_answer.clone()).is_none())?
+    assert(routes.register_keyed(2, replacement, 1.0))?
+    assert(routes.window_for_key(key) != Option.Some(held.window_id))?
+    assert(routes.route_dialog_answer(old_answer).is_none())?
+
+    let old_selection = NativeFileSelectionAnswer {
+        window_id: retired,
+        request: same_request,
+        result: NativeFileSelectionResult.Cancelled,
+    }
+    assert(routes.route_file_selection_answer(old_selection).is_none())?
+    assert(
+        routes
+            .route_dialog_answer(
+                NativeDialogAnswer { window_id: unkeyed, request: same_request, result: NativeDialogResult.Cancelled },
+            )
+            .is_none(),
+    )?
+    for (app_key, native_id) in [(1 as usize, sibling), (2 as usize, replacement)] {
+        let (target_key, event) = routes
+            .route_dialog_answer(
+                NativeDialogAnswer {
+                    window_id: native_id,
+                    request: same_request,
+                    result: NativeDialogResult.Cancelled,
+                },
+            )
+            .unwrap()
+        assert_eq((target_key, event.window_id), (app_key, native_id))?
+        if let DesktopAction.File(id, DialogResult.Cancelled) = event.action {
+            assert_eq(id, same_request)?
+        } else {
+            assert(false)?
+        }
     }
 }
 
@@ -659,4 +1247,68 @@ test "advisory drag preview has no duplicate motion or end while idle" {
     assert(cue.accept(DropPreview.Over(0.5, 0.0)))?
     assert(cue.accept(DropPreview.Ended))?
     assert(!cue.accept(DropPreview.Ended))?
+}
+
+test "native key events keep named keys, modifiers and release" {
+    // Win32 virtual keys: 0x74 is F5 and 0x7a is F11.
+    let down = decode(0x20007, [2.0, 1.0, 0x74 as f64, 0.0, 2.0, 0.0, 0.0, 0.0])
+    if let Option.Some(DesktopAction.Input(Input.KeyDown(key, mods))) = down {
+        assert_eq(key, Key.F5)?
+        assert(mods.ctrl && !mods.shift && !mods.alt && !mods.meta)?
+    } else {
+        assert(false)?
+    }
+    let up = decode(0x20008, [2.0, 1.0, 0x7a as f64, 0.0, 0.0, 0.0, 0.0, 0.0])
+    if let Option.Some(DesktopAction.Input(Input.KeyUp(key, mods))) = up {
+        assert_eq(key, Key.F11)?
+        assert_eq(mods, Modifiers.none())?
+    } else {
+        assert(false)?
+    }
+}
+
+test "desktop key WindowInput preserves named physical keys without synthesizing text" {
+    let mut adapter = WindowInput.new()
+    let raw = WindowEvent.Keyboard(window.KeyEvent.pressed(KeyCode.F5, window.Modifiers.none()))
+    if let Option.Some(DesktopAction.Input(Input.KeyDown(key, mods))) = adapter.translate(&raw) {
+        assert_eq(key, Key.F5)?
+        assert_eq(mods, Modifiers.none())?
+    } else {
+        assert(false)?
+    }
+    assert_eq(key(KeyCode.Insert), Key.Insert)?
+    assert_eq(key(KeyCode.PrintScreen), Key.PrintScreen)?
+    assert_eq(key(KeyCode.ContextMenu), Key.ContextMenu)?
+    assert_eq(key(KeyCode.Keypad1), Key.Keypad1)?
+    assert_eq(key(KeyCode.KeypadEnter), Key.KeypadEnter)?
+    assert_eq(key(KeyCode.F24), Key.F24)?
+    assert_eq(key(KeyCode.Comma), Key.Letter(','))?
+    assert_eq(key(KeyCode.Unknown(999)), Key.Other)?
+}
+
+test "multi-file selection copies ordered paths or fails without returning a prefix" {
+    let answer = selection(
+        2,
+        |i: usize| Option.Some(if i == 0 { "/tmp/first\nline" } else { "/tmp/mañana" }.to_string()),
+    )
+    if let FileSelectionResult.Selected(paths) = answer {
+        assert_eq(paths[0].as_str(), "/tmp/first\nline")?
+        assert_eq(paths[1].as_str(), "/tmp/mañana")?
+    } else {
+        assert(false)?
+    }
+    let broken = selection(2, |i: usize| if i == 0 { Option.Some("/one".to_string()) } else { Option.None })
+    assert(
+        match broken {
+            FileSelectionResult.Failed(_) => true,
+            _ => false,
+        },
+    )?
+    let oversized = selection(DROP_MAX_PATHS + 1, |_i: usize| Option.Some("too many".to_string()))
+    assert(
+        match oversized {
+            FileSelectionResult.Failed(_) => true,
+            _ => false,
+        },
+    )?
 }

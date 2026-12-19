@@ -4,7 +4,7 @@ priv use std.sync.Shared
 
 priv use data_list.VirtualList
 priv use drag.{Drag, DragId, DragTarget, ListInsertion, Reorder, drag_scroll_delta, keyboard_reorder, list_insertion}
-priv use events.{Input, Key}
+priv use events.{EventHandler, Input, Key}
 priv use render_style.Style
 priv use retained.Tree
 priv use tree.{Element, Kind, Rect, Semantic}
@@ -304,28 +304,31 @@ ReorderList {
         // rows, so it survives every virtual unmount and never hits the hint.
         list.children.push(Element<M>.new(Kind.Spacer).key("{scope}:surface").width(w).height(h).at(0.0, 0.0))
         let wheel = list.event_handler.take().unwrap()
-        list.named(label).tab_stop().on_event(|input: Input|: Option<M> {
-                let send = keys.get()
-                match input {
-                    Input.Down(x, y) => Option.Some(send(ReorderEvent.Down(x, y))),
-                    Input.Drag(x, y) => Option.Some(send(ReorderEvent.Drag(x, y))),
-                    Input.Up(x, y) => Option.Some(send(ReorderEvent.Up(x, y))),
-                    Input.Scroll(x, y, dx, dy) => wheel(Input.Scroll(x, y, dx, dy)),
-                    Input.KeyDown(Key.Escape, _) | Input.Blur => Option.Some(send(ReorderEvent.Cancel)),
-                    Input.KeyDown(key, mods) => {
-                        if mods.ctrl || mods.meta || mods.shift {
-                            return Option.None
-                        }
-                        match key {
-                            Key.Up | Key.Down | Key.Home | Key.End | Key.PageUp | Key.PageDown => {
-                                let event = if mods.alt { ReorderEvent.Move(key) } else { ReorderEvent.Navigate(key) }
-                                Option.Some(send(event))
-                            }
-                            _ => Option.None,
-                        }
+        let mut list = list.named(label).tab_stop()
+        let handler: Fn(Input, Rect): Option<M> = |input: Input, bounds: Rect|: Option<M> {
+            let send = keys.get()
+            match input {
+                Input.Down(x, y) => Option.Some(send(ReorderEvent.Down(x, y))),
+                Input.Drag(x, y) => Option.Some(send(ReorderEvent.Drag(x, y))),
+                Input.Up(x, y) => Option.Some(send(ReorderEvent.Up(x, y))),
+                Input.Scroll(x, y, dx, dy) => wheel.invoke(Input.Scroll(x, y, dx, dy), bounds),
+                Input.KeyDown(Key.Escape, _) | Input.Blur => Option.Some(send(ReorderEvent.Cancel)),
+                Input.KeyDown(key, mods) => {
+                    if mods.ctrl || mods.meta || mods.shift {
+                        return Option.None
                     }
-                    _ => Option.None,
+                    match key {
+                        Key.Up | Key.Down | Key.Home | Key.End | Key.PageUp | Key.PageDown => {
+                            let event = if mods.alt { ReorderEvent.Move(key) } else { ReorderEvent.Navigate(key) }
+                            Option.Some(send(event))
+                        }
+                        _ => Option.None,
+                    }
                 }
-            })
+                _ => Option.None,
+            }
+        }
+        list.event_handler = Option.Some(EventHandler.Bounds(handler))
+        list
     }
 }

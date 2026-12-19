@@ -3,7 +3,7 @@
 priv use unicode
 
 priv use bitmap.empty_bitmap
-priv use fonts.{Bitmap, ColorBitmap, FontError, Glyph, GlyphRun}
+priv use fonts.{Bitmap, ColorBitmap, FontDesignMetrics, FontError, FontInfo, FontMetrics, Glyph, GlyphRun, Hinting}
 
 priv struct Info : Copy repr(C) {
     id: u32,
@@ -29,13 +29,18 @@ priv struct Shape : Copy repr(C) {
 }
 
 extern "C" {
-    priv fn carrot_fonts_open(
+    priv fn carrot_fonts_open_index(
         data: CPtr<u8>,
         len: usize,
         scale: i32,
+        face_index: u32,
         status: CPtr<i32>,
     ): CPtr<CVoid>
+    priv fn carrot_fonts_details(handle: CPtr<CVoid>, out: CPtr<i32>)
+    priv fn carrot_fonts_design_metrics(handle: CPtr<CVoid>, out: CPtr<i32>, capacity: usize): u32
+    priv fn carrot_fonts_name(handle: CPtr<CVoid>, style: i32, out: CPtr<u8>, capacity: usize): usize
     priv fn carrot_fonts_close(handle: CPtr<CVoid>)
+    priv fn carrot_fonts_hinting(handle: CPtr<CVoid>, mode: i32)
     priv fn carrot_fonts_at(handle: CPtr<CVoid>, slot: u32): CPtr<CVoid>
     priv fn carrot_fonts_item(handle: CPtr<CVoid>, scalar: u32, previous: u32): u64
     priv fn carrot_fonts_mark(
@@ -47,7 +52,7 @@ extern "C" {
         rtl: i32,
     ): u32
     priv fn carrot_fonts_basic_latin(handle: CPtr<CVoid>): i32
-    priv fn carrot_fonts_add(handle: CPtr<CVoid>, data: CPtr<u8>, len: usize): i32
+    priv fn carrot_fonts_add_index(handle: CPtr<CVoid>, data: CPtr<u8>, len: usize, face_index: u32): i32
     priv fn carrot_fonts_metrics(handle: CPtr<CVoid>, ascent: CPtr<i32>, descent: CPtr<i32>)
     priv fn carrot_fonts_has(handle: CPtr<CVoid>, scalar: u32): i32
     priv fn carrot_fonts_shape(
@@ -76,6 +81,7 @@ priv struct Item : Copy {
 priv struct Face {
     priv handle: CPtr<CVoid>,
     basic_latin: bool,
+    hinting: Hinting,
     ascent: f64,
     descent: f64,
 }
@@ -88,22 +94,107 @@ Face : Drop {
 
 Face {
     fn fallback(size: f64): Face {
-        unsafe { Face { handle: CPtr.null(), basic_latin: true, ascent: size * 23.0 / 24.0, descent: size / 4.0 } }
+        unsafe {
+            Face {
+                handle: CPtr.null(),
+                basic_latin: true,
+                hinting: Hinting.Light,
+                ascent: size * 23.0 / 24.0,
+                descent: size / 4.0,
+            }
+        }
     }
 
     fn system(size: f64): Face {
-        match unsafe { open_face(CPtr.null(), 0, size) } {
+        match Face.system_checked(size) {
             Result.Ok(face) => face,
             Result.Err(_) => Face.fallback(size),
         }
     }
 
-    fn load(bytes: [u8], size: f64): Result<Face, FontError> {
+    fn system_checked(size: f64): Result<Face, FontError> {
+        unsafe { open_face(CPtr.null(), 0, size, 0) }
+    }
+
+    fn load_index(bytes: [u8], size: f64, face_index: u32): Result<Face, FontError> {
         if bytes.len() < 12 || bytes.len() > 268435456 {
             return Result.Err(FontError.InvalidFont)
         }
         // The native side copies before returning, so neither the bytes nor a path must remain alive.
-        unsafe { open_face((&bytes[0]) as CPtr<u8>, bytes.len(), size) }
+        unsafe { open_face((&bytes[0]) as CPtr<u8>, bytes.len(), size, face_index) }
+    }
+
+    priv fn details(&self): [i32; 6] {
+        let mut out: [i32; 6] = [0; 6]
+        if self.available() {
+            unsafe { carrot_fonts_details(self.handle, (&mut out[0]) as CPtr<i32>) }
+        }
+        out
+    }
+
+    priv fn name(&self, style: i32): String {
+        let mut out: [u8; 512] = [0; 512]
+        let count = unsafe { carrot_fonts_name(self.handle, style, (&mut out[0]) as CPtr<u8>, out.len()) }
+        String.from_utf8_lossy(out[0..count.min(511)])
+    }
+
+    fn info(&self): FontInfo {
+        if !self.available() {
+            return FontInfo {
+                family_name: String.from("Carrot Mono"),
+                style_name: String.from("Regular"),
+                face_index: 0,
+                face_count: 1,
+                native: false,
+            }
+        }
+        let details = self.details()
+        FontInfo {
+            family_name: self.name(0),
+            style_name: self.name(1),
+            face_index: details[1] as u32,
+            face_count: details[0] as u32,
+            native: true,
+        }
+    }
+
+    fn metrics(&self, size: f64): FontMetrics {
+        let details = self.details()
+        let decorations = details[3] > 0 && details[5] > 0
+        let unit = if details[3] > 0 { ((size * 64.0).round() / 64.0) / details[3] as f64 } else { 0.0 }
+        FontMetrics {
+            ascent: self.ascent,
+            descent: self.descent,
+            line_gap: details[2] as f64 / 64.0,
+            underline_position: if decorations { Option.Some(-(details[4] as f64) * unit) } else { Option.None },
+            underline_thickness: if decorations { Option.Some(details[5] as f64 * unit) } else { Option.None },
+        }
+    }
+
+    fn design_metrics(&self): FontDesignMetrics {
+        let mut out: [i32; 4] = [0; 4]
+        let present = if self.available() {
+            unsafe { carrot_fonts_design_metrics(self.handle, (&mut out[0]) as CPtr<i32>, 4) }
+        } else {
+            0
+        }
+        let strikeout = (present & 4) != 0
+        FontDesignMetrics {
+            cap_height: if (present & 1) != 0 { Option.Some(out[0] as f64 / 64.0) } else { Option.None },
+            x_height: if (present & 2) != 0 { Option.Some(out[1] as f64 / 64.0) } else { Option.None },
+            strikeout_top: if strikeout { Option.Some(-(out[2] as f64) / 64.0) } else { Option.None },
+            strikeout_thickness: if strikeout { Option.Some(out[3] as f64 / 64.0) } else { Option.None },
+        }
+    }
+
+    fn configure_hinting(&mut self, mode: Hinting) {
+        self.hinting = mode
+        let code = match mode {
+            Hinting.None => 0,
+            Hinting.Light => 1,
+            Hinting.Default => 2,
+        }
+        unsafe { carrot_fonts_hinting(self.handle, code) }
     }
 
     fn available(&self): bool {
@@ -114,18 +205,22 @@ Face {
         unsafe { carrot_fonts_has(self.handle, ch as u32) != 0 }
     }
 
-    fn add_fallback(&mut self, data: [u8]): Result<(), FontError> {
+    fn add_fallback_index(&mut self, data: [u8], face_index: u32): Result<(), FontError> {
+        if face_index > 65535 {
+            return Result.Err(FontError.InvalidFaceIndex)
+        }
         if !self.available() {
             return Result.Err(FontError.BackendUnavailable)
         }
         if data.len() < 12 {
             return Result.Err(FontError.InvalidFont)
         }
-        let status = unsafe { carrot_fonts_add(self.handle, (&data[0]) as CPtr<u8>, data.len()) }
+        let status = unsafe { carrot_fonts_add_index(self.handle, (&data[0]) as CPtr<u8>, data.len(), face_index) }
         match status {
             0 => Result.Ok(()),
             1 => Result.Err(FontError.BackendUnavailable),
             3 => Result.Err(FontError.FallbackLimit),
+            4 => Result.Err(FontError.InvalidFaceIndex),
             _ => Result.Err(FontError.InvalidFont),
         }
     }
@@ -284,12 +379,20 @@ Face {
     }
 }
 
-priv unsafe fn open_face(bytes: CPtr<u8>, len: usize, size: f64): Result<Face, FontError> {
+priv unsafe fn open_face(bytes: CPtr<u8>, len: usize, size: f64, face_index: u32): Result<Face, FontError> {
     let mut status: i32 = 0
     let scale = (size * 64.0).round() as i32
-    let handle = carrot_fonts_open(bytes, len, scale, &mut status as CPtr<i32>)
+    let handle = carrot_fonts_open_index(bytes, len, scale, face_index, &mut status as CPtr<i32>)
     if handle.is_null() {
-        return Result.Err(if status == 1 { FontError.BackendUnavailable } else { FontError.InvalidFont })
+        return Result.Err(
+            if status == 1 {
+                FontError.BackendUnavailable
+            } else if status == 4 {
+                FontError.InvalidFaceIndex
+            } else {
+                FontError.InvalidFont
+            },
+        )
     }
     let mut up: i32 = 0
     let mut down: i32 = 0
@@ -298,6 +401,7 @@ priv unsafe fn open_face(bytes: CPtr<u8>, len: usize, size: f64): Result<Face, F
         Face {
             handle: handle,
             basic_latin: carrot_fonts_basic_latin(handle) != 0,
+            hinting: Hinting.Light,
             ascent: up as f64 / 64.0,
             descent: down as f64 / 64.0,
         },

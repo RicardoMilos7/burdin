@@ -1,0 +1,248 @@
+priv use app.App
+priv use decimal_field.{DecimalError, DecimalEvent, DecimalField}
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, check_accessibility}
+priv use tree.{Element, column, text}
+
+priv struct Measure {
+    length: DecimalField,
+    outputs: List<f64>,
+    reordered: bool,
+}
+
+Measure : App<DecimalEvent> {
+    fn view(&self): Element<DecimalEvent> {
+        let title = text<DecimalEvent>("Measure").key("title").height(20.0)
+        let field = self.length.view(280.0, |event| event).map(|event| event).key("length")
+        if self.reordered {
+            return column([field, title])
+        }
+        column([title, field])
+    }
+
+    fn update(&mut self, event: DecimalEvent) {
+        if let Option.Some(value) = self.length.update(event) {
+            self.outputs.push(value)
+        }
+    }
+}
+
+priv fn length(): DecimalField {
+    DecimalField.new("Length (mm)", 12.5, -30.0, 100.0).unwrap()
+}
+
+priv fn measure(): Driver<Measure, DecimalEvent> {
+    Driver<Measure, DecimalEvent>.new(
+        Measure { length: length(), outputs: List<f64>.new(), reordered: false },
+        280.0,
+        148.0,
+    )
+}
+
+priv fn command(): Modifiers {
+    let mut mods = Modifiers.none()
+    mods.ctrl = true
+    mods
+}
+
+priv fn replacement(d: &mut Driver<Measure, DecimalEvent>, draft: str) {
+    let _ = d.press(Key.Letter('a'), command())
+    let _ = d.type_text(draft)
+}
+
+test "decimal field requires a name, finite ordered bounds and an inclusive initial value" {
+    assert_eq(DecimalField.new("  ", 1.0, 0.0, 2.0).err(), Option.Some(DecimalError.EmptyLabel))?
+    assert_eq(DecimalField.new("n", 1.0, 2.0, 0.0).err(), Option.Some(DecimalError.InvalidRange))?
+    assert_eq(DecimalField.new("n", 1.0, f64.NAN, 2.0).err(), Option.Some(DecimalError.InvalidRange))?
+    assert_eq(DecimalField.new("n", 1.0, 0.0, f64.INFINITY).err(), Option.Some(DecimalError.InvalidRange))?
+    assert_eq(DecimalField.new("n", f64.NAN, 0.0, 2.0).err(), Option.Some(DecimalError.NotFinite))?
+    assert_eq(DecimalField.new("n", 3.0, 0.0, 2.0).err(), Option.Some(DecimalError.OutOfRange))?
+    assert_eq(DecimalField.new("n", 2.0, 2.0, 2.0).unwrap().value(), 2.0)?
+    assert_eq(DecimalField.new("n", -0.0, 0.0, 0.0).unwrap().value().to_bits(), (0.0).to_bits())?
+}
+
+test "decimal field parses ASCII decimal and scientific text, preserves drafts and rejects invalid values" {
+    let mut model = length()
+    for (draft, expected) in [("+0.125", 0.125), (" -.25E2 ", -25.0), (" 100. ", 100.0), ("-30", -30.0)] {
+        assert(model.update(DecimalEvent.Edit(draft.to_string())).is_none())?
+        assert_eq(model.draft(), draft)?
+        assert_eq(model.draft_value().unwrap(), expected)?
+        assert_eq(model.value(), 12.5)?
+    }
+    for (draft, problem) in [
+        ("", DecimalError.EmptyDraft),
+        (" \t ", DecimalError.EmptyDraft),
+        ("-.", DecimalError.NotDecimal),
+        ("4e+", DecimalError.NotDecimal),
+        ("1,5", DecimalError.NotDecimal),
+        ("0x10", DecimalError.NotDecimal),
+        ("١٫٥", DecimalError.NotDecimal),
+        ("1\0.5", DecimalError.NotDecimal),
+        ("NaN", DecimalError.NotFinite),
+        ("-INF", DecimalError.NotFinite),
+        ("1e9999", DecimalError.NotFinite),
+        ("-30.5", DecimalError.OutOfRange),
+        ("100.01", DecimalError.OutOfRange),
+    ] {
+        let _ = model.update(DecimalEvent.Edit(draft.to_string()))
+        assert_eq(model.draft_value().err(), Option.Some(problem))?
+        assert(model.update(DecimalEvent.Commit).is_none())?
+        assert_eq(model.draft(), draft)?
+        assert_eq(model.value(), 12.5)?
+    }
+    assert(model.update(DecimalEvent.Cancel).is_none())?
+    assert_eq(model.draft(), "12.5")?
+    assert(!model.editing())?
+    assert(model.validation_message().is_empty())?
+    assert(model.update(DecimalEvent.Edit("2\r\n.75".to_string())).is_none())?
+    assert_eq(model.draft(), "12.5")?
+}
+
+test "decimal field only publishes changed commits, with round-trip canonical text and guarded overrides" {
+    let mut model = length()
+    let _ = model.update(DecimalEvent.Edit(" +12.5000 ".to_string()))
+    assert(model.editing())?
+    assert(model.update(DecimalEvent.Commit).is_none())?
+    assert_eq(model.draft(), "12.5")?
+    let _ = model.update(DecimalEvent.Edit(".12345678901234567".to_string()))
+    let parsed = model.draft_value().unwrap()
+    assert_eq(model.update(DecimalEvent.Commit).unwrap().to_bits(), parsed.to_bits())?
+    assert_eq(f64.parse(model.draft()).unwrap().to_bits(), parsed.to_bits())?
+    assert(model.update(DecimalEvent.Commit).is_none())?
+    let _ = model.update(DecimalEvent.Edit("-".to_string()))
+    assert_eq(model.set_value(f64.INFINITY).err(), Option.Some(DecimalError.NotFinite))?
+    assert_eq(model.set_value(101.0).err(), Option.Some(DecimalError.OutOfRange))?
+    assert_eq(model.draft(), "-")?
+    assert_eq(model.value().to_bits(), parsed.to_bits())?
+    model.enabled = false
+    let _ = model.update(DecimalEvent.Edit("1.6".to_string()))
+    let _ = model.update(DecimalEvent.Cancel)
+    assert_eq(model.draft(), "-")?
+    assert(model.set_value(-0.0).is_ok())?
+    assert_eq(model.value().to_bits(), (0.0).to_bits())?
+    assert_eq(model.draft_value().unwrap(), 0.0)?
+    assert(!model.editing())?
+}
+
+test "decimal field Enter commits the current draft and Escape cancels without losing editor identity" {
+    let mut d = measure()
+    assert(d.focus("value"))?
+    let id = d.find_key("value").unwrap()
+    replacement(&mut d, "-.")
+    assert_eq(d.program.model.length.draft(), "-.")?
+    assert(d.find_text("Use a decimal number.").is_some())?
+    let _ = d.input(Input.Blur)
+    assert_eq(d.program.model.length.value(), 12.5)?
+    assert_eq(d.program.model.length.draft(), "-.")?
+    d.program.model.reordered = true
+    d.program.view_dirty = true
+    assert(d.program.frame())?
+    assert_eq(d.find_key("value"), Option.Some(id))?
+    assert(d.focus_id(id))?
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert_eq(d.program.model.length.draft(), "12.5")?
+    assert(d.find_text("Use a decimal number.").is_none())?
+    assert(d.program.model.outputs.is_empty())?
+    assert_eq(d.program.tree.focus_id, id)?
+    let _ = d.press(Key.Letter('a'), command())
+    // Native text and key events can arrive before the next view reconciliation.
+    let _ = d.program.dispatch(Input.Text("2.75".to_string()))
+    let _ = d.program.dispatch(Input.KeyDown(Key.Enter, Modifiers.none()))
+    assert_eq(d.program.model.length.value(), 2.75)?
+    assert_eq(d.program.model.outputs.len(), 1)?
+    assert_eq(d.program.model.outputs[0], 2.75)?
+}
+
+test "decimal field supports clipboard and ordinary editing but leaves IME candidate Enter alone" {
+    let mut d = measure()
+    assert(d.focus("value"))?
+    let _ = d.press(Key.Letter('a'), command())
+    d.program.tree.clipboard = "2\r\n.75".to_string()
+    let _ = d.press(Key.Letter('v'), command())
+    assert_eq(d.program.model.length.draft(), "12.5")?
+    d.program.tree.clipboard = "+2.75".to_string()
+    let _ = d.press(Key.Letter('v'), command())
+    assert_eq(d.program.model.length.draft(), "+2.75")?
+    let _ = d.press(Key.Home, Modifiers.none())
+    let _ = d.input(Input.Preedit("1".to_string()))
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert(d.program.model.outputs.is_empty())?
+    assert_eq(d.program.model.length.draft(), "+2.75")?
+    let _ = d.press(Key.Escape, Modifiers.none())
+    assert_eq(d.program.model.length.draft(), "+2.75")?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.length.value(), 2.75)?
+    assert_eq(d.program.model.outputs.len(), 1)?
+}
+
+test "decimal field explicit buttons work by pointer and Tab while disabled controls reject actions" {
+    let mut d = measure()
+    assert(d.focus("value"))?
+    replacement(&mut d, "-7.5")
+    assert(d.click("apply"))?
+    assert_eq(d.program.model.length.value(), -7.5)?
+    assert(d.focus("value"))?
+    replacement(&mut d, "89.5")
+    let _ = d.press(Key.Tab, Modifiers.none())
+    assert_eq(d.program.tree.focus_id, d.find_key("apply").unwrap())?
+    let _ = d.press(Key.Tab, Modifiers.none())
+    assert_eq(d.program.tree.focus_id, d.find_key("cancel").unwrap())?
+    let _ = d.press(Key.Enter, Modifiers.none())
+    assert_eq(d.program.model.length.draft(), "-7.5")?
+    assert_eq(d.program.model.outputs.len(), 1)?
+    assert(d.focus("value"))?
+    replacement(&mut d, "24.125")
+    d.program.model.length.enabled = false
+    d.program.view_dirty = true
+    assert(d.program.frame())?
+    assert(!d.click("apply") && !d.click("cancel") && !d.focus("value"))?
+    let semantic = d.semantics()
+    assert(!semantic.get(d.find_key("value").unwrap()).unwrap().can_edit)?
+    assert(!semantic.get(d.find_key("apply").unwrap()).unwrap().can_activate)?
+    assert_eq(d.program.model.length.value(), -7.5)?
+    assert_eq(d.program.model.length.draft(), "24.125")?
+}
+
+test "decimal field accessibility exposes an editable draft, explained errors and real apply and cancel actions" {
+    let mut d = measure()
+    assert(check_accessibility(&d.program.tree).is_ok())?
+    let id = d.find_role(Role.TextInput, "Length (mm)").unwrap()
+    let apply = d.find_role(Role.Button, "Apply Length (mm)").unwrap()
+    let cancel = d.find_role(Role.Button, "Cancel Length (mm) edit").unwrap()
+    let before = d.semantics()
+    let source = before.get(id).unwrap()
+    assert(source.can_focus && source.can_edit && !source.can_activate && !source.can_set_number)?
+    assert_eq(source.value.as_str(), "12.5")?
+    assert(access_action(&mut d.program.tree, id, AccessAction.SetNumber(5.0)).is_none())?
+    let change = access_action(&mut d.program.tree, id, AccessAction.SetText("102.5".to_string())).unwrap()
+    d.program.send(change)
+    assert(d.program.frame())?
+    let invalid = d.semantics()
+    let field = invalid.get(id).unwrap()
+    assert_eq(field.value.as_str(), "102.5")?
+    assert(field.description.as_str().starts_with("Outside the allowed range.\n"))?
+    let messages = invalid.announcements(&before)
+    assert_eq(messages.len(), 1)?
+    assert_eq(messages[0].as_str(), "Outside the allowed range.")?
+    assert(d.semantics().announcements(&invalid).is_empty())?
+    assert_eq(d.program.model.length.value(), 12.5)?
+    let commit = access_action(&mut d.program.tree, apply, AccessAction.Activate).unwrap()
+    d.program.send(commit)
+    assert_eq(d.program.model.length.draft(), "102.5")?
+    assert(d.program.model.outputs.is_empty())?
+    let undo = access_action(&mut d.program.tree, cancel, AccessAction.Activate).unwrap()
+    d.program.send(undo)
+    assert(d.program.frame())?
+    assert_eq(d.program.model.length.draft(), "12.5")?
+    let change = access_action(&mut d.program.tree, id, AccessAction.SetText(".25".to_string())).unwrap()
+    d.program.send(change)
+    let commit = access_action(&mut d.program.tree, apply, AccessAction.Activate).unwrap()
+    d.program.send(commit)
+    assert(d.program.frame())?
+    assert_eq(d.program.model.length.value(), 0.25)?
+    assert_eq(d.program.model.outputs.len(), 1)?
+    let final_state = d.semantics()
+    assert_eq(final_state.get(id).unwrap().value.as_str(), "0.25")?
+    assert(!final_state.get(id).unwrap().description.as_str().contains("Outside"))?
+}

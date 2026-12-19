@@ -1,0 +1,36 @@
+//! Stage a prebuilt local app and package it without invoking a compiler or app.
+priv use tempfile.TempDir
+
+priv use distribution.{ArchiveBuilt, package_deb, package_stage}
+priv use staging.stage_project
+
+fn package_project(
+    manifest: str,
+    output_dir: str,
+    target: str,
+    executable: str,
+    expected_sha256: str = "",
+): Result<ArchiveBuilt, String> {
+    let scratch = TempDir.new().map_err(|why| format("cannot make a temporary stage: {why}"))?
+    let stage_path = scratch.join("stage")
+    let _ = stage_project(manifest, stage_path.as_str(), target, executable)?
+    package_stage(stage_path.as_str(), output_dir, expected_sha256)
+}
+
+fn package_project_deb(
+    manifest: str,
+    output_dir: str,
+    target: str,
+    executable: str,
+    maintainer: str,
+    depends: [String],
+    expected_sha256: str = "",
+): Result<ArchiveBuilt, String> {
+    if target != "linux-x86_64" && target != "linux-aarch64" {
+        return Result.Err("Debian packages require a Linux x86_64 or aarch64 target".to_string())
+    }
+    let scratch = TempDir.new().map_err(|why| format("cannot make a temporary stage: {why}"))?
+    let stage_path = scratch.join("stage")
+    let _ = stage_project(manifest, stage_path.as_str(), target, executable)?
+    package_deb(stage_path.as_str(), output_dir, maintainer, depends, expected_sha256)
+}

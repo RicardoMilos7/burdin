@@ -1,0 +1,115 @@
+//! Publish a portable archive from a user-owned, immutable local stage.
+priv use std.fs
+priv use std.path.Path
+priv use std.rw.SeekFrom
+priv use std.target.{Os, os}
+
+priv use crypto.Sha256
+priv use tempfile.TempFile
+
+priv use debian.{deb_name, write_deb}
+priv use portable_archive.{archive_name, write_archive}
+priv use verified.{VerifiedStage, verify_stage}
+
+struct ArchiveBuilt {
+    path: String,
+    archive_sha256: String,
+    bundle_sha256: String,
+}
+
+priv fn directory(path: str): Result<String, String> {
+    if path.is_empty() || path.contains("\0") {
+        return Result.Err("expected a local directory path".to_string())
+    }
+    let info = fs.metadata(path).map_err(|why| format("cannot inspect {path}: {why}"))?
+    if !info.is_dir() {
+        return Result.Err(format("not an ordinary directory: {path}"))
+    }
+    fs.canonicalize(path).map_err(|why| format("cannot resolve {path}: {why}"))
+}
+
+priv fn path_key(path: str): String {
+    if os == Os.Windows {
+        path.replace("\\", "/").to_lowercase()
+    } else {
+        path.to_string()
+    }
+}
+
+priv fn inside_stage(root: str, output_dir: str): bool {
+    let root_key = path_key(root)
+    let dir_key = path_key(output_dir)
+    let prefix = if root_key.ends_with("/") { root_key.clone() } else { format("{root_key}/") }
+    root_key == dir_key || dir_key.starts_with(prefix.as_str())
+}
+
+priv fn archive_digest(file: &mut TempFile): Result<String, String> {
+    let _ = file.seek(SeekFrom.Start(0)).map_err(|why| format("cannot rewind archive: {why}"))?
+    let mut sha = Sha256.new()
+    let mut bytes = List<u8>.with_capacity(64 * 1024)
+    loop {
+        bytes.clear()
+        let count = file.read(&mut bytes, 64 * 1024).map_err(|why| format("cannot read archive: {why}"))?
+        if count == 0 {
+            break
+        }
+        sha.update(bytes.as_slice())
+    }
+    Result.Ok(sha.finish().to_hex())
+}
+
+priv fn prepare(root: str, output_dir: str, pin: str): Result<(VerifiedStage, String), String> {
+    let root = directory(root)?
+    let output_dir = directory(output_dir)?
+    if inside_stage(root.as_str(), output_dir.as_str()) {
+        return Result.Err("archive output directory must be outside the stage".to_string())
+    }
+    Result.Ok((verify_stage(root.as_str(), pin)?, output_dir))
+}
+
+priv fn publish<F: FnOnce(TempFile): Result<TempFile, String>>(
+    output_dir: str,
+    name: str,
+    bundle_sha256: String,
+    encode: F,
+): Result<ArchiveBuilt, String> {
+    let path = Path.new(output_dir).join(name).as_str().to_string()
+    if fs.metadata(path.as_str()).is_ok() {
+        return Result.Err(format("refusing to overwrite {path}"))
+    }
+    let temp = TempFile.new_in(output_dir).map_err(|why| format("cannot create temporary package: {why}"))?
+    let mut temp = encode(temp)?
+    let archive_sha256 = archive_digest(&mut temp)?
+    if let Result.Err(why) = temp.persist_noclobber_closed(path.as_str()) {
+        return Result.Err(format("cannot publish {path}: {why}"))
+    }
+    Result.Ok(ArchiveBuilt { path, archive_sha256, bundle_sha256 })
+}
+
+/// Check and package an already staged app. An independent SHA-256 can pin
+/// bundle.json. Output lives outside the stage and never replaces an existing
+/// file. The CLI does not start the app, a provider, or a compiler.
+fn package_stage(root: str, output_dir: str, expected_sha256: str = ""): Result<ArchiveBuilt, String> {
+    let (stage, directory) = prepare(root, output_dir, expected_sha256)?
+    let name = archive_name(&stage)?
+    let manifest = stage.manifest_sha256.clone()
+    publish(directory.as_str(), name.as_str(), manifest, |temp: TempFile| write_archive(&stage, temp))
+}
+
+fn package_deb(root: str, output_dir: str, maintainer: str, depends: [String], expected_sha256: str = ""): Result<
+    ArchiveBuilt,
+    String,
+> {
+    let (stage, directory) = prepare(root, output_dir, expected_sha256)?
+    let name = deb_name(&stage)?
+    let manifest = stage.manifest_sha256.clone()
+    publish(directory.as_str(), name.as_str(), manifest, |temp: TempFile| write_deb(&stage, temp, maintainer, depends))
+}
+
+test "archive publication rejects the stage and its descendants without prefix confusion" {
+    assert(inside_stage("/data/stage", "/data/stage"))?
+    assert(inside_stage("/data/stage", "/data/stage/output"))?
+    assert(inside_stage("/", "/data/stage"))?
+    assert(!inside_stage("/data/stage", "/data/stage-other"))?
+    assert(!inside_stage("/data/stage", "/data"))?
+}

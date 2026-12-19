@@ -1,0 +1,176 @@
+//! Opt-in layout boxes built from ordinary retained Radish containers.
+//! They do not add geometry fields to Element or Node, or change leaf paint/hit areas.
+priv use tree.{Align, Element, Justify, Limits, column_of, row, row_of, spacer, stack}
+
+/// Four physical edges in logical pixels, ordered top, right, bottom, left.
+/// Negative and non-finite sizes are treated as zero by the builders.
+struct Insets : Copy, Clone, Debug {
+    top: f64,
+    right: f64,
+    bottom: f64,
+    left: f64,
+}
+
+priv fn inset_size(value: f64): f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0e12)
+    } else {
+        0.0
+    }
+}
+
+Insets {
+    fn new(top: f64, right: f64, bottom: f64, left: f64): Insets {
+        Insets { top: inset_size(top), right: inset_size(right), bottom: inset_size(bottom), left: inset_size(left) }
+    }
+
+    /// Use the same inset on all four sides.
+    fn all(amount: f64): Insets {
+        Insets.new(amount, amount, amount, amount)
+    }
+
+    /// Set left/right and top/bottom independently.
+    fn xy(horizontal: f64, vertical: f64): Insets {
+        Insets.new(vertical, horizontal, vertical, horizontal)
+    }
+}
+
+// The box takes the child's outer flex participation and positioning. A
+// derived sibling key keeps keyed children together on reorder, but leaves
+// the original key on the actual editor/control for tests and focus.
+priv struct BoxSlot {
+    key: String,
+    position: Option<(f64, f64)>,
+    grow: f64,
+    shrink: f64,
+}
+
+priv fn take_box_slot<M>(item: &mut Element<M>, kind: str): BoxSlot {
+    let original = item.key_name.as_str()
+    let key = if original.is_empty() { String.new() } else { format("radish.layout.{kind}:{original}") }
+    BoxSlot { key, position: item.position.take(), grow: item.flex_grow, shrink: item.flex_shrink }
+}
+
+BoxSlot {
+    fn mount<M>(self, body: Element<M>): Element<M> {
+        let mut shell = body.pointer_children_only()
+        shell.key_name = self.key
+        shell.position = self.position
+        shell.flex_grow = self.grow
+        shell.flex_shrink = self.shrink
+        shell
+    }
+}
+
+priv fn edge<M>(w: f64, h: f64): Element<M> {
+    spacer<M>().width(w).height(h).constrain(Limits.new(w, h, w, h)).shrink(0.0).pointer_children_only()
+}
+
+priv fn space<M>(item: Element<M>, raw: Insets, kind: str): Element<M> {
+    let sides = Insets.new(raw.top, raw.right, raw.bottom, raw.left)
+    let mut body = item
+    let slot = take_box_slot(&mut body, kind)
+    // The stretchable content slot owns its clip. An explicit child minimum
+    // can overflow that slot, but cannot paint or hit inside a margin/inset.
+    let content = stack([body]).key("layout-content").align_children(Align.Stretch).grow().pointer_children_only()
+    let mut across = List<Element<M>>.with_capacity(3)
+    if sides.left > 0.0 {
+        across.push(edge<M>(sides.left, 0.0).key("left"))
+    }
+    across.push(content)
+    if sides.right > 0.0 {
+        across.push(edge<M>(sides.right, 0.0).key("right"))
+    }
+    let band = row_of(across).key("layout-band").align_children(Align.Stretch).grow().pointer_children_only()
+    let mut down = List<Element<M>>.with_capacity(3)
+    if sides.top > 0.0 {
+        down.push(edge<M>(0.0, sides.top).key("top"))
+    }
+    down.push(band)
+    if sides.bottom > 0.0 {
+        down.push(edge<M>(0.0, sides.bottom).key("bottom"))
+    }
+    slot.mount(column_of(down).align_children(Align.Stretch))
+}
+
+Element<M> {
+    /// Compose an inset box around this element. Style the returned box for
+    /// a background that includes the inset. The inner control keeps its key,
+    /// focus, styling and content hit area. This adds a normal layout box;
+    /// for uniform padding *inside* a built-in control, use `padding` instead.
+    fn padded(self, sides: Insets): Element<M> {
+        space(self, sides, "padding")
+    }
+
+    /// Compose a padded box, with sides in top/right/bottom/left order.
+    ///
+    /// ```
+    /// # use radish.{Style, text}
+    /// let card = text<i32>("Summary").padding_each(8.0, 16.0, 12.0, 16.0).styled(Style.new().background(0xffffffff))
+    /// let _ = card
+    /// ```
+    fn padding_each(self, top: f64, right: f64, bottom: f64, left: f64): Element<M> {
+        self.padded(Insets.new(top, right, bottom, left))
+    }
+
+    /// Compose an inset box with horizontal and vertical padding in one step.
+    fn padding_xy(self, horizontal: f64, vertical: f64): Element<M> {
+        self.padded(Insets.xy(horizontal, vertical))
+    }
+
+    /// Compose left and right padding without extra top or bottom space.
+    fn padding_x(self, amount: f64): Element<M> {
+        self.padding_xy(amount, 0.0)
+    }
+
+    /// Compose top and bottom padding without extra left or right space.
+    fn padding_y(self, amount: f64): Element<M> {
+        self.padding_xy(0.0, amount)
+    }
+
+    /// Put transparent, non-interactive space outside a styled element. Keep
+    /// styling on the inner element. Adjacent margins do not collapse.
+    fn with_margin(self, sides: Insets): Element<M> {
+        space(self, sides, "margin")
+    }
+
+    /// Add the same outer space on every side.
+    fn margin(self, amount: f64): Element<M> {
+        self.with_margin(Insets.all(amount))
+    }
+
+    /// Add outer space in top/right/bottom/left order.
+    fn margin_each(self, top: f64, right: f64, bottom: f64, left: f64): Element<M> {
+        self.with_margin(Insets.new(top, right, bottom, left))
+    }
+
+    /// Add horizontal and vertical outer space in one step.
+    fn margin_xy(self, horizontal: f64, vertical: f64): Element<M> {
+        self.with_margin(Insets.xy(horizontal, vertical))
+    }
+
+    /// Add outer space on the left and right only.
+    fn margin_x(self, amount: f64): Element<M> {
+        self.margin_xy(amount, 0.0)
+    }
+
+    /// Add outer space at the top and bottom only.
+    fn margin_y(self, amount: f64): Element<M> {
+        self.margin_xy(0.0, amount)
+    }
+
+    /// Align this child inside a flow box's allocated width and height. For
+    /// example, `(End, End)` stays at the bottom right of a stretched stack
+    /// slot on resize. It does not override the parent container's layout.
+    fn align_in(self, horizontal: Align, vertical: Align): Element<M> {
+        let mut body = self
+        let slot = take_box_slot(&mut body, "alignment")
+        let justify = match horizontal {
+            Align.Center => Justify.Center,
+            Align.End => Justify.End,
+            _ => Justify.Start,
+        }
+        let grow = if horizontal == Align.Stretch { 1.0 } else { 0.0 }
+        slot.mount(row([body.grow(grow)]).align_children(vertical).justify(justify))
+    }
+}

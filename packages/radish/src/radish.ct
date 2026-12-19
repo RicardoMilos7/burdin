@@ -1,16 +1,72 @@
 //! Declarative desktop views and a retained, headless layout and event tree.
+//!
+//! Start with the [Radish handbook](https://ricardomilos7.github.io/carrot/radish/docs/) for the Elm-style
+//! application loop, widgets, layout, and desktop/headless examples.
+//!
+//! <!-- carrot-doc: public-reexports -->
+use window.CursorIcon
+
 use animation.{Animation, AnimationSet, Easing, Motion, Timeline, lerp, mix_rect, mix_rgba}
-use app.{App, Derived, Effect, Poll, Program, Source, Subscription, Timer}
-use app_preferences.{PreferencesError, preferences_dir}
+use app.{App, Derived, Effect, FrameTime, Poll, Program, Source, Subscription, Timer, WindowRequest}
+use app_metadata.{BundleMetadata, BundleMetadataError, bundle_metadata, read_bundle_metadata}
+use app_preferences.{
+    PreferencesError,
+    StorageError,
+    StorageKind,
+    create_storage_dir,
+    load_settings_text,
+    preferences_dir,
+    save_atomic,
+    storage_dir,
+}
+use assets.{AssetError, AssetFile, AssetFormat, Assets}
+use builtin_icons.{BuiltinIcon, builtin_icon}
+use button_recipe.{ButtonRecipe, ButtonSize, ButtonVariant}
 use calendar.{CalendarDay, DateChange, DateEvent, DatePicker, DatePickerError}
 use calendar_labels.CalendarLabels
 use close_guard.{CloseEvent, CloseGuard, ClosePhase, CloseTicket}
 use close_prompt.ClosePrompt
+use color_picker.{ColorEvent, ColorPicker, ColorPickerError, ColorPreset}
 use data_combo.{ComboBox, ComboEvent}
 use data_combo.Choice as ComboChoice
+use data_grid.VirtualGrid
 use data_list.{RowWindow, VirtualList}
-use data_table.{DataTable, TableCheckEvent, TableColumn, TableDraftEvent, TableEvent, TableRow}
+use data_table.{
+    DataTable,
+    TableCell,
+    TableCellAlignment,
+    TableCheckEvent,
+    TableColumn,
+    TableCopyError,
+    TableDraftEvent,
+    TableEvent,
+    TablePage,
+    TableRange,
+    TableRangeError,
+    TableRow,
+    TableSortColumn,
+    TableSortKey,
+}
+use data_table_tsv.{TablePasteEdit, TablePasteError, TablePastePlan}
 use data_tree.{TreeEntry, TreeEvent, TreeView}
+use decimal_field.{DecimalError, DecimalEvent, DecimalField}
+use design_tokens.{
+    ControlTokens,
+    Density,
+    DesignPreset,
+    DesignTokens,
+    ElevationScale,
+    Intent,
+    IntentColors,
+    RadiusScale,
+    SpacingScale,
+    SurfaceColors,
+    TypeScale,
+}
+use desktop_keys.IntoShortcutKey
+use dev_checkpoint.{DevCheckpoint, DevCheckpointError, DevRestore}
+use dev_diagnostic.{DevDiagnostic, DevDiagnosticAction, DevDiagnosticError, dev_diagnostic_overlay}
+use diagnostics.{DiagnosticHost, DiagnosticJournal, DiagnosticPhase, RunDiagnostic, RunDiagnostics}
 use drag.{
     Drag,
     DragDrop,
@@ -24,17 +80,28 @@ use drag.{
     list_insertion,
 }
 use drag_view.{ReorderEvent, ReorderItems, ReorderList}
-use driver.Driver
+use driver.{Driver, DriverOptions}
 use editor.{Editor, Revision}
 use editor_view.{EditorLine, EditorView}
 use editor_widget.{text_area, text_input}
 use events.{Input, Key, Modifiers, Pointer}
+use frame_gif.FrameGifError
+use frame_recording.{FrameRecordError, FrameRecorder, RecordedFrame, RecordedFrames}
+use history.{History, HistoryGroup}
 use inspect_dev.Inspector
+use inspect_overlay
 use inspect_overlay.{InspectedNode, inspect_at}
 use inspect_stats.{FrameSample, FrameStats}
 use inspect_theme.{ThemeFile, ThemeFileError, parse_theme}
+use layout_spacing.Insets
+use markdown_view.{MarkdownDocument, MarkdownError, MarkdownLayout, MarkdownLink}
+use menu_mark.{MenuMark, MenuMarks}
+use motion_tokens.{MotionRole, MotionTokens}
+use native_gamepad.NativeGamepadEvent
+use native_run.NativeRunner
 use navigation.{ScreenId, ScreenMessage, ScreenStack}
 use notices.{Notice, NoticeAction, NoticeEvent, NoticeLevel, NoticeQueue}
+use paragraph.{ParagraphAlign, ParagraphOptions, ParagraphOverflow, paragraph}
 use platform.{Desktop, DesktopMetrics, NativeSurface, WindowState}
 use platform_access.{
     AccessAction,
@@ -44,17 +111,39 @@ use platform_access.{
     Role,
     access_action,
     accessibility,
+    accessibility_with_invalid_fields,
     check_accessibility,
 }
-use platform_bridge.{AccessStatus, accessibility_status, update_accessibility}
+use platform_bridge.{
+    AccessProviderInfo,
+    AccessProviderState,
+    AccessStatus,
+    accessibility_diagnostics,
+    accessibility_status,
+    accesskit_provider_status,
+    probe_accesskit_provider,
+    update_accessibility,
+}
 use platform_commands.{AppCommand, CommandError, CommandEvent, CommandPalette}
+use platform_control.{
+    WindowControl,
+    WindowGeometry,
+    WindowHitRegion,
+    WindowHitRole,
+    WindowPlacement,
+    WindowPosition,
+    control_runner_window,
+    control_window,
+}
 use platform_events.{
     DesktopAction,
     DesktopEvent,
     DesktopSignal,
     DialogResult,
     DropPreview,
+    FileSelectionResult,
     WindowInput,
+    WindowInputRoutes,
     next_event,
     next_signal,
 }
@@ -63,34 +152,55 @@ use platform_system.{
     FileDialog,
     FileFilter,
     MessageKind,
+    add_tray_item,
     choose_file,
     choose_file_filtered,
+    choose_files,
+    choose_files_filtered,
     choose_folder,
     clipboard_image,
     clipboard_text,
     hide_tray,
     notify,
+    notify_action,
+    remove_tray_item,
     set_clipboard_image,
     set_clipboard_text,
+    set_tray_icon,
+    set_tray_tooltip,
     show_message,
     show_tray,
     system_theme,
     tray_item,
+    update_tray_item,
 }
-use platform_windows.{WindowApp, WindowSet}
+use platform_windows.{RoutedWindowRetirement, WindowApp, WindowSet}
 use popover.{Popover, PopoverDismiss, Side, popover}
-use render.Renderer
-use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, custom, picture}
+use raster_print.{RasterPrintBlock, RasterPrintError, RasterPrintPage, RasterPrintPlan}
+use render.{CaptureError, GpuCaptureError, Renderer, SceneCapture}
+use render_canvas.{Widget, WidgetInfo, WidgetState, canvas, custom, custom_local, picture}
 use render_cpu.{RendererStats, Software}
 use render_effects.{ShadowCache, blurred}
 use render_gpu.GpuPainter
 use render_list.{DisplayList, Quad, Scissor}
 use render_run.{Presentation, Presenter, RenderMode, Runner, run}
 use render_style.{Style, Theme}
-use render_text.TextAtlas
+use render_text.{BaselinePositioning, TextAtlas, TextPositioning}
 use retained.{Change, Node, Phase, Tree}
+use slider_range.{SliderRange, SliderRangeError}
 use spin_box.{SpinBox, SpinError, SpinEvent}
+use startup_font.AppFont
+use startup_options.{
+    LaunchActivation,
+    LaunchActivationError,
+    RunOptions,
+    StartupError,
+    StartupSize,
+    run_with,
+    run_with_diagnostics,
+}
 use tab_pages.{TabHeader, TabKeyError, keyed_tabs}
+use time_picker.{TimeEvent, TimePicker, TimePickerError}
 use tree.{
     Action,
     Align,
@@ -104,21 +214,30 @@ use tree.{
     button,
     checkbox,
     column,
+    column_of,
     grid,
+    grid_of,
+    icon,
     icon_button,
     image,
+    indeterminate_progress,
     progress,
     radio,
     row,
+    row_of,
     scroll,
     slider,
     spacer,
     stack,
+    stack_of,
     text,
     toggle,
     wrap,
+    wrap_of,
 }
 use tree_find.{TreeFind, TreeFindEvent}
+use ui_locale.{LayoutDirection, UiLocale, UiText}
+use view_context.{ContextError, ViewContext}
 use widgets.{
     Choice,
     Fit,

@@ -112,6 +112,52 @@ test "the rendered notice is live, leaves focus alone, and Undo only acts once" 
     assert(driver.program.model.notices.is_empty())?
 }
 
+test "notice actions and groups expose their individual context without changing visible captions" {
+    let model = Model { notices: NoticeQueue<usize>.new(), removed: 3 }
+    let mut driver = Driver<Model, Message>.new(model, 450.0, 300.0)
+    let previous = driver.semantics()
+    let first = driver.program.model.notices.enqueue(
+        0,
+        Notice<usize>.new("Item removed", NoticeLevel.Warning).with_action("Undo", 1),
+    )
+    let second = driver.program.model.notices.enqueue(
+        0,
+        Notice<usize>.new("Folder removed", NoticeLevel.Error).with_action("Undo", 2),
+    )
+    driver.program.send(Message.Work)
+    assert(driver.program.frame())?
+    let snapshot = driver.semantics()
+    assert_eq(
+        snapshot.announcements(&previous),
+        ["Warning: Item removed".to_string(), "Error: Folder removed".to_string()].to_list(),
+    )?
+    let item = driver.find_key(format("notice-{first}").as_str()).unwrap()
+    let folder = driver.find_key(format("notice-{second}").as_str()).unwrap()
+    assert_eq(snapshot.get(item).unwrap().role, Role.Group)?
+    assert_eq(snapshot.get(item).unwrap().name.as_str(), "Warning: Item removed")?
+    assert_eq(snapshot.get(folder).unwrap().name.as_str(), "Error: Folder removed")?
+    let undo = driver.find_role(Role.Button, "Undo: Item removed").unwrap()
+    assert(driver.find_role(Role.Button, "Undo: Folder removed").is_some())?
+    assert(driver.find_role(Role.Button, "Dismiss: Item removed").is_some())?
+    let dismiss = driver.find_role(Role.Button, "Dismiss: Folder removed").unwrap()
+    let index = driver.program.tree.index_of(undo).unwrap()
+    assert_eq(driver.program.tree.nodes[index].element.label.as_str(), "Undo")?
+    let index = driver.program.tree.index_of(dismiss).unwrap()
+    assert_eq(driver.program.tree.nodes[index].element.label.as_str(), "Dismiss")?
+    let event = access_action(&mut driver.program.tree, undo, AccessAction.Activate).unwrap()
+    driver.program.send(event)
+    assert(driver.program.frame())?
+    assert_eq(driver.program.model.removed, 2)?
+    driver.program.send(Message.Notice(NoticeEvent.Activate(first)))
+    assert(driver.program.frame())?
+    assert_eq(driver.program.model.removed, 2)?
+    let event = access_action(&mut driver.program.tree, dismiss, AccessAction.Activate).unwrap()
+    driver.program.send(event)
+    assert(driver.program.frame())?
+    assert(driver.program.model.notices.is_empty())?
+    assert_eq(driver.program.model.removed, 2)?
+}
+
 test "focus in an actual notice view pauses its deadline until focus moves away" {
     let model = Model { notices: NoticeQueue<usize>.new(), removed: 0 }
     let mut driver = Driver<Model, Message>.new(model, 450.0, 170.0)
@@ -145,8 +191,8 @@ test "narrow notice wraps full-size actions, clips long text and keeps keyboard 
     let narrow = driver.semantics()
     assert_eq(narrow.announcements(&previous), [title.clone()].to_list())?
     let label = driver.find_role(Role.Label, title.as_str()).unwrap()
-    let undo = driver.find_role(Role.Button, "Undo").unwrap()
-    let dismiss = driver.find_role(Role.Button, "Dismiss").unwrap()
+    let undo = driver.find_role(Role.Button, format("Undo: {title}").as_str()).unwrap()
+    let dismiss = driver.find_role(Role.Button, format("Dismiss: {title}").as_str()).unwrap()
     let text_box = narrow.get(label).unwrap().clip
     let restore = narrow.get(undo).unwrap().clip
     let close = narrow.get(dismiss).unwrap().clip

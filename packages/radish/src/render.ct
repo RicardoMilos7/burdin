@@ -4,20 +4,92 @@
 priv use std.mem
 priv use std.time.Instant
 
-priv use gpu.{Device, GpuError, Texture}
+priv use gpu.{Device, GpuError, Texture, TextureAlpha, TextureFormat, TextureUsage}
 priv use graphics.{ColorType, Image}
 
+priv use builtin_icons.IconMasks
 priv use inspect_dev.Inspector
 priv use render_controls.{check_mark, paint_control}
 priv use render_cpu.{RendererStats, Software, damage}
 priv use render_effects.ShadowCache
 priv use render_gpu.GpuPainter
-priv use render_list.DisplayList
+priv use render_list.{DisplayList, Scissor}
 priv use render_style.Theme
-priv use render_text.TextAtlas
+priv use render_text.{BaselinePositioning, TextAtlas, TextPositioning}
 priv use retained.{Node, Tree}
+priv use scrollbar.Axis
+priv use startup_font.AppFont
 priv use tree.{Kind, Rect}
 priv use widget_paint.{paint_details, paint_overlay}
+
+/// Why an explicit software scene capture could not produce an image.
+error enum CaptureError : Copy, Clone, Eq, Debug {
+    Empty "the capture framebuffer is empty",
+    TooLarge "the capture framebuffer exceeds the size limit",
+    InvalidScale "the capture scale must be between 0.0001 and 16384",
+    EmptyRegion "the capture crop does not intersect the framebuffer",
+    NotReady "step the runner to commit the current layout before capturing",
+    WindowUnavailable "the capture window is unavailable",
+}
+
+/// Failure to read an existing app GPU target. No capture is replayed
+/// in software if this operation fails.
+error enum GpuCaptureError : Clone, Eq, Debug {
+    Scene(CaptureError) "{0}",
+    NoTarget "no compatible, committed app GPU target is available",
+    Readback(GpuError) "cannot read the app GPU target: {0}",
+    Allocation "cannot allocate the cropped GPU image",
+    Pixels "the GPU target did not return packed RGBA8 pixels",
+}
+
+/// Owned straight-alpha RGBA8 scene pixels. Region edges are in the full
+/// frame's physical pixel coordinates. Divide by scale for layout units.
+struct SceneCapture : Debug {
+    image: Image,
+    frame_width: i32,
+    frame_height: i32,
+    scale: f64,
+    region: Scissor,
+}
+
+// A retained Elm layout can advance while native painting is deferred.
+priv struct GpuCaptureStamp : Copy, Clone, Eq {
+    frame: u64,
+    width: i32,
+    height: i32,
+    scale: f64,
+}
+
+GpuCaptureStamp {
+    priv fn new(frame: u64, width: i32, height: i32, scale: f64): GpuCaptureStamp {
+        GpuCaptureStamp { frame, width, height, scale }
+    }
+
+    priv fn require(self, painted: Option<GpuCaptureStamp>, pending: bool): Result<(), GpuCaptureError> {
+        if self.frame == 0 || pending || painted != Option.Some(self) {
+            return Result.Err(GpuCaptureError.Scene(CaptureError.NotReady))
+        }
+        Result.Ok(())
+    }
+}
+
+priv fn capture_crop(width: i32, height: i32, scale: f64, crop: Option<Scissor>): Result<Scissor, CaptureError> {
+    if width <= 0 || height <= 0 {
+        return Result.Err(CaptureError.Empty)
+    }
+    if width > 16384 || height > 16384 || (width as u64) * (height as u64) > 16777216 {
+        return Result.Err(CaptureError.TooLarge)
+    }
+    if !scale.is_finite() || scale < 0.0001 || scale > 16384.0 {
+        return Result.Err(CaptureError.InvalidScale)
+    }
+    let bounds = Scissor.new(0, 0, width, height)
+    let region = (crop orelse bounds).intersect(bounds)
+    if region.empty() {
+        return Result.Err(CaptureError.EmptyRegion)
+    }
+    Result.Ok(region)
+}
 
 // A memoized callback owns its drawing inputs until its retained token changes. Bounds,
 // clip, DPI, interaction and mutable decorations can change independently of that token.
@@ -26,13 +98,14 @@ priv struct CanvasState : Copy, Clone, Eq {
     clip: (f64, f64, f64, f64),
     scale: f64,
     interaction: (bool, bool, bool),
+    theme: Theme,
     fill: Option<u32>,
     radius: Option<f64>,
     border_width: f64,
     border_color: u32,
 }
 
-priv fn canvas_state<M>(node: &Node<M>, scale: f64): CanvasState {
+priv fn canvas_state<M>(node: &Node<M>, scale: f64, theme: Theme): CanvasState {
     let b = node.bounds
     let c = node.clip
     let el = &node.element
@@ -41,6 +114,7 @@ priv fn canvas_state<M>(node: &Node<M>, scale: f64): CanvasState {
         clip: (c.x, c.y, c.width, c.height),
         scale,
         interaction: (node.hovered, node.pressed, node.focused),
+        theme,
         fill: el.style.fill,
         radius: el.style.radius,
         border_width: el.border_width,
@@ -80,6 +154,7 @@ struct Renderer {
     layer_cache_bytes: usize,
     priv atlas: TextAtlas,
     priv shadows: ShadowCache,
+    priv icons: IconMasks,
     priv images: Map<String, Shared<Image>>,
     priv layers: Map<usize, Layer>,
     priv check: Shared<Image>,
@@ -108,6 +183,7 @@ Renderer {
             layer_cache_bytes: 0,
             atlas: TextAtlas.new(),
             shadows: ShadowCache.new(),
+            icons: IconMasks.new(),
             images: Map<String, Shared<Image>>.new(),
             layers: Map<usize, Layer>.new(),
             check: check_mark(),
@@ -115,6 +191,76 @@ Renderer {
             gpu: GpuPainter.new(),
             scratch: DisplayList.new(0, 0, 0),
         }
+    }
+
+    /// Configure the tree's app face for both measurement and painting. Both
+    /// software and GPU drawing read it from this tree on the next frame.
+    /// A change invalidates memoized pixels without replacing paint options.
+    ///
+    /// ```
+    /// use radish.{AppFont, Renderer, Tree, text}
+    /// let mut tree = Tree<i32>.new(120.0, 40.0)
+    /// tree.rebuild(text<i32>("Hello"))
+    /// let mut renderer = Renderer.new()
+    /// let font = AppFont.embedded(16.0).unwrap()
+    /// assert(renderer.set_font(&mut tree, Option.Some(font)))
+    /// assert(renderer.set_font(&mut tree, Option.None))
+    /// ```
+    fn set_font<M>(&mut self, tree: &mut Tree<M>, font: Option<AppFont>): bool {
+        if !tree.set_font(font) {
+            return false
+        }
+        self.layers.clear()
+        self.layer_cache_bytes = 0
+        true
+    }
+
+    /// Choose horizontal glyph placement. Snap (the default) keeps raster
+    /// coverage crisp; QuarterCoverage restores the softer legacy interpolation.
+    /// Request a new frame after changing a running window's renderer.
+    ///
+    /// ```
+    /// # use radish.{Renderer, TextPositioning}
+    /// let mut renderer = Renderer.new()
+    /// renderer.set_text_positioning(TextPositioning.QuarterCoverage)
+    /// assert_eq(renderer.text_positioning(), TextPositioning.QuarterCoverage)
+    /// ```
+    fn set_text_positioning(&mut self, positioning: TextPositioning) {
+        if self.atlas.set_text_positioning(positioning) {
+            self.layers.clear()
+            self.layer_cache_bytes = 0
+        }
+    }
+
+    /// Current horizontal placement policy; shaped widths remain unchanged.
+    ///
+    /// ```
+    /// # use radish.{Renderer, TextPositioning}
+    /// assert_eq(Renderer.new().text_positioning(), TextPositioning.Snap)
+    /// ```
+    fn text_positioning(&self): TextPositioning {
+        self.atlas.text_positioning()
+    }
+
+    /// Opt in to vertical quarter-pixel coverage without moving text layout,
+    /// selection, or carets. Request a new frame after changing a live renderer.
+    ///
+    /// ```
+    /// # use radish.{BaselinePositioning, Renderer}
+    /// let mut renderer = Renderer.new()
+    /// renderer.set_baseline_positioning(BaselinePositioning.QuarterCoverage)
+    /// assert_eq(renderer.baseline_positioning(), BaselinePositioning.QuarterCoverage)
+    /// ```
+    fn set_baseline_positioning(&mut self, policy: BaselinePositioning) {
+        if self.atlas.set_baseline_positioning(policy) {
+            self.layers.clear()
+            self.layer_cache_bytes = 0
+        }
+    }
+
+    /// Current vertical glyph paint policy; Nearest is the default.
+    fn baseline_positioning(&self): BaselinePositioning {
+        self.atlas.baseline_positioning()
     }
 
     /// Allow native color glyphs up to this resident tile budget. A zero
@@ -159,6 +305,22 @@ Renderer {
         self.images.insert(name.to_string(), Shared.new(rgba))
     }
 
+    /// Reuse an app catalog's immutable image without copying its pixels.
+    /// Returns false when this exact resource handle is already installed.
+    fn register_asset_image(&mut self, name: &String, image: &Shared<Image>): bool {
+        if let Option.Some(existing) = self.images.get(name) {
+            if Shared<Image>.ptr_eq(existing, image) {
+                return false
+            }
+        }
+        if image.get().color_type() != ColorType.Rgba8 {
+            self.register_image(name.as_str(), image.get().to_rgba8())
+        } else {
+            self.images.insert((*name).clone(), (*image).clone())
+        }
+        true
+    }
+
     /// Remove a named image. In-flight frames keep their own handles until repaint.
     ///
     /// ```
@@ -191,17 +353,33 @@ Renderer {
         frame.restore()
     }
 
-    priv fn paint_node<M>(&mut self, frame: &mut DisplayList, node: &Node<M>) {
+    priv fn effective_paint_theme<M>(&self, tree: &Tree<M>): Theme {
+        let mut result = self.theme
+        result.reduced_motion = result.reduced_motion || tree.reduced_motion
+        result
+    }
+
+    priv fn paint_node<M>(&mut self, frame: &mut DisplayList, tree: &Tree<M>, index: usize) {
+        let node = &tree.nodes[index]
         let clip = node.clip
         if clip.width <= 0.0 || clip.height <= 0.0 || !frame.visible(clip.x, clip.y, clip.width, clip.height) {
             return
         }
         frame.save()
         frame.clip(clip.x, clip.y, clip.width, clip.height)
-        paint_control(frame, &mut self.atlas, &self.theme, node, &self.check)
         let el = &node.element
+        let control_enabled = match el.kind {
+            Kind.Checkbox | Kind.Toggle | Kind.Radio => el.enabled && tree.enabled_at(index),
+            Kind.Input | Kind.TextArea | Kind.ComboBox => tree.enabled_at(index),
+            Kind.Progress if el.is_indeterminate_progress() => tree.enabled_at(index),
+            _ => true,
+        }
+        paint_control(frame, &mut self.atlas, &self.theme, node, &self.check, control_enabled)
         let r = node.bounds
-        if el.kind == Kind.Image || el.kind == Kind.Canvas || el.kind == Kind.Custom {
+        if el.kind == Kind.VectorIcon {
+            let ink = if tree.enabled_at(index) { el.style.ink orelse self.theme.text } else { self.theme.muted }
+            self.icons.paint(frame, r, el.label.as_str(), el.rtl, ink)
+        } else if el.kind == Kind.Image || el.kind == Kind.Canvas || el.kind == Kind.Custom {
             if let Option.Some(draw) = el.paint_handler {
                 // A separate local list prevents user save/restore or reset calls from escaping
                 // the element's clip. Record paths at device scale; replay quads without readback.
@@ -211,13 +389,14 @@ Renderer {
                 let mut local = DisplayList.new(w, h, 0)
                 if local.valid_size() {
                     local.scale(dpi)
+                    local.inherit_paint_theme(self.effective_paint_theme(tree))
                     draw(&mut local, Rect.new(0.0, 0.0, r.width, r.height), node.hovered, node.pressed, node.focused)
                     frame.replay(&local, r.x, r.y, 1.0 / dpi)
                 }
             } else if let Option.Some(drawing) = el.drawing.clone() {
                 frame.replay(drawing.get(), r.x, r.y)
             } else {
-                let key = if !el.key_name.is_empty() && self.images.contains_key(&el.key_name) {
+                let key = if !el.asset_icon && !el.key_name.is_empty() && self.images.contains_key(&el.key_name) {
                     &el.key_name
                 } else {
                     &el.label
@@ -225,12 +404,68 @@ Renderer {
                 if let Option.Some(image) = self.images.get(key) {
                     let pixels = image.get()
                     let dest = el.fit_mode.rect(r, pixels.width() as f64, pixels.height() as f64)
-                    frame.image((*image).clone(), dest.x, dest.y, dest.width, dest.height)
+                    if el.asset_icon {
+                        if frame.visible(dest.x, dest.y, dest.width, dest.height) {
+                            let id = frame.texture((*image).clone())
+                            let ink = el.style.ink orelse self.theme.text
+                            frame.sprite(
+                                id,
+                                0.0,
+                                0.0,
+                                pixels.width() as f64,
+                                pixels.height() as f64,
+                                dest.x,
+                                dest.y,
+                                dest.width,
+                                dest.height,
+                                ink,
+                            )
+                        }
+                    } else {
+                        frame.image((*image).clone(), dest.x, dest.y, dest.width, dest.height)
+                    }
                 }
             }
         }
         paint_details(frame, &mut self.atlas, &self.theme, node)
         frame.restore()
+    }
+
+    // Close scroll overlays at the end of their preorder span, after their
+    // children but before unrelated siblings and frontmost modal portals.
+    priv fn paint_scrollbars<M>(&self, frame: &mut DisplayList, tree: &Tree<M>, pending: &mut List<usize>, end: usize) {
+        while !pending.is_empty() {
+            let i = pending[pending.len() - 1]
+            let node = &tree.nodes[i]
+            if node.end > end {
+                break
+            }
+            let _ = pending.pop()
+            let clip = node.clip
+            frame.save()
+            frame.clip(clip.x, clip.y, clip.width, clip.height)
+            for axis in [Axis.Horizontal, Axis.Vertical] {
+                if let Option.Some(bar) = node.scrollbar(axis) {
+                    let r = bar.track
+                    frame.rect(r.x, r.y, r.width, r.height, 0.0, self.theme.surface)
+                    let thumb = bar.thumb
+                    let focused = match tree.pointer.bar_grab {
+                        Option.Some((id, active, _)) => id == node.id && active == axis,
+                        Option.None => false,
+                    }
+                    let hovered = tree.pointer.bar_hover == Option.Some((node.id, axis))
+                    let fill = if focused {
+                        self.theme.focus
+                    } else if hovered {
+                        self.theme.accent
+                    } else {
+                        self.theme.text
+                    }
+                    frame.rect(thumb.x, thumb.y, thumb.width, thumb.height, 2.0, fill)
+                }
+            }
+            frame.restore()
+        }
     }
 
     // Replay a memoized span into local coordinates. Comparing commands rather than just the model
@@ -250,7 +485,7 @@ Renderer {
         let mut canvas: Option<(Shared<u8>, CanvasState)> = Option.None
         if root.end == index + 1 && (root.element.kind == Kind.Canvas || root.element.kind == Kind.Custom) {
             if let Option.Some(token) = root.element.paint_token.clone() {
-                let key = canvas_state(root, scale)
+                let key = canvas_state(root, scale, self.effective_paint_theme(tree))
                 if let Option.Some(old) = previous.remove(&root.id) {
                     if let Option.Some((identity, state)) = old.canvas.clone() {
                         if Shared<u8>.ptr_eq(&identity, &token) && key == state {
@@ -268,7 +503,9 @@ Renderer {
         local.translate(-left, -top)
         local.scale(scale)
         let mut i = index
+        let mut scrollbars: List<usize> = List.new()
         while i < root.end {
+            self.paint_scrollbars(&mut local, tree, &mut scrollbars, i)
             if i != index && tree.nodes[i].element.popover.is_some() {
                 i = tree.nodes[i].end
                 continue
@@ -276,9 +513,14 @@ Renderer {
             if i != index {
                 self.elevation(&mut local, tree, i)
             }
-            self.paint_node(&mut local, &tree.nodes[i])
+            self.paint_node(&mut local, tree, i)
+            let node = &tree.nodes[i]
+            if node.scrollbar(Axis.Horizontal).is_some() || node.scrollbar(Axis.Vertical).is_some() {
+                scrollbars.push(i)
+            }
             i += 1
         }
+        self.paint_scrollbars(&mut local, tree, &mut scrollbars, root.end)
         self.atlas.finish(&mut local)
         if let Option.Some(old) = previous.remove(&root.id) {
             if damage(&old.source, &local).empty() {
@@ -312,7 +554,9 @@ Renderer {
         // All spans share a single retained-pixel budget, including memoized panel content.
         let mut remaining = (self.layer_budget_bytes.saturating_sub(self.layer_cache_bytes) / 4) as f64
         let mut i = start
+        let mut scrollbars: List<usize> = List.new()
         while i < end {
+            self.paint_scrollbars(frame, tree, &mut scrollbars, i)
             let node = &tree.nodes[i]
             let c = node.clip
             if (i != start && node.element.popover.is_some())
@@ -338,9 +582,13 @@ Renderer {
                     continue
                 }
             }
-            self.paint_node(frame, node)
+            self.paint_node(frame, tree, i)
+            if node.scrollbar(Axis.Horizontal).is_some() || node.scrollbar(Axis.Vertical).is_some() {
+                scrollbars.push(i)
+            }
             i += 1
         }
+        self.paint_scrollbars(frame, tree, &mut scrollbars, end)
     }
 
     /// Record a complete frame from the last committed layout in logical coordinates.
@@ -364,7 +612,9 @@ Renderer {
             self.layers.clear()
             return frame
         }
-        self.atlas.use_system_fonts(tree.system_fonts)
+        if self.atlas.use_font_source(tree.system_fonts, &tree.startup_font, scale) {
+            self.layers.clear()
+        }
         frame.scale(scale)
         let mut previous = mem.replace(&mut self.layers, Map<usize, Layer>.new())
         self.paint_span(&mut frame, tree, 0, tree.nodes.len(), &mut previous)
@@ -498,6 +748,82 @@ Renderer {
     /// ```
     fn image(&self): Option<Image> {
         self.software.image()
+    }
+
+    /// Repaint the committed scene in software without reading a native
+    /// surface or changing the last presentation's pixels, stats or damage.
+    /// No frame is retained by this call. The optional region is clipped
+    /// to the physical frame. Full-frame work is bounded to 16 Mi pixels.
+    fn capture_scene<M>(
+        &mut self,
+        tree: &Tree<M>,
+        width: i32,
+        height: i32,
+        scale: f64,
+        crop: Option<Scissor>,
+    ): Result<SceneCapture, CaptureError> {
+        let region = capture_crop(width, height, scale, crop)?
+        let recorded = self.record(tree, width, height, scale)
+        let mut raster = Software.new()
+        self.scratch = raster.exchange(recorded)
+        let image = raster.capture_region(region)
+        Result.Ok(SceneCapture { image, frame_width: width, frame_height: height, scale, region })
+    }
+
+    // Do not open a device, redraw, borrow the surface, or touch the
+    // renderer's retained lists and status. Both runners own their targets.
+    priv fn capture_gpu_target(
+        &self,
+        device: &Device,
+        target: &Texture,
+        crop: Option<Scissor>,
+        expected: Option<GpuCaptureStamp> = Option.None,
+    ): Result<SceneCapture, GpuCaptureError> {
+        if !self.gpu.valid
+            || self.gpu.device_id != device.id()
+            || self.gpu.target_id != target.id()
+            || target.format() != TextureFormat.Rgba8Unorm
+            || target.alpha() != TextureAlpha.Premultiplied
+            || !target.usage().contains(TextureUsage.copy_src()) {
+            return Result.Err(GpuCaptureError.NoTarget)
+        }
+        let width = self.gpu.previous.width
+        let height = self.gpu.previous.height
+        let scale = self.gpu.capture_scale
+        let region = capture_crop(width, height, scale, crop).map_err(|e| GpuCaptureError.Scene(e))?
+        if target.width() != width as u32 || target.height() != height as u32 {
+            return Result.Err(GpuCaptureError.NoTarget)
+        }
+        if let Option.Some(stamp) = expected {
+            if stamp.width != width || stamp.height != height || stamp.scale != scale {
+                return Result.Err(GpuCaptureError.Scene(CaptureError.NotReady))
+            }
+        }
+        // Existing GPU readback consumes just this app texture and converts
+        // premultiplied channels to the straight-alpha SceneCapture contract.
+        let bytes = device.read_rgba(target).map_err(|e| GpuCaptureError.Readback(e))?
+        let stride = width as usize * 4
+        if bytes.len() != stride * height as usize {
+            return Result.Err(GpuCaptureError.Pixels)
+        }
+        let w = (region.right - region.left) as u32
+        let h = (region.bottom - region.top) as u32
+        let packed = if w == width as u32 && h == height as u32 {
+            bytes
+        } else {
+            // Reserve exactly the crop so recording it does not retain
+            // the full-resolution image's backing buffer.
+            let row = w as usize * 4
+            let mut trimmed = List<u8>.try_with_capacity(row * h as usize).map_err(|_| GpuCaptureError.Allocation)?
+            let mut start = region.top as usize * stride + region.left as usize * 4
+            for _y in 0..h {
+                trimmed.extend_from_slice(bytes[start..start + row])
+                start += stride
+            }
+            trimmed
+        }
+        let image = Image.from_raw(w, h, ColorType.Rgba8, packed).map_err(|_| GpuCaptureError.Pixels)?
+        Result.Ok(SceneCapture { image, frame_width: width, frame_height: height, scale, region })
     }
 
     /// Produce an independent copy of the straight-alpha RGBA8 frame; invalid sizes return an empty list.

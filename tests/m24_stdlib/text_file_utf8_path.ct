@@ -1,0 +1,20 @@
+//@ run
+//> read größer 植木🥕
+//> same bytes true
+//> removed true
+//> missing NotFound
+
+// `read_to_string` and `write_file` take any UTF-8 path on every system, and name the same file as `fs` does. On
+// Windows the runtime opens the UTF-16 path, not its bytes in the active ANSI code page.
+
+use std.fs
+
+fn main() {
+    let path = "größe-植木🥕.txt"
+    write_file(path, "größer 植木🥕").unwrap()
+    println("read {}", read_to_string(path).unwrap())
+    println("same bytes {}", fs.read(path).unwrap() == "größer 植木🥕".as_bytes().to_list())
+    remove_file(path).unwrap()
+    println("removed {}", !fs.exists(path))
+    println("missing {:?}", read_to_string(path).err().unwrap().kind())
+}

@@ -1,0 +1,314 @@
+//! Desktop services end to end over the headless window backend: what the
+//! system reports reaches the application, and what it asks for arrives.
+priv use std.cstring.CString
+priv use std.env
+
+priv use images
+
+priv use app.{App, Program}
+priv use platform.Desktop
+priv use platform_control.{WindowHitRegion, WindowHitRole}
+priv use platform_events.{DesktopAction, DropPreview, next_event}
+priv use platform_system.{
+    MessageKind,
+    add_tray_item,
+    clipboard_image,
+    clipboard_text,
+    hide_tray,
+    remove_tray_item,
+    set_clipboard_image,
+    set_clipboard_text,
+    set_tray_icon,
+    set_tray_tooltip,
+    show_message,
+    show_tray,
+    tray_item,
+    update_tray_item,
+}
+priv use platform_windows.{WindowApp, WindowSet}
+priv use render_run.{RenderMode, Runner}
+priv use render_style.Theme
+priv use tree.{Element, text}
+
+extern "C" {
+    priv fn carrot_ui_headless_theme(id: u32, dark: i32): i32
+    priv fn carrot_ui_headless_drag(
+        id: u32,
+        action: i32,
+        x: f64,
+        y: f64,
+        paths: CPtr<CChar>,
+        length: usize,
+    ): i32
+    priv fn carrot_ui_headless_tray(id: u32, command: u32): i32
+    priv fn carrot_ui_headless_message(id: u32, text: CPtr<CPtr<CChar>>): i32
+    priv fn carrot_ui_headless_role(id: u32, x: f64, y: f64): i32
+    priv fn carrot_ui_free(data: CPtr<u8>)
+}
+
+// These tests speak for the desktop, so they need the headless backend.
+priv fn headless(): bool {
+    (env.get("CARROT_WINDOW_BACKEND") orelse String.new()) == "headless"
+}
+priv fn set_dark(host: u32, dark: bool) {
+    assert_eq(unsafe { carrot_ui_headless_theme(host, if dark { 1 } else { 0 }) }, 1)
+}
+priv fn drag(host: u32, x: f64, y: f64) {
+    assert_eq(unsafe { carrot_ui_headless_drag(host, 0, x, y, CPtr.null(), 0) }, 1)
+}
+priv fn drag_leave(host: u32) {
+    assert_eq(unsafe { carrot_ui_headless_drag(host, 1, 0.0, 0.0, CPtr.null(), 0) }, 1)
+}
+priv fn drop_file(host: u32, path: str) {
+    let packed = CString.from(path)
+    assert_eq(unsafe { carrot_ui_headless_drag(host, 2, 0.0, 0.0, packed.as_ptr(), path.len() + 1) }, 1)
+}
+priv fn drain() {
+    while next_event(0).is_some() {}
+}
+
+// A drop zone: the left half of the window lights up below a file drag.
+priv enum Signal : Clone {
+    Preview(DropPreview),
+    Files(usize),
+    Command(u32),
+}
+priv struct Zone {
+    lit: bool,
+    files: usize,
+    commands: List<u32>,
+}
+Zone : App<Signal> {
+    fn view(&self): Element<Signal> {
+        text<Signal>(if self.lit { "Drop here" } else { "Idle" })
+    }
+    fn update(&mut self, message: Signal) {
+        match message {
+            Signal.Preview(DropPreview.Over(x, _)) => { self.lit = x < 100.0 }
+            Signal.Preview(DropPreview.Ended) => { self.lit = false }
+            Signal.Files(count) => { self.files += count }
+            Signal.Command(code) => self.commands.push(code),
+        }
+    }
+}
+priv fn zone(): Runner<Zone, Signal> {
+    let model = Zone { lit: false, files: 0, commands: List<u32>.new() }
+    let program = Program<Zone, Signal>.new(model, 200.0, 100.0)
+    let mut runner = Runner<Zone, Signal>.open(program, "Zone", RenderMode.Software).unwrap()
+    runner.on_drop_preview(|preview| Option.Some(Signal.Preview(preview)))
+    runner.on_service(|action| match action {
+        DesktopAction.Files(paths) => Option.Some(Signal.Files(paths.len())),
+        DesktopAction.Command(code) => Option.Some(Signal.Command(code)),
+        _ => Option.None,
+    })
+    assert(runner.step(0).unwrap())
+    runner
+}
+priv fn label(runner: &Runner<Zone, Signal>): String {
+    runner.program.tree.nodes[0].element.label.clone()
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("CARROT_WINDOW_BACKEND"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "a drop zone lights up below a file drag and clears when it leaves or drops" {
+    if !headless() {
+        return Result.Ok(())
+    }
+    let mut runner = zone()
+    let id = runner.desktop().id().raw as u32
+    drag(id, 20.0, 20.0)
+    assert(runner.step(0).unwrap())?
+    assert_eq(label(&runner).as_str(), "Drop here")?
+    for x in 0..50 {
+        drag(id, 101.0 + x as f64, 20.0)
+    }
+    assert(runner.step(0).unwrap())?
+    assert_eq(label(&runner).as_str(), "Idle")?
+    drag(id, 20.0, 20.0)
+    assert(runner.step(0).unwrap())?
+    drag_leave(id)
+    assert(runner.step(0).unwrap())?
+    assert_eq(label(&runner).as_str(), "Idle")?
+    drag(id, 20.0, 20.0)
+    assert(runner.step(0).unwrap())?
+    assert_eq(label(&runner).as_str(), "Drop here")?
+    drop_file(id, "/tmp/Mañana.ct")
+    assert(runner.step(0).unwrap())?
+    assert(runner.step(0).unwrap())?
+    assert_eq(label(&runner).as_str(), "Idle")?
+    assert_eq(runner.program.model.files, 1)?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("CARROT_WINDOW_BACKEND"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "a tray entry arrives as a command, and the menu keeps its stable items" {
+    if !headless() {
+        return Result.Ok(())
+    }
+    let mut runner = zone()
+    let id = runner.desktop().id().raw as u32
+    let icon = images.Image.filled(2, 2, images.Rgba.new(200, 90, 10, 128)).unwrap()
+    {
+        let host = runner.desktop()
+        assert(tray_item(host, "Too early", 4).is_err())?
+        show_tray(host, "Carrot", &icon).unwrap()
+        tray_item(host, "Open", 4).unwrap()
+        add_tray_item(host, 1, "Sync", 5, checked_state: Option.Some(true)).unwrap()
+        assert(add_tray_item(host, 1, "Again", 6).is_err())?
+        assert(add_tray_item(host, 0, "Zero", 6).is_err())?
+        update_tray_item(host, 1, "Sync now", checked_state: Option.Some(false)).unwrap()
+        assert(update_tray_item(host, 9, "Missing").is_err())?
+        set_tray_icon(host, &icon).unwrap()
+        set_tray_tooltip(host, "Working").unwrap()
+    }
+    assert_eq(unsafe { carrot_ui_headless_tray(id, 5) }, 1)?
+    assert(runner.step(0).unwrap())?
+    assert_eq(runner.program.model.commands, List<u32>.from([5]))?
+    remove_tray_item(runner.desktop(), 1).unwrap()
+    hide_tray(runner.desktop())
+    assert(set_tray_tooltip(runner.desktop(), "Gone").is_err())?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("CARROT_WINDOW_BACKEND"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "a system theme change redraws a following window and leaves a pinned theme" {
+    if !headless() {
+        return Result.Ok(())
+    }
+    let mut runner = zone()
+    let id = runner.desktop().id().raw as u32
+    assert(!runner.theme().is_dark)?
+    let frames = runner.stats.frames
+    set_dark(id, true)
+    assert(runner.step(0).unwrap())?
+    assert(runner.theme().is_dark)?
+    assert_eq(runner.stats.frames, frames + 1)?
+    set_dark(id, true)
+    assert(runner.step(0).unwrap())?
+    assert_eq(runner.stats.frames, frames + 1)?
+    let mut custom = Theme.preferences(true, true, false)
+    custom.accent = 0xffc0acff
+    runner.set_theme(custom)
+    set_dark(id, false)
+    assert(runner.step(0).unwrap())?
+    assert_eq(runner.theme(), custom)?
+}
+
+priv struct Panes {}
+Panes : WindowApp<i32> {
+    fn view(&self, key: usize): Element<i32> {
+        text("Window {key}")
+    }
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("CARROT_WINDOW_BACKEND"),
+    pass_env("LD_LIBRARY_PATH"),
+    pass_env("XDG_CACHE_HOME"),
+]
+test "a system theme change reaches every following window of a WindowSet" {
+    if !headless() {
+        return Result.Ok(())
+    }
+    let mut group = WindowSet<Panes, i32>.new(Panes {})
+    for key in 1..4 {
+        group.open(key as usize, "Pane", 120, 80, 0, RenderMode.Software).unwrap()
+    }
+    assert(group.step(0).unwrap())?
+    let custom = Theme.preferences(false, true, false)
+    assert(group.set_theme(2, custom))?
+    set_dark(group.presenter(1).unwrap().desktop().id().raw as u32, true)
+    assert(group.step(0).unwrap())?
+    assert(group.renderer(1).unwrap().theme.is_dark)?
+    assert_eq(group.renderer(2).unwrap().theme, custom)?
+    assert(group.renderer(3).unwrap().theme.is_dark)?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("CARROT_WINDOW_BACKEND"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "an image survives the clipboard with its transparency, and text is not an image" {
+    if !headless() {
+        return Result.Ok(())
+    }
+    let host = Desktop.open("Images", 64, 40).unwrap()
+    assert(clipboard_image(&host).is_err())?
+    let mut source = images.Image.filled(5, 3, images.Rgba.new(10, 200, 30, 77)).unwrap()
+    source.set_pixel(4, 2, images.Rgba.new(1, 2, 3, 0))
+    source.set_pixel(0, 0, images.Rgba.new(255, 254, 253, 255))
+    set_clipboard_image(&host, &source).unwrap()
+    assert_eq(clipboard_image(&host).unwrap().to_rgba8(), source)?
+    set_clipboard_text(&host, "words").unwrap()
+    assert(clipboard_image(&host).is_err())?
+    assert_eq(clipboard_text(&host).unwrap().as_str(), "words")?
+}
+
+priv fn last_message(host: u32): (i32, String) {
+    unsafe {
+        let mut data: CPtr<CChar> = CPtr.null()
+        let style = carrot_ui_headless_message(host, &mut data as CPtr<CPtr<CChar>>)
+        assert(style >= 0)
+        let value = CStr.to_string(data)
+        carrot_ui_free(data as CPtr<u8>)
+        (style, value)
+    }
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("CARROT_WINDOW_BACKEND"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "a message box keeps its kind and text, and a closed window cannot show one" {
+    if !headless() {
+        return Result.Ok(())
+    }
+    let mut host = Desktop.open("Messages", 64, 40).unwrap()
+    let id = host.id().raw as u32
+    for (kind, style) in [(MessageKind.Information, 0), (MessageKind.Warning, 1), (MessageKind.Error, 2)] {
+        show_message(&host, "Título", "Two\nlines", kind).unwrap()
+        assert_eq(last_message(id), (style, "Título\nTwo\nlines".to_string()))?
+    }
+    assert(show_message(&host, "a\0b", "text").is_err())?
+    unsafe { host.release() }
+    assert(show_message(&host, "Late", "text").is_err())?
+}
+
+#[
+    only_if(env: "CARROT_UI_TEST_DESKTOP"),
+    pass_env("CARROT_WINDOW_BACKEND"),
+    pass_env("LD_LIBRARY_PATH"),
+]
+test "custom frame regions reach the window in order and an empty slice clears them" {
+    if !headless() {
+        return Result.Ok(())
+    }
+    let host = Desktop.open("Frame", 200, 100).unwrap()
+    let id = host.id().raw as u32
+    drain()
+    let regions = [
+        WindowHitRegion { x: 0, y: 0, width: 5, height: 5, role: WindowHitRole.ResizeNW },
+        WindowHitRegion { x: 0, y: 0, width: 200, height: 20, role: WindowHitRole.Drag },
+    ]
+    host.set_hit_regions(regions[0..2]).unwrap()
+    assert_eq(unsafe { carrot_ui_headless_role(id, 2.0, 2.0) }, 2)?
+    assert_eq(unsafe { carrot_ui_headless_role(id, 100.0, 10.0) }, 1)?
+    assert_eq(unsafe { carrot_ui_headless_role(id, 100.0, 50.0) }, 0)?
+    host.set_hit_regions(regions[0..0]).unwrap()
+    assert_eq(unsafe { carrot_ui_headless_role(id, 2.0, 2.0) }, 0)?
+}

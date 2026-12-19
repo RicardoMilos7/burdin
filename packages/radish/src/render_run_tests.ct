@@ -1,4 +1,4 @@
-// Explicitly opt into the SDL dummy display: routine package tests never open a real window.
+// Explicitly opt into the headless window backend: routine package tests never open a real window.
 priv use app.{App, Program}
 priv use events.Input
 priv use platform_events.DesktopAction
@@ -21,8 +21,7 @@ Model : App<i32> {
 }
 
 priv fn check_window(mode: RenderMode, path: Presentation) {
-    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
-    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let _ = env.set("CARROT_WINDOW_BACKEND", "headless")
     let program = Program<Model, i32>.new(Model { count: 0 }, 180.0, 100.0)
     let mut runner = Runner<Model, i32>.open(program, "Counter", mode).unwrap()
     assert(runner.adapter_info().is_none())
@@ -73,8 +72,7 @@ priv fn check_window(mode: RenderMode, path: Presentation) {
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]
@@ -84,8 +82,7 @@ test "desktop runner software presents, coalesces updates, handles timers and cl
 
 #[
     only_if(env: "CARROT_UI_TEST_GPU_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("CARROT_WGPU_LIBRARY"),
     pass_env("VK_DRIVER_FILES"),
@@ -102,8 +99,7 @@ priv use std.env
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]
@@ -123,8 +119,7 @@ priv use render_run.Presenter
 
 #[
     only_if(env: "CARROT_UI_TEST_GPU_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("CARROT_WGPU_LIBRARY"),
     pass_env("VK_DRIVER_FILES"),
@@ -134,8 +129,7 @@ priv use render_run.Presenter
     pass_env("LP_NUM_THREADS"),
 ]
 test "desktop adapter diagnostics observe only the current presenter across failure, retry and drop" {
-    let _ = env.set("SDL_VIDEO_DRIVER", "dummy")
-    let _ = env.set("SDL_VIDEODRIVER", "dummy")
+    let _ = env.set("CARROT_WINDOW_BACKEND", "headless")
     let program = Program<Model, i32>.new(Model { count: 0 }, 180.0, 100.0)
     let host = Desktop.open("Adapter diagnostics", 180, 100).unwrap()
     let metrics = host.metrics().unwrap()

@@ -1,0 +1,322 @@
+//! Opt-in design tokens derived from the current palette. No new fields in
+//! Theme, Style, or retained nodes are needed.
+priv use animation.mix_rgba
+priv use motion_tokens.MotionTokens
+priv use render_style.{Style, Theme}
+
+enum DesignPreset : Copy, Clone, Eq, Debug {
+    Light,
+    Dark,
+    HighContrastLight,
+    HighContrastDark,
+    CompactLight,
+    CompactDark,
+}
+
+enum Density : Copy, Clone, Eq, Debug {
+    Comfortable,
+    Compact,
+}
+
+enum Intent : Copy, Clone, Eq, Debug {
+    Accent,
+    Success,
+    Warning,
+    Danger,
+    Info,
+}
+
+/// Contrasting foregrounds for filled and soft versions of one intent.
+struct IntentColors : Copy, Clone, Eq, Debug {
+    solid: u32,
+    on_solid: u32,
+    soft: u32,
+    on_soft: u32,
+    border: u32,
+}
+
+IntentColors {
+    fn solid_style(self): Style {
+        Style.new().background(self.solid).foreground(self.on_solid)
+    }
+
+    fn soft_style(self): Style {
+        Style.new().background(self.soft).foreground(self.on_soft)
+    }
+}
+
+/// Reusable background levels in straight-alpha RGBA8.
+struct SurfaceColors : Copy, Clone, Eq, Debug {
+    canvas: u32,
+    panel: u32,
+    raised: u32,
+    overlay: u32,
+    inset: u32,
+    separator: u32,
+}
+
+/// Logical glyph sizes; family, weight, line height and tracking use
+/// the existing font and layout APIs.
+struct TypeScale : Copy, Clone, Debug {
+    display: f64,
+    title: f64,
+    subtitle: f64,
+    body: f64,
+    caption: f64,
+    overline: f64,
+}
+
+struct SpacingScale : Copy, Clone, Debug {
+    xs: f64,
+    sm: f64,
+    md: f64,
+    lg: f64,
+    xl: f64,
+}
+
+struct RadiusScale : Copy, Clone, Debug {
+    sm: f64,
+    md: f64,
+    lg: f64,
+    full: f64,
+}
+
+/// Logical sizes for recipe and custom-component consumers. A parent can
+/// still constrain its children; these values don't enforce their geometry.
+struct ControlTokens : Copy, Clone, Debug {
+    small: f64,
+    medium: f64,
+    large: f64,
+    icon_small: f64,
+    icon: f64,
+    icon_large: f64,
+    border_width: f64,
+    focus_width: f64,
+    focus_offset: f64,
+    disabled_opacity: f64,
+}
+
+struct ElevationScale : Copy, Clone, Debug {
+    flat: f64,
+    card: f64,
+    overlay: f64,
+    shadow: u32,
+}
+
+/// Store this value in the app model. Built-in widgets still read the active
+/// Theme; custom components can share these same named levels.
+struct DesignTokens {
+    theme: Theme,
+    density: Density,
+    surfaces: SurfaceColors,
+    type_scale: TypeScale,
+    spacing: SpacingScale,
+    radius: RadiusScale,
+    controls: ControlTokens,
+    elevation: ElevationScale,
+    motion: MotionTokens,
+    accent: IntentColors,
+    success: IntentColors,
+    warning: IntentColors,
+    danger: IntentColors,
+    info: IntentColors,
+}
+
+priv fn bounded(value: f64, fallback: f64, low: f64, high: f64): f64 {
+    (if value.is_finite() { value } else { fallback }).clamp(low, high)
+}
+
+priv fn swatch(theme: Theme, solid: u32, ink: u32): IntentColors {
+    IntentColors {
+        solid: solid,
+        on_solid: ink,
+        soft: if theme.high_contrast { theme.surface } else { mix_rgba(theme.surface, solid, 0.12) },
+        on_soft: theme.text,
+        border: if theme.high_contrast { theme.text } else { solid },
+    }
+}
+
+// Share the danger ramp with built-in validation chrome without constructing
+// the full typography, surface and motion token set on the paint path.
+priv fn danger_solid(dark: bool): u32 {
+    if dark {
+        0xfda4afff
+    } else {
+        0x9f1239ff
+    }
+}
+
+// Shared by the opt-in recipes and the small built-in affordances. This
+// avoids building every intent, type and elevation token during painting.
+priv fn control_scale(high_contrast: bool, compact: bool): ControlTokens {
+    ControlTokens {
+        small: if compact { 28.0 } else { 32.0 },
+        medium: if compact { 34.0 } else { 40.0 },
+        large: if compact { 42.0 } else { 48.0 },
+        icon_small: 12.0,
+        icon: 16.0,
+        icon_large: 20.0,
+        border_width: if high_contrast { 2.0 } else { 1.0 },
+        focus_width: if high_contrast { 3.0 } else { 2.0 },
+        focus_offset: 1.0,
+        disabled_opacity: if high_contrast { 1.0 } else { 0.62 },
+    }
+}
+
+priv fn radius_scale(radius: f64): RadiusScale {
+    let rounding = bounded(radius, 6.0, 0.0, 32.0)
+    RadiusScale { sm: rounding * 0.5, md: rounding, lg: rounding * 1.5, full: 999.0 }
+}
+
+DesignTokens {
+    fn from_theme(theme: Theme, density: Density = Density.Comfortable): DesignTokens {
+        let compact = density == Density.Compact
+        let factor = if compact { 0.75 } else { 1.0 }
+        let gap = bounded(theme.spacing, 8.0, 0.0, 128.0) * factor
+        let body = bounded(theme.body, 16.0, 8.0, 72.0)
+        let heading = bounded(theme.heading, 24.0, body * 1.15, 112.0)
+        let caption = bounded(theme.caption, 13.0, 8.0, body)
+        let elevate = if theme.high_contrast { 0.0 } else { bounded(theme.elevation, 3.0, 0.0, 32.0) }
+        let mut motion = MotionTokens.standard()
+        motion.enabled = !theme.reduced_motion
+        let (success, warning, danger, info) = if theme.is_dark {
+            (
+                swatch(theme, 0x99e6b5ff, 0x072a16ff),
+                swatch(theme, 0xffdb93ff, 0x342100ff),
+                swatch(theme, danger_solid(true), 0x380716ff),
+                swatch(theme, 0xb6d4ffff, 0x10284eff),
+            )
+        } else {
+            (
+                swatch(theme, 0x146439ff, 0xffffffff),
+                swatch(theme, 0x7f4a00ff, 0xffffffff),
+                swatch(theme, danger_solid(false), 0xffffffff),
+                swatch(theme, 0x174a8dff, 0xffffffff),
+            )
+        }
+        DesignTokens {
+            theme: theme,
+            density: density,
+            surfaces: SurfaceColors {
+                canvas: theme.background,
+                panel: theme.surface,
+                raised: if theme.high_contrast { theme.surface } else { mix_rgba(theme.surface, theme.text, 0.035) },
+                overlay: if theme.high_contrast { theme.surface } else { mix_rgba(theme.surface, theme.text, 0.07) },
+                inset: if theme.high_contrast {
+                    theme.background
+                } else {
+                    mix_rgba(theme.background, theme.text, 0.045)
+                },
+                separator: theme.border,
+            },
+            type_scale: TypeScale {
+                display: heading * 1.5,
+                title: heading,
+                subtitle: body * 1.125,
+                body: body,
+                caption: caption,
+                overline: (caption - 1.0).max(8.0),
+            },
+            spacing: SpacingScale { xs: gap * 0.25, sm: gap * 0.5, md: gap, lg: gap * 1.5, xl: gap * 2.0 },
+            radius: radius_scale(theme.radius),
+            controls: control_scale(theme.high_contrast, compact),
+            elevation: ElevationScale { flat: 0.0, card: elevate, overlay: elevate * 2.0, shadow: theme.shadow },
+            motion: motion,
+            accent: swatch(theme, theme.accent, theme.on_accent),
+            success: success,
+            warning: warning,
+            danger: danger,
+            info: info,
+        }
+    }
+
+    fn preset(preset: DesignPreset): DesignTokens {
+        let dark =
+            preset == DesignPreset.Dark || preset == DesignPreset.CompactDark || preset == DesignPreset.HighContrastDark
+        let contrast = preset == DesignPreset.HighContrastDark || preset == DesignPreset.HighContrastLight
+        let density = if preset == DesignPreset.CompactLight || preset == DesignPreset.CompactDark {
+            Density.Compact
+        } else {
+            Density.Comfortable
+        }
+        DesignTokens.from_theme(Theme.preferences(dark, contrast, false), density)
+    }
+
+    fn intent(&self, key: Intent): IntentColors {
+        match key {
+            Intent.Accent => self.accent,
+            Intent.Success => self.success,
+            Intent.Warning => self.warning,
+            Intent.Danger => self.danger,
+            Intent.Info => self.info,
+        }
+    }
+}
+
+priv fn luminance_channel(color: u32, shift: u32): f64 {
+    let c = (((color >> shift) & 255) as f64) / 255.0
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+priv fn luminance(color: u32): f64 {
+    luminance_channel(color, 24) * 0.2126 + luminance_channel(color, 16) * 0.7152 + luminance_channel(color, 8) * 0.0722
+}
+
+priv fn contrast(foreground: u32, background: u32): f64 {
+    let f = luminance(foreground)
+    let b = luminance(background)
+    (f.max(b) + 0.05) / (f.min(b) + 0.05)
+}
+
+test "design token presets keep readable intent and surface pairs" {
+    let presets = [
+        DesignPreset.Light,
+        DesignPreset.Dark,
+        DesignPreset.HighContrastLight,
+        DesignPreset.HighContrastDark,
+        DesignPreset.CompactLight,
+        DesignPreset.CompactDark,
+    ]
+    for preset in presets {
+        let tokens = DesignTokens.preset(preset)
+        for intent in [Intent.Accent, Intent.Success, Intent.Warning, Intent.Danger, Intent.Info] {
+            let colors = tokens.intent(intent)
+            assert(contrast(colors.on_solid, colors.solid) >= 4.5)?
+            assert(contrast(colors.on_soft, colors.soft) >= 4.5)?
+        }
+        for fill in [
+            tokens.surfaces.canvas,
+            tokens.surfaces.panel,
+            tokens.surfaces.raised,
+            tokens.surfaces.overlay,
+            tokens.surfaces.inset,
+        ] {
+            assert(contrast(tokens.theme.text, fill) >= 4.5)?
+        }
+        assert(
+            tokens.type_scale.display > tokens.type_scale.title && tokens.type_scale.body >= tokens.type_scale.caption,
+        )?
+        if tokens.theme.high_contrast {
+            assert_eq(tokens.elevation.overlay, 0.0)?
+            assert(tokens.controls.focus_width > 2.0)?
+        }
+    }
+}
+
+test "design tokens preserve theme overrides and reuse reduced motion and density" {
+    let mut theme = Theme.preferences(false, false, true)
+    theme.spacing = 12.0
+    theme.radius = 10.0
+    let normal = DesignTokens.from_theme(theme)
+    let compact = DesignTokens.from_theme(theme, Density.Compact)
+    assert(!normal.motion.enabled && !compact.motion.enabled)?
+    assert_eq(normal.spacing.md, 12.0)?
+    assert_eq(compact.spacing.md, 9.0)?
+    assert_eq(compact.radius.md, 10.0)?
+    assert(compact.controls.medium < normal.controls.medium)?
+    assert_eq(compact.surfaces.panel, theme.surface)?
+}

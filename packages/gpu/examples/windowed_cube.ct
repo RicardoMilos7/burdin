@@ -1,0 +1,195 @@
+//! Textured and depth-tested rendering using the same frame path offscreen
+//! and with a native surface. No game engine or external assets are needed.
+use std.env
+use std.time.{Duration, Instant, sleep}
+
+use window.{BackendKind, KeyCode, KeyState, NativeEventLoop, WindowConfig, WindowEvent, WindowId}
+
+use gpu.{
+    Backend,
+    BindGroup,
+    Buffer,
+    BufferUsage,
+    Device,
+    RenderConfig,
+    RenderPipeline,
+    Surface,
+    SurfaceConfig,
+    Texture,
+    TextureFormat,
+}
+use graphics.{ColorType, Image, Rgba}
+use images
+use math.{Mat4f, Vec3f}
+
+const BACKGROUND: u32 = 0x20182aff
+
+struct Cube {
+    pipeline: RenderPipeline,
+    camera: Buffer,
+    group: BindGroup,
+}
+
+Cube {
+    fn new(device: &Device): Result<Cube> {
+        let shader = device.shader(
+            "
+            @group(0) @binding(0) var<uniform> camera: mat4x4f;
+            @group(0) @binding(1) var tiles: texture_2d<f32>;
+            @group(0) @binding(2) var tile_sampler: sampler;
+
+            struct Varyings {{
+                @builtin(position) position: vec4f,
+                @location(0) uv: vec2f,
+                @location(1) shade: f32,
+            }}
+
+            @vertex fn vs(@builtin(vertex_index) n: u32) -> Varyings {{
+                let p = array(
+                    vec3f(-1, -1, 1), vec3f(1, -1, 1), vec3f(1, 1, 1), vec3f(-1, 1, 1),
+                    vec3f(-1, -1, -1), vec3f(1, -1, -1), vec3f(1, 1, -1), vec3f(-1, 1, -1)
+                );
+                let faces = array(
+                    vec4u(0, 1, 2, 3), vec4u(5, 4, 7, 6), vec4u(4, 0, 3, 7),
+                    vec4u(1, 5, 6, 2), vec4u(3, 2, 6, 7), vec4u(4, 5, 1, 0)
+                );
+                let corners = array(0u, 1u, 2u, 0u, 2u, 3u);
+                let uv = array(vec2f(0, 1), vec2f(1, 1), vec2f(1, 0), vec2f(0, 0));
+                let shade = array(1.0, 0.6, 0.68, 0.82, 0.94, 0.52);
+                let face = n / 6u;
+                let corner = corners[n % 6u];
+                return Varyings(camera * vec4f(p[faces[face][corner]], 1), uv[corner], shade[face]);
+            }}
+
+            @fragment fn fs(v: Varyings) -> @location(0) vec4f {{
+                let color = textureSample(tiles, tile_sampler, v.uv);
+                return vec4f(color.rgb * v.shade, 1);
+            }}
+        ",
+        )?
+        let mut config = RenderConfig.new()
+        config.depth = Option.Some(TextureFormat.Depth24Plus)
+        let pipeline = device.render_pipeline(&shader, &config)?
+        let camera = device.buffer(64, BufferUsage.uniform())?
+        let colors: [u8; 16] = [255, 120, 157, 255, 255, 221, 175, 255, 142, 60, 127, 255, 227, 80, 107, 255]
+        let texture = device.rgba_texture(2, 2, colors[0..16])?
+        let sampler = device.sampler()?
+        let mut bindings = pipeline.bind_group_layout(0)?.bindings()?
+        bindings.buffer(0, &camera)?
+        bindings.texture(1, &texture.view()?)?
+        bindings.sampler(2, &sampler)?
+        let group = bindings.finish()?
+        Result.Ok(Cube { pipeline, camera, group })
+    }
+
+    fn draw(&self, device: &Device, target: &Texture, depth: &Texture, width: u32, height: u32, angle: f64): Result<
+        (),
+    > {
+        let s = angle.sin() as f32
+        let c = angle.cos() as f32
+        let model = Mat4f.from_column_major([c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0])
+        let view = Mat4f.look_at_rh(Vec3f.new(2.4, 1.8, 4.5), Vec3f.new(0.0, 0.0, 0.0), Vec3f.new(0.0, 1.0, 0.0))?
+        let projection = Mat4f.perspective_rh(0.82, (width as f32) / (height as f32), 0.1, 30.0)?
+        let transform = projection.times(&view).times(&model)
+        let queue = device.queue()?
+        queue.write_f32(&self.camera, 0, transform.column_major())?
+        let mut pass = device.command_encoder()?.begin_render_depth(target, depth, BACKGROUND)?
+        pass.set_pipeline(&self.pipeline)?
+        pass.set_bind_group(0, &self.group)?
+        pass.draw(36)?
+        queue.submit(pass.end()?.finish()?)?
+        Result.Ok(())
+    }
+}
+
+fn capture(path: str): Result<()> {
+    // The smoke/capture path uses OpenGL explicitly; it can run on a
+    // software adapter and never opens a window or acquires a surface.
+    let device = Device.open(Backend.GL)?
+    let width: u32 = 900
+    let height: u32 = 532
+    let scene = Cube.new(&device)?
+    let target = device.render_target(width, height)?
+    let depth = device.texture(width, height, TextureFormat.Depth24Plus)?
+    scene.draw(&device, &target, &depth, width, height, -0.24)?
+    let image = Image.from_raw(width, height, ColorType.Rgba8, device.read_rgba(&target)?)?
+    assert_eq(image.get_pixel(0, 0).unwrap(), Rgba.rgb(32, 24, 42))
+    assert(image.get_pixel(width / 2, height / 2).unwrap() != Rgba.rgb(32, 24, 42))
+    images.save(&image, path)?
+    println("Captured {} using {:?}", path, device.info())
+    Result.Ok(())
+}
+
+fn frames(host: &mut NativeEventLoop, id: WindowId, device: &mut Device, surface: &mut Surface): Result<()> {
+    let scene = Cube.new(&*device)?
+    let mut target = device.render_target(1, 1)?
+    let mut depth = device.texture(1, 1, TextureFormat.Depth24Plus)?
+    let mut width: u32 = 0
+    let mut height: u32 = 0
+    let started = Instant.now()
+    while started.elapsed().as_millis() < 30_000 {
+        for event in host.poll_events()?.iter() {
+            if event.window_id != id {
+                continue
+            }
+            match event.event {
+                WindowEvent.CloseRequested | WindowEvent.Destroyed => return Result.Ok(()),
+                WindowEvent.Keyboard(key) if key.code == KeyCode.Escape
+                    && key.state == KeyState.Pressed => return Result.Ok(()),
+                _ => {}
+            }
+        }
+        let metrics = host.metrics(id)?
+        if metrics.visible && metrics.size.width > 0 && metrics.size.height > 0 {
+            if width != metrics.size.width || height != metrics.size.height {
+                width = metrics.size.width
+                height = metrics.size.height
+                surface.resize(device, width, height)?
+                target = device.render_target(width, height)?
+                depth = device.texture(width, height, TextureFormat.Depth24Plus)?
+            }
+            scene.draw(&*device, &target, &depth, width, height, started.elapsed().as_millis() as f64 * 0.0007)?
+            let _ = surface.try_present(device, &target)?
+        } else if width != 0 || height != 0 {
+            surface.resize(device, 0, 0)?
+            width = 0
+            height = 0
+        }
+        sleep(Duration.from_millis(12))
+    }
+    Result.Ok(())
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 3 && args[1].as_str() == "--capture" {
+        return capture(args[2].as_str())
+    }
+    if args.len() != 2 || args[1].as_str() == "--help" {
+        println("windowed_cube x11|wayland|win32|cocoa | --capture OUTPUT.png")
+        return Result.Ok(())
+    }
+    let backend = match args[1].as_str() {
+        "x11" => BackendKind.X11,
+        "wayland" => BackendKind.Wayland,
+        "win32" => BackendKind.Win32,
+        "cocoa" => BackendKind.Cocoa,
+        _ => {
+            println("Unsupported backend. Use --help.")
+            return Result.Ok(())
+        }
+    }
+    let mut host = NativeEventLoop.open(backend)?
+    let id = host.create_window(WindowConfig.new("Carrot GPU: textured cube", 640.0, 400.0))?
+    let mut device = Device.open(Backend.Auto)?
+    let config = SurfaceConfig.new(0, 0)
+    // The surface drops first on all paths; then the device; then the host.
+    let mut surface = if backend == BackendKind.Cocoa {
+        let layer = unsafe { host.acquire_metal_layer(id)? }
+        unsafe { device.metal_surface_with(layer, &config)? }
+    } else {
+        let raw = host.raw_window_handle(id)?
+        unsafe { device.surface_with(&raw, &config)? }
+    }
+    frames(&mut host, id, &mut device, &mut surface)
+}

@@ -4,9 +4,13 @@ priv use std.mem
 
 priv use fonts.Font
 
-priv use animation.AnimationSet
+priv use animation.{AnimationSet, Entrance}
 priv use editor.Editor
+priv use editor_menu.{EditorMenu, EditorMenuClipboard}
 priv use events.Pointer
+priv use paragraph.ParagraphLayout
+priv use reveal.RevealSetting
+priv use startup_font.StartupFace
 priv use tree.{Element, Kind, Rect, Track}
 
 /// The identity transition of a mounted widget between two successful commits.
@@ -33,6 +37,7 @@ struct Node<M> {
     ordinal: usize,
     element: Element<M>,
     editing: List<Editor>,
+    priv paragraph_layout: Option<Shared<ParagraphLayout>>,
     bounds: Rect,
     clip: Rect,
     hovered: bool,
@@ -63,6 +68,7 @@ Node<M> {
             ordinal,
             element,
             editing: List<Editor>.new(),
+            paragraph_layout: Option.None,
             bounds: empty,
             clip: empty,
             hovered: false,
@@ -98,6 +104,7 @@ Node<M> {
         self.natural_width = before.natural_width
         self.natural_height = before.natural_height
         self.width_sensitive = before.width_sensitive
+        self.paragraph_layout = before.paragraph_layout.clone()
         self.content_width = before.content_width
         self.content_height = before.content_height
         self.layout_dirty = before.layout_dirty || !same_measure(&self.element, &before.element)
@@ -144,6 +151,9 @@ priv fn same_measure<M>(a: &Element<M>, b: &Element<M>): bool {
         && a.align_items == b.align_items
         && a.rtl == b.rtl
         && a.plain_preview() == b.plain_preview()
+        && a.command_gutter() == b.command_gutter()
+        && a.editor_line_numbers_enabled() == b.editor_line_numbers_enabled()
+        && a.paragraph_options() == b.paragraph_options()
         && a.split_vertical == b.split_vertical
         && (a.kind != Kind.Split || a.value == b.value)
         && (a.kind != Kind.Menu || a.dismiss_message.is_some() == b.dismiss_message.is_some())
@@ -165,7 +175,9 @@ struct Tree<M> {
     height: f64,
     scale: f64,
     system_fonts: bool,
+    startup_font: Option<Shared<StartupFace>>,
     font_cache: List<(f64, Font)>,
+    priv paragraph_fonts: List<(f64, bool, Shared<Font>)>,
     dirty: bool,
     animations: AnimationSet,
     reduced_motion: bool,
@@ -173,8 +185,12 @@ struct Tree<M> {
     focus_id: usize,
     modal_index: usize,
     popovers: List<usize>,
+    priv editor_menu: Option<EditorMenu>,
+    priv editor_menu_clipboard: EditorMenuClipboard,
+    reveals: Map<usize, RevealSetting>,
     hover_since: u64,
     tooltip_delay: u64,
+    tooltip_id: usize,
     hover_id: usize,
     capture_id: usize,
     pointer: Pointer,
@@ -194,6 +210,10 @@ priv struct Plan {
     slots: List<usize>,
     capacity: usize,
     cursor: usize,
+    requests: Map<usize, RevealSetting>,
+    entrances: Map<usize, Entrance>,
+    next_reveals: Map<usize, RevealSetting>,
+    pending_reveals: List<(usize, bool)>,
 }
 
 priv fn prepare<M>(old: &List<Node<M>>, candidate: usize, element: &mut Element<M>, plan: &mut Plan): bool {
@@ -212,7 +232,20 @@ priv fn prepare<M>(old: &List<Node<M>>, candidate: usize, element: &mut Element<
     }
     plan.capacity += 1
     if let Option.Some(build) = element.deferred.take() {
-        element.children = build()
+        let built = build()
+        if let Option.Some(children) = built.children {
+            element.children = children
+        }
+        if let Option.Some(setting) = built.reveal {
+            if setting.version != 0 {
+                plan.requests.insert(plan.slots.len() - 1, setting)
+            }
+        }
+        if previous == absent && !element.key_name.is_empty() {
+            if let Option.Some(entrance) = built.entrance {
+                plan.entrances.insert(plan.slots.len() - 1, entrance)
+            }
+        }
     }
     if element.children.is_empty() {
         return true
@@ -267,7 +300,9 @@ Tree<M> {
             height: height.max(0.0),
             scale: 1.0,
             system_fonts: false,
+            startup_font: Option.None,
             font_cache: List<(f64, Font)>.new(),
+            paragraph_fonts: List<(f64, bool, Shared<Font>)>.new(),
             dirty: true,
             animations: AnimationSet.new(),
             reduced_motion: false,
@@ -275,8 +310,12 @@ Tree<M> {
             focus_id: 0,
             modal_index: 0,
             popovers: List<usize>.new(),
+            editor_menu: Option.None,
+            editor_menu_clipboard: EditorMenuClipboard.Disabled,
+            reveals: Map<usize, RevealSetting>.new(),
             hover_since: 0,
             tooltip_delay: 500,
+            tooltip_id: 0,
             hover_id: 0,
             capture_id: 0,
             pointer: Pointer.new(),
@@ -343,10 +382,21 @@ Tree<M> {
             return true
         }
         let mut view = root
-        let mut plan = Plan { slots: List<usize>.with_capacity(self.nodes.len()), capacity: 0, cursor: 0 }
+        let mut plan = Plan {
+            slots: List<usize>.with_capacity(self.nodes.len()),
+            capacity: 0,
+            cursor: 0,
+            requests: Map<usize, RevealSetting>.new(),
+            entrances: Map<usize, Entrance>.new(),
+            next_reveals: Map<usize, RevealSetting>.new(),
+            pending_reveals: List<(usize, bool)>.new(),
+        }
         if !prepare(&self.nodes, 0, &mut view, &mut plan) {
             return false
         }
+        // The app's root span excludes an internal editor menu. Keep it alive
+        // after invalid commits, but drop it before replacing the owning view.
+        let _ = self.close_editor_menu(true)
         self.animations.restore(&mut self.nodes)
         let count = self.nodes.len()
         let previous_focus = self.focus_id
@@ -376,8 +426,21 @@ Tree<M> {
         self.capture_id = 0
         // Visibility of a panel depends on the new anchor clip. Resolve it before modal selection.
         self.layout_pass(true, false)
+        self.retire_hidden_transients()
         self.modal_index = self.find_modal()
         let modal = self.modal()
+        // Bars use stable IDs outside ordinary widget capture and must never
+        // keep a drag alive after replacement or under a newly opened modal.
+        if let Option.Some((id, _, _)) = self.pointer.bar_grab {
+            let valid = match self.index_of(id) {
+                Option.Some(i) => i >= modal && i < self.nodes[modal].end && self.enabled_at(i),
+                Option.None => false,
+            }
+            if !valid {
+                self.pointer.bar_grab = Option.None
+                self.pointer.bar_hover = Option.None
+            }
+        }
         let active = self.nodes[modal].modal_surface()
         if active && self.nodes[modal].id >= first_new_id && self.nodes[modal].element.popover.is_none() {
             self.nodes[modal].return_focus = previous_focus
@@ -421,6 +484,14 @@ Tree<M> {
         if active && self.focus_id == 0 {
             let _ = self.focus_in(modal, false)
         }
+        self.reveals = plan.next_reveals
+        for (index, selection_focus) in plan.pending_reveals.into_iter() {
+            if selection_focus {
+                self.focus_tree_selection(index)
+            } else {
+                self.reveal_target(index)
+            }
+        }
         if let Option.Some(notify) = self.lifecycle {
             for i in 0..self.changes.len() {
                 notify(self.changes[i])
@@ -438,11 +509,12 @@ Tree<M> {
         ordinal: usize,
     ) {
         let index = self.nodes.len()
-        let previous = plan.slots[plan.cursor]
+        let slot = plan.cursor
+        let previous = plan.slots[slot]
         plan.cursor += 1
         let retain = previous < old.len()
         if retain && element.revision.is_some() && element.revision == old[previous].element.revision {
-            self.reuse(old, previous, parent, ordinal)
+            self.reuse(old, previous, parent, ordinal, plan)
             return
         }
         let mut view = element
@@ -454,6 +526,28 @@ Tree<M> {
             phase = if old[previous].ordinal == ordinal { Phase.Update } else { Phase.Move }
         } else {
             self.next_id += 1
+            if !self.reduced_motion && !plan.entrances.is_empty() {
+                if let Option.Some(entrance) = plan.entrances.get(&slot) {
+                    self.animations.request_entrance(id, *entrance)
+                }
+            }
+        }
+        let request = match plan.requests.get(&slot) {
+            Option.Some(setting) => Option.Some(*setting),
+            Option.None => Option.None,
+        }
+        if let Option.Some(setting) = request {
+            let changed = match self.reveals.get(&id) {
+                Option.Some(before) =>
+                    before.version != setting.version || before.selection_focus != setting.selection_focus,
+                // A previously acted-on focus token must not fire if the
+                // whole finder was unmounted and later shown again.
+                Option.None => !setting.selection_focus || retain,
+            }
+            plan.next_reveals.insert(id, setting)
+            if changed {
+                plan.pending_reveals.push((index, setting.selection_focus))
+            }
         }
         let mut node = Node<M>.fresh(id, parent, ordinal, view)
         let mut start = old.len()
@@ -494,7 +588,7 @@ Tree<M> {
 
     // Rebase a memoized span without reconciling its descendants. Preserve the old
     // end offsets for the positional cursor until all siblings have been visited.
-    priv fn reuse(&mut self, old: &mut List<Node<M>>, start: usize, parent: usize, ordinal: usize) {
+    priv fn reuse(&mut self, old: &mut List<Node<M>>, start: usize, parent: usize, ordinal: usize, plan: &mut Plan) {
         let base = self.nodes.len()
         let limit = old[start].end
         self.memo_hits += 1
@@ -502,6 +596,9 @@ Tree<M> {
             self.changes.push(Change { id: old[start].id, phase: Phase.Move, kind: old[start].element.kind })
         }
         for i in start..limit {
+            if let Option.Some(setting) = self.reveals.get(&old[i].id) {
+                plan.next_reveals.insert(old[i].id, *setting)
+            }
             let element = mem.replace(&mut old[i].element, Element<M>.new(Kind.Spacer))
             let mut owner = parent
             let mut slot = ordinal

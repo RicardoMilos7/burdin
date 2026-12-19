@@ -24,10 +24,88 @@ error enum FontError : Clone, Eq, Debug {
     Read "unable to read font file",
     /// Data is malformed, exceeds the per-face limit, or uses an unsupported font format.
     InvalidFont "invalid or unsupported font data",
+    /// A zero-based collection face index is unavailable or exceeds 65535.
+    InvalidFaceIndex "font collection face index is unavailable or exceeds 65535",
     /// More than 15 additional faces or 256 MiB in one font family.
     FallbackLimit "font fallback family is full",
+    /// Coverage gamma/contrast must be finite and inside their supported ranges.
+    InvalidRasterOptions "font coverage gamma must be in [0.1,10] and contrast in [0,4]",
     /// Both HarfBuzz and FreeType are required to open explicit files.
     BackendUnavailable "font backend unavailable: install HarfBuzz and FreeType",
+}
+
+/// Owned descriptive metadata for the selected primary face, not a family matcher
+/// or unique font/cache identifier. Copy at most 511 native bytes per name before
+/// UTF-8 replacement (the resulting String may be longer);
+/// absent names are empty. They remain valid after the originating font is dropped.
+///
+/// ```
+/// use fonts.Font
+/// let info = Font.fallback(16.0).info()
+/// assert_eq(info.family_name.as_str(), "Carrot Mono")
+/// assert_eq(info.face_index, 0)
+/// assert_eq(info.face_count, 1)
+/// assert(!info.native)
+/// ```
+struct FontInfo : Clone, Eq, Debug {
+    /// Primary face's descriptive family name, not an installed-family selection key.
+    family_name: String,
+    /// Primary face's descriptive style name; no synthetic styling is implied.
+    style_name: String,
+    /// Zero-based face within a font collection, excluding named-instance bits.
+    face_index: u32,
+    /// Number of collection faces reported by the provider (one for a single face).
+    face_count: u32,
+    /// Whether this is provider metadata rather than the embedded face.
+    native: bool,
+}
+
+/// Primary-face, unhinted physical-pixel metrics. Mixed runs may have larger
+/// ascent/descent after fallback; use GlyphRun for that run's actual metrics.
+/// The signed native line gap is additional information: Font.line_height keeps
+/// its compatible ascent+descent behavior. Decoration metrics are optional.
+///
+/// ```
+/// use fonts.Font
+/// let font = Font.fallback(24.0)
+/// let metrics = font.metrics()
+/// assert_eq(metrics.ascent, font.ascent())
+/// assert_eq(metrics.descent, font.descent())
+/// assert_eq(metrics.ascent + metrics.descent, font.line_height())
+/// assert(metrics.underline_position.is_none())
+/// ```
+struct FontMetrics : Copy, Clone, Debug {
+    /// Positive distance above the baseline.
+    ascent: f64,
+    /// Positive distance below the baseline.
+    descent: f64,
+    /// Signed extra line gap from the native shaper, zero for the embedded face.
+    line_gap: f64,
+    /// Signed unhinted underline center, positive below the y-down baseline; None if unavailable.
+    underline_position: Option<f64>,
+    /// Unhinted positive underline thickness, not rounded to device pixels.
+    underline_thickness: Option<f64>,
+}
+
+/// Optional declared design metrics for the primary face, in physical
+/// pixels at the native face's 26.6 size. These are not rasterized glyph
+/// bounds, fallback metrics or an estimate for an undeclared value.
+///
+/// ```
+/// use fonts.Font
+/// let design = Font.fallback(16.0).design_metrics()
+/// assert(design.cap_height.is_none() && design.strikeout_top.is_none())
+/// ```
+struct FontDesignMetrics : Copy, Clone, Debug {
+    /// Positive height above the baseline for capitals.
+    cap_height: Option<f64>,
+    /// Positive height above the baseline for lowercase x.
+    x_height: Option<f64>,
+    /// Top edge of the stroke relative to the baseline, negative above
+    /// the baseline in y-down coordinates. Present with strikeout_thickness.
+    strikeout_top: Option<f64>,
+    /// Positive unhinted strikeout thickness.
+    strikeout_thickness: Option<f64>,
 }
 
 /// A positioned glyph. The id belongs to the originating font, not to Unicode.
@@ -112,6 +190,82 @@ struct ColorBitmap {
     rgba: List<u8>,
 }
 
+/// Grayscale outline hinting for native FreeType faces. This affects raster
+/// coverage and bearings, not HarfBuzz shaping advances or caret positions.
+/// The embedded bitmap face is unchanged. Grayscale coverage curves are
+/// configured separately through RasterOptions; RGB LCD rendering is not supplied.
+///
+/// ```
+/// use fonts.{Font, Hinting}
+/// let font = Font.fallback(16.0).with_hinting(Hinting.None)
+/// assert_eq(font.hinting(), Hinting.None)
+/// ```
+enum Hinting : Copy, Clone, Eq, Debug {
+    /// No outline grid fitting, preserving the previous unhinted raster policy.
+    None,
+    /// Request FreeType's light grayscale algorithm, the native default.
+    /// Some native font hinters may select their own compatible algorithm.
+    Light,
+    /// FreeType's normal grayscale hinting with the font's preferred hinter.
+    Default,
+}
+
+/// Immutable raster configuration selected before moving a font into caches.
+/// Gamma and contrast adjust grayscale coverage, not layout or display RGB
+/// color management. These curves leave intrinsic COLR palette opacity unchanged.
+///
+/// ```
+/// use fonts.{Font, RasterOptions}
+/// let mut options = RasterOptions.new()
+/// options.gamma = 1.2
+/// let font = Font.fallback(16.0).with_raster_options(options).unwrap()
+/// assert_eq(font.raster_options().gamma, 1.2)
+/// ```
+struct RasterOptions : Copy, Clone, Debug {
+    /// Native grayscale hint target; embedded bitmaps retain their stored shapes.
+    hinting: Hinting,
+    /// Coverage curve a^(1/gamma), finite in [0.1,10]. Values above one strengthen edges.
+    gamma: f64,
+    /// Contrast around coverage 0.5, finite in [0,4]. Zero/full endpoints stay transparent/opaque.
+    contrast: f64,
+}
+
+RasterOptions {
+    /// Light native hinting with unchanged coverage. No lookup table is allocated.
+    ///
+    /// ```
+    /// use fonts.{Hinting, RasterOptions}
+    /// let options = RasterOptions.new()
+    /// assert_eq(options.hinting, Hinting.Light)
+    /// assert_eq(options.gamma, 1.0)
+    /// assert_eq(options.contrast, 1.0)
+    /// ```
+    fn new(): RasterOptions {
+        RasterOptions { hinting: Hinting.Light, gamma: 1.0, contrast: 1.0 }
+    }
+}
+
+priv struct Coverage {
+    gamma: f64,
+    contrast: f64,
+    table: [u8; 256],
+}
+
+Coverage {
+    priv fn new(gamma: f64, contrast: f64): Coverage {
+        let mut table: [u8; 256] = [0; 256]
+        table[255] = 255
+        let mut i: usize = 1
+        while i < 255 {
+            let a = (i as f64 / 255.0).powf(1.0 / gamma)
+            let value = ((a - 0.5) * contrast + 0.5).clamp(0.0, 1.0)
+            table[i] = (value * 255.0).round() as u8
+            i += 1
+        }
+        Coverage { gamma, contrast, table }
+    }
+}
+
 /// A face at a fixed pixel size. Keep it alive while shaping and rasterizing its glyphs.
 ///
 /// ```
@@ -122,6 +276,7 @@ struct ColorBitmap {
 struct Font {
     priv size: f64,
     priv face: Face,
+    priv coverage: Option<Shared<Coverage>>,
 }
 
 // These bytes are all single-cell, single-grapheme labels with no bidi controls.
@@ -167,10 +322,11 @@ Font {
     /// ```
     fn fallback(size: f64): Font {
         let px = checked_size(size)
-        Font { size: px, face: Face.fallback(px) }
+        Font { size: px, face: Face.fallback(px), coverage: Option.None }
     }
 
-    /// The platform sans-serif face, or the embedded fallback if no backend or system font is available.
+    /// The platform sans-serif face, or the embedded bitmap fallback if no backend or system font is available.
+    /// Use system_checked to require native text or diagnose why it is unavailable.
     ///
     /// ```
     /// use fonts.Font
@@ -179,7 +335,101 @@ Font {
     /// ```
     fn system(size: f64): Font {
         let px = checked_size(size)
-        Font { size: px, face: Face.system(px) }
+        Font { size: px, face: Face.system(px), coverage: Option.None }
+    }
+
+    /// Open the platform sans-serif face without silently selecting the bitmap fallback.
+    /// Invalid sizes report InvalidSize; missing libraries report BackendUnavailable;
+    /// a failed face discovery/initialization reports InvalidFont. Nonempty
+    /// CARROT_HARFBUZZ_LIBRARY and CARROT_FREETYPE_LIBRARY override library lookup
+    /// for new fonts, and a failed override never falls back to another provider.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// match Font.system_checked(16.0) {
+    ///     Result.Ok(face) => assert(face.is_native()),
+    ///     Result.Err(_) => assert(!Font.system(16.0).is_native()),
+    /// }
+    /// ```
+    fn system_checked(size: f64): Result<Font, FontError> {
+        if size != checked_size(size) {
+            return Result.Err(FontError.InvalidSize)
+        }
+        let face = Face.system_checked(size)?
+        Result.Ok(Font { size, face, coverage: Option.None })
+    }
+
+    /// Choose grayscale native hinting for this owned font and its fallback
+    /// family. Configure before moving it into GlyphCache/LayoutCache/atlases;
+    /// caches expose only a shared Font reference, so they cannot be mutated
+    /// into returning masks produced by a different hinting mode.
+    /// Embedded bitmap masks do not change. Shaping/caret advances remain OT
+    /// metrics even when the hinted mask's bearings or size change.
+    ///
+    /// ```
+    /// use fonts.{Font, GlyphCache, Hinting}
+    /// let font = Font.fallback(16.0).with_hinting(Hinting.Default)
+    /// let cache = GlyphCache.new(font, 32)
+    /// assert_eq(cache.font().hinting(), Hinting.Default)
+    /// ```
+    fn with_hinting(self, mode: Hinting): Font {
+        let mut out = self
+        out.face.configure_hinting(mode)
+        out
+    }
+
+    /// The raster hinting requested for this immutable font/cache identity.
+    /// Native faces default to Light; the embedded face records the request
+    /// without changing its deterministic bitmap data.
+    ///
+    /// ```
+    /// use fonts.{Font, Hinting}
+    /// assert_eq(Font.fallback(16.0).hinting(), Hinting.Light)
+    /// ```
+    fn hinting(&self): Hinting {
+        self.face.hinting
+    }
+
+    /// Configure an owned font's hinting and grayscale coverage before cache
+    /// ownership. Invalid/non-finite parameters return InvalidRasterOptions.
+    /// A non-default curve builds one 256-entry immutable lookup table, not a
+    /// power operation per pixel. Default coverage allocates no table. Zero
+    /// and full coverage remain unchanged; the curve leaves COLR palette opacity untouched.
+    ///
+    /// ```
+    /// use fonts.{Font, RasterOptions}
+    /// let mut options = RasterOptions.new()
+    /// options.gamma = 1.2
+    /// options.contrast = 1.1
+    /// let font = Font.fallback(24.0).with_raster_options(options).unwrap()
+    /// assert_eq(font.raster_options().contrast, 1.1)
+    /// ```
+    fn with_raster_options(self, options: RasterOptions): Result<Font, FontError> {
+        if !(options.gamma >= 0.1 && options.gamma <= 10.0 && options.contrast >= 0.0 && options.contrast <= 4.0) {
+            return Result.Err(FontError.InvalidRasterOptions)
+        }
+        let mut out = self.with_hinting(options.hinting)
+        out.coverage = if options.gamma == 1.0 && options.contrast == 1.0 {
+            Option.None
+        } else {
+            Option.Some(Shared.new(Coverage.new(options.gamma, options.contrast)))
+        }
+        Result.Ok(out)
+    }
+
+    /// The immutable policy belonging to this font/cache identity.
+    ///
+    /// ```
+    /// use fonts.{Font, RasterOptions}
+    /// let font = Font.fallback(16.0)
+    /// assert_eq(font.raster_options().gamma, RasterOptions.new().gamma)
+    /// ```
+    fn raster_options(&self): RasterOptions {
+        if let Option.Some(curve) = self.coverage {
+            let options = curve.get()
+            return RasterOptions { hinting: self.hinting(), gamma: options.gamma, contrast: options.contrast }
+        }
+        RasterOptions { hinting: self.hinting(), gamma: 1.0, contrast: 1.0 }
     }
 
     /// Open a font file at a pixel size. Unlike system discovery, this reports a missing font or backend.
@@ -189,8 +439,26 @@ Font {
     /// assert(Font.open("", 16.0).is_err())
     /// ```
     fn open(path: str, size: f64): Result<Font, FontError> {
+        Font.open_index(path, size, 0)
+    }
+
+    /// Open one zero-based TTC/OTC collection face. Ordinary font files have only
+    /// index zero. Named variable instances/axes are not selected by this API.
+    /// Invalid indices return InvalidFaceIndex; no other face is substituted.
+    ///
+    /// ```
+    /// use fonts.{Font, FontError}
+    /// match Font.open_index("unused.ttf", 16.0, 65536) {
+    ///     Result.Err(reason) => assert_eq(reason, FontError.InvalidFaceIndex),
+    ///     Result.Ok(_) => panic("named-instance bits are not collection indices"),
+    /// }
+    /// ```
+    fn open_index(path: str, size: f64, face_index: u32): Result<Font, FontError> {
         if size != checked_size(size) {
             return Result.Err(FontError.InvalidSize)
+        }
+        if face_index > 65535 {
+            return Result.Err(FontError.InvalidFaceIndex)
         }
         if path.is_empty() || path.contains("\u{0}") {
             return Result.Err(FontError.Read)
@@ -206,7 +474,7 @@ Font {
             Result.Ok(data) => data,
             Result.Err(_) => return Result.Err(FontError.Read),
         }
-        Font.from_bytes(bytes.as_slice(), size)
+        Font.from_bytes_index(bytes.as_slice(), size, face_index)
     }
 
     /// Load the first face in an OpenType/TrueType buffer. The font owns a copy of the input.
@@ -216,11 +484,29 @@ Font {
     /// assert(Font.from_bytes("not a font".as_bytes(), 16.0).is_err())
     /// ```
     fn from_bytes(bytes: [u8], size: f64): Result<Font, FontError> {
+        Font.from_bytes_index(bytes, size, 0)
+    }
+
+    /// Load one zero-based TTC/OTC face while owning an independent copy of the
+    /// buffer. The exact same index is used for HarfBuzz and FreeType. A valid
+    /// index is at most 65535; unsupported/malformed data is still InvalidFont.
+    ///
+    /// ```
+    /// use fonts.{Font, FontError}
+    /// match Font.from_bytes_index("not a font".as_bytes(), 16.0, 65536) {
+    ///     Result.Err(reason) => assert_eq(reason, FontError.InvalidFaceIndex),
+    ///     Result.Ok(_) => panic("invalid face index"),
+    /// }
+    /// ```
+    fn from_bytes_index(bytes: [u8], size: f64, face_index: u32): Result<Font, FontError> {
         if size != checked_size(size) {
             return Result.Err(FontError.InvalidSize)
         }
-        let face = Face.load(bytes, size)?
-        Result.Ok(Font { size: size, face: face })
+        if face_index > 65535 {
+            return Result.Err(FontError.InvalidFaceIndex)
+        }
+        let face = Face.load_index(bytes, size, face_index)?
+        Result.Ok(Font { size: size, face: face, coverage: Option.None })
     }
 
     /// Append another OpenType face to try when the primary face lacks a character. The bytes are copied.
@@ -232,7 +518,20 @@ Font {
     /// assert(font.add_fallback("not a font".as_bytes()).is_err())
     /// ```
     fn add_fallback(&mut self, bytes: [u8]): Result<(), FontError> {
-        self.face.add_fallback(bytes)
+        self.face.add_fallback_index(bytes, 0)
+    }
+
+    /// Append one zero-based collection face as a fallback. Existing glyph ids,
+    /// the root hinting choice and the family's memory/face limits are preserved.
+    /// This does not perform installed-family matching or synthetic styling.
+    ///
+    /// ```
+    /// use fonts.{Font, FontError}
+    /// let mut font = Font.fallback(16.0)
+    /// assert_eq(font.add_fallback_index("".as_bytes(), 65536), Result.Err(FontError.InvalidFaceIndex))
+    /// ```
+    fn add_fallback_index(&mut self, bytes: [u8], face_index: u32): Result<(), FontError> {
+        self.face.add_fallback_index(bytes, face_index)
     }
 
     /// Whether this font is a native OpenType face rather than the embedded fallback.
@@ -266,6 +565,68 @@ Font {
     /// ```
     fn pixel_size(&self): f64 {
         self.size
+    }
+
+    /// Descriptive metadata for the primary face. Strings are owned and remain
+    /// usable after dropping this font; this does not select families/styles.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let info = Font.fallback(16.0).info()
+    /// assert_eq(info.style_name.as_str(), "Regular")
+    /// ```
+    fn info(&self): FontInfo {
+        self.face.info()
+    }
+
+    /// The primary face's positive distance above the baseline, in physical pixels.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let font = Font.fallback(24.0)
+    /// assert_eq(font.ascent(), font.shape("A").ascent)
+    /// ```
+    fn ascent(&self): f64 {
+        self.face.ascent
+    }
+
+    /// The primary face's positive distance below the baseline, in physical pixels.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let font = Font.fallback(24.0)
+    /// assert_eq(font.descent(), font.shape("A").descent)
+    /// ```
+    fn descent(&self): f64 {
+        self.face.descent
+    }
+
+    /// Query primary-face metrics without shaping/rasterizing a glyph. Underline
+    /// values are unhinted design metrics when available, not mask bounds.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let font = Font.fallback(16.0)
+    /// let metrics = font.metrics()
+    /// assert_eq(metrics.ascent + metrics.descent, font.line_height())
+    /// assert_eq(metrics.line_gap, 0.0)
+    /// ```
+    fn metrics(&self): FontMetrics {
+        self.face.metrics(self.size)
+    }
+
+    /// Query declared cap-height, x-height and strikeout without shaping or
+    /// rasterizing. The embedded face, providers without the OpenType metric
+    /// query, and unspecified fields return None. Line height and existing
+    /// metrics are unchanged.
+    ///
+    /// ```
+    /// use fonts.Font
+    /// let design = Font.fallback(24.0).design_metrics()
+    /// assert(design.x_height.is_none() && design.strikeout_thickness.is_none())
+    /// ```
+    fn design_metrics(&self): FontDesignMetrics {
+        self.face.design_metrics()
     }
 
     /// The primary line height. A mixed run may have larger ascent or descent for fallback faces.
@@ -520,9 +881,13 @@ Font {
     /// assert_eq(font.rasterize(run.glyphs[0].id).width, 0)
     /// ```
     fn rasterize(&self, id: u32): Bitmap {
-        if self.is_native() {
-            return self.face.rasterize(id)
+        let mut mask = if self.is_native() { self.face.rasterize(id) } else { mono_bitmap(id, self.size) }
+        if let Option.Some(curve) = self.coverage {
+            let table = curve.get()
+            for i in 0..mask.coverage.len() {
+                mask.coverage[i] = table.table[mask.coverage[i] as usize]
+            }
         }
-        mono_bitmap(id, self.size)
+        mask
     }
 }

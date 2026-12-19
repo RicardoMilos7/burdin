@@ -1,0 +1,122 @@
+// Real-desktop check for initial native fullscreen or maximization/topmost.
+use std.env
+use std.time.{Duration, Instant, sleep}
+
+use window.{BackendKind, FullscreenMode, KeyCode, KeyState, NativeEventLoop, PhysicalSize, WindowConfig, WindowEvent}
+
+priv fn pixels(size: PhysicalSize): List<u8> {
+    let mut out = List<u8>.with_capacity((size.width as usize) * (size.height as usize) * 4)
+    for y in 0..size.height {
+        for x in 0..size.width {
+            out.push((80 + (x * 140 / size.width)) as u8)
+            out.push((25 + (y * 50 / size.height)) as u8)
+            out.push(65)
+            out.push(255)
+        }
+    }
+    out
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() < 2 || args.len() > 3 || args[1].as_str() == "--help" {
+        println("Usage: native_initial_state x11|wayland|win32|cocoa [--topmost|--fullscreen|--fullscreen-cancel]")
+        println("Starts hidden. R restores; M re-enters the chosen mode; H hides briefly, then shows.")
+        println("Escape or Close exits. 30-second limit.")
+        return Result.Ok(())
+    }
+    let backend = match args[1].as_str() {
+        "x11" => BackendKind.X11,
+        "wayland" => BackendKind.Wayland,
+        "win32" => BackendKind.Win32,
+        "cocoa" => BackendKind.Cocoa,
+        _ => return Result.Ok(()),
+    }
+    let topmost = args.len() == 3 && args[2].as_str() == "--topmost"
+    let cancel_fullscreen = args.len() == 3 && args[2].as_str() == "--fullscreen-cancel"
+    let fullscreen = cancel_fullscreen || (args.len() == 3 && args[2].as_str() == "--fullscreen")
+    if args.len() == 3 && !(topmost || fullscreen) {
+        println("Unknown option; use --help.")
+        return Result.Ok(())
+    }
+    let mut host = NativeEventLoop.open(backend)?
+    let id = host.create_window(
+        WindowConfig
+            .new("Carrot native initial state — R restore, M maximize", 640.0, 400.0)
+            .with_min_size(160.0, 100.0)
+            .with_visible(false)
+            .with_maximized(!fullscreen)
+            .with_fullscreen(if fullscreen { FullscreenMode.Borderless } else { FullscreenMode.None })
+            .with_always_on_top(topmost),
+    )?
+    if cancel_fullscreen {
+        host.set_fullscreen(id, FullscreenMode.None)?
+    }
+    println("Backend: {:?}; hidden metrics: {:?}", backend, host.metrics(id)?)
+    println("No window should be visible for the first half second. Requested topmost: {}", topmost)
+    let started = Instant.now()
+    let mut shown = false
+    let mut dirty = true
+    let mut show_after: u64 = 500
+    while started.elapsed().as_millis() < 30000 {
+        if !shown && started.elapsed().as_millis() >= show_after {
+            host.set_visible(id, true)?
+            shown = true
+            dirty = true
+        }
+        for event in host.poll_events()?.iter() {
+            if event.window_id != id {
+                continue
+            }
+            match event.event {
+                WindowEvent.CloseRequested | WindowEvent.Destroyed => return Result.Ok(()),
+                WindowEvent.Keyboard(key) => {
+                    if key.state == KeyState.Pressed {
+                        if key.code == KeyCode.Escape {
+                            return Result.Ok(())
+                        }
+                        if key.code == KeyCode.KeyR || key.code == KeyCode.KeyM {
+                            let entering = key.code == KeyCode.KeyM
+                            if fullscreen {
+                                host.set_fullscreen(
+                                    id,
+                                    if entering { FullscreenMode.Borderless } else { FullscreenMode.None },
+                                )?
+                            } else {
+                                host.set_maximized(id, entering)?
+                            }
+                        }
+                        if key.code == KeyCode.KeyH && shown {
+                            host.set_visible(id, false)?
+                            shown = false
+                            show_after = started.elapsed().as_millis() + 500
+                        }
+                    }
+                }
+                WindowEvent.Resized(_)
+                    | WindowEvent.ScaleFactorChanged { scale_factor: _, new_inner_size: _ }
+                    | WindowEvent.RedrawRequested => dirty = true,
+                _ => (),
+            }
+        }
+        if dirty && shown {
+            let metrics = host.metrics(id)?
+            if metrics.size.width > 0
+                && metrics.size.height > 0
+                && metrics.size.width <= 8192
+                && metrics.size.height <= 8192 {
+                let frame = pixels(metrics.size)
+                match host.present_rgba(id, metrics.size, frame.as_slice()) {
+                    Result.Ok(_) => {
+                        dirty = false
+                        println("Native metrics: {:?}", metrics)
+                    }
+                    Result.Err(err) => eprintln("Frame deferred: {}", err),
+                }
+            }
+        }
+        sleep(Duration.from_millis(16))
+    }
+    host.close_window(id)?
+    Result.Ok(())
+}

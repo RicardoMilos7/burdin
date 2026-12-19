@@ -92,6 +92,38 @@ enum KeyCode : Copy, Clone, Eq, Hash, Debug {
     PrintScreen,
     Pause,
     Unknown(u32),
+    F13,
+    F14,
+    F15,
+    F16,
+    F17,
+    F18,
+    F19,
+    F20,
+    F21,
+    F22,
+    F23,
+    F24,
+    ContextMenu,
+    Keypad0,
+    Keypad1,
+    Keypad2,
+    Keypad3,
+    Keypad4,
+    Keypad5,
+    Keypad6,
+    Keypad7,
+    Keypad8,
+    Keypad9,
+    KeypadEnter,
+    KeypadAdd,
+    KeypadSubtract,
+    KeypadMultiply,
+    KeypadDivide,
+    KeypadDecimal,
+    KeypadComma,
+    KeypadEqual,
+    KeypadClear,
 }
 
 /// Keyboard modifier state.
@@ -347,6 +379,14 @@ enum DragDropEvent : Clone, Eq, Debug {
     Hovered(List<String>),
     Dropped(List<String>),
     Cancelled,
+    /// Files entered this window at a physical client position. The paths
+    /// are not known before the drop.
+    Entered(PhysicalPosition),
+    /// The drag moved. Several moves between two polls arrive as one.
+    Moved(PhysicalPosition),
+    /// The drag left, was cancelled, or ended in a drop. A drop reports this
+    /// before `Dropped`.
+    Left,
 }
 
 /// All events delivered by a window or event loop.
@@ -381,4 +421,17 @@ enum WindowEvent : Clone, Eq, Debug {
     Touch(TouchEvent),
     Gamepad(GamepadEvent),
     DragDrop(DragDropEvent),
+    /// Signed, fractional physical-pixel movement while a native pointer lock
+    /// is active. This is not a cursor position or raw device input.
+    CursorDelta {
+        dx: f64,
+        dy: f64,
+    },
+    /// The system changed between its light and dark appearance. It is sent
+    /// to each window, and only when the value changes.
+    ThemeChanged {
+        dark: bool,
+    },
+    /// The user chose an enabled entry of this window's tray menu.
+    TrayCommand(u32),
 }

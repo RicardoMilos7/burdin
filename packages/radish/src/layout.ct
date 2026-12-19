@@ -3,7 +3,9 @@
 
 priv use fonts.Font
 
+priv use paragraph.ParagraphLayout
 priv use retained.{Node, Tree}
+priv use startup_font.{AppFont, StartupFace, same_startup_face}
 priv use text_overflow.first_line_end
 priv use tree.{Align, Element, Justify, Kind, Limits, Rect, Track}
 
@@ -59,11 +61,21 @@ priv fn size_with_face<M>(element: &Element<M>, face: &Font): (f64, f64) {
     } else if element.kind != Kind.Input && element.kind != Kind.TextArea {
         width = face.measure(element.label.as_str())
     }
-    intrinsic(element.kind, width, height)
+    intrinsic(element.kind, width + element.command_gutter(), height)
 }
 
-priv fn leaf_size<M>(element: &Element<M>, system: bool, cache: &mut List<(f64, Font)>): (f64, f64) {
+priv fn leaf_size<M>(
+    element: &Element<M>,
+    system: bool,
+    startup: &Option<Shared<StartupFace>>,
+    cache: &mut List<(f64, Font)>,
+): (f64, f64) {
     let font = if element.style.font_size > 0.0 { element.style.font_size } else { 16.0 }
+    if let Option.Some(face) = (*startup).clone() {
+        if face.get().matches(font) {
+            return size_with_face(element, face.get().logical_font())
+        }
+    }
     if !system {
         return size_with_face(element, &Font.fallback(font))
     }
@@ -92,14 +104,20 @@ priv fn intrinsic(kind: Kind, width: f64, height: f64): (f64, f64) {
     }
 }
 
-priv fn natural<M>(nodes: &List<Node<M>>, index: usize, system: bool, cache: &mut List<(f64, Font)>): (f64, f64, bool) {
+priv fn natural<M>(
+    nodes: &List<Node<M>>,
+    index: usize,
+    system: bool,
+    startup: &Option<Shared<StartupFace>>,
+    cache: &mut List<(f64, Font)>,
+): (f64, f64, bool) {
     let item = &nodes[index].element
     let kind = item.kind
     let pad = 2.0 * item.inset
-    let (initial_w, initial_h) = leaf_size(item, system, cache)
+    let (initial_w, initial_h) = leaf_size(item, system, startup, cache)
     let mut width = initial_w
     let mut height = initial_h
-    let mut responsive = kind == Kind.Wrap
+    let mut responsive = kind == Kind.Wrap || item.paragraph_options().is_some()
     let mut n: usize = 0
     let mut child = index + 1
     while child < nodes[index].end {
@@ -161,6 +179,62 @@ priv fn extent(values: &List<f64>, gap: f64): f64 {
     total
 }
 
+// Only constrained fractional grids need this temporary sorted work list.
+priv struct GridShare : Copy {
+    index: usize,
+    weight: f64,
+    threshold: f64,
+    tail_weight: f64,
+}
+
+priv fn constrained_fractions<M>(item: &Element<M>, cols: &mut List<f64>, width: f64) {
+    let mut remaining = width
+    let mut shares = List<GridShare>.with_capacity(cols.len())
+    for k in 0..cols.len() {
+        if k > 0 {
+            remaining -= item.gap
+        }
+        if let Track.Fraction(value) = item.tracks[k] {
+            let weight = value.max(0.0)
+            if weight > 0.0 {
+                shares.push(GridShare { index: k, weight, threshold: cols[k] / weight, tail_weight: 0.0 })
+            } else {
+                remaining -= cols[k]
+            }
+        } else {
+            remaining -= cols[k]
+        }
+    }
+    // Freeze tracks with the greatest minimum/weight ratio first: O(C log C),
+    // not repeated full-grid deficit scans. Column order itself never changes.
+    shares.sort_unstable_by(|a, b| b.threshold.total_cmp(a.threshold))
+    let mut tail = 0.0
+    let mut at = shares.len()
+    while at > 0 {
+        at -= 1
+        tail += shares[at].weight
+        shares[at].tail_weight = tail
+    }
+    let mut frozen: usize = 0
+    while frozen < shares.len() {
+        // Suffix sums avoid losing a small remaining weight by subtracting a
+        // previously frozen very large weight from the rounded total.
+        let unit = remaining.max(0.0) / shares[frozen].tail_weight
+        if unit >= shares[frozen].threshold {
+            break
+        }
+        remaining -= cols[shares[frozen].index]
+        frozen += 1
+    }
+    if frozen < shares.len() {
+        let unit = remaining.max(0.0) / shares[frozen].tail_weight
+        for i in frozen..shares.len() {
+            let share = shares[i]
+            cols[share.index] = unit * share.weight
+        }
+    }
+}
+
 priv fn grid_tracks<M>(nodes: &List<Node<M>>, index: usize, width: f64): (List<f64>, List<f64>) {
     let item = &nodes[index].element
     let n = item.tracks.len()
@@ -168,6 +242,7 @@ priv fn grid_tracks<M>(nodes: &List<Node<M>>, index: usize, width: f64): (List<f
     let mut rows = List<f64>.new()
     let mut weight = 0.0
     let mut responsive = false
+    let mut has_minimum = false
     for k in 0..n {
         match item.tracks[k] {
             Track.Fixed(value) => cols.push(value.max(0.0)),
@@ -197,16 +272,24 @@ priv fn grid_tracks<M>(nodes: &List<Node<M>>, index: usize, width: f64): (List<f
             }
             if auto {
                 cols[column] = cols[column].max(c.natural_width)
+            } else if let Track.Fraction(_) = item.tracks[column] {
+                cols[column] = cols[column].max(c.element.limits.min_width)
+                has_minimum = has_minimum || cols[column] > 0.0
             }
             seq += 1
         }
         child = c.end
     }
     if width >= 0.0 && weight > 0.0 {
-        let unit = (width - extent(&cols, item.gap)).max(0.0) / weight
-        for k in 0..n {
-            if let Track.Fraction(value) = item.tracks[k] {
-                cols[k] = unit * value.max(0.0)
+        if has_minimum {
+            constrained_fractions(item, &mut cols, width)
+        } else {
+            // Keep ordinary grids on the original arithmetic without an extra work list.
+            let unit = (width - extent(&cols, item.gap)).max(0.0) / weight
+            for k in 0..n {
+                if let Track.Fraction(value) = item.tracks[k] {
+                    cols[k] = unit * value.max(0.0)
+                }
             }
         }
     }
@@ -344,6 +427,9 @@ priv fn height_for_width<M>(nodes: &List<Node<M>>, index: usize, width: f64): f6
     let kind = item.kind
     let pad = 2.0 * item.inset
     let room = (width - pad).max(0.0)
+    if let Option.Some(options) = item.paragraph_options() {
+        return clamp(node.paragraph_height(options, room) + pad, item.limits.min_height, item.limits.max_height)
+    }
     let mut height = 0.0
     let mut child = index + 1
     if kind == Kind.Wrap || kind == Kind.Row || kind == Kind.Tabs {
@@ -517,7 +603,10 @@ priv fn arrange_grid<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Rec
             let w = clamp(cols[col], limits.min_width, limits.max_width)
             let h = clamp(rows[row], limits.min_height, limits.max_height)
             let cell = Rect.new(left, top, w, h)
-            place(tree, child, mirror(cell, area, rtl), clip)
+            // Fixed tracks stay fixed even if a cell's explicit minimum is wider.
+            // Its clipped paint and hit area must not cover an adjacent column.
+            let track = mirror(Rect.new(left, top, cols[col], rows[row]), area, rtl).snap(tree.scale)
+            place(tree, child, mirror(cell, area, rtl), clip.intersection(track))
             left += cols[col] + gap
             if col + 1 == cols.len() {
                 top += rows[row] + gap
@@ -564,6 +653,8 @@ priv fn arrange_split<M>(tree: &mut Tree<M>, parent: usize, area: Rect, clip: Re
 priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Rect) {
     let rect = requested.snap(tree.scale)
     let clip = rect.intersection(ancestor)
+    let paragraph_width = (requested.width - 2.0 * tree.nodes[index].element.inset).max(0.0)
+    tree.nodes[index].arrange_paragraph(paragraph_width)
     if !tree.nodes[index].layout_dirty && equal(tree.nodes[index].bounds, rect) && equal(tree.nodes[index].clip, clip) {
         return
     }
@@ -572,7 +663,8 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
     tree.nodes[index].clip = clip
     tree.nodes[index].layout_dirty = false
     let system = tree.system_fonts
-    tree.nodes[index].configure_editor(system)
+    let startup = tree.startup_font.clone()
+    tree.nodes[index].configure_editor(system, &startup)
     let end = tree.nodes[index].end
     let kind = tree.nodes[index].element.kind
     if kind == Kind.Menu && (end == index + 1 || !tree.nodes[index].modal_menu()) {
@@ -608,21 +700,24 @@ priv fn place<M>(tree: &mut Tree<M>, index: usize, requested: Rect, ancestor: Re
     }
     let mut child = index + 1
     while child < end {
-        let width = tree.nodes[child].natural_width
-        let height = tree.nodes[child].natural_height
         if tree.nodes[child].element.popover.is_some() {
             // Resolve anchored children after the normal layout, outside inherited scroll clips.
             child = tree.nodes[child].end
             continue
         }
         if let Option.Some((x, y)) = tree.nodes[child].element.position {
-            let mut bounds = Rect.new(area.x + x, area.y + y, width, height)
-            if tree.nodes[child].modal_surface() {
+            let width = tree.nodes[child].natural_width
+            let bounds = if tree.nodes[child].modal_surface() {
                 let w = width.min(area.width)
                 // A narrower modal can wrap its action row after measuring.
                 // Clamp height only after resolving that final width.
                 let h = height_for_width(&tree.nodes, child, w).min(area.height)
-                bounds = Rect.new(area.x + clamp(x, 0.0, area.width - w), area.y + clamp(y, 0.0, area.height - h), w, h)
+                Rect.new(area.x + clamp(x, 0.0, area.width - w), area.y + clamp(y, 0.0, area.height - h), w, h)
+            } else {
+                // Position removes the child from flow, not from responsive sizing.
+                // The resolver already honors explicit heights and min/max limits.
+                let height = height_for_width(&tree.nodes, child, width)
+                Rect.new(area.x + x, area.y + y, width, height)
             }
             place(tree, child, mirror(bounds, area, rtl), child_clip)
         } else if kind == Kind.Scroll {
@@ -660,7 +755,33 @@ Tree<M> {
             return
         }
         self.system_fonts = enabled
+        self.refresh_font_layout()
+    }
+
+    fn use_startup_font(&mut self, font: Shared<StartupFace>) {
+        let _ = self.replace_font(Option.Some(font))
+    }
+
+    /// Install or clear the one-size app face for this tree. A change
+    /// remeasures widgets and editors without remounting them, and marks the
+    /// scene for repaint. A renderer recording this tree uses the same face.
+    /// Pass None to restore the selected system or embedded policy.
+    fn set_font(&mut self, font: Option<AppFont>): bool {
+        self.replace_font(font.map(|face| face.into_face()))
+    }
+
+    priv fn replace_font(&mut self, next: Option<Shared<StartupFace>>): bool {
+        if same_startup_face(&self.startup_font, &next) {
+            return false
+        }
+        self.startup_font = next
+        self.refresh_font_layout()
+        true
+    }
+
+    priv fn refresh_font_layout(&mut self) {
         self.font_cache.clear()
+        self.paragraph_fonts.clear()
         for i in 0..self.nodes.len() {
             self.nodes[i].layout_dirty = true
         }
@@ -742,6 +863,7 @@ Tree<M> {
             if let Option.Some((index, id)) = focus {
                 self.reveal_hidden_focus(index, id)
             }
+            self.reveal_resized()
         }
     }
 
@@ -749,11 +871,19 @@ Tree<M> {
     fn set_scale(&mut self, scale: f64) {
         if scale > 0.0 && scale.is_finite() && self.scale != scale {
             self.scale = scale
+            self.paragraph_fonts.clear()
+            let mut prose = false
             for i in 0..self.nodes.len() {
                 self.nodes[i].layout_dirty = true
+                prose = prose || self.nodes[i].element.paragraph_options().is_some()
             }
             self.dirty = true
-            self.arrange()
+            if prose {
+                self.layout()
+            } else {
+                self.arrange()
+            }
+            self.reveal_resized()
         }
     }
 
@@ -783,7 +913,20 @@ Tree<M> {
         while i > 0 {
             i -= 1
             if self.nodes[i].layout_dirty {
-                let (w, h, responsive) = natural(&self.nodes, i, self.system_fonts, &mut self.font_cache)
+                if self.nodes[i].element.paragraph_options().is_some() {
+                    let size = self.nodes[i].element.paragraph_size()
+                    let font = self.paragraph_font(size)
+                    self.nodes[i].paragraph_layout = Option.Some(Shared.new(ParagraphLayout.new(font, self.scale)))
+                } else {
+                    self.nodes[i].paragraph_layout = Option.None
+                }
+                let (w, h, responsive) = natural(
+                    &self.nodes,
+                    i,
+                    self.system_fonts,
+                    &self.startup_font,
+                    &mut self.font_cache,
+                )
                 self.nodes[i].width_sensitive = responsive
                 self.nodes[i].natural_width = w
                 self.nodes[i].natural_height = h
@@ -799,6 +942,7 @@ Tree<M> {
         )
         let viewport = Rect.new(0.0, 0.0, self.width, self.height)
         place(self, 0, rect, viewport)
+        self.animations.set_viewport(viewport)
         self.animations.sync(&mut self.nodes, &self.changes, self.reduced_motion)
         self.position_panels(sync_scope)
     }

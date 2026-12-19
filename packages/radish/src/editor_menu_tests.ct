@@ -1,0 +1,203 @@
+//! Positive editor menu behavior on ordinary text fields; no desktop dependencies.
+
+priv use app.App
+priv use driver.Driver
+priv use editor_menu.EditorMenuClipboard
+priv use editor_widget.{text_area, text_input}
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action}
+priv use tree.{Element, stack}
+
+priv enum Message : Clone {
+    Changed(String),
+    Submitted(String),
+}
+
+priv struct Scene {
+    value: String,
+    multiline: bool,
+    password: bool,
+    disabled: bool,
+    updates: usize,
+    submits: usize,
+}
+
+Scene : App<Message> {
+    fn view(&self): Element<Message> {
+        let field = if self.multiline {
+            text_area<Message>(self.value.as_str())
+        } else {
+            text_input<Message>(self.value.as_str())
+        }
+        stack([
+            field
+                .key("field")
+                .named("Draft")
+                .autofocus()
+                .password(self.password)
+                .disabled(self.disabled)
+                .on_input(|value| Message.Changed(value))
+                .on_submit(|value| Message.Submitted(value))
+                .width(160.0)
+                .height(34.0)
+                .at(12.0, 12.0),
+        ])
+    }
+
+    fn update(&mut self, event: Message) {
+        match event {
+            Message.Changed(value) => {
+                self.value = value
+                self.updates += 1
+            }
+            Message.Submitted(_) => { self.submits += 1 }
+        }
+    }
+}
+
+priv fn fixture(multiline: bool = false, password: bool = false, disabled: bool = false): Driver<Scene, Message> {
+    Driver<Scene, Message>.new(
+        Scene { value: "Carrot Radish".to_string(), multiline, password, disabled, updates: 0, submits: 0 },
+        300.0,
+        232.0,
+    )
+}
+
+priv fn ctrl(): Modifiers {
+    let mut mods = Modifiers.none()
+    mods.ctrl = true
+    mods
+}
+
+test "secondary click exposes real menu actions that use normal text updates and history" {
+    for multiline in [false, true] {
+        let mut driver = fixture(multiline)
+        let field = driver.find_key("field").unwrap()
+        let _ = driver.press(Key.Letter('a'), ctrl())
+        let _ = driver.input(Input.ContextMenu(24.0, 22.0))
+        let initial = driver.semantics()
+        assert_eq(initial.nodes[0].role, Role.Menu)?
+        let copy = driver.find_role(Role.MenuItem, "Copy").unwrap()
+        let paste = driver.find_role(Role.MenuItem, "Paste").unwrap()
+        assert(initial.get(copy).unwrap().can_activate)?
+        assert(!initial.get(paste).unwrap().can_activate)?
+        let _ = access_action(&mut driver.program.tree, copy, AccessAction.Activate)
+        assert_eq(driver.program.model.updates, 0)?
+        assert_eq(driver.program.tree.clipboard.as_str(), "Carrot Radish")?
+        assert_eq(driver.program.tree.focus_id, field)?
+        assert(driver.semantics().get(copy).is_none())?
+
+        let _ = driver.press(Key.ContextMenu, Modifiers.none())
+        let cut = driver.find_role(Role.MenuItem, "Cut").unwrap()
+        assert(driver.click_id(cut))?
+        assert_eq(driver.program.model.value.as_str(), "")?
+        assert_eq(driver.program.model.updates, 1)?
+
+        let _ = driver.press(Key.ContextMenu, Modifiers.none())
+        let paste_row = driver.find_role(Role.MenuItem, "Paste").unwrap()
+        assert(driver.click_id(paste_row))?
+        assert_eq(driver.program.model.value.as_str(), "Carrot Radish")?
+        assert_eq(driver.program.model.updates, 2)?
+
+        let _ = driver.press(Key.ContextMenu, Modifiers.none())
+        let _ = driver.press(Key.Enter, Modifiers.none())
+        assert_eq(driver.program.model.value.as_str(), "")?
+        assert_eq(driver.program.model.updates, 3)?
+        assert_eq(driver.program.model.submits, 0)?
+
+        let _ = driver.press(Key.ContextMenu, Modifiers.none())
+        let redo_row = driver.find_role(Role.MenuItem, "Redo").unwrap()
+        assert(driver.click_id(redo_row))?
+        assert_eq(driver.program.model.value.as_str(), "Carrot Radish")?
+        assert_eq(driver.program.model.updates, 4)?
+
+        let _ = driver.press(Key.ContextMenu, Modifiers.none())
+        let all_row = driver.find_role(Role.MenuItem, "Select All").unwrap()
+        assert(driver.click_id(all_row))?
+        let index = driver.program.tree.index_of(field).unwrap()
+        assert_eq(driver.program.tree.nodes[index].editor().unwrap().selection(), (0 as usize, 13 as usize))?
+        assert_eq(driver.program.model.updates, 4)?
+    }
+}
+
+test "dismissal preserves selection and neither consumes submit nor cancels composition" {
+    let mut driver = fixture()
+    let field = driver.find_key("field").unwrap()
+    let index = driver.program.tree.index_of(field).unwrap()
+    driver.program.tree.nodes[index].editing[0].select(6, 2)
+    let _ = driver.input(Input.Preedit("accent".to_string()))
+    let _ = driver.input(Input.ContextMenu(24.0, 22.0))
+    let _ = driver.press(Key.ContextMenu, Modifiers.none())
+    assert(driver.find_role(Role.Menu).is_none())?
+    assert_eq(driver.program.tree.nodes[index].editor().unwrap().preedit.as_str(), "accent")?
+    let _ = driver.press(Key.Escape, Modifiers.none())
+    let mut shift = Modifiers.none()
+    shift.shift = true
+    let _ = driver.press(Key.F10, shift)
+    assert(driver.find_role(Role.Menu).is_some())?
+    let _ = driver.press(Key.Escape, Modifiers.none())
+    let _ = driver.input(Input.ContextMenu(24.0, 22.0))
+    let _ = driver.input(Input.Down(290.0, 222.0))
+    let _ = driver.input(Input.Up(290.0, 222.0))
+    assert(driver.find_role(Role.Menu).is_none())?
+    let editor = driver.program.tree.nodes[index].editor().unwrap()
+    assert_eq(editor.anchor, 6)?
+    assert_eq(editor.cursor, 2)?
+    assert_eq(driver.program.tree.focus_id, field)?
+    let _ = driver.press(Key.Enter, Modifiers.none())
+    assert_eq(driver.program.model.submits, 1)?
+}
+
+test "secret disabled and read-only editors do not gain clipboard exports or mutation" {
+    let mut secret = fixture(false, true)
+    let _ = secret.press(Key.Letter('a'), ctrl())
+    let _ = secret.press(Key.ContextMenu, Modifiers.none())
+    assert(secret.find_role(Role.MenuItem, "Copy").is_none())?
+    assert(secret.find_role(Role.MenuItem, "Cut").is_none())?
+    assert(secret.find_role(Role.MenuItem, "Select All").is_some())?
+    assert(!secret.program.tree.clipboard_changed)?
+
+    let mut disabled = fixture(false, false, true)
+    let _ = disabled.input(Input.ContextMenu(24.0, 22.0))
+    assert(disabled.find_role(Role.Menu).is_none())?
+
+    let mut readonly = fixture()
+    let field = readonly.find_key("field").unwrap()
+    let index = readonly.program.tree.index_of(field).unwrap()
+    readonly.program.tree.nodes[index].editing[0].readonly = true
+    readonly.program.tree.nodes[index].editing[0].select(0, 3)
+    readonly.program.tree.clipboard = "New".to_string()
+    let _ = readonly.press(Key.ContextMenu, Modifiers.none())
+    let cut = readonly.find_role(Role.MenuItem, "Cut").unwrap()
+    let paste = readonly.find_role(Role.MenuItem, "Paste").unwrap()
+    let access = readonly.semantics()
+    assert(!access.get(cut).unwrap().can_activate && !access.get(paste).unwrap().can_activate)?
+    let _ = access_action(&mut readonly.program.tree, paste, AccessAction.Activate)
+    assert_eq(readonly.program.model.updates, 0)?
+}
+
+test "a host export-only menu does not project or activate cached paste" {
+    let mut driver = fixture()
+    driver.program.tree.clipboard = "Old clipboard".to_string()
+    let _ = driver.press(Key.ContextMenu, Modifiers.none())
+    let stale = driver.find_role(Role.MenuItem, "Paste").unwrap()
+    driver.program.tree.set_editor_menu_clipboard(EditorMenuClipboard.HostExport)
+    let _ = driver.press(Key.ContextMenu, Modifiers.none())
+    assert(driver.find_role(Role.MenuItem, "Copy").is_some())?
+    assert(driver.find_role(Role.MenuItem, "Paste").is_none())?
+    let _ = access_action(&mut driver.program.tree, stale, AccessAction.Activate)
+    assert_eq(driver.program.model.value.as_str(), "Carrot Radish")?
+    assert_eq(driver.program.model.updates, 0)?
+}
+
+test "a short editing menu scrolls to the first keyboard-available item" {
+    let mut driver = fixture()
+    driver.resize(260.0, 76.0, 1.0)
+    // Undo/Redo, Cut/Copy and Paste start disabled. Select All is last.
+    let _ = driver.press(Key.ContextMenu, Modifiers.none())
+    let id = driver.find_role(Role.MenuItem, "Select All").unwrap()
+    let access = driver.semantics()
+    assert_eq(access.focus, id)?
+    assert(access.get(id).unwrap().clip.height > 0.0)?
+    assert(driver.point(id).is_some())?
+}

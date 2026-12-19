@@ -1,0 +1,342 @@
+//! A local sRGB/alpha chooser. Previewing a color never changes the saved value.
+priv use std.sync.Shared
+
+priv use graphics.Rgba
+
+priv use editor_widget.text_input
+priv use events.{Input, Key}
+priv use render_canvas.canvas
+priv use render_list.DisplayList
+priv use tree.{Element, Rect, button, column, column_of, radio, row, text, wrap_of}
+
+/// Invalid label, preset palette or editable color.
+enum ColorPickerError : Copy, Clone, Eq, Debug {
+    EmptyLabel,
+    InvalidHex,
+    EmptyPresetLabel,
+    DuplicatePresetColor,
+    TooManyPresets,
+}
+
+/// Staged drafts and explicit commit/cancel for `ColorPicker`.
+enum ColorEvent : Clone, Debug {
+    Edit(String),
+    /// Preview a typed color. Used by swatches; an app may send any valid RGBA value.
+    Pick(Rgba),
+    Commit,
+    Cancel,
+}
+
+/// A swatch has a user-facing name, independent of color perception.
+struct ColorPreset {
+    name: String,
+    color: Rgba,
+}
+
+ColorPreset {
+    fn new(name: str, color: Rgba): ColorPreset {
+        ColorPreset { name: name.to_string(), color }
+    }
+}
+
+priv const MAX_PRESETS: usize = 16
+
+priv fn default_presets(): List<ColorPreset> {
+    let mut result = List<ColorPreset>.with_capacity(8)
+    for (name, value) in [
+        ("Radish", Rgba.rgb(202, 44, 75)),
+        ("Carrot", Rgba.rgb(237, 113, 32)),
+        ("Gold", Rgba.rgb(229, 174, 28)),
+        ("Leaf", Rgba.rgb(65, 143, 84)),
+        ("Lake", Rgba.rgb(47, 114, 198)),
+        ("Plum", Rgba.rgb(127, 70, 157)),
+        ("Ink", Rgba.rgb(31, 41, 55)),
+        ("Clear", Rgba.transparent()),
+    ] {
+        result.push(ColorPreset.new(name, value))
+    }
+    result
+}
+
+priv fn packed(value: Rgba): u32 {
+    ((value.r as u32) << 24) | ((value.g as u32) << 16) | ((value.b as u32) << 8) | (value.a as u32)
+}
+
+priv fn hex_text(value: Rgba): String {
+    if value.a == 255 {
+        return format("#{:02X}{:02X}{:02X}", value.r, value.g, value.b)
+    }
+    format("#{:08X}", packed(value))
+}
+
+priv fn hex_digit(byte: u8): Option<u8> {
+    if byte >= 48 && byte <= 57 {
+        return Option.Some(byte - 48)
+    }
+    if byte >= 65 && byte <= 70 {
+        return Option.Some(byte - 65 + 10)
+    }
+    if byte >= 97 && byte <= 102 {
+        return Option.Some(byte - 97 + 10)
+    }
+    Option.None
+}
+
+priv fn hex_channel(first: u8, last: u8): Option<u8> {
+    let hi = hex_digit(first) orelse return Option.None
+    let lo = hex_digit(last) orelse return Option.None
+    Option.Some((hi << 4) | lo)
+}
+
+priv fn color_from_text(draft: str): Result<Rgba, ColorPickerError> {
+    let bytes = draft.trim().as_bytes()
+    if (bytes.len() != 7 && bytes.len() != 9) || bytes[0] != 35 {
+        return Result.Err(ColorPickerError.InvalidHex)
+    }
+    let r = hex_channel(bytes[1], bytes[2]) orelse return Result.Err(ColorPickerError.InvalidHex)
+    let g = hex_channel(bytes[3], bytes[4]) orelse return Result.Err(ColorPickerError.InvalidHex)
+    let b = hex_channel(bytes[5], bytes[6]) orelse return Result.Err(ColorPickerError.InvalidHex)
+    let a = if bytes.len() == 9 {
+        hex_channel(bytes[7], bytes[8]) orelse return Result.Err(ColorPickerError.InvalidHex)
+    } else {
+        255
+    }
+    Result.Ok(Rgba.new(r, g, b, a))
+}
+
+// Three opaque quads suffice: blend on two sRGB checker tones up front so
+// the preview needs no texture, offscreen surface or transparency readback.
+priv fn patch<M>(color: Rgba, edge: f64): Element<M> {
+    let pale = packed(color.over(Rgba.rgb(236, 238, 242)))
+    let dim = packed(color.over(Rgba.rgb(166, 172, 181)))
+    canvas<M>(edge, edge, |frame: &mut DisplayList, area: Rect| {
+        frame.rect(0.0, 0.0, area.width, area.height, 0.0, pale)
+        if pale != dim {
+            let x = area.width * 0.5
+            let y = area.height * 0.5
+            frame.rect(x, 0.0, area.width - x, y, 0.0, dim)
+            frame.rect(0.0, y, x, area.height - y, 0.0, dim)
+        }
+    }).pointer_children_only()
+}
+
+/// An 8-bit straight sRGB color and a separate draft. The editor accepts
+/// `#RRGGBB` (opaque) or `#RRGGBBAA` (last two digits are alpha); neither typing
+/// nor choosing a swatch saves anything. RGB channels are kept at alpha zero.
+///
+/// ```
+/// # use graphics.Rgba
+/// # use radish.{ColorEvent, ColorPicker}
+/// let mut accent = ColorPicker.new("Accent color", Rgba.rgb(202, 44, 75)).unwrap()
+/// assert(accent.update(ColorEvent.Edit("#2070C080".to_string())).is_none())
+/// assert_eq(accent.value(), Rgba.rgb(202, 44, 75))
+/// assert_eq(accent.update(ColorEvent.Commit), Option.Some(Rgba.new(32, 112, 192, 128)))
+/// let _ = accent.view(320.0, |event| event)
+/// ```
+struct ColorPicker {
+    enabled: bool,
+    priv label: String,
+    priv committed: Rgba,
+    priv draft: String,
+    priv parsed: Result<Rgba, ColorPickerError>,
+    priv presets: List<ColorPreset>,
+}
+
+ColorPicker {
+    /// A named color editor with the default named palette.
+    fn new(label: str, value: Rgba): Result<ColorPicker, ColorPickerError> {
+        if label.trim().is_empty() {
+            return Result.Err(ColorPickerError.EmptyLabel)
+        }
+        Result.Ok(ColorPicker {
+            enabled: true,
+            label: label.to_string(),
+            committed: value,
+            draft: hex_text(value),
+            parsed: Result.Ok(value),
+            presets: default_presets(),
+        })
+    }
+
+    /// The last saved RGBA, unaffected by draft edits or focus changes.
+    fn value(&self): Rgba {
+        self.committed
+    }
+
+    /// The exact pending single-line text, even when incomplete or invalid.
+    fn draft(&self): str {
+        self.draft.as_str()
+    }
+
+    /// The typed value of the current draft. An invalid draft cannot commit.
+    fn draft_value(&self): Result<Rgba, ColorPickerError> {
+        self.parsed
+    }
+
+    /// Replace the saved value and abandon any unfinished draft.
+    fn set_value(&mut self, value: Rgba) {
+        self.committed = value
+        self.stage(value)
+    }
+
+    /// Replace up to 16 named swatches; an empty list hides the palette. Each
+    /// RGBA needs a unique identity, so reordering doesn't remount a swatch.
+    /// A rejected palette preserves the previous palette and all edit state.
+    fn set_presets(&mut self, presets: List<ColorPreset>): Result<(), ColorPickerError> {
+        if presets.len() > MAX_PRESETS {
+            return Result.Err(ColorPickerError.TooManyPresets)
+        }
+        for i in 0..presets.len() {
+            if presets[i].name.as_str().trim().is_empty() {
+                return Result.Err(ColorPickerError.EmptyPresetLabel)
+            }
+            for previous in 0..i {
+                if presets[previous].color == presets[i].color {
+                    return Result.Err(ColorPickerError.DuplicatePresetColor)
+                }
+            }
+        }
+        self.presets = presets
+        Result.Ok(())
+    }
+
+    /// Short field validation message; never echoes the invalid text.
+    fn validation_message(&self): str {
+        if self.parsed.is_ok() {
+            ""
+        } else {
+            "Use #RRGGBB or #RRGGBBAA."
+        }
+    }
+
+    priv fn stage(&mut self, value: Rgba) {
+        self.draft = hex_text(value)
+        self.parsed = Result.Ok(value)
+    }
+
+    /// `Edit` and `Pick` change only the draft; `Commit` only returns a changed
+    /// accepted color. `Cancel` restores the saved color and returns nothing.
+    fn update(&mut self, event: ColorEvent): Option<Rgba> {
+        if !self.enabled {
+            return Option.None
+        }
+        match event {
+            ColorEvent.Edit(draft) => {
+                if draft != self.draft && !draft.as_str().contains("\r") && !draft.as_str().contains("\n") {
+                    self.parsed = color_from_text(draft.as_str())
+                    self.draft = draft
+                }
+                Option.None
+            }
+            ColorEvent.Pick(value) => {
+                self.stage(value)
+                Option.None
+            }
+            ColorEvent.Commit => {
+                if let Result.Ok(value) = self.parsed {
+                    let changed = value != self.committed
+                    self.set_value(value)
+                    if changed {
+                        return Option.Some(value)
+                    }
+                }
+                Option.None
+            }
+            ColorEvent.Cancel => {
+                let prior = self.committed
+                self.stage(prior)
+                Option.None
+            }
+        }
+    }
+
+    /// A 2-tone alpha preview, accessible text editor and named swatches.
+    /// Arrow keys browse swatches; Space or Enter previews the focused radio.
+    /// Enter in the editor or Apply accepts; Escape or Cancel restores.
+    fn view<M>(&self, width: f64, wrap: Fn(ColorEvent): M): Element<M> {
+        let w = if width.is_finite() { width.max(320.0) } else { 360.0 }
+        let title = self.label.as_str()
+        let detail = self.validation_message()
+        let route = Shared.new(wrap)
+        let edits = route.clone()
+        let keys = route.clone()
+        let cancel = route.clone()
+        let dispatch = route.get()
+        let current = self.parsed orelse self.committed
+        let hex = hex_text(current)
+        let description = if self.parsed.is_ok() { format("Preview {hex}") } else { format("Saved color {hex}") }
+        let preview = patch<M>(current, 32.0).key("preview").named(description.as_str())
+        let mut field = text_input<M>(self.draft.as_str(), "#RRGGBB[AA]")
+            .key("value")
+            .named(title)
+            .tooltip("Enter applies the color. Escape cancels. Alpha is the last two hex digits.")
+            .validation_error(detail)
+            .width(w - 178.0)
+            .height(32.0)
+            .on_input(|value| {
+                let send = edits.get()
+                send(ColorEvent.Edit(value))
+            })
+        field.reject_line_breaks = true
+        let entry = column([field]).key("entry").on_event(|event: Input|: Option<M> {
+                if let Input.KeyDown(Key.Enter, mods) = event {
+                    if !mods.ctrl && !mods.alt && !mods.meta && !mods.shift {
+                        let send = keys.get()
+                        return Option.Some(send(ColorEvent.Commit))
+                    }
+                }
+                Option.None
+            })
+        let controls = row([
+            preview,
+            entry,
+            button("Apply")
+                .on_press(dispatch(ColorEvent.Commit))
+                .key("apply")
+                .named("Apply {title}")
+                .width(64.0)
+                .height(32.0),
+            button("Cancel")
+                .on_press(dispatch(ColorEvent.Cancel))
+                .key("cancel")
+                .named("Cancel {title} edit")
+                .width(64.0)
+                .height(32.0),
+        ]).key("controls").spacing(6.0)
+        let mut content = List<Element<M>>.with_capacity(5)
+        content.push(text<M>(title).key("label"))
+        content.push(controls)
+        content.push(text<M>(detail).key("error").live_region(self.enabled && !detail.is_empty()))
+        if !self.presets.is_empty() {
+            let cell = (w - 6.0) * 0.5
+            let mut swatches = List<Element<M>>.with_capacity(self.presets.len())
+            for preset in self.presets {
+                let value = preset.color
+                let label = preset.name.as_str()
+                let hex = hex_text(value)
+                let selected = self.parsed.ok() == Option.Some(value)
+                let chip = patch<M>(value, 18.0).key("chip").named("Color sample {hex}").at(cell - 24.0, 7.0)
+                swatches.push(
+                    radio(label, selected)
+                        .on_press(dispatch(ColorEvent.Pick(value)))
+                        .key("preset-{packed(value):08X}")
+                        .named("{label} ({hex})")
+                        .width(cell)
+                        .height(32.0)
+                        .child(chip),
+                )
+            }
+            content.push(text<M>("Presets").key("presets-label"))
+            content.push(wrap_of(swatches).key("presets").named("{title} presets").width(w).spacing(6.0))
+        }
+        column_of(content).width(w).spacing(4.0).disabled(!self.enabled).on_event(|event: Input|: Option<M> {
+                if let Input.KeyDown(Key.Escape, mods) = event {
+                    if !mods.ctrl && !mods.alt && !mods.meta && !mods.shift {
+                        let send = cancel.get()
+                        return Option.Some(send(ColorEvent.Cancel))
+                    }
+                }
+                Option.None
+            })
+    }
+}

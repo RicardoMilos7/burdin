@@ -3,7 +3,17 @@
 priv use render_style.{Style, Theme}
 priv use retained.Tree
 priv use tree.{Align, Element, Kind, button, text}
+priv use ui_locale.{UiLocale, UiText}
 
+/// The visual and semantic severity of an in-window notice. Choose a level
+/// that matches the action's result; it does not change expiration.
+///
+/// ```
+/// # use radish.{Notice, NoticeLevel}
+/// let notice = Notice<i32>.new("Notes saved", NoticeLevel.Success)
+/// assert_eq(notice.level, NoticeLevel.Success)
+/// assert(notice.lifetime.is_none())
+/// ```
 enum NoticeLevel : Copy, Clone, Eq, Debug {
     Info,
     Success,
@@ -11,11 +21,33 @@ enum NoticeLevel : Copy, Clone, Eq, Debug {
     Error,
 }
 
+/// A user's action on a notice ID. Dismiss removes that notice without
+/// using its action; Activate returns the application action at most once.
+///
+/// ```
+/// # use radish.{Notice, NoticeEvent, NoticeQueue}
+/// let mut queue = NoticeQueue<i32>.new()
+/// let id = queue.enqueue(0, Notice<i32>.new("Moved").with_action("Undo", 7))
+/// let event = NoticeEvent.Activate(id)
+/// if let NoticeEvent.Activate(target) = event {
+///     assert_eq(queue.activate(target), Option.Some(7))
+///     assert_eq(queue.activate(target), Option.None)
+/// }
+/// ```
 enum NoticeEvent : Copy, Clone, Eq, Debug {
     Activate(u64),
     Dismiss(u64),
 }
 
+/// An optional button label and typed app value. The notice queue
+/// returns the value to the reducer; it does not perform the action.
+///
+/// ```
+/// # use radish.NoticeAction
+/// let action = NoticeAction<i32>.new("Undo", 7)
+/// assert_eq(action.label.as_str(), "Undo")
+/// assert_eq(action.value, 7)
+/// ```
 struct NoticeAction<A> {
     label: String,
     value: A,
@@ -243,12 +275,12 @@ NoticeQueue<A> {
     }
 }
 
-priv fn level_label(level: NoticeLevel): str {
+priv fn level_label(level: NoticeLevel): Option<UiText> {
     match level {
-        NoticeLevel.Info => "",
-        NoticeLevel.Success => "Success: ",
-        NoticeLevel.Warning => "Warning: ",
-        NoticeLevel.Error => "Error: ",
+        NoticeLevel.Info => Option.None,
+        NoticeLevel.Success => Option.Some(UiText.NoticeSuccess),
+        NoticeLevel.Warning => Option.Some(UiText.NoticeWarning),
+        NoticeLevel.Error => Option.Some(UiText.NoticeError),
     }
 }
 
@@ -266,21 +298,36 @@ NoticeQueue<A> {
     /// assert_eq(view.children.len(), 1)
     /// ```
     fn view<M>(&self, theme: Theme, map: Fn(NoticeEvent): M): Element<M> {
+        self.view_localized(theme, &UiLocale.english(), map)
+    }
+
+    /// Localize built-in labels and mirror the card layout while preserving
+    /// notice IDs, deadlines, action messages and caller-provided titles.
+    fn view_localized<M>(&self, theme: Theme, locale: &UiLocale, map: Fn(NoticeEvent): M): Element<M> {
+        let dismiss = locale.text(UiText.DismissNotice)
         let mut cards = List<Element<M>>.with_capacity(self.len())
         for entry in self.entries {
             let id = entry.id
             let key = format("notice-{id}")
-            let body = format("{}{}", level_label(entry.notice.level), entry.notice.title)
+            let title = entry.notice.title.as_str()
+            let body = if let Option.Some(level) = level_label(entry.notice.level) {
+                format("{}: {title}", locale.text(level))
+            } else {
+                title.to_string()
+            }
             let mut rows = List<Element<M>>.new()
             rows.push(text<M>(body.as_str()).styled(Style.new().foreground(theme.text)).live_region().grow())
             if let Option.Some(action) = entry.notice.action {
-                rows.push(button(action.label.as_str()).on_press(map(NoticeEvent.Activate(id))).key("action"))
+                let label = action.label.as_str()
+                rows.push(button(label).on_press(map(NoticeEvent.Activate(id))).named("{label}: {title}").key("action"))
             }
-            rows.push(button("Dismiss").on_press(map(NoticeEvent.Dismiss(id))).key("dismiss"))
+            rows.push(button(dismiss).on_press(map(NoticeEvent.Dismiss(id))).named("{dismiss}: {title}").key("dismiss"))
             cards.push(
                 Element<M>
                     .group(Kind.Wrap, rows)
                     .key(key.as_str())
+                    .named(body.as_str())
+                    .mirrored(locale.rtl())
                     .spacing(8.0)
                     .padding(10.0)
                     .align_children(Align.Center)

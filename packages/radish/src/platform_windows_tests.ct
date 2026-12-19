@@ -111,8 +111,7 @@ test "client menu does not trap Tab and restores focus after dismissing its popu
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]
@@ -137,8 +136,7 @@ test "desktop WindowSet presents each pane, allows independent closure and exits
 
 #[
     only_if(env: "CARROT_UI_TEST_DESKTOP"),
-    pass_env("SDL_VIDEODRIVER"),
-    pass_env("SDL_VIDEO_DRIVER"),
+    pass_env("CARROT_WINDOW_BACKEND"),
     pass_env("LD_LIBRARY_PATH"),
     pass_env("XDG_CACHE_HOME"),
 ]

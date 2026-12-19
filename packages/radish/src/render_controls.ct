@@ -2,10 +2,17 @@
 
 priv use graphics.{Canvas, Image, Paint, Path, Stroke}
 
+priv use animation.mix_rgba
+priv use design_tokens.{control_scale, danger_solid, radius_scale}
+priv use editor.Editor
+priv use editor_view.EditorView
+priv use menu_mark.MenuMark
+priv use paragraph.ParagraphAlign
 priv use render_list.DisplayList
-priv use render_style.Theme
+priv use render_style.{Style, Theme}
 priv use render_text.TextAtlas
 priv use retained.Node
+priv use slider_range.{SLIDER_THUMB_RADIUS, SliderRange}
 priv use text_overflow.shortened_label
 priv use tree.{Kind, Rect}
 
@@ -36,59 +43,285 @@ priv fn direction(rtl: bool): f64 {
     }
 }
 
-priv fn choice<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, mark: &Shared<Image>, area: Rect): Rect {
+priv struct ChoiceColors : Copy, Clone {
+    face: u32,
+    edge: u32,
+    mark: u32,
+    thumb: u32,
+    thumb_edge: u32,
+}
+
+priv fn choice_colors(
+    theme: &Theme,
+    style: &Style,
+    toggle: bool,
+    checked: bool,
+    enabled: bool,
+    hovered: bool,
+    pressed: bool,
+): ChoiceColors {
+    let high = theme.high_contrast
+    let off = if enabled && !checked && toggle && !high {
+        mix_rgba(theme.surface, theme.text, 0.11)
+    } else {
+        theme.surface
+    }
+    let face = if !enabled {
+        style.disabled
+            orelse (
+                if high {
+                    mix_rgba(theme.disabled, theme.text, 0.20)
+                } else if checked {
+                    mix_rgba(theme.disabled, theme.accent, 0.16)
+                } else {
+                    theme.disabled
+                }
+            )
+    } else if pressed {
+        style.active
+            orelse (if checked { theme.active } else if high { off } else { mix_rgba(off, theme.accent, 0.22) })
+    } else if hovered {
+        style.hover orelse (if checked { theme.hover } else if high { off } else { mix_rgba(off, theme.accent, 0.12) })
+    } else {
+        style.fill orelse (if checked { theme.accent } else { off })
+    }
+    let stroke = if !enabled {
+        if high {
+            theme.border
+        } else {
+            mix_rgba(theme.border, theme.muted, 0.40)
+        }
+    } else if checked && (face & 255) == 255 {
+        face
+    } else if pressed {
+        if high {
+            theme.active
+        } else {
+            theme.accent
+        }
+    } else if hovered {
+        theme.hover
+    } else if high {
+        theme.border
+    } else {
+        // An unchecked control needs a legible outline, not just the
+        // separator color used for dividing large surfaces.
+        mix_rgba(theme.border, theme.muted, 0.68)
+    }
+    let mark = if enabled { style.ink orelse theme.on_accent } else { theme.muted }
+    ChoiceColors {
+        face,
+        edge: stroke,
+        mark,
+        thumb: if checked { mark } else { theme.surface },
+        thumb_edge: if checked { mark } else if !enabled { theme.muted } else { stroke },
+    }
+}
+
+priv fn choice_face(frame: &mut DisplayList, outer: Rect, radius: f64, stroke: f64, face: u32, edge: u32) {
+    if stroke <= 0.0 || face == edge {
+        box(frame, outer, radius, face)
+        return
+    }
+    if (face & 255) == 255 {
+        box(frame, outer, radius, edge)
+    } else {
+        // A caller-supplied transparent face must not show an opaque plate
+        // behind it. Draw only the outline in that case.
+        label_outline(frame, outer, stroke, edge)
+    }
+    box(frame, inset(outer, stroke), (radius - stroke).max(0.0), face)
+}
+
+priv fn field_edge(theme: &Theme): u32 {
+    if theme.high_contrast {
+        theme.border
+    } else {
+        mix_rgba(theme.border, theme.muted, 0.68)
+    }
+}
+
+priv fn field_chrome<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, enabled: bool) {
+    let el = &node.element
+    let style = el.style
+    let rect = node.bounds
+    let span = rect.width.min(rect.height)
+    if span <= 0.0 {
+        return
+    }
+    let tokens = control_scale(theme.high_contrast, false)
+    let requested_radius = style.radius orelse theme.radius
+    let radius = if requested_radius.is_finite() { requested_radius.clamp(0.0, span * 0.5) } else { 0.0 }
+    let fill = if enabled { style.fill orelse theme.surface } else { style.disabled orelse theme.disabled }
+    let invalid = enabled && (el.kind == Kind.Input || el.kind == Kind.TextArea) && el.field_error.is_some()
+    let problem = if theme.high_contrast { theme.text } else { danger_solid(theme.is_dark) }
+
+    if enabled && node.focused {
+        // Focus stays outside the error mark, but inside the widget. Ring
+        // plus separator fit the existing three logical pixels of padding.
+        let ring = tokens.focus_width.min(2.0).min(span * 0.25)
+        let gap = tokens.focus_offset.min(span * 0.125)
+        let color = style.focus orelse theme.focus
+        if (fill & 255) == 255 {
+            box(frame, rect, radius, color)
+        } else {
+            // Keep explicit transparent or translucent surfaces see-through.
+            label_outline(frame, rect, ring, color)
+        }
+        let separator = if fill == theme.surface { theme.background } else { theme.surface }
+        choice_face(frame, inset(rect, ring), (radius - ring).max(0.0), gap, fill, separator)
+    } else {
+        let edge = if !enabled {
+            theme.border
+        } else if invalid {
+            problem
+        } else if node.pressed {
+            theme.active
+        } else if node.hovered {
+            theme.hover
+        } else {
+            field_edge(theme)
+        }
+        choice_face(frame, rect, radius, tokens.border_width.min(span * 0.25), fill, edge)
+    }
+
+    if invalid && rect.height >= 6.0 {
+        // A short rule in the bottom padding distinguishes invalidity even
+        // when high contrast uses the same monochrome edge and focus ink.
+        let pad = (radius + 2.0).max(8.0)
+        let width = (rect.width - 2.0 * pad).min(18.0)
+        if width >= 4.0 {
+            let x = if el.rtl { rect.x + rect.width - pad - width } else { rect.x + pad }
+            frame.rect(x, rect.y + rect.height - 3.0, width, 1.0, 0.0, problem)
+        }
+    }
+}
+
+priv fn choice<M>(
+    frame: &mut DisplayList,
+    theme: &Theme,
+    node: &Node<M>,
+    mark: &Shared<Image>,
+    area: Rect,
+    enabled: bool,
+): Rect {
     let el = &node.element
     let toggle = el.kind == Kind.Toggle
     let radio = el.kind == Kind.Radio
-    let height = 18.0.min(area.height)
-    let width = if toggle { 28.0 } else { height }
-    let x = if el.rtl { area.x + area.width - width } else { area.x }
-    let y = area.y + (area.height - height) * 0.5
-    let radius = if toggle || radio { height * 0.5 } else { 4.0 }
-    let outer = Rect.new(x, y, width, height)
-    let active = el.style.control_fill(theme, node.hovered, node.pressed, el.enabled)
-    let border = if node.focused {
-        el.style.focus orelse theme.focus
-    } else if node.hovered {
-        theme.accent
-    } else {
-        theme.border
+    let tokens = control_scale(theme.high_contrast, false)
+    let label_left = if el.rtl { area.x } else { area.x + 32.0 }
+    let label = Rect.new(label_left, area.y, area.width - 32.0, area.height)
+    let gutter = area.width.min(32.0)
+    if gutter <= 0.0 || area.height <= 0.0 {
+        return label
     }
-    let face = if el.checked { active } else if toggle { border } else { theme.surface }
-    box(frame, outer, radius, border)
-    let stroke = if node.focused || theme.high_contrast { 2.0 } else { 1.0 }
-    box(frame, inset(outer, stroke), radius - stroke, face)
-    let glyph = if el.enabled { theme.on_accent } else { theme.muted }
+
+    // Reserve the same room in all states: the mark stays still on focus,
+    // narrow allocations scale the chrome, and the label never shifts.
+    let reserve = (tokens.focus_width + tokens.focus_offset).min(gutter.min(area.height) * 0.25)
+    let height = tokens.icon.min(area.height - 2.0 * reserve).min(gutter - 2.0 * reserve)
+    let width = if toggle { (height * 1.5).min(gutter - 2.0 * reserve) } else { height }
+    let lane = if el.rtl { area.x + area.width - gutter } else { area.x }
+    let x = lane + (gutter - width) * 0.5
+    let y = area.y + (area.height - height) * 0.5
+    let radius = if toggle || radio {
+        height * 0.5
+    } else {
+        let value = el.style.radius orelse radius_scale(theme.radius).sm
+        if value.is_finite() {
+            value.clamp(0.0, height * 0.5)
+        } else {
+            0.0
+        }
+    }
+    let outer = Rect.new(x, y, width, height)
+    if enabled && node.focused {
+        let gap = tokens.focus_offset.min(reserve / 3.0)
+        let stroke = tokens.focus_width.min(reserve - gap)
+        label_outline(frame, inset(outer, -(gap + stroke)), stroke, el.style.focus orelse theme.focus)
+    }
+
+    let colors = choice_colors(theme, &el.style, toggle, el.checked, enabled, node.hovered, node.pressed)
+    let extra = if enabled && theme.high_contrast && node.pressed && !el.checked { 1.0 } else { 0.0 }
+    let stroke = (tokens.border_width + extra).min(height * 0.25)
+    choice_face(frame, outer, radius, stroke, colors.face, colors.edge)
+
     if toggle {
-        let shifted = el.checked != el.rtl
-        let cx = if shifted { x + width - height } else { x }
-        let knob = if el.checked { glyph } else { theme.surface }
-        box(frame, inset(Rect.new(cx, y, height, height), 3.0), radius, knob)
+        let pad = (stroke + 1.5).min(height * 0.24)
+        let thumb = height - 2.0 * pad
+        let cx = if el.checked != el.rtl { x + width - pad - thumb } else { x + pad }
+        let rect = Rect.new(cx, y + pad, thumb, thumb)
+        choice_face(frame, rect, thumb * 0.5, stroke.min(thumb * 0.18), colors.thumb, colors.thumb_edge)
     } else if el.checked && radio {
-        box(frame, inset(outer, 5.0), radius, glyph)
+        let dot = inset(outer, height * 0.28)
+        box(frame, dot, dot.height * 0.5, colors.mark)
     } else if el.checked {
         let icon = frame.texture((*mark).clone())
-        frame.sprite(icon, 0.0, 0.0, 32.0, 32.0, x, y, width, height, glyph)
+        frame.sprite(icon, 0.0, 0.0, 32.0, 32.0, x, y, width, height, colors.mark)
     }
-    let left = if el.rtl { area.x } else { area.x + 32.0 }
-    Rect.new(left, area.y, area.width - 32.0, area.height)
+    label
 }
 
-priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: Rect) {
+priv fn paint_slider_ticks(
+    frame: &mut DisplayList,
+    range: SliderRange,
+    budget: u8,
+    track: Rect,
+    bottom: f64,
+    rtl: bool,
+    ink: u32,
+) {
+    let y = track.y + track.height + 2.0
+    let height = (bottom - y).min(3.0)
+    if height < 2.0 {
+        return
+    }
+    let (last, count) = range.tick_plan(budget, track.width)
+    let mut previous = -2.0
+    for i in 0..count {
+        let offset = track.width * range.tick_fraction(last, count, i)
+        // Leave the endpoints legible, even beside a short terminal interval.
+        if i > 0 && i + 1 < count && (offset - previous < 2.0 || track.width - offset < 2.0) {
+            continue
+        }
+        previous = offset
+        let x = track.x + (if rtl { track.width - offset } else { offset })
+        frame.rect(x - 1.0, y, 2.0, height, 0.0, ink)
+    }
+}
+
+priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: Rect, enabled: bool) {
     let el = &node.element
     let slider = el.kind == Kind.Slider
     let center = area.y + area.height * 0.5
-    let thumb = if slider { 7.0 } else { 0.0 }
+    let thumb = if slider { SLIDER_THUMB_RADIUS } else { 0.0 }
     let height = if slider { 4.0 } else { 8.0 }
     let width = (area.width - thumb * 2.0).max(0.0)
     let x = area.x + thumb
-    let end = width * el.value.clamp(0.0, 1.0)
+    let model = el.slider_range()
+    let position = if let Option.Some(range) = model { range.fraction(el.value) } else { el.value.clamp(0.0, 1.0) }
+    let end = width * position
     let sx = if el.rtl { x + width - end } else { x }
     let color = el.style.control_fill(theme, node.hovered, node.pressed, el.enabled)
     let y = center - height * 0.5
     frame.rect(x, y, width, height, height * 0.5, theme.border)
     frame.rect(sx, y, end, height, height * 0.5, color)
     if slider {
+        let budget = el.slider_tick_budget()
+        if budget >= 2 {
+            if let Option.Some(range) = model {
+                let ink = if enabled || theme.high_contrast { theme.text } else { theme.muted }
+                paint_slider_ticks(
+                    frame,
+                    range,
+                    budget,
+                    Rect.new(x, y, width, height),
+                    area.y + area.height,
+                    el.rtl,
+                    ink,
+                )
+            }
+        }
         let cx = if el.rtl { sx } else { sx + end }
         if node.focused {
             frame.rect(cx - 9.0, center - 9.0, 18.0, 18.0, 9.0, el.style.focus orelse theme.focus)
@@ -98,19 +331,140 @@ priv fn track<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>, area: R
     }
 }
 
+// Three symmetric marks, rather than a filled fraction, distinguish unknown
+// progress even without motion. Both renderers consume these same quads.
+priv fn indeterminate_track(frame: &mut DisplayList, theme: &Theme, style: &Style, area: Rect, enabled: bool) {
+    let height = area.height.min(8.0)
+    if area.width <= 0.0 || height <= 0.0 {
+        return
+    }
+    let outer = Rect.new(area.x, area.y + (area.height - height) * 0.5, area.width, height)
+    box(frame, outer, height * 0.5, theme.border)
+    let inside = if theme.high_contrast {
+        let stroke = outer.width.min(height).min(5.0) * 0.2
+        let surface = inset(outer, stroke)
+        box(frame, surface, surface.height * 0.5, theme.surface)
+        surface
+    } else {
+        outer
+    }
+    let segment = (inside.width * 0.13).min(inside.height * 2.0)
+    let gap = (inside.width * 0.08).min(inside.height * 0.45)
+    let marker_height = inside.height * 0.64
+    let start = inside.x + (inside.width - segment * 3.0 - gap * 2.0) * 0.5
+    let y = inside.y + (inside.height - marker_height) * 0.5
+    let fill = if enabled {
+        style.fill orelse theme.accent
+    } else {
+        style.disabled orelse mix_rgba(theme.border, theme.muted, 0.65)
+    }
+    let radius = marker_height.min(segment) * 0.5
+    for mark in 0..3 {
+        frame.rect(start + mark as f64 * (segment + gap), y, segment, marker_height, radius, fill)
+    }
+}
+
+// Filled strips keep label feedback on the shared quad path: no per-frame vector texture.
+priv fn label_outline(frame: &mut DisplayList, rect: Rect, width: f64, color: u32) {
+    // Leave an interior rather than painting over an entire tiny drawing primitive.
+    if rect.width <= width * 2.0 || rect.height <= width * 2.0 {
+        return
+    }
+    frame.rect(rect.x, rect.y, rect.width, width, 0.0, color)
+    frame.rect(rect.x, rect.y + rect.height - width, rect.width, width, 0.0, color)
+    frame.rect(rect.x, rect.y + width, width, rect.height - width * 2.0, 0.0, color)
+    frame.rect(rect.x + rect.width - width, rect.y + width, width, rect.height - width * 2.0, 0.0, color)
+}
+
+priv fn label_feedback<M>(frame: &mut DisplayList, theme: &Theme, node: &Node<M>) {
+    let el = &node.element
+    if !el.enabled || (!el.focusable && el.message.is_none() && el.event_handler.is_none()) {
+        return
+    }
+    let focus = if node.focused {
+        if theme.high_contrast {
+            3.0
+        } else {
+            2.0
+        }
+    } else {
+        0.0
+    }
+    if node.focused {
+        label_outline(frame, node.bounds, focus, el.style.focus orelse theme.focus)
+        // A contrasting inner edge keeps the ring visible on a selected/filled row.
+        label_outline(frame, inset(node.bounds, focus), 1.0, theme.surface)
+    }
+    if node.pressed || node.hovered {
+        let color = if node.pressed { el.style.active orelse theme.active } else { el.style.hover orelse theme.hover }
+        label_outline(frame, inset(node.bounds, if node.focused { focus + 1.0 } else { 0.0 }), 1.0, color)
+    }
+}
+
+priv fn paint_line_numbers(
+    frame: &mut DisplayList,
+    atlas: &mut TextAtlas,
+    theme: &Theme,
+    editor: &Editor,
+    view: &EditorView,
+    gutter: Rect,
+    size: f64,
+    rtl: bool,
+) {
+    frame.save()
+    frame.clip(gutter.x, gutter.y, gutter.width, gutter.height)
+    let edge = if rtl { gutter.x } else { gutter.x + gutter.width - 1.0 }
+    frame.rect(edge, gutter.y, 1.0, gutter.height, 0.0, theme.border)
+    let left = gutter.x + 5.0
+    let width = gutter.width - 10.0
+    let size = size.clamp(1.0, 12.0)
+    let scale = frame.device_scale()
+    let color = if theme.high_contrast { theme.text } else { theme.muted }
+    if !view.placeholder {
+        for row in view.lines.iter() {
+            if !frame.visible(left, row.y, width, row.height) {
+                continue
+            }
+            if let Option.Some(number) = editor.hard_line_number_at_start(row.start) {
+                let label = format("{}", number)
+                // Don't let a wide custom numeral or a long line number be clipped
+                // into an apparently different number. Layout remains unchanged.
+                if atlas.metrics(label.as_str(), size * scale).0 <= width * scale {
+                    let align = if rtl { 0.0 } else { 1.0 }
+                    let _ = atlas.line(frame, label.as_str(), left, row.y, width, row.height, align, size, color)
+                }
+            }
+        }
+    }
+    frame.restore()
+}
+
+/// Record built-in controls through Renderer; label feedback preserves text and layout.
+///
+/// ```
+/// # use radish.{Renderer, Tree, text}
+/// let mut tree = Tree<i32>.new(80.0, 28.0)
+/// tree.rebuild(text<i32>("Edit").padding(4.0).on_press(1))
+/// let id = tree.nodes[0].id
+/// assert(tree.focus(id))
+/// let mut renderer = Renderer.new()
+/// renderer.paint(&tree, 80, 28, 1.0)
+/// assert(renderer.image().is_some())
+/// ```
 fn paint_control<M>(
     frame: &mut DisplayList,
     atlas: &mut TextAtlas,
     theme: &Theme,
     node: &Node<M>,
     mark: &Shared<Image>,
+    control_enabled: bool = true,
 ) {
     let el = &node.element
     let rect = node.bounds
     let style = el.style
     let radius = style.radius orelse theme.radius
     let mut area = inset(rect, el.inset)
-    let mut ink = if el.enabled { style.ink orelse theme.text } else { theme.muted }
+    let mut ink = if el.enabled && control_enabled { style.ink orelse theme.text } else { theme.muted }
     let mut align = direction(el.rtl)
     let mut label = true
     match el.kind {
@@ -132,23 +486,33 @@ fn paint_control<M>(
                 background = inset(rect, 1.0)
                 curve -= 1.0
             }
+            if el.kind == Kind.Button && style.radius.is_some() && el.border_width > 0.0 && (fill & 255) == 255 {
+                // Match the explicit corner radius rather than laying a
+                // square stroke over a rounded button's corners.
+                let edge = el.border_width.min(background.width.min(background.height) * 0.5)
+                box(frame, background, curve, el.border_color)
+                background = inset(background, edge)
+                curve = (curve - edge).max(0.0)
+            }
             box(frame, background, curve, fill)
             if el.enabled {
                 ink = style.ink orelse theme.on_accent
             }
             align = 0.5
         }
-        Kind.Checkbox | Kind.Toggle | Kind.Radio => { area = choice(frame, theme, node, mark, area) }
+        Kind.Checkbox | Kind.Toggle | Kind.Radio => {
+            area = choice(frame, theme, node, mark, area, el.enabled && control_enabled)
+        }
+        Kind.Progress if el.is_indeterminate_progress() => {
+            indeterminate_track(frame, theme, &style, area, el.enabled && control_enabled)
+            label = false
+        }
         Kind.Slider | Kind.Progress => {
-            track(frame, theme, node, area)
+            track(frame, theme, node, area, el.enabled && control_enabled)
             label = false
         }
         Kind.Input | Kind.TextArea | Kind.ComboBox => {
-            let border = if node.focused { style.focus orelse theme.focus } else { theme.border }
-            let stroke = if node.focused || theme.high_contrast { 2.0 } else { 1.0 }
-            box(frame, rect, radius, border)
-            let fill = if el.enabled { style.fill orelse theme.surface } else { style.disabled orelse theme.disabled }
-            box(frame, inset(rect, stroke), radius - stroke, fill)
+            field_chrome(frame, theme, node, el.enabled && control_enabled)
             area = Rect.new(area.x + 8.0, area.y + 3.0, area.width - 16.0, area.height - 6.0)
         }
         Kind.Dialog | Kind.Tooltip => {
@@ -161,6 +525,9 @@ fn paint_control<M>(
                 box(frame, rect, style.radius orelse 0.0, fill)
             }
             label = el.kind == Kind.Text || el.kind == Kind.RichText
+            if label {
+                label_feedback(frame, theme, node)
+            }
         }
     }
     if !label || (el.kind == Kind.RichText && !el.spans.is_empty()) || area.width <= 0.0 || area.height <= 0.0 {
@@ -168,24 +535,97 @@ fn paint_control<M>(
     }
     frame.save()
     frame.clip(area.x, area.y, area.width, area.height)
+    if let Option.Some(command) = el.command_mark() {
+        let gutter = el.command_gutter().min(area.width)
+        let size = area.height.min(gutter).min(14.0)
+        let slot = if el.rtl { area.x + area.width - gutter } else { area.x }
+        let x = slot + (gutter - size) * 0.5
+        let y = area.y + (area.height - size) * 0.5
+        match command {
+            MenuMark.Check(true) => {
+                let icon = frame.texture((*mark).clone())
+                frame.sprite(icon, 0.0, 0.0, 32.0, 32.0, x, y, size, size, ink)
+            }
+            MenuMark.Radio(true) => {
+                let dot = Rect.new(x + size * 0.25, y + size * 0.25, size * 0.5, size * 0.5)
+                box(frame, dot, size * 0.25, ink)
+            }
+            _ => {}
+        }
+        let left = if el.rtl { area.x } else { area.x + gutter }
+        area = Rect.new(left, area.y, area.width - gutter, area.height)
+        if area.width <= 0.0 {
+            frame.restore()
+            return
+        }
+        align = direction(el.rtl)
+        frame.clip(area.x, area.y, area.width, area.height)
+    }
     let size = style.text_size(theme)
     if let Option.Some(editor) = node.editor() {
         // This is the same bounded viewport used by hit testing and the platform IME.
         // Never shape the raw model string here: password masking and wrapping live in Editor.
-        let view = editor.viewport(node.editor_area(), size)
+        let (body, gutter) = node.editor_regions()
+        let view = editor.viewport(body, size)
+        let text_width = if let Option.Some(gutter) = gutter {
+            paint_line_numbers(frame, atlas, theme, editor, &view, gutter, size, el.rtl)
+            frame.clip(body.x, body.y, body.width, body.height)
+            body.width
+        } else {
+            area.width
+        }
         let selection = (theme.accent & 0xffffff00) | 0x55
         for highlight in view.selection {
             box(frame, highlight, 0.0, selection)
         }
         let color = if view.placeholder { theme.muted } else { ink }
         for line in view.lines {
-            let _ = atlas.line(frame, line.text.as_str(), line.x, line.y, area.width, line.height, 0.0, size, color)
+            let _ = atlas.line(frame, line.text.as_str(), line.x, line.y, text_width, line.height, 0.0, size, color)
         }
         for underline in view.preedit {
             box(frame, underline, 0.0, theme.focus)
         }
         if node.focused && !editor.readonly {
             box(frame, view.caret, 0.0, ink)
+        }
+        frame.restore()
+        return
+    }
+    if let Option.Some(options) = el.paragraph_options() {
+        if let Option.Some(stored) = node.paragraph_layout.clone() {
+            let layout = stored.get()
+            let alignment = match options.align {
+                ParagraphAlign.Start => if el.rtl { 1.0 } else { 0.0 }
+                ParagraphAlign.Center => 0.5,
+                ParagraphAlign.End => if el.rtl { 0.0 } else { 1.0 }
+            }
+            let mut y = area.y
+            let size = el.paragraph_size()
+            for i in 0..layout.lines.len() {
+                if y >= node.clip.y + node.clip.height || y >= area.y + area.height {
+                    break
+                }
+                let wrapped = &layout.lines[i]
+                if y + wrapped.height > node.clip.y {
+                    if let Option.Some(line) = wrapped.replacement.clone() {
+                        let _ = atlas.line(
+                            frame,
+                            line.as_str(),
+                            area.x,
+                            y,
+                            area.width,
+                            wrapped.height,
+                            alignment,
+                            size,
+                            ink,
+                        )
+                    } else {
+                        let text = el.label.as_str()[wrapped.start..wrapped.end]
+                        let _ = atlas.line(frame, text, area.x, y, area.width, wrapped.height, alignment, size, ink)
+                    }
+                }
+                y += wrapped.height
+            }
         }
         frame.restore()
         return

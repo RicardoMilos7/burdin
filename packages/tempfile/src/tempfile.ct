@@ -198,7 +198,7 @@ priv fn make_private_dir(path: str): Result<(), IoError> {
 }
 
 /// A temporary file, open for reading and writing. Dropping it closes and removes it (TMP4) unless it was
-/// persisted (`persist`) or kept (`keep`).
+/// persisted (`persist`, `persist_closed`) or kept (`keep`).
 ///
 /// ```
 /// use tempfile.TempFile
@@ -275,6 +275,63 @@ TempFile {
     /// ```
     fn persist(&mut self, to: str): Result<(), IoError> {
         self.move_to(to, true)
+    }
+
+    /// Consume the file, sync its contents, close its descriptor and atomically replace `to`. Create the temporary
+    /// file in the destination directory. No step after a successful rename may report failure; unlike `persist` on
+    /// Windows, the final file is not reopened. On failure normal temporary-file cleanup applies, and the previous
+    /// destination is not removed or truncated. Syncing file contents does not sync the parent directory entry.
+    ///
+    /// ```
+    /// use tempfile.{TempDir, TempFile}
+    ///
+    /// let dir = TempDir.new().unwrap()
+    /// let target = dir.join("settings.toml")
+    /// fs.write(target.as_str(), "show_hints = false".as_bytes()).unwrap()
+    /// let mut file = TempFile.new_in(dir.path()).unwrap()
+    /// file.write_all("show_hints = true".as_bytes()).unwrap()
+    /// file.persist_closed(target.as_str()).unwrap()
+    /// assert_eq(io.read_to_string(target.as_str()).unwrap().as_str(), "show_hints = true")
+    /// ```
+    fn persist_closed(self, to: str): Result<(), IoError> {
+        self.finish_move(to, true)
+    }
+
+    /// Sync and close this temporary file before publishing it atomically at
+    /// an unused name. An existing destination is never replaced. Unlike
+    /// `persist_noclobber`, this does not reopen the destination on Windows.
+    /// Create the temporary file on the same filesystem as the destination.
+    /// On failure, normal temporary-file cleanup applies.
+    ///
+    /// ```
+    /// use tempfile.{TempDir, TempFile}
+    /// let dir = TempDir.new().unwrap()
+    /// let target = dir.join("release.txt")
+    /// let mut file = TempFile.new_in(dir.path()).unwrap()
+    /// file.write_all("archive bytes".as_bytes()).unwrap()
+    /// file.persist_noclobber_closed(target.as_str()).unwrap()
+    /// assert_eq(io.read_to_string(target.as_str()).unwrap().as_str(), "archive bytes")
+    /// ```
+    fn persist_noclobber_closed(self, to: str): Result<(), IoError> {
+        self.finish_move(to, false)
+    }
+
+    priv fn finish_move(self, to: str, replace: bool): Result<(), IoError> {
+        let mut me = self
+        if to.is_empty() || to.contains("\0") {
+            return Result.Err(IoError.InvalidInput)
+        }
+        me.sync_all()?
+        let fd = me.fd
+        // The descriptor may already be released after a failed close; never
+        // close its number again or attempt a rename after that failure.
+        me.fd = -1
+        if __file_close(fd).is_err() {
+            return Result.Err(file_error(me.path.as_str(), true))
+        }
+        rename_file(me.path.as_str(), to, replace)?
+        me.kept = true
+        Result.Ok(())
     }
 
     /// Like `persist`, but fails with `IoErrorKind.AlreadyExists` when `to` exists, atomically: two processes that
@@ -468,6 +525,21 @@ TempDir {
     /// The path of `name` inside the directory.
     fn join(&self, name: str): String {
         Path.new(self.path.as_str()).join(name).as_str().to_string()
+    }
+
+    /// Publish this directory at an unused path by one atomic rename. Put
+    /// the temporary directory next to the destination and close all payload
+    /// files first. An existing name, including an empty directory, is
+    /// never replaced. On failure, dropping the temporary directory cleans
+    /// its own contents. This operation does not sync files or directories.
+    fn persist_noclobber(self, to: str): Result<(), IoError> {
+        let mut me = self
+        if to.is_empty() || to.contains("\0") {
+            return Result.Err(IoError.InvalidInput)
+        }
+        rename_file(me.path.as_str(), to, false)?
+        me.kept = true
+        Result.Ok(())
     }
 
     /// Leaves the directory on disk and returns its path.

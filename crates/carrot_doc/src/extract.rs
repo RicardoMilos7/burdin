@@ -9,6 +9,9 @@ use crate::{BROKEN_LINK, HIDDEN_LINK, Input, ModuleInput};
 use carrot_diag::{Diagnostics, FileId, Span};
 use carrot_syntax::ast::{self, ExtensionDecl, FnDecl, Ident, Type, TypeKind};
 use carrot_syntax::docs::{self, DocComment};
+use std::collections::{BTreeMap, BTreeSet};
+
+const PUBLIC_REEXPORTS: &str = "<!-- carrot-doc: public-reexports -->";
 
 struct Ctx<'a> {
     input: &'a Input<'a>,
@@ -44,6 +47,7 @@ pub(crate) fn build(input: &Input) -> (Api, Diagnostics) {
     for (mi, m) in entry.modules.iter().enumerate() {
         modules[mi].reexports = reexports(&cx, mi, m);
     }
+    let projected = project_reexports(input.private, &mut modules);
     // `reexported_by` is the same information seen from the other side.
     let mut by: Vec<(Vec<String>, String, String)> = Vec::new();
     for m in &modules {
@@ -65,14 +69,73 @@ pub(crate) fn build(input: &Input) -> (Api, Diagnostics) {
     let mut api = Api {
         package: entry.name.to_string(),
         private: input.private,
+        reexports_only: projected,
         readme: entry.readme.clone(),
         modules,
         examples,
     };
     let mut diags = Diagnostics::default();
     resolve_links(&cx, &mut api, &mut diags);
+    if projected {
+        api.modules.retain(|module| module.listed || !module.items.is_empty());
+    }
     api.modules.sort_by(|a, b| a.path.cmp(&b.path));
     (api, diags)
+}
+
+/// An opt-in package surface, not a change to language visibility. Preserve
+/// source modules as definition pages for linked exports; only explicit
+/// module exports (and their namespaces) get entries in the module list.
+fn project_reexports(private: bool, modules: &mut [Module]) -> bool {
+    let Some(root) = modules.iter().position(|m| m.is_root) else { return false };
+    let Some(doc) = &mut modules[root].docs else { return false };
+    if !doc.text.lines().any(|line| line.trim() == PUBLIC_REEXPORTS) {
+        return false;
+    }
+    // Preserve doc comment line indices used for diagnostics.
+    doc.text = doc
+        .text
+        .split('\n')
+        .map(|line| if line.trim() == PUBLIC_REEXPORTS { "" } else { line })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if private {
+        return false;
+    }
+
+    let mut listed = BTreeSet::from([modules[root].path.clone()]);
+    let mut work = vec![root];
+    let mut items: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
+    while let Some(index) = work.pop() {
+        for export in &modules[index].reexports {
+            match &export.target {
+                Resolution::Item { module, name, .. } => {
+                    items.entry(module.clone()).or_default().insert(name.clone());
+                }
+                Resolution::Module(path) => {
+                    for (i, candidate) in modules.iter().enumerate() {
+                        if candidate.path.starts_with(path) && listed.insert(candidate.path.clone()) {
+                            work.push(i);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Keep entries in syntax-index order until intra-doc resolution is done.
+    for module in modules {
+        module.listed = listed.contains(&module.path);
+        if !module.listed {
+            let names = items.get(&module.path);
+            module.items.retain(|item| names.is_some_and(|set| set.contains(&item.name)));
+            module.reexports.clear();
+            module.extensions.clear();
+            module.docs = None;
+        }
+    }
+    true
 }
 
 fn extract_module(cx: &Ctx, m: &ModuleInput) -> Module {
@@ -119,6 +182,7 @@ fn extract_module(cx: &Ctx, m: &ModuleInput) -> Module {
         extensions,
         reexports: Vec::new(),
         is_root: m.is_root,
+        listed: true,
     }
 }
 
@@ -487,7 +551,11 @@ fn resolve_target(cx: &Ctx, api: &Api, mi: usize, target: &str) -> Resolution {
         Cursor::External => Resolution::External,
         Cursor::Module(path) => {
             if used == segments.len() && cx.index.module_at(&path).is_some() {
-                Resolution::Module(path)
+                if !api.reexports_only || api.module(&path).is_some_and(|m| m.listed || !m.items.is_empty()) {
+                    Resolution::Module(path)
+                } else {
+                    Resolution::External
+                }
             } else {
                 Resolution::Broken
             }
@@ -499,6 +567,7 @@ fn resolve_target(cx: &Ctx, api: &Api, mi: usize, target: &str) -> Resolution {
             }
             let path = cx.index.modules[module].path.clone();
             match segments.len() - used {
+                0 if api.reexports_only && api.item(&path, &name).is_none() => Resolution::External,
                 0 => Resolution::Item { module: path, name, member: None },
                 1 => {
                     let wanted = &segments[used];

@@ -114,8 +114,9 @@ boundary with a separate HTTP service and SQLite.
 Radish does not embed a browser or run DOM or CSS components. A screen that
 depends on web editing, HTML previews, CSS layout, or extension APIs is not
 a drop-in port. Keep that screen in its existing host until there's a tested
-replacement. The [desktop guide](../desktop/) covers offline bundle staging;
-signing, installers and automatic updates are separate work.
+replacement. The [desktop guide](../desktop/) covers offline bundle staging
+and [release manifest verification](../desktop/#verify-a-signed-release-manifest-offline).
+Platform code signing, installers and automatic updates are separate work.
 
 ## Port iced tasks and subscriptions
 
@@ -136,7 +137,7 @@ the start and stop operations instead.
 | One-shot task | `Effect.perform` returning a typed reply message. |
 | Latest-wins reload | `Effect.latest` with a stable key. |
 | Periodic subscription | `Effect.every("refresh", 5000, Msg.Tick)` while enabled; `Effect.cancel_timer("refresh")` when disabled. Don't return the same timer after each tick: replacing the key starts its timing over. |
-| Continuing stream | A custom host uses `Program.subscribe` and owns that subscription's lifetime. `Effect.request` accepts one reply, so it isn't a stream. |
+| Continuing stream | `Effect.subscribe("events", channel)` or `Effect.stream("events", source)` until the producer closes. Replace the key or return `Effect.cancel_task("events")` to stop it; mapped child streams follow `Effect.cancel_scope`. `Effect.request` still accepts just one reply. |
 
 Try the multi-window example if you need the same timer key in two
 independent panes, or the [Market search example](../#return-work-from-an-update)

@@ -7,7 +7,7 @@
 // Usage: node scripts/build-api-docs.mjs
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,6 +27,40 @@ function doc(args, name) {
 		process.exit(2);
 	}
 	return result;
+}
+
+function verifyRadishReference(dir) {
+	const home = readFileSync(join(dir, 'index.html'), 'utf8');
+	const modules = home.match(/<h2 id="modules">Modules<\/h2>\s*<table[^>]*>([\s\S]*?)<\/table>/)?.[1];
+	const names = [...(modules ?? '').matchAll(/class="item-kind-module" href="[^"]+">([^<]+)<\/a>/g)];
+	if (!names.length || names.some(([, name]) =>
+		/(?:^|\.)(?:\w+_tests|data_bench|render_cpu|render_gpu|layout|retained)$/.test(name))) {
+		throw new Error('the Radish API overview exposes an internal module, or the module table is missing');
+	}
+	const exports = home.match(/<h2 id="reexports">Re-exports<\/h2>\s*<table[^>]*>([\s\S]*?)<\/table>/)?.[1];
+	const links = [...(exports ?? '').matchAll(/href="([^"]+)"/g)];
+	if (!links.length || !home.includes('/carrot/radish/docs/')) {
+		throw new Error('the Radish API overview is missing re-export links or the handbook');
+	}
+	for (const [, href] of links) {
+		if (/^https?:\/\//.test(href)) continue;
+		const [file, fragment] = href.split('#');
+		const target = join(dir, file || 'index.html');
+		if (!existsSync(target) || (fragment && !readFileSync(target, 'utf8').includes(`id="${fragment}"`))) {
+			throw new Error(`broken Radish re-export link: ${href}`);
+		}
+	}
+
+	const search = readFileSync(join(dir, 'search-index.js'), 'utf8');
+	const assignment = search.match(/^window\.CARROT_DOC_INDEX = (\[[\s\S]*\]);\s*$/);
+	if (!assignment) throw new Error('the Radish API search index is missing its data array');
+	const entries = JSON.parse(assignment[1]);
+	for (const name of ['ComboChoice', 'text_input', 'Effect', 'Driver', 'button']) {
+		const matches = entries.filter((entry) => entry.n === name && entry.p === `radish.${name}`);
+		if (matches.length !== 1 || !existsSync(join(dir, matches[0].u.split('#')[0]))) {
+			throw new Error(`missing or duplicate Radish import in API search: radish.${name}`);
+		}
+	}
 }
 
 let failures = 0;
@@ -49,7 +83,13 @@ const packages = readdirSync(packagesDir, { withFileTypes: true })
 for (const name of packages) {
 	const result = doc([join(packagesDir, name)], name);
 	if (result.status === 0) {
-		console.log(`${name}: documented`);
+		try {
+			if (name === 'radish') verifyRadishReference(join(out, name));
+			console.log(`${name}: documented`);
+		} catch (error) {
+			failures += 1;
+			console.error(`FAIL ${name}\n${error.message}\n`);
+		}
 	} else {
 		failures += 1;
 		console.error(`FAIL ${name}\n${(result.stderr || result.stdout).trimEnd()}\n`);

@@ -1,14 +1,32 @@
 //! A sortable grid of editable text cells. Messages identify rows by immutable source IDs.
 //! Sorting permutes an index vector and deleting compacts storage without recycling those IDs.
+//! An optional predicate projects that order without changing source records.
+priv use std.cmp.Ordering
 priv use std.mem
 priv use std.sort.sort_by
 priv use std.sync.Shared
 
 priv use data_list.VirtualList
+priv use data_table_tsv.{
+    TABLE_TSV_BYTES,
+    TABLE_TSV_CELLS,
+    TablePasteEdit,
+    TablePasteError,
+    TablePastePlan,
+    decode_tsv_cell,
+    scan_tsv_cell,
+    tsv_shape,
+}
 priv use editor_widget.text_input
 priv use events.{Input, Key, Modifiers}
+priv use platform_access.Role
+priv use render_canvas.WidgetInfo
 priv use render_style.Style
-priv use tree.{Element, Kind, Semantic, checkbox, text}
+priv use tree.{Element, Justify, Kind, Semantic, checkbox, row, scroll, text}
+
+priv const RESIZE_STEP: f64 = 8.0
+priv const RESIZE_LIMIT: f64 = 4096.0
+priv const VIEWPORT_BAR_GUTTER: f64 = 10.0
 
 /// Column configuration. Width includes the resize handle at its trailing edge.
 struct TableColumn {
@@ -32,6 +50,177 @@ TableColumn {
     }
 }
 
+/// A cached sort key supplied by a column extractor, independent of the
+/// displayed cell text. Non-finite numbers and missing values stay at the end
+/// in either direction. A column should use one kind of key for its valid rows.
+///
+/// ```
+/// use radish.TableSortKey
+/// let amount = TableSortKey.Integer(1200)
+/// ```
+enum TableSortKey : Clone, Debug {
+    Integer(i64),
+    Number(f64),
+    Text(String),
+    Missing,
+}
+
+TableSortKey {
+    priv fn rank(&self): i32 {
+        match *self {
+            TableSortKey.Integer(_) => 0,
+            TableSortKey.Number(value) => if value.is_finite() { 1 } else { 3 }
+            TableSortKey.Text(_) => 2,
+            TableSortKey.Missing => 3,
+        }
+    }
+
+    priv fn compare(&self, other: &TableSortKey, descending: bool): Ordering {
+        let left_kind = self.rank()
+        let right_kind = other.rank()
+        if left_kind == 3 || right_kind == 3 {
+            return left_kind.cmp(&right_kind)
+        }
+        let order = if left_kind != right_kind {
+            left_kind.cmp(&right_kind)
+        } else {
+            match *self {
+                TableSortKey.Integer(a) => match *other {
+                    TableSortKey.Integer(b) => a.cmp(&b),
+                    _ => Ordering.Equal,
+                }
+                TableSortKey.Number(a) => match *other {
+                    TableSortKey.Number(b) => {
+                        if a < b {
+                            Ordering.Less
+                        } else if a > b {
+                            Ordering.Greater
+                        } else {
+                            Ordering.Equal
+                        }
+                    }
+                    _ => Ordering.Equal,
+                }
+                TableSortKey.Text(a) => match *other {
+                    TableSortKey.Text(b) => a.as_str().cmp(&b.as_str()),
+                    _ => Ordering.Equal,
+                }
+                TableSortKey.Missing => Ordering.Equal,
+            }
+        }
+        if descending {
+            order.reverse()
+        } else {
+            order
+        }
+    }
+}
+
+/// A column and its direction in an ordered table sort. The first criterion
+/// is primary; each later criterion breaks ties on the preceding ones.
+///
+/// ```
+/// use radish.TableSortColumn
+/// let descending_units = TableSortColumn { column: 1, descending: true }
+/// assert(descending_units.descending)
+/// ```
+struct TableSortColumn : Copy, Clone, Eq, Debug {
+    column: usize,
+    descending: bool,
+}
+
+priv struct TableSortLayer {
+    criterion: TableSortColumn,
+    keys: List<TableSortKey>,
+}
+
+priv fn compare_table_column(
+    rows: &List<TableRow>,
+    keys: &List<TableSortKey>,
+    left: usize,
+    right: usize,
+    criterion: TableSortColumn,
+): Ordering {
+    if !keys.is_empty() {
+        return keys[left].compare(&keys[right], criterion.descending)
+    }
+    let a = rows[left].cells[criterion.column].as_str()
+    let b = rows[right].cells[criterion.column].as_str()
+    if criterion.descending {
+        b.cmp(&a)
+    } else {
+        a.cmp(&b)
+    }
+}
+
+priv fn compare_table_rows(
+    rows: &List<TableRow>,
+    keys: &List<TableSortKey>,
+    secondary: &List<TableSortLayer>,
+    left: usize,
+    right: usize,
+    primary: TableSortColumn,
+): Ordering {
+    let first = compare_table_column(rows, keys, left, right, primary)
+    if first != Ordering.Equal {
+        return first
+    }
+    for layer in secondary.iter() {
+        let order = compare_table_column(rows, &layer.keys, left, right, layer.criterion)
+        if order != Ordering.Equal {
+            return order
+        }
+    }
+    Ordering.Equal
+}
+
+priv fn table_sort_bit(rank: usize): u32 {
+    (1 as u32) << rank
+}
+
+/// Horizontal alignment of a cell's contents, in logical reading order.
+///
+/// ```
+/// use radish.TableCellAlignment
+/// assert(TableCellAlignment.Start != TableCellAlignment.End)
+/// ```
+enum TableCellAlignment : Copy, Clone, Eq, Debug {
+    Start,
+    Center,
+    End,
+}
+
+TableCellAlignment {
+    priv fn justify(&self): Justify {
+        match *self {
+            TableCellAlignment.Start => Justify.Start,
+            TableCellAlignment.Center => Justify.Center,
+            TableCellAlignment.End => Justify.End,
+        }
+    }
+}
+
+// A custom view decorates a cell; the outer table cell remains the only
+// pointer/focus/shortcut owner. Eager labels/icons/canvas children still paint.
+priv fn presentation_only<M>(item: &mut Element<M>) {
+    item.focusable = false
+    item.focus_on_mount = false
+    item.focus_scope = false
+    item.skip_self_hit = true
+    item.selectable = false
+    item.message = Option.None
+    item.accelerator = Option.None
+    item.event_handler = Option.None
+    item.value_handler = Option.None
+    item.input_handler = Option.None
+    item.deferred = Option.None
+    item.popover = Option.None
+    item.dismiss_message = Option.None
+    for child in item.children.iter_mut() {
+        presentation_only(child)
+    }
+}
+
 /// A stable, nonempty key and one string per column. Fields can be supplied directly for dynamic schemas.
 struct TableRow {
     key: String,
@@ -47,6 +236,175 @@ TableRow {
         }
         TableRow { key: key.to_string(), cells: values }
     }
+}
+
+/// A nonempty page of the table's current filtered and sorted rows.
+/// These are positions, not row identities. Resolve the page again after a
+/// table mutation, or follow a stable source ID with `page_containing`.
+///
+/// ```
+/// use radish.{DataTable, TableColumn, TablePage, TableRow}
+/// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 100.0)]), 28.0)
+/// assert(table.push(TableRow.new("radish", ["Radish"])))
+/// let page: TablePage = table.page(0, 20).unwrap()
+/// assert_eq((page.first, page.end), (0, 1))
+/// ```
+struct TablePage : Copy, Clone, Eq, Debug {
+    /// Zero-based page number.
+    index: usize,
+    /// First position in the current displayed order.
+    first: usize,
+    /// Position just after the page's last row.
+    end: usize,
+    /// Total nonempty pages at the requested size in the current order.
+    page_count: usize,
+}
+
+/// One corner of an app-owned cell range. Use the table's stable source ID,
+/// not the visible or sorted row position. The column is its index in the
+/// table's configured data columns, excluding any leading row-check column.
+struct TableCell : Copy, Clone, Eq, Debug {
+    source: usize,
+    column: usize,
+}
+
+TableCell {
+    fn new(source: usize, column: usize): TableCell {
+        TableCell { source, column }
+    }
+}
+
+/// A rectangle the application may keep in its model. Corners retain their
+/// identity across scrolling, sorting and filtering; membership follows the
+/// table's *current* filtered and sorted order, including offscreen matches.
+/// Treat the corners as invalid if a row is retired or hidden. Use the range
+/// only with the table instance that gave you the source IDs.
+///
+/// The opt-in range views use this value for presentation without changing
+/// the stock table's model selection, focus or input.
+struct TableRange : Copy, Clone, Eq, Debug {
+    anchor: TableCell,
+    head: TableCell,
+}
+
+/// Either range corner cannot be resolved in the current table.
+enum TableRangeError : Copy, Clone, Eq, Debug {
+    UnknownRow,
+    UnknownColumn,
+}
+
+TableRangeError : Display {
+    fn fmt(&self, out: &mut Formatter) {
+        out.write_str(
+            match *self {
+                TableRangeError.UnknownRow => "a range endpoint is not a live displayed row",
+                TableRangeError.UnknownColumn => "a range endpoint is outside the table columns",
+            },
+        )
+    }
+}
+
+TableRangeError : Error {}
+
+TableRange {
+    /// Keep the original anchor and active corner; either may precede the other.
+    fn new(anchor: TableCell, head: TableCell): TableRange {
+        TableRange { anchor, head }
+    }
+
+    /// Resolve the rectangle's inclusive row and column counts without
+    /// walking its cells or constructing a selection list.
+    fn shape(self, table: &DataTable): Result<(usize, usize), TableRangeError> {
+        let bounds = table.range_bounds(self)?
+        Result.Ok((bounds.rows(), bounds.columns()))
+    }
+
+    /// Test a cell in table coordinates. An invalid corner is an error;
+    /// an unknown, hidden or out-of-range candidate is not a member.
+    /// This does not read cell values or inspect drafts.
+    fn contains(self, table: &DataTable, cell: TableCell): Result<bool, TableRangeError> {
+        let bounds = table.range_bounds(self)?
+        if cell.column < bounds.left || cell.column >= bounds.column_end {
+            return Result.Ok(false)
+        }
+        let row = table.range_row_position(cell.source) orelse return Result.Ok(false)
+        Result.Ok(row >= bounds.top && row < bounds.row_end)
+    }
+}
+
+priv struct TableRangeBounds : Copy, Clone {
+    top: usize,
+    row_end: usize,
+    left: usize,
+    column_end: usize,
+}
+
+TableRangeBounds {
+    priv fn rows(&self): usize {
+        self.row_end - self.top
+    }
+
+    priv fn columns(&self): usize {
+        self.column_end - self.left
+    }
+}
+
+enum TableCopyError : Copy, Clone, Eq, Debug {
+    UnknownRow,
+    UnknownColumn,
+    ContainsNul,
+    TooLarge,
+}
+
+TableCopyError : Display {
+    fn fmt(&self, out: &mut Formatter) {
+        out.write_str(
+            match *self {
+                TableCopyError.UnknownRow => "a range endpoint is not a live displayed row",
+                TableCopyError.UnknownColumn => "a range endpoint is outside the table columns",
+                TableCopyError.ContainsNul => "a range cell contains an embedded NUL",
+                TableCopyError.TooLarge => "cell range exceeds 4096 cells or one MiB",
+            },
+        )
+    }
+}
+
+TableCopyError : Error {}
+
+priv fn append_tsv_cell(out: &mut String, value: str): Result<(), TableCopyError> {
+    let room = TABLE_TSV_BYTES - out.len()
+    if value.len() > room {
+        return Result.Err(TableCopyError.TooLarge)
+    }
+    if value.contains("\0") {
+        return Result.Err(TableCopyError.ContainsNul)
+    }
+    if !value.contains("\t") && !value.contains("\n") && !value.contains("\r") && !value.contains("\"") {
+        out.push_str(value)
+        return Result.Ok(())
+    }
+    let quotes = value.find_all("\"").count()
+    if value.len() + quotes + 2 > room {
+        return Result.Err(TableCopyError.TooLarge)
+    }
+    out.push('"')
+    for ch in value.chars() {
+        if ch == '"' {
+            out.push('"')
+        }
+        out.push(ch)
+    }
+    out.push('"')
+    Result.Ok(())
+}
+
+/// Append one known ASCII delimiter, reserving space before writing it.
+priv fn append_tsv_separator(out: &mut String, ch: char): Result<(), TableCopyError> {
+    if out.len() == TABLE_TSV_BYTES {
+        return Result.Err(TableCopyError.TooLarge)
+    }
+    out.push(ch)
+    Result.Ok(())
 }
 
 /// Messages from a table. Wrap them in the application's message type and pass them to `DataTable.update`.
@@ -66,6 +424,8 @@ enum TableEvent : Clone, Debug {
     ResizeStart(usize, f64),
     ResizeMove(f64),
     ResizeEnd,
+    ResizeKey(usize, Key),
+    ResizeSet(usize, f64),
 }
 
 /// Opt-in checkbox messages, separate from cell selection and editing.
@@ -156,6 +516,18 @@ TableIds {
     }
 }
 
+// The projection uses immutable IDs, so compacting a dense source slot does
+// not rewrite any of the surviving projected entries.
+priv struct TableFilter {
+    predicate: Shared<Fn(&TableRow): bool>,
+    ids: List<usize>,
+}
+
+priv fn filter_includes(predicate: &Shared<Fn(&TableRow): bool>, row: &TableRow): bool {
+    let check = predicate.get()
+    check(row)
+}
+
 /// Virtualized text table. Keep it in the model; the view only builds the header and visible body rows.
 ///
 /// ```
@@ -173,9 +545,15 @@ struct DataTable {
     priv keys: Map<String, usize>,
     priv order: List<usize>,
     priv positions: List<usize>,
+    priv filter: Option<TableFilter>,
     priv viewport: VirtualList,
     priv header: f64,
     priv sort_column: Option<usize>,
+    priv extractors: Map<usize, Shared<Fn(str): TableSortKey>>,
+    priv active_keys: List<TableSortKey>,
+    priv secondary_sort: List<TableSortLayer>,
+    priv formatters: Map<usize, Shared<Fn(str): String>>,
+    priv alignment: Map<usize, TableCellAlignment>,
     priv descending: bool,
     priv selected: Option<usize>,
     priv cursor: Option<usize>,
@@ -196,9 +574,15 @@ DataTable {
             keys: Map<String, usize>.new(),
             order: List<usize>.new(),
             positions: List<usize>.new(),
+            filter: Option.None,
             viewport: VirtualList.fixed(0, row_height, viewport_height),
             header: 30.0,
             sort_column: Option.None,
+            extractors: Map<usize, Shared<Fn(str): TableSortKey>>.new(),
+            active_keys: List<TableSortKey>.new(),
+            secondary_sort: List<TableSortLayer>.new(),
+            formatters: Map<usize, Shared<Fn(str): String>>.new(),
+            alignment: Map<usize, TableCellAlignment>.new(),
             descending: false,
             selected: Option.None,
             cursor: Option.None,
@@ -222,27 +606,43 @@ DataTable {
         self.rows.push(row)
         self.order.push(source)
         self.positions.push(source)
-        self.viewport.set_count(source + 1)
+        if self.filter.is_none() {
+            self.viewport.set_count(source + 1)
+        }
         if let Option.Some(column) = self.sort_column {
+            let extra = self.typed_key(source, column)
+            if let Option.Some(key) = extra {
+                self.active_keys.push(key)
+            }
+            for i in 0..self.secondary_sort.len() {
+                let extra = self.typed_key(source, self.secondary_sort[i].criterion.column)
+                if let Option.Some(key) = extra {
+                    self.secondary_sort[i].keys.push(key)
+                }
+            }
             // Insert a new record after any existing equal values instead of re-sorting the whole table.
             let low = self.insertion(source, column)
             if low < source {
                 let _ = self.order.pop()
                 self.order.insert(low, source)
                 self.reindex(low)
-                if let Option.Some(cursor) = self.cursor {
-                    if low <= cursor {
-                        self.cursor = Option.Some(cursor + 1)
+                if self.filter.is_none() {
+                    if let Option.Some(cursor) = self.cursor {
+                        if low <= cursor {
+                            self.cursor = Option.Some(cursor + 1)
+                        }
                     }
                 }
             }
         }
+        self.refresh_filter_row(source, Option.None)
         true
     }
 
     /// Replace the cells of an existing record without changing its key or
     /// source ID. Missing keys and an incorrect column count are rejected.
-    /// A background refresh does not scroll the viewport or discard a draft.
+    /// A background refresh only clamps scroll if the display gets shorter.
+    /// A draft is not discarded, even if its row stops matching the filter.
     /// Cancelling a draft reveals the latest record; committing it replaces
     /// just the edited cell. Resolve remote edit conflicts in the app model.
     fn replace_row(&mut self, row: TableRow): bool {
@@ -253,15 +653,25 @@ DataTable {
             Option.Some(index) => *index,
             Option.None => return false,
         }
-        let changed_sort_key = match self.sort_column {
-            Option.Some(column) if self.rows[source].cells[column].as_str() != row.cells[column].as_str() => {
-                Option.Some(column)
+        let mut changed: u32 = 0
+        if let Option.Some(column) = self.sort_column {
+            let current = &self.rows[source].cells
+            if current[column].as_str() != row.cells[column].as_str() {
+                changed = 1
             }
-            _ => Option.None,
+            for i in 0..self.secondary_sort.len() {
+                let column = self.secondary_sort[i].criterion.column
+                if current[column].as_str() != row.cells[column].as_str() {
+                    changed = changed | table_sort_bit(i + 1)
+                }
+            }
         }
+        let previous = self.filter_position(source)
         self.rows[source].cells = row.cells
-        if let Option.Some(column) = changed_sort_key {
-            self.reposition(source, column)
+        self.refresh_sort_row(source, changed)
+        self.refresh_filter_row(source, previous)
+        if changed != 0 && self.filter.is_none() {
+            self.sync_cursor()
         }
         true
     }
@@ -284,10 +694,24 @@ DataTable {
             Option.Some(index) => index,
             Option.None => return false,
         }
+        if let Option.Some(index) = self.filter_position(source) {
+            if let Option.Some(mut filter) = self.filter.take() {
+                let _ = filter.ids.remove(index)
+                self.filter = Option.Some(filter)
+            }
+        }
         let position = self.positions[source]
         let _ = self.order.remove(position)
         let retired = self.ids.remove(source)
         let _ = self.rows.swap_remove(source)
+        if !self.active_keys.is_empty() {
+            let _ = self.active_keys.swap_remove(source)
+        }
+        for layer in self.secondary_sort.iter_mut() {
+            if !layer.keys.is_empty() {
+                let _ = layer.keys.swap_remove(source)
+            }
+        }
         let _ = self.positions.swap_remove(source)
         if source < self.rows.len() {
             // A dense tail record moved to replace the removed slot. Its
@@ -310,8 +734,7 @@ DataTable {
         if discard {
             self.draft = Option.None
         }
-        self.sync_cursor()
-        self.viewport.set_count(self.order.len())
+        self.sync_display()
         true
     }
 
@@ -334,11 +757,139 @@ DataTable {
     }
 
     /// Resolve a live insertion ID, even when the row is sorted, displaced,
-    /// or offscreen. A deleted ID returns None, including when its key was
-    /// subsequently reused. Check this before processing a TableCheckEvent.
+    /// filtered out, or offscreen. A deleted ID returns None, including when
+    /// its key was subsequently reused. Use row_is_visible to reject a
+    /// queued row action if filtering hid its target.
     fn row_by_source_id(&self, id: usize): Option<&TableRow> {
         let source = self.ids.slot(id) orelse return Option.None
         Option.Some(&self.rows[source])
+    }
+
+    priv fn range_row_position(&self, id: usize): Option<usize> {
+        let source = self.ids.slot(id) orelse return Option.None
+        self.display_position(source)
+    }
+
+    // Resolve only the stable corners. Unfiltered positions are indexed;
+    // filtered positions use an ordered lookup, not a row or cell scan.
+    priv fn range_bounds(&self, range: TableRange): Result<TableRangeBounds, TableRangeError> {
+        if range.anchor.column >= self.columns.len() || range.head.column >= self.columns.len() {
+            return Result.Err(TableRangeError.UnknownColumn)
+        }
+        let first = self.range_row_position(range.anchor.source) orelse return Result.Err(TableRangeError.UnknownRow)
+        let last = self.range_row_position(range.head.source) orelse return Result.Err(TableRangeError.UnknownRow)
+        Result.Ok(TableRangeBounds {
+            top: first.min(last),
+            row_end: first.max(last) + 1,
+            left: range.anchor.column.min(range.head.column),
+            column_end: range.anchor.column.max(range.head.column) + 1,
+        })
+    }
+
+    /// Return a rectangular selection as tab-separated text without
+    /// writing the clipboard. The inclusive corners use live source IDs;
+    /// their rectangle follows the current filtered, sorted order, including
+    /// matching rows outside the viewport. A filtered-out or retired
+    /// endpoint returns UnknownRow. Export uses committed text, not the draft.
+    /// Quoted fields preserve tabs, line breaks and quotes. Limit: 4096
+    /// cells and one MiB, with no partial result on failure.
+    ///
+    /// ```
+    /// # use radish.{DataTable, TableCell, TableColumn, TableRow}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 90.0)]), 120.0)
+    /// assert(table.push(TableRow.new("r", ["Radish"])))
+    /// let cell = TableCell.new(table.source_id("r").unwrap(), 0)
+    /// assert_eq(table.export_range_tsv(cell, cell).unwrap().as_str(), "Radish")
+    /// ```
+    fn export_range_tsv(&self, first: TableCell, last: TableCell): Result<String, TableCopyError> {
+        let bounds = match self.range_bounds(TableRange.new(first, last)) {
+            Result.Ok(bounds) => bounds,
+            Result.Err(TableRangeError.UnknownRow) => return Result.Err(TableCopyError.UnknownRow),
+            Result.Err(TableRangeError.UnknownColumn) => return Result.Err(TableCopyError.UnknownColumn),
+        }
+        if bounds.rows() > TABLE_TSV_CELLS / bounds.columns() {
+            return Result.Err(TableCopyError.TooLarge)
+        }
+        let mut output = String.new()
+        for index in bounds.top..bounds.row_end {
+            if index != bounds.top {
+                append_tsv_separator(&mut output, '\n')?
+            }
+            let row = &self.rows[self.display_source(index)]
+            for column in bounds.left..bounds.column_end {
+                if column != bounds.left {
+                    append_tsv_separator(&mut output, '\t')?
+                }
+                append_tsv_cell(&mut output, row.cells[column].as_str())?
+            }
+        }
+        Result.Ok(output)
+    }
+
+    /// Plan a rectangular TSV paste from a live displayed anchor, without
+    /// touching the clipboard, committed values, selection or editor draft.
+    /// Rows use the current filtered/sorted order, including matching
+    /// offscreen records. Values stay literal text; the app chooses whether
+    /// to validate and apply the plan. A retired or hidden anchor, suspended
+    /// draft, read-only column, ragged input or rectangle overflow is rejected.
+    ///
+    /// Tabs separate fields. LF and CRLF separate rows, never silently
+    /// discarding a final empty cell or row. Quoted fields preserve internal
+    /// line endings and tabs; doubled quotes decode to one quote. Empty input
+    /// represents one blank cell, as in export_range_tsv. Limits are 4096 cells
+    /// and one MiB of input.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableCell, TableColumn, TableRow}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 90.0)]), 120.0)
+    /// assert(table.push(TableRow.new("r", ["Radish"])))
+    /// let cell = TableCell.new(table.source_id("r").unwrap(), 0)
+    /// let plan = table.plan_paste_tsv(cell, "Córdoba 🥕").unwrap()
+    /// assert_eq(plan.edits[0].target, cell)
+    /// assert_eq(plan.edits[0].value.as_str(), "Córdoba 🥕")
+    /// assert_eq(table.row_by_source_id(cell.source).unwrap().cells[0].as_str(), "Radish")
+    /// ```
+    fn plan_paste_tsv(&self, anchor: TableCell, input: str): Result<TablePastePlan, TablePasteError> {
+        if anchor.column >= self.columns.len() {
+            return Result.Err(TablePasteError.UnknownColumn)
+        }
+        let source = self.ids.slot(anchor.source) orelse return Result.Err(TablePasteError.UnknownRow)
+        let top = self.display_position(source) orelse return Result.Err(TablePasteError.UnknownRow)
+        if self.editing_suspended() {
+            return Result.Err(TablePasteError.SuspendedDraft)
+        }
+        let shape = tsv_shape(input)?
+        if shape.rows > self.visible_len().saturating_sub(top) {
+            return Result.Err(TablePasteError.RowOverflow)
+        }
+        if shape.columns > self.columns.len() - anchor.column {
+            return Result.Err(TablePasteError.ColumnOverflow)
+        }
+        let right = anchor.column + shape.columns
+        for column in anchor.column..right {
+            if !self.columns[column].editable {
+                return Result.Err(TablePasteError.ReadOnlyColumn(column))
+            }
+        }
+
+        // The source and table are immutable during planning. Check the full
+        // shape and every destination before allocating any proposed values.
+        let mut edits = match List<TablePasteEdit>.try_with_capacity(shape.cells) {
+            Result.Ok(list) => list,
+            Result.Err(_) => return Result.Err(TablePasteError.Allocation),
+        }
+        let bytes = input.as_bytes()
+        let mut at: usize = 0
+        for index in top..(top + shape.rows) {
+            let id = self.ids.slots[self.display_source(index)]
+            for column in anchor.column..right {
+                let field = scan_tsv_cell(bytes, at)?
+                let value = decode_tsv_cell(input, &field)?
+                at = field.next
+                edits.push(TablePasteEdit { target: TableCell.new(id, column), value })
+            }
+        }
+        Result.Ok(TablePastePlan { rows: shape.rows, columns: shape.columns, edits })
     }
 
     priv fn insertion(&self, source: usize, column: usize): usize {
@@ -346,9 +897,8 @@ DataTable {
         let mut high = source
         while low < high {
             let mid = low + (high - low) / 2
-            let a = self.rows[self.order[mid]].cells[column].as_str()
-            let b = self.rows[source].cells[column].as_str()
-            if (self.descending && a < b) || (!self.descending && a > b) {
+            let other = self.order[mid]
+            if self.compare_rows(other, source, column) == Ordering.Greater {
                 high = mid
             } else {
                 low = mid + 1
@@ -367,16 +917,118 @@ DataTable {
         self.rows.is_empty()
     }
 
-    /// Row in displayed order.
+    /// Number of rows matching the predicate, including those offscreen.
+    fn visible_len(&self): usize {
+        if let Option.Some(filter) = self.filter {
+            return filter.ids.len()
+        }
+        self.order.len()
+    }
+
+    /// Whether this live source ID matches the filter. Does not check clipping.
+    fn row_is_visible(&self, id: usize): bool {
+        let source = self.ids.slot(id) orelse return false
+        self.display_position(source).is_some()
+    }
+
+    /// Replace the optional predicate over committed source records. It runs
+    /// once per row now and once for each later push, replacement, or committed
+    /// edit. It never reads draft text or runs during painting or sorting.
+    /// Selection and draft keep their IDs; scroll only clamps as needed.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableRow}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 90.0)]), 120.0)
+    /// assert(table.push(TableRow.new("red", ["Radish"])))
+    /// assert(table.push(TableRow.new("gold", ["Squash"])))
+    /// table.set_row_filter(|row: &TableRow| row.cells[0].as_str().starts_with("Rad"))
+    /// assert_eq(table.visible_len(), 1)
+    /// assert_eq(table.len(), 2)
+    /// assert(table.clear_row_filter())
+    /// ```
+    fn set_row_filter(&mut self, predicate: Fn(&TableRow): bool) {
+        let mut ids = List<usize>.new()
+        for source in self.order.iter() {
+            if predicate(&self.rows[source]) {
+                ids.push(self.ids.slots[source])
+            }
+        }
+        self.filter = Option.Some(TableFilter { predicate: Shared.new(predicate), ids })
+        self.sync_display()
+    }
+
+    /// Restore all rows in the current sort order. False without a predicate.
+    fn clear_row_filter(&mut self): bool {
+        if self.filter.take().is_none() {
+            return false
+        }
+        self.sync_display()
+        true
+    }
+
+    /// Resolve a zero-based page in the current displayed order. Use
+    /// `first..end` with `row`; offscreen matches still count. Empty tables,
+    /// zero page sizes and unavailable pages return None, never a clamped
+    /// page. This neither allocates nor changes selection or scrolling.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableRow}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 100.0)]), 28.0)
+    /// assert(table.push(TableRow.new("radish", ["Radish"])))
+    /// assert(table.push(TableRow.new("chard", ["Chard"])))
+    /// assert(table.sort(0, false))
+    /// let first = table.page(0, 1).unwrap()
+    /// assert_eq(first.page_count, 2)
+    /// assert_eq(table.row(first.first).unwrap().key.as_str(), "chard")
+    /// ```
+    fn page(&self, index: usize, page_size: usize): Option<TablePage> {
+        let total = self.visible_len()
+        if page_size == 0 || total == 0 {
+            return Option.None
+        }
+        // Bound index before multiplying; even usize.MAX inputs cannot wrap.
+        let last = (total - 1) / page_size
+        if index > last {
+            return Option.None
+        }
+        let first = index * page_size
+        let end = first + page_size.min(total - first)
+        Option.Some(TablePage { index, first, end, page_count: last + 1 })
+    }
+
+    /// Resolve the page containing a stable source ID. A hidden, removed or
+    /// unknown row has no page. Resolve again after a sort or filter to keep
+    /// that record in view without scanning the displayed rows.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableRow}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 100.0)]), 28.0)
+    /// assert(table.push(TableRow.new("radish", ["Radish"])))
+    /// assert(table.push(TableRow.new("chard", ["Chard"])))
+    /// let radish = table.source_id("radish").unwrap()
+    /// assert(table.sort(0, false))
+    /// assert_eq(table.page_containing(radish, 1).unwrap().index, 1)
+    /// ```
+    fn page_containing(&self, source: usize, page_size: usize): Option<TablePage> {
+        if page_size == 0 {
+            return Option.None
+        }
+        let slot = self.ids.slot(source) orelse return Option.None
+        let at = self.display_position(slot) orelse return Option.None
+        self.page(at / page_size, page_size)
+    }
+
+    /// Row in displayed order, excluding filtered records but including offscreen rows.
     fn row(&self, index: usize): Option<&TableRow> {
-        if index < self.order.len() {
-            Option.Some(&self.rows[self.order[index]])
+        if index < self.visible_len() {
+            Option.Some(&self.rows[self.display_source(index)])
         } else {
             Option.None
         }
     }
 
-    /// Selected record, independent of scrolling and sorting.
+    /// Selected record, independent of scrolling, sorting and current filtering.
+    /// A later selection of a different visible cell can replace it.
     fn selected(&self): Option<&TableRow> {
         if let Option.Some(id) = self.selected {
             if let Option.Some(source) = self.ids.slot(id) {
@@ -400,6 +1052,21 @@ DataTable {
         self.draft.is_some()
     }
 
+    /// A draft still exists but its row no longer matches. Selection and edit
+    /// actions pause until it is shown again or the app explicitly commits or
+    /// cancels it. Scrolling, sorting and row checkboxes are unaffected.
+    fn editing_hidden(&self): bool {
+        self.filter.is_some() && self.draft.is_some() && self.cursor.is_none()
+    }
+
+    priv fn editing_suspended(&self): bool {
+        if let Option.Some(draft) = self.draft {
+            // The sentinel is never assigned to a mounted editor.
+            return draft.session == usize.MAX
+        }
+        false
+    }
+
     /// Current column width, or zero when absent.
     fn column_width(&self, index: usize): f64 {
         if index < self.columns.len() {
@@ -407,6 +1074,52 @@ DataTable {
         } else {
             0.0
         }
+    }
+
+    /// Format visible values and their accessible names without changing stored
+    /// strings, sort keys, or the editable draft.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Weight", 112.0)]), 120.0)
+    /// assert(table.set_cell_formatter(0, |value: str| format("{} kg", value)))
+    /// ```
+    fn set_cell_formatter(&mut self, column: usize, formatter: Fn(str): String): bool {
+        if column >= self.columns.len() {
+            return false
+        }
+        self.formatters.insert(column, Shared.new(formatter))
+        true
+    }
+
+    /// Restore the raw visible value of a column.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Raw", 100.0)]), 120.0)
+    /// assert(!table.clear_cell_formatter(0))
+    /// ```
+    fn clear_cell_formatter(&mut self, column: usize): bool {
+        self.formatters.remove(&column).is_some()
+    }
+
+    /// Set display alignment only. Editing, column width and row checks are unchanged.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableCellAlignment}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Units", 90.0)]), 120.0)
+    /// assert(table.set_cell_alignment(0, TableCellAlignment.End))
+    /// ```
+    fn set_cell_alignment(&mut self, column: usize, alignment: TableCellAlignment): bool {
+        if column >= self.columns.len() {
+            return false
+        }
+        if alignment == TableCellAlignment.Start {
+            let _ = self.alignment.remove(&column)
+        } else {
+            self.alignment.insert(column, alignment)
+        }
+        true
     }
 
     /// Resize a column, respecting its minimum and leaving room for the handle.
@@ -422,33 +1135,247 @@ DataTable {
         true
     }
 
+    priv fn resize_keyboard(&mut self, index: usize, key: Key): bool {
+        if index >= self.columns.len() {
+            return false
+        }
+        let column = &self.columns[index]
+        let (minimum, maximum) = interactive_limits(column)
+        let desired = match key {
+            Key.Left | Key.Down => (column.width - RESIZE_STEP).max(minimum),
+            Key.Right | Key.Up => (column.width + RESIZE_STEP).min(maximum),
+            Key.Home => minimum,
+            Key.End => maximum,
+            _ => return false,
+        }
+        self.resize_column(index, desired)
+    }
+
+    priv fn resize_access(&mut self, index: usize, value: f64): bool {
+        if index >= self.columns.len() || !value.is_finite() {
+            return false
+        }
+        let (minimum, maximum) = interactive_limits(&self.columns[index])
+        self.resize_column(index, value.clamp(minimum, maximum))
+    }
+
     /// Resize the body viewport, not the header.
     fn resize(&mut self, height: f64) {
         self.viewport.resize(height)
     }
 
-    /// Sort stably by the text in a column. The selected key stays selected.
+    /// Extract sort keys for this column, without changing its displayed or
+    /// editable text. The extractor runs once per row when sorting and once
+    /// after a relevant insertion/edit, never inside the comparator.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableRow, TableSortKey}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Units", 90.0)]), 120.0)
+    /// assert(table.set_sort_key(0, |value: str| {
+    ///     if let Result.Ok(n) = i64.parse(value) { TableSortKey.Integer(n) } else { TableSortKey.Missing }
+    /// }))
+    /// assert(table.push(TableRow.new("bulk", ["1200"])))
+    /// assert(table.push(TableRow.new("small", ["18"])))
+    /// assert(table.sort(0, false))
+    /// assert_eq(table.row(0).unwrap().key.as_str(), "small")
+    /// ```
+    fn set_sort_key(&mut self, column: usize, extract: Fn(str): TableSortKey): bool {
+        if column >= self.columns.len() || !self.columns[column].sortable {
+            return false
+        }
+        self.extractors.insert(column, Shared.new(extract))
+        self.refresh_sort_column(column)
+        true
+    }
+
+    /// Restore the default string ordering for a column.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn}
+    /// let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Name", 90.0)]), 120.0)
+    /// assert(!table.clear_sort_key(0))
+    /// ```
+    fn clear_sort_key(&mut self, column: usize): bool {
+        if self.extractors.remove(&column).is_none() {
+            return false
+        }
+        self.refresh_sort_column(column)
+        true
+    }
+
+    priv fn typed_key(&self, source: usize, column: usize): Option<TableSortKey> {
+        if let Option.Some(extract) = self.extractors.get(&column) {
+            let key = extract.get()
+            Option.Some(key(self.rows[source].cells[column].as_str()))
+        } else {
+            Option.None
+        }
+    }
+
+    priv fn build_keys(&self, column: usize): List<TableSortKey> {
+        if let Option.Some(extract) = self.extractors.get(&column) {
+            let key = extract.get()
+            let mut keys = List<TableSortKey>.with_capacity(self.rows.len())
+            for row in self.rows.iter() {
+                keys.push(key(row.cells[column].as_str()))
+            }
+            return keys
+        }
+        List<TableSortKey>.new()
+    }
+
+    priv fn compare_rows(&self, left: usize, right: usize, column: usize): Ordering {
+        compare_table_rows(
+            &self.rows,
+            &self.active_keys,
+            &self.secondary_sort,
+            left,
+            right,
+            TableSortColumn { column, descending: self.descending },
+        )
+    }
+
+    priv fn sort_rank(&self, column: usize): Option<usize> {
+        if self.sort_column == Option.Some(column) {
+            return Option.Some(0)
+        }
+        for i in 0..self.secondary_sort.len() {
+            if self.secondary_sort[i].criterion.column == column {
+                return Option.Some(i + 1)
+            }
+        }
+        Option.None
+    }
+
+    priv fn refresh_sort_column(&mut self, column: usize) {
+        let rank = self.sort_rank(column) orelse return
+        let keys = self.build_keys(column)
+        if rank == 0 {
+            self.active_keys = keys
+        } else {
+            self.secondary_sort[rank - 1].keys = keys
+        }
+        self.apply_sort()
+    }
+
+    priv fn refresh_sort_row(&mut self, source: usize, changed: u32) {
+        if changed == 0 {
+            return
+        }
+        let column = self.sort_column orelse return
+        if (changed & 1) != 0 {
+            if let Option.Some(key) = self.typed_key(source, column) {
+                self.active_keys[source] = key
+            }
+        }
+        for i in 0..self.secondary_sort.len() {
+            if (changed & table_sort_bit(i + 1)) != 0 {
+                let secondary = self.secondary_sort[i].criterion.column
+                if let Option.Some(key) = self.typed_key(source, secondary) {
+                    self.secondary_sort[i].keys[source] = key
+                }
+            }
+        }
+        self.reposition(source, column)
+    }
+
+    /// Sort stably by the column's configured key, or by its original text.
+    /// This replaces any multi-column sort. The selected key stays selected
+    /// and any live draft keeps its identity.
     fn sort(&mut self, column: usize, descending: bool): bool {
         if column >= self.columns.len() || !self.columns[column].sortable {
             return false
         }
-        let mut order = mem.take(&mut self.order)
-        let rows = &self.rows
-        order.sort_by(|a, b| {
-            let left = rows[*a].cells[column].as_str()
-            let right = rows[*b].cells[column].as_str()
-            if descending {
-                right.cmp(&left)
-            } else {
-                left.cmp(&right)
-            }
-        })
-        self.order = order
-        self.reindex(0)
+        self.active_keys = self.build_keys(column)
+        self.secondary_sort = List<TableSortLayer>.new()
         self.sort_column = Option.Some(column)
         self.descending = descending
-        self.restore_cursor()
+        self.apply_sort()
         true
+    }
+
+    /// Set one to eight unique sortable columns in priority order. Typed keys
+    /// are cached as for `sort`. Full ties keep the previous order; filtering
+    /// reuses its current membership. Bad criteria leave the table unchanged.
+    /// A default header sort returns to one column; intercept `TableEvent.Sort`
+    /// in the app to choose a different multi-column order.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableRow, TableSortColumn}
+    /// let columns = List<TableColumn>.from([TableColumn.new("Group", 100.0), TableColumn.new("Name", 100.0)])
+    /// let mut table = DataTable.new(columns, 120.0)
+    /// assert(table.push(TableRow.new("m", ["Root", "Mooli"])))
+    /// assert(table.push(TableRow.new("r", ["Root", "Radish"])))
+    /// let order = [
+    ///     TableSortColumn { column: 0, descending: false },
+    ///     TableSortColumn { column: 1, descending: true },
+    /// ]
+    /// assert(table.sort_columns(order[0..2]))
+    /// assert_eq(table.row(0).unwrap().key.as_str(), "r")
+    /// ```
+    fn sort_columns(&mut self, criteria: [TableSortColumn]): bool {
+        if criteria.is_empty() || criteria.len() > 8 {
+            return false
+        }
+        for i in 0..criteria.len() {
+            let column = criteria[i].column
+            if column >= self.columns.len() || !self.columns[column].sortable {
+                return false
+            }
+            for earlier in 0..i {
+                if criteria[earlier].column == column {
+                    return false
+                }
+            }
+        }
+        let primary = criteria[0]
+        if criteria.len() == 1 {
+            return self.sort(primary.column, primary.descending)
+        }
+        let mut secondary = List<TableSortLayer>.with_capacity(criteria.len() - 1)
+        for i in 1..criteria.len() {
+            let criterion = criteria[i]
+            secondary.push(TableSortLayer { criterion, keys: self.build_keys(criterion.column) })
+        }
+        self.active_keys = self.build_keys(primary.column)
+        self.secondary_sort = secondary
+        self.sort_column = Option.Some(primary.column)
+        self.descending = primary.descending
+        self.apply_sort()
+        true
+    }
+
+    priv fn apply_sort(&mut self) {
+        let column = self.sort_column orelse return
+        let primary = TableSortColumn { column, descending: self.descending }
+        let mut order = mem.take(&mut self.order)
+        let rows = &self.rows
+        let keys = &self.active_keys
+        let secondary = &self.secondary_sort
+        if !secondary.is_empty() {
+            order.sort_by(|a, b| compare_table_rows(rows, keys, secondary, *a, *b, primary))
+        } else if keys.is_empty() {
+            order.sort_by(|a, b| {
+                let left = rows[*a].cells[column].as_str()
+                let right = rows[*b].cells[column].as_str()
+                if primary.descending {
+                    right.cmp(&left)
+                } else {
+                    left.cmp(&right)
+                }
+            })
+        } else {
+            order.sort_by(|a, b| keys[*a].compare(&keys[*b], primary.descending))
+        }
+        self.order = order
+        self.reindex(0)
+        if let Option.Some(mut filter) = self.filter.take() {
+            let ids = &self.ids
+            let positions = &self.positions
+            filter.ids.sort_by(|a, b| positions[ids.slot(*a).unwrap()].cmp(&positions[ids.slot(*b).unwrap()]))
+            self.filter = Option.Some(filter)
+        }
+        self.restore_cursor()
     }
 
     priv fn reindex(&mut self, start: usize) {
@@ -464,20 +1391,13 @@ DataTable {
     // indices as we go. A nearby move does not touch the rest of the table.
     priv fn reposition(&mut self, source: usize, column: usize) {
         let old = self.positions[source]
-        let value = self.rows[source].cells[column].as_str()
         let mut low: usize = 0
         let mut high = self.order.len() - 1
         while low < high {
             let mid = low + (high - low) / 2
             let other_position = if mid < old { mid } else { mid + 1 }
-            let other = self.rows[self.order[other_position]].cells[column].as_str()
-            let before = if other == value {
-                other_position < old
-            } else if self.descending {
-                other > value
-            } else {
-                other < value
-            }
+            let comparison = self.compare_rows(self.order[other_position], source, column)
+            let before = comparison == Ordering.Less || (comparison == Ordering.Equal && other_position < old)
             if before {
                 low = mid + 1
             } else {
@@ -499,14 +1419,111 @@ DataTable {
         }
         self.order[low] = source
         self.positions[source] = low
+    }
+
+    priv fn display_source(&self, index: usize): usize {
+        if let Option.Some(filter) = self.filter {
+            return self.ids.slot(filter.ids[index]).unwrap()
+        }
+        self.order[index]
+    }
+
+    priv fn display_position(&self, source: usize): Option<usize> {
+        if self.filter.is_some() {
+            return self.filter_position(source)
+        }
+        Option.Some(self.positions[source])
+    }
+
+    priv fn filter_position(&self, source: usize): Option<usize> {
+        if let Option.Some(filter) = self.filter {
+            let index = self.filter_insertion(&filter.ids, source, Option.None)
+            if index < filter.ids.len() && filter.ids[index] == self.ids.slots[source] {
+                return Option.Some(index)
+            }
+        }
+        Option.None
+    }
+
+    // Search the projection by current full-table order. When editing a
+    // record, it is the only projected entry whose sort position may change.
+    // Skip its old position so the rest of the list is still sorted.
+    priv fn filter_insertion(&self, ids: &List<usize>, source: usize, skip: Option<usize>): usize {
+        let target = self.positions[source]
+        let gap = skip orelse ids.len()
+        let mut low: usize = 0
+        let mut high = if skip.is_some() { ids.len() - 1 } else { ids.len() }
+        while low < high {
+            let mid = low + (high - low) / 2
+            let actual = if mid < gap { mid } else { mid + 1 }
+            let slot = self.ids.slot(ids[actual]).unwrap()
+            if self.positions[slot] < target {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        low
+    }
+
+    priv fn refresh_filter_row(&mut self, source: usize, previous: Option<usize>) {
+        if let Option.Some(mut filter) = self.filter.take() {
+            let included = filter_includes(&filter.predicate, &self.rows[source])
+            let id = self.ids.slots[source]
+            match previous {
+                Option.Some(old) if included => {
+                    let target = self.filter_insertion(&filter.ids, source, previous)
+                    let mut at = old
+                    while at < target {
+                        filter.ids[at] = filter.ids[at + 1]
+                        at += 1
+                    }
+                    while at > target {
+                        filter.ids[at] = filter.ids[at - 1]
+                        at -= 1
+                    }
+                    filter.ids[at] = id
+                }
+                Option.Some(old) => {
+                    let _ = filter.ids.remove(old)
+                }
+                Option.None if included => {
+                    let at = self.filter_insertion(&filter.ids, source, Option.None)
+                    if at == filter.ids.len() {
+                        filter.ids.push(id)
+                    } else {
+                        filter.ids.insert(at, id)
+                    }
+                }
+                Option.None => (),
+            }
+            self.filter = Option.Some(filter)
+            self.sync_display()
+        }
+    }
+
+    priv fn sync_display(&mut self) {
+        let count = self.visible_len()
+        self.viewport.set_count(count)
         self.sync_cursor()
+        if let Option.Some(mut draft) = self.draft.take() {
+            if self.cursor.is_none() {
+                // Unmounting for a filter expires the old widget's queued
+                // messages. Keep the text private, but do not reuse its key.
+                draft.session = usize.MAX
+            } else if draft.session == usize.MAX && self.next_draft < usize.MAX {
+                draft.session = self.next_draft
+                self.next_draft += 1
+            }
+            self.draft = Option.Some(draft)
+        }
     }
 
     priv fn sync_cursor(&mut self) {
         self.cursor = Option.None
         if let Option.Some(id) = self.selected {
             if let Option.Some(source) = self.ids.slot(id) {
-                self.cursor = Option.Some(self.positions[source])
+                self.cursor = self.display_position(source)
             }
         }
     }
@@ -523,13 +1540,17 @@ DataTable {
             Option.Some(value) => value,
             Option.None => return false,
         }
-        if column >= self.columns.len() {
+        if column >= self.columns.len() || self.display_position(source).is_none() || self.editing_suspended() {
             return false
         }
         if edit && (!self.columns[column].editable || self.next_draft == usize.MAX) {
             return false
         }
-        let _ = self.finish(true)
+        let finished = self.finish(true)
+        // Committing an earlier draft can itself hide the requested row.
+        if self.display_position(source).is_none() {
+            return finished
+        }
         self.selected = Option.Some(id)
         self.column = column
         self.restore_cursor()
@@ -546,12 +1567,17 @@ DataTable {
         if let Option.Some(draft) = self.draft.take() {
             if commit {
                 if let Option.Some(source) = self.ids.slot(draft.row) {
-                    let changed_sort_key =
-                        self.sort_column == Option.Some(draft.column)
-                        && self.rows[source].cells[draft.column].as_str() != draft.text.as_str()
+                    let previous = self.filter_position(source)
+                    let mut changed: u32 = 0
+                    if self.rows[source].cells[draft.column].as_str() != draft.text.as_str() {
+                        if let Option.Some(rank) = self.sort_rank(draft.column) {
+                            changed = table_sort_bit(rank)
+                        }
+                    }
                     self.rows[source].cells[draft.column] = draft.text
-                    if changed_sort_key {
-                        self.reposition(source, draft.column)
+                    self.refresh_sort_row(source, changed)
+                    self.refresh_filter_row(source, previous)
+                    if changed != 0 {
                         self.restore_cursor()
                     }
                 }
@@ -575,7 +1601,7 @@ DataTable {
             Option.Some(draft) => draft.session == session,
             Option.None => false,
         }
-        if !current {
+        if !current || self.editing_suspended() {
             return false
         }
         match event {
@@ -593,13 +1619,16 @@ DataTable {
     }
 
     priv fn navigate(&mut self, key: Key, mods: Modifiers): bool {
+        if self.editing_suspended() {
+            return false
+        }
         if key == Key.Escape {
             return self.finish(false)
         }
         if self.editing() {
             return key == Key.Enter && self.finish(true)
         }
-        if self.rows.is_empty() || self.columns.is_empty() {
+        if self.viewport.is_empty() || self.columns.is_empty() {
             return false
         }
         let mut column = self.column
@@ -611,7 +1640,7 @@ DataTable {
             column = if key == Key.Left { column.saturating_sub(1) } else { (column + 1).min(self.columns.len() - 1) }
         }
         let i = self.viewport.navigate(self.cursor, key) orelse 0
-        let id = self.ids.slots[self.order[i]]
+        let id = self.ids.slots[self.display_source(i)]
         self.selected = Option.Some(id)
         self.cursor = Option.Some(i)
         self.column = column
@@ -620,6 +1649,113 @@ DataTable {
             return self.choose(id, column, true)
         }
         true
+    }
+
+    // Derive both axes before touching the model. In particular, do not
+    // use choose(): rebasing must not commit an editor that still owns input.
+    priv fn extend_range_from(
+        &mut self,
+        range: &mut Option<TableRange>,
+        focus: TableCell,
+        previous: Option<(usize, usize)>,
+        key: Key,
+    ): bool {
+        if self.editing() || focus.column >= self.columns.len() {
+            return false
+        }
+        let focused_row = self.range_row_position(focus.source) orelse return false
+        let selection = self.selection()
+        // The first step can land on the old model selection when Tab
+        // began on its neighbor. A following key from the same anchor
+        // must continue, even though selection again equals previous.
+        let from_anchor = match *range {
+            Option.Some(active) =>
+                active.anchor == focus
+                && active.head != focus
+                && selection == Option.Some((active.head.source, active.head.column)),
+            Option.None => false,
+        }
+        let (start, row) = if selection == previous && !from_anchor {
+            (focus, focused_row)
+        } else {
+            // Like stock navigation, repeated keys from one presented
+            // handler continue from the latest head. Don't rebase back
+            // to its old focused cell after every queued key.
+            let (id, column) = selection orelse return false
+            let current_row = self.range_row_position(id) orelse return false
+            (TableCell.new(id, column), current_row)
+        }
+        let next_row = self.viewport.navigate(Option.Some(row), key) orelse return false
+        let next_column = match key {
+            Key.Left => start.column.saturating_sub(1),
+            Key.Right => (start.column + 1).min(self.columns.len() - 1),
+            _ => start.column,
+        }
+        let head = TableCell.new(self.ids.slots[self.display_source(next_row)], next_column)
+        let anchor = match *range {
+            Option.Some(active) if active.head == start && self.range_bounds(active).is_ok() => active.anchor,
+            _ => start,
+        }
+        let next = Option.Some(TableRange.new(anchor, head))
+        let changed = *range != next || selection != Option.Some((head.source, head.column))
+        self.selected = Option.Some(head.source)
+        self.cursor = Option.Some(next_row)
+        self.column = head.column
+        *range = next
+        self.viewport.reveal(next_row) || changed
+    }
+
+    /// Opt in to keyboard range selection without storing the range in the
+    /// table. Start with `Option.None`; show `view_with_range` when Some
+    /// and the ordinary view otherwise. Forward its TableEvents unchanged.
+    ///
+    /// From a focused data cell, Shift+arrows extends in displayed row and
+    /// configured column order. Shift+Home/End or PageUp/PageDown use the
+    /// same vertical movement as unmodified table navigation. The first
+    /// key anchors at the focus; repeated keys keep the anchor and reveal
+    /// only the new head. An invalid existing anchor starts a fresh range.
+    ///
+    /// A successful ordinary click/edit or unmodified cell move clears the
+    /// rectangle. Sort, scroll, resize and unrelated messages don't clear
+    /// it. Drafts (including hidden drafts) keep their own input; Ctrl,
+    /// Alt or Command chords take the stock path. No clipboard or global
+    /// shortcut behavior is installed.
+    ///
+    /// ```
+    /// use radish.{DataTable, Input, Key, Modifiers, TableColumn, TableEvent, TableRange, TableRow, Tree}
+    /// let columns = List<TableColumn>.from([TableColumn.new("Crop", 90.0), TableColumn.new("Kind", 90.0)])
+    /// let mut table = DataTable.new(columns, 28.0)
+    /// assert(table.push(TableRow.new("a", ["Radish", "Root"])))
+    /// let source = table.source_id("a").unwrap()
+    /// let mut tree = Tree<TableEvent>.new(180.0, 58.0)
+    /// tree.rebuild(table.view(|event: TableEvent| event))
+    /// let cell = tree.nodes[tree.find_key("cell:{source}:0").unwrap()].id
+    /// assert(tree.focus(cell))
+    /// let mut shift = Modifiers.none()
+    /// shift.shift = true
+    /// let event = tree.dispatch(Input.KeyDown(Key.Right, shift)).unwrap()
+    /// let mut range: Option<TableRange> = Option.None
+    /// assert(table.update_with_range(event, &mut range))
+    /// assert_eq(range.unwrap().shape(&table).unwrap(), (1 as usize, 2 as usize))
+    /// ```
+    fn update_with_range(&mut self, event: TableEvent, range: &mut Option<TableRange>): bool {
+        let collapse = match event {
+            TableEvent.KeyDownFrom(row, column, previous, key, mods) => {
+                let movement = range_move_key(key)
+                if movement && mods.shift && !mods.ctrl && !mods.alt && !mods.meta {
+                    return self.extend_range_from(range, TableCell.new(row, column), previous, key)
+                }
+                mods == Modifiers.none() && (movement || key == Key.Enter)
+            }
+            TableEvent.KeyDown(key, mods) => mods == Modifiers.none() && (range_move_key(key) || key == Key.Enter),
+            TableEvent.Select(_, _) | TableEvent.Edit(_, _) => true,
+            _ => false,
+        }
+        let changed = self.update(event)
+        if changed && collapse {
+            *range = Option.None
+        }
+        changed
     }
 
     /// Interpret a table message. Returns false for a retired source ID, an
@@ -633,7 +1769,7 @@ DataTable {
             TableEvent.KeyDownFrom(row, column, previous, key, mods) => {
                 // Rebase Tab or assistive focus only once per presentation.
                 // A burst of arrow keys must not repeatedly jump back.
-                if self.ids.slot(row).is_none() || column >= self.columns.len() {
+                if !self.row_is_visible(row) || column >= self.columns.len() {
                     return false
                 }
                 let selection = self.selection()
@@ -668,13 +1804,29 @@ DataTable {
                 false
             }
             TableEvent.ResizeEnd => self.drag.take().is_some(),
+            TableEvent.ResizeKey(index, key) => self.resize_keyboard(index, key),
+            TableEvent.ResizeSet(index, value) => self.resize_access(index, value),
         }
     }
+}
+
+priv fn interactive_limits(column: &TableColumn): (f64, f64) {
+    let minimum = column.min_width.max(16.0)
+    // Let apps keep any existing wider programmatic/drag size, without
+    // letting an unbounded End or AT request expand it further.
+    (minimum, RESIZE_LIMIT.max(minimum).max(column.width))
 }
 
 priv fn send<M>(route: &Shared<Fn(TableEvent): M>, event: TableEvent): M {
     let dispatch = route.get()
     dispatch(event)
+}
+
+priv fn range_move_key(key: Key): bool {
+    match key {
+        Key.Up | Key.Down | Key.Left | Key.Right | Key.Home | Key.End | Key.PageUp | Key.PageDown => true,
+        _ => false,
+    }
 }
 
 priv fn table_key(key: Key): bool {
@@ -685,6 +1837,28 @@ priv fn table_key(key: Key): bool {
 }
 
 DataTable {
+    priv fn heading_label<M>(&self, index: usize): Element<M> {
+        let title = self.columns[index].title.as_str()
+        let heading = if let Option.Some(rank) = self.sort_rank(index) {
+            let descending = if rank == 0 {
+                self.descending
+            } else {
+                self.secondary_sort[rank - 1].criterion.descending
+            }
+            let symbol = if descending { " -" } else { " +" }
+            let direction = if descending { "descending" } else { "ascending" }
+            if self.secondary_sort.is_empty() {
+                text<M>("{title}{symbol}").named("{title}, sorted {direction}")
+            } else {
+                let ordinal = rank + 1
+                text<M>("{title}{symbol}{ordinal}").named("{title}, sorted {direction}, sort priority {ordinal}")
+            }
+        } else {
+            text<M>(title).named(title)
+        }
+        heading.padding(4.0).semantic(Semantic.ColumnHeader)
+    }
+
     priv fn headings<M>(&self, route: &Shared<Fn(TableEvent): M>, checks: Option<str> = Option.None): Element<M> {
         let extra: usize = if checks.is_some() { 1 } else { 0 }
         let mut items = List<Element<M>>.with_capacity(self.columns.len() * 2 + extra)
@@ -704,40 +1878,40 @@ DataTable {
         for i in 0..self.columns.len() {
             let column = &self.columns[i]
             let title = column.title.as_str()
-            let symbol = if self.sort_column == Option.Some(i) {
-                if self.descending {
-                    " -"
-                } else {
-                    " +"
-                }
-            } else {
-                ""
-            }
-            let order = if self.sort_column == Option.Some(i) {
-                if self.descending {
-                    ", sorted descending"
-                } else {
-                    ", sorted ascending"
-                }
-            } else {
-                ""
-            }
-            let heading_label = text<M>("{title}{symbol}").padding(4.0)
-            let mut heading = heading_label.named("{title}{order}").semantic(Semantic.ColumnHeader)
+            let mut heading = self.heading_label<M>(i)
             if column.sortable {
                 heading = heading.on_press(send(route, TableEvent.Sort(i)))
             }
             let width = column.width - 8.0
             items.push(heading.width(width).height(self.header).at(x, 0.0))
             let resizer = (*route).clone()
-            let grip = text<M>("|").named("Resize {title}").on_event(|input: Input|: Option<M> {
+            let (minimum, maximum) = interactive_limits(column)
+            let mut info = WidgetInfo.new("Resize {title}").numeric_range(column.width, minimum, maximum, RESIZE_STEP)
+            info.role = Role.Splitter
+            info.focusable = true
+            info.can_adjust = true
+            info.can_set_number = true
+            let mut grip = text<M>("|")
+                .named("Resize {title}")
+                .key("resize:{i}")
+                .tab_stop()
+                .semantic(Semantic.Custom(info.semantic()))
+                .on_event(|input: Input|: Option<M> {
                     match input {
                         Input.Down(px, _) => Option.Some(send(&resizer, TableEvent.ResizeStart(i, px))),
                         Input.Drag(px, _) => Option.Some(send(&resizer, TableEvent.ResizeMove(px))),
                         Input.Up(_, _) => Option.Some(send(&resizer, TableEvent.ResizeEnd)),
+                        Input.KeyDown(key, mods) if mods == Modifiers.none() => match key {
+                            Key.Left | Key.Right | Key.Up | Key.Down | Key.Home | Key.End => Option.Some(
+                                send(&resizer, TableEvent.ResizeKey(i, key)),
+                            ),
+                            _ => Option.None,
+                        }
+                        Input.SetNumber(value) => Option.Some(send(&resizer, TableEvent.ResizeSet(i, value))),
                         _ => Option.None,
                     }
                 })
+            grip.value = column.width
             items.push(grip.width(8.0).height(self.header).at(x + width, 0.0))
             x += column.width
         }
@@ -750,13 +1924,57 @@ DataTable {
         row
     }
 
-    priv fn cell<M>(&self, source: usize, column: usize, route: &Shared<Fn(TableEvent): M>): Element<M> {
+    priv fn cell_label<M>(
+        &self,
+        source: usize,
+        column: usize,
+        render: &Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
+        selected: bool,
+    ): Element<M> {
         let title = self.columns[column].title.as_str()
         let value = self.rows[source].cells[column].as_str()
+        let display = match self.formatters.get(&column) {
+            Option.Some(formatter) => {
+                let show = formatter.get()
+                Option.Some(show(value))
+            }
+            Option.None => Option.None,
+        }
+        let has_format = display.is_some()
+        let formatted = display orelse String.new()
+        let visible = if has_format { formatted.as_str() } else { value }
+
+        let align = match self.alignment.get(&column) {
+            Option.Some(alignment) => *alignment,
+            Option.None => TableCellAlignment.Start,
+        }
+        let label = if let Option.Some(draw) = *render {
+            let mut custom = draw(&self.rows[source], self.ids.slots[source], column, selected)
+            presentation_only(&mut custom)
+            row([custom]).justify(align.justify()).padding(4.0)
+        } else if align != TableCellAlignment.Start {
+            let mut item = text<M>(visible)
+            presentation_only(&mut item)
+            row([item]).justify(align.justify()).padding(4.0)
+        } else {
+            text<M>(visible).padding(4.0)
+        }
+        label.named("{title}: {visible}").semantic(Semantic.Cell(selected))
+    }
+
+    priv fn cell<M>(
+        &self,
+        source: usize,
+        column: usize,
+        route: &Shared<Fn(TableEvent): M>,
+        render: &Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
+        range_selected: Option<bool>,
+    ): Element<M> {
+        let title = self.columns[column].title.as_str()
         let id = self.ids.slots[source]
         let events = (*route).clone()
         if let Option.Some(draft) = self.draft {
-            if draft.row == id && draft.column == column {
+            if draft.row == id && draft.column == column && draft.session != usize.MAX {
                 let edit = (*route).clone()
                 let session = draft.session
                 let mut item = text_input<M>(draft.text.as_str())
@@ -779,17 +1997,27 @@ DataTable {
             }
         }
         let previous = self.selection()
-        let selected = previous == Option.Some((id, column))
-        let label = text<M>(value).padding(4.0)
-        let mut item = label
-            .named("{title}: {value}")
-            .semantic(Semantic.Cell(selected))
-            .on_press(send(route, TableEvent.Select(id, column)))
+        let head = previous == Option.Some((id, column))
+        let selected = range_selected.unwrap_or(head)
+        let mut item = self.cell_label(source, column, render, selected)
         // Keep the passive row's public key, but never reuse an actionable
         // node's native ID after deleting and reinserting that key.
         item.key_name = format("cell:{id}:{column}")
+        if self.editing_suspended() {
+            // Keep the matching values readable while a hidden draft is
+            // suspended, without presenting an action we cannot honor.
+            if range_selected == Option.Some(true) {
+                item = item.styled(self.selection_style)
+            }
+            presentation_only(&mut item)
+            return item
+        }
+        item = item.on_press(send(route, TableEvent.Select(id, column)))
         if selected {
-            item = item.styled(self.selection_style).autofocus()
+            item = item.styled(self.selection_style)
+        }
+        if head {
+            item = item.autofocus()
         }
         item.on_event(|input: Input|: Option<M> {
             match input {
@@ -812,8 +2040,10 @@ DataTable {
         route: &Shared<Fn(TableEvent): M>,
         check_column: bool,
         leading: Option<Element<M>>,
+        render: &Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
+        range: Option<TableRangeBounds>,
     ): Element<M> {
-        let source = self.order[index]
+        let source = self.display_source(index)
         let h = self.viewport.row_height(index)
         let extra: usize = if check_column { 1 } else { 0 }
         let mut cells = List<Element<M>>.with_capacity(self.columns.len() + extra)
@@ -832,8 +2062,22 @@ DataTable {
             cells.push(item)
             x = CHECK_COLUMN_WIDTH
         }
+        // The endpoints were resolved once, before this viewport was
+        // built. Membership adds no row lookups or selection allocation.
+        // An empty interval is a nonmember row, unlike None (stock mode).
+        let row_columns = match range {
+            Option.Some(bounds) if index >= bounds.top && index < bounds.row_end => Option.Some(
+                (bounds.left, bounds.column_end),
+            ),
+            Option.Some(_) => Option.Some((0, 0)),
+            Option.None => Option.None,
+        }
         for column in 0..self.columns.len() {
-            let cell = self.cell(source, column, route)
+            let selected = match row_columns {
+                Option.Some((left, end)) => Option.Some(column >= left && column < end),
+                Option.None => Option.None,
+            }
+            let cell = self.cell(source, column, route, render, selected)
             let width = self.columns[column].width
             cells.push(cell.width(width).height(h).at(x, 0.0))
             x += width
@@ -851,13 +2095,182 @@ DataTable {
     /// assert_eq(view.children.len(), 2)
     /// ```
     fn view<M>(&self, wrap: Fn(TableEvent): M): Element<M> {
+        self.table_view(wrap, Option.None, Option.None)
+    }
+
+    /// Present only the requested configured column indices in a passive
+    /// table. The indices must be nonempty, in bounds, and strictly increasing.
+    /// Unlisted columns take no width and have no cells or header in the view.
+    /// The remaining cells keep their configured widths, formatting and indices.
+    ///
+    /// This shows committed values even during an edit. It emits only
+    /// `TableEvent.Scroll`; headers and cells do not sort, resize, select,
+    /// edit, take focus or expose actions. Model selection, drafts, and the
+    /// configured coordinates of ranges and exports are unchanged. This is a
+    /// presentation choice, not a way to redact data from the table model.
+    /// Pass a viewport width to allow the header and body to pan together.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableEvent, TableRow}
+    /// let columns = List<TableColumn>.from([TableColumn.new("Name", 120.0), TableColumn.new("Bin", 80.0)])
+    /// let mut table = DataTable.new(columns, 112.0)
+    /// assert(table.push(TableRow.new("radish", ["Radish", "A3"])))
+    /// let shown = [0 as usize]
+    /// let view = table.view_read_only_columns(shown[0..1], |event: TableEvent| event).unwrap()
+    /// assert_eq(view.preferred_width, 120.0)
+    /// ```
+    fn view_read_only_columns<M>(
+        &self,
+        columns: [usize],
+        wrap: Fn(TableEvent): M,
+        viewport_width: Option<f64> = Option.None,
+    ): Option<Element<M>> {
+        if columns.is_empty() {
+            return Option.None
+        }
+        let mut next: usize = 0
+        for column in columns {
+            if column < next || column >= self.columns.len() {
+                return Option.None
+            }
+            next = column + 1
+        }
+        let mut labels = List<Element<M>>.with_capacity(columns.len())
+        let mut width = 0.0
+        for column in columns {
+            let span = self.columns[column].width
+            let mut label = self
+                .heading_label<M>(column)
+                .key("read-only-heading:{column}")
+                .width(span)
+                .height(self.header)
+                .at(width, 0.0)
+            presentation_only(&mut label)
+            labels.push(label)
+            width += span
+        }
+        let header = Element<M>
+            .group(Kind.Row, labels)
+            .semantic(Semantic.Row)
+            .width(width)
+            .height(self.header)
+            .shrink(0.0)
+            .key("read-only-table-header")
+        let body = self.viewport
+            .view(
+                width,
+                |index: usize| self.read_only_row<M>(index, columns),
+                |dy| wrap(TableEvent.Scroll(dy)),
+            )
+            .key("read-only-table-body")
+        Option.Some(self.constrained_table(self.table_surface(header, body, width), viewport_width))
+    }
+
+    priv fn read_only_row<M>(&self, index: usize, columns: [usize]): Element<M> {
+        let source = self.display_source(index)
+        let id = self.ids.slots[source]
+        let height = self.viewport.row_height(index)
+        let mut cells = List<Element<M>>.with_capacity(columns.len())
+        let mut x = 0.0
+        for column in columns {
+            let width = self.columns[column].width
+            let mut cell = self
+                .cell_label<M>(source, column, &Option.None, false)
+                .key("read-only-cell:{id}:{column}")
+                .width(width)
+                .height(height)
+                .at(x, 0.0)
+            presentation_only(&mut cell)
+            cells.push(cell)
+            x += width
+        }
+        Element<M>.group(Kind.Row, cells).semantic(Semantic.Row).key(self.rows[source].key.as_str())
+    }
+
+    /// Present an app-owned rectangle on the mounted data cells. A valid
+    /// range controls selected styling and metadata; the stock head still
+    /// owns normal focus and editing. Invalid endpoints fall back to the
+    /// stock single-cell view. The optional viewport width pans as in view_in.
+    ///
+    /// This view is presentation only. Keep the rectangle in your model;
+    /// opt in to keyboard extension with update_with_range. The view
+    /// neither acts on the clipboard nor replaces the current draft editor.
+    fn view_with_range<M>(
+        &self,
+        range: TableRange,
+        wrap: Fn(TableEvent): M,
+        viewport_width: Option<f64> = Option.None,
+    ): Element<M> {
+        let projected = self.range_bounds(range).ok()
+        self.constrained_table(self.table_view(wrap, Option.None, projected), viewport_width)
+    }
+
+    /// Present an app-owned range with caller-rendered cell contents.
+    /// The renderer receives the presented selection flag. Its visual
+    /// contents remain passive; the table still owns focus and editing.
+    fn view_with_range_and_cells<M>(
+        &self,
+        range: TableRange,
+        wrap: Fn(TableEvent): M,
+        render: Fn(&TableRow, usize, usize, bool): Element<M>,
+        viewport_width: Option<f64> = Option.None,
+    ): Element<M> {
+        let projected = self.range_bounds(range).ok()
+        self.constrained_table(self.table_view(wrap, Option.Some(render), projected), viewport_width)
+    }
+
+    /// Constrain a wide table to a horizontal viewport. The header and
+    /// body pan together; the body still virtualizes and scrolls vertically.
+    /// Use a stable key on the returned viewport to preserve its scroll offset.
+    fn view_in<M>(&self, width: f64, wrap: Fn(TableEvent): M): Element<M> {
+        self.constrained_table(self.view(wrap), Option.Some(width))
+    }
+
+    priv fn constrained_table<M>(&self, table: Element<M>, viewport_width: Option<f64>): Element<M> {
+        let width = viewport_width orelse return table
+        let preferred = table.preferred_width
+        let visible = if width.is_finite() { width.max(1.0) } else { preferred.max(1.0) }
+        let gutter = if preferred > visible { VIEWPORT_BAR_GUTTER } else { 0.0 }
+        scroll(table).width(visible).height(self.header + self.viewport.height() + gutter)
+    }
+
+    /// Draw eager visual contents for visible cells. The renderer receives the
+    /// record, immutable source ID, data column index and selection flag.
+    /// The table owns interaction; presentation children cannot take focus,
+    /// pointer input, or shortcuts. Edit mode always uses the stock raw-text editor.
+    ///
+    /// ```
+    /// use radish.{DataTable, TableColumn, TableEvent, TableRow, text}
+    /// let table = DataTable.new(List<TableColumn>.from([TableColumn.new("Status", 110.0)]), 120.0)
+    /// let view = table.view_with_cell_renderer(|event: TableEvent| event,
+    ///     |row: &TableRow, _id: usize, column: usize, selected: bool| {
+    ///         text<TableEvent>(row.cells[column].as_str())
+    ///     })
+    /// assert_eq(view.children.len(), 2)
+    /// ```
+    fn view_with_cell_renderer<M>(
+        &self,
+        wrap: Fn(TableEvent): M,
+        render: Fn(&TableRow, usize, usize, bool): Element<M>,
+    ): Element<M> {
+        self.table_view(wrap, Option.Some(render), Option.None)
+    }
+
+    priv fn table_view<M>(
+        &self,
+        wrap: Fn(TableEvent): M,
+        render: Option<Fn(&TableRow, usize, usize, bool): Element<M>>,
+        range: Option<TableRangeBounds>,
+    ): Element<M> {
         let route = Shared.new(wrap)
         let header = self.headings(&route)
         let width = header.preferred_width
         let wheel = route.clone()
-        let body = self.viewport.view(width, |index: usize| self.build_row(index, &route, false, Option.None), |dy| {
-            send(&wheel, TableEvent.Scroll(dy))
-        })
+        let body = self.viewport.view(
+            width,
+            |index: usize| self.build_row(index, &route, false, Option.None, &render, range),
+            |dy| { send(&wheel, TableEvent.Scroll(dy)) },
+        )
         self.table_surface(header, body, width)
     }
 
@@ -867,8 +2280,9 @@ DataTable {
     /// is visible. Neither the borrowed set nor its keys are retained in the
     /// view. Choose a short heading for the fixed-width column (it is a label, not Select All).
     ///
-    /// On a toggle, use row_by_source_id to check that its source ID is
-    /// still live. Scrub membership on deletion. If replacing the whole
+    /// On a toggle, use row_is_visible to reject IDs retired or hidden
+    /// before a queued action arrives. Keep membership when filtering;
+    /// scrub it on deletion. If replacing the whole
     /// table instance, drop its matching membership and queued events.
     fn view_with_row_checks<M>(
         &self,
@@ -877,6 +2291,36 @@ DataTable {
         wrap: Fn(TableEvent): M,
         toggle: Fn(TableCheckEvent): M,
         heading: str = "Mark",
+    ): Element<M> {
+        self.row_checks_view(checked, name, wrap, toggle, heading, Option.None)
+    }
+
+    /// Present an app-owned data-cell rectangle next to independent row
+    /// checks. The leading check column is not part of the range, and
+    /// check activation and passive overscan follow view_with_row_checks.
+    fn view_with_range_and_row_checks<M>(
+        &self,
+        range: TableRange,
+        checked: &Set<usize>,
+        name: Fn(&TableRow): String,
+        wrap: Fn(TableEvent): M,
+        toggle: Fn(TableCheckEvent): M,
+        heading: str = "Mark",
+        viewport_width: Option<f64> = Option.None,
+    ): Element<M> {
+        let projected = self.range_bounds(range).ok()
+        let table = self.row_checks_view(checked, name, wrap, toggle, heading, projected)
+        self.constrained_table(table, viewport_width)
+    }
+
+    priv fn row_checks_view<M>(
+        &self,
+        checked: &Set<usize>,
+        name: Fn(&TableRow): String,
+        wrap: Fn(TableEvent): M,
+        toggle: Fn(TableCheckEvent): M,
+        heading: str,
+        range: Option<TableRangeBounds>,
     ): Element<M> {
         let route = Shared.new(wrap)
         let header = self.headings(&route, Option.Some(heading))
@@ -889,7 +2333,7 @@ DataTable {
             |index: usize| {
                 let center = self.viewport.top(index) + self.viewport.row_height(index) * 0.5
                 let action = if center >= offset && center < bottom {
-                    let source = self.order[index]
+                    let source = self.display_source(index)
                     let id = self.ids.slots[source]
                     let label = name(&self.rows[source])
                     let check = checkbox("", checked.contains(&id))
@@ -902,7 +2346,7 @@ DataTable {
                     // must not expose an invisible checkbox to Tab or AT.
                     Option.None
                 }
-                self.build_row(index, &route, true, action)
+                self.build_row(index, &route, true, action, &Option.None, range)
             },
             |dy| { send(&wheel, TableEvent.Scroll(dy)) },
         )

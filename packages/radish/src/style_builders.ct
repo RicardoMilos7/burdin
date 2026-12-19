@@ -1,0 +1,73 @@
+//! Fluent overrides for the existing style fields, without new retained state.
+priv use render_style.Style
+
+priv fn fade_color(rgba: u32, opacity: f64): u32 {
+    let alpha = (((rgba & 255) as f64) * opacity).round() as u32
+    (rgba & 0xffffff00) | alpha
+}
+
+Style {
+    /// Set glyph size in logical pixels. Zero, negative and non-finite sizes
+    /// leave the font size inherited. The public field remains available.
+    ///
+    /// ```
+    /// # use radish.Style
+    /// let title = Style.new().foreground(0x17223aff).font_size(24.0)
+    /// assert_eq(title.font_size, 24.0)
+    /// ```
+    fn font_size(self, size: f64): Style {
+        let mut out = self
+        out.font_size = if size.is_finite() && size > 0.0 { size } else { 0.0 }
+        out
+    }
+
+    /// Override the color used for a hovered control or selection outline.
+    fn hovered(self, rgba: u32): Style {
+        let mut out = self
+        out.hover = Option.Some(rgba)
+        out
+    }
+
+    /// Override the color used while a control is pressed.
+    fn pressed(self, rgba: u32): Style {
+        let mut out = self
+        out.active = Option.Some(rgba)
+        out
+    }
+
+    /// Override a control's keyboard-focus outline color.
+    fn focus_ring(self, rgba: u32): Style {
+        let mut out = self
+        out.focus = Option.Some(rgba)
+        out
+    }
+
+    /// Override the fill for a disabled control, without disabling it.
+    fn disabled_fill(self, rgba: u32): Style {
+        let mut out = self
+        out.disabled = Option.Some(rgba)
+        out
+    }
+
+    /// Multiply the alpha of explicit color overrides by a factor in 0..1.
+    /// Apply after setting colors. Unset theme tokens, descendants and input
+    /// are unchanged: this is not subtree opacity or a visibility toggle.
+    /// A non-finite factor leaves the overrides unchanged.
+    fn fade_overrides(self, opacity: f64): Style {
+        if !opacity.is_finite() {
+            return self
+        }
+        let factor = opacity.clamp(0.0, 1.0)
+        if factor == 1.0 {
+            return self
+        }
+        let mut out = self
+        out.fill = out.fill.map(|rgba| fade_color(rgba, factor))
+        out.ink = out.ink.map(|rgba| fade_color(rgba, factor))
+        out.hover = out.hover.map(|rgba| fade_color(rgba, factor))
+        out.active = out.active.map(|rgba| fade_color(rgba, factor))
+        out.focus = out.focus.map(|rgba| fade_color(rgba, factor))
+        out.disabled = out.disabled.map(|rgba| fade_color(rgba, factor))
+        out
+    }
+}

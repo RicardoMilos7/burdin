@@ -1,6 +1,21 @@
 //! Input values are independent of any desktop, device or native event loop.
+priv use desktop_keys.{desktop_key_label, normalize_key, typing_key}
+priv use editor_submit.{SubmitPolicy, replace_event}
+priv use scrollbar.{Axis, Bar}
+priv use slider_range.SLIDER_THUMB_RADIUS
 
 /// Logical keys shared by the headless driver and the platform adapter.
+/// A top-row digit and its numeric keypad counterpart retain distinct
+/// identities for shortcuts. Use `label` for a locale-independent caption.
+///
+/// ```
+/// use radish.Key
+/// let digit = Key.Letter('1')
+/// let keypad = Key.Keypad1
+/// assert(digit != keypad)
+/// assert_eq(digit.label().as_str(), "1")
+/// assert_eq(keypad.label().as_str(), "Num 1")
+/// ```
 enum Key : Copy, Clone, Eq, Debug {
     Tab,
     Enter,
@@ -18,9 +33,77 @@ enum Key : Copy, Clone, Eq, Debug {
     PageDown,
     Letter(char),
     Other,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    F13,
+    F14,
+    F15,
+    F16,
+    F17,
+    F18,
+    F19,
+    F20,
+    F21,
+    F22,
+    F23,
+    F24,
+    Insert,
+    PrintScreen,
+    CapsLock,
+    NumLock,
+    ScrollLock,
+    Pause,
+    ContextMenu,
+    Keypad0,
+    Keypad1,
+    Keypad2,
+    Keypad3,
+    Keypad4,
+    Keypad5,
+    Keypad6,
+    Keypad7,
+    Keypad8,
+    Keypad9,
+    KeypadEnter,
+    KeypadAdd,
+    KeypadSubtract,
+    KeypadMultiply,
+    KeypadDivide,
+    KeypadDecimal,
+    KeypadComma,
+    KeypadEqual,
+    KeypadClear,
 }
 
-/// Modifier state at the time of a key event.
+Key {
+    /// A locale-independent desktop caption such as F5, Esc or Num 1.
+    fn label(&self): String {
+        desktop_key_label(*self)
+    }
+}
+
+/// Modifier state at the time of a key event. A widget shortcut matches
+/// the specified chord, not just the key. `ctrl` and `meta` are distinct.
+///
+/// ```
+/// use radish.{Input, Key, Modifiers, Tree, button}
+/// let mut control = Modifiers.none()
+/// control.ctrl = true
+/// let mut tree = Tree<i32>.new(180.0, 60.0)
+/// tree.rebuild(button("Refresh").on_press(1).shortcut(Key.F6, control))
+/// assert(tree.dispatch(Input.KeyDown(Key.F6, Modifiers.none())).is_none())
+/// assert_eq(tree.dispatch(Input.KeyDown(Key.F6, control)), Option.Some(1))
+/// ```
 struct Modifiers : Copy, Clone, Eq, Debug {
     shift: bool,
     ctrl: bool,
@@ -35,8 +118,26 @@ Modifiers {
     }
 }
 
-/// Positions and scroll deltas are in logical pixels; text is committed separately
-/// from physical key presses and transient composition.
+/// Logical input shared by native windows and the headless driver. Pointer
+/// positions and scroll deltas use logical pixels. `Preedit` is transient
+/// composition; `Text` delivers committed text separately from key presses.
+///
+/// ```
+/// use radish.{App, Driver, Element, Input, text_input}
+/// struct Draft { name: String }
+/// Draft : App<String> {
+///     fn view(&self): Element<String> {
+///         text_input<String>(self.name.as_str(), "Name").key("name").on_input(|value| value)
+///     }
+///     fn update(&mut self, name: String) { self.name = name }
+/// }
+/// let mut driver = Driver<Draft, String>.new(Draft { name: String.new() }, 160.0, 60.0)
+/// assert(driver.focus("name"))
+/// let _ = driver.input(Input.Preedit("e".to_string()))
+/// assert(driver.program.model.name.is_empty())
+/// let _ = driver.input(Input.Text("é".to_string()))
+/// assert_eq(driver.program.model.name.as_str(), "é")
+/// ```
 enum Input : Clone, Debug {
     Move(f64, f64),
     Down(f64, f64),
@@ -53,19 +154,103 @@ enum Input : Clone, Debug {
     DoubleClick(f64, f64),
     ContextMenu(f64, f64),
     Activate,
+    /// A targeted assistive-technology request from WidgetInfo, in model units.
+    /// It is delivered only by access_action, not broadcast through dispatch.
+    SetNumber(f64),
 }
 
-priv use tree.Element
+priv use tree.{Element, Rect}
+
+Input {
+    /// Convert window pointer positions to an element's local logical space.
+    /// Scroll deltas and non-pointer signals are unchanged; capture may yield
+    /// positions outside the local rectangle. Bounds already include layout,
+    /// scrolling and DPI snapping, so do not divide by the device scale again.
+    ///
+    /// ```
+    /// # use radish.{Input, Rect}
+    /// let input = Input.Down(15.0, 27.0).local_to(Rect.new(10.0, 20.0, 50.0, 40.0))
+    /// if let Input.Down(x, y) = input {
+    ///     assert_eq((x, y), (5.0, 7.0))
+    /// } else { panic("expected pointer input") }
+    /// ```
+    fn local_to(self, bounds: Rect): Input {
+        match self {
+            Input.Move(x, y) => Input.Move(x - bounds.x, y - bounds.y),
+            Input.Down(x, y) => Input.Down(x - bounds.x, y - bounds.y),
+            Input.Up(x, y) => Input.Up(x - bounds.x, y - bounds.y),
+            Input.Scroll(x, y, dx, dy) => Input.Scroll(x - bounds.x, y - bounds.y, dx, dy),
+            Input.Drag(x, y) => Input.Drag(x - bounds.x, y - bounds.y),
+            Input.DoubleClick(x, y) => Input.DoubleClick(x - bounds.x, y - bounds.y),
+            Input.ContextMenu(x, y) => Input.ContextMenu(x - bounds.x, y - bounds.y),
+            other => other,
+        }
+    }
+}
+
+// Preserve the one-argument legacy callback without allocating an adapter
+// for every on_event. Local and internal bounds-aware callbacks opt in here.
+enum EventHandler<M> {
+    Window(Fn(Input): Option<M>),
+    Local(Fn(Input, Rect): Option<M>),
+    Bounds(Fn(Input, Rect): Option<M>),
+    Submit(Shared<SubmitPolicy<M>>),
+}
+
+EventHandler<M> {
+    fn invoke(&self, input: Input, bounds: Rect): Option<M> {
+        match *self {
+            EventHandler.Window(callback) => callback(input),
+            EventHandler.Local(callback) => callback(
+                input.local_to(bounds),
+                Rect.new(0.0, 0.0, bounds.width, bounds.height),
+            ),
+            EventHandler.Bounds(callback) => callback(input, bounds),
+            EventHandler.Submit(policy) => match policy.get().previous.clone() {
+                Option.Some(callback) => callback.get()(input, bounds),
+                Option.None => Option.None,
+            }
+        }
+    }
+}
 
 Element<M> {
     /// Handle low-level input. Return None to allow the normal widget action and bubbling.
     fn on_event(self, handler: Fn(Input): Option<M>): Element<M> {
         let mut out = self
-        out.event_handler = Option.Some(handler)
+        out.event_handler = Option.Some(replace_event(out.event_handler.take(), EventHandler.Window(handler)))
         out
     }
 
-    /// Convert a slider's normalized value to an application message.
+    /// Handle input in the same local logical coordinates used for custom paint.
+    /// The second argument is the current zero-origin allocation rectangle.
+    /// None bubbles the original window event, not an already-translated copy.
+    /// This replaces any previous on_event/on_local_event callback.
+    ///
+    /// ```
+    /// # use radish.{DisplayList, Input, Rect, Tree, canvas, column}
+    /// let mut tree = Tree<(f64, f64)>.new(120.0, 60.0)
+    /// let plot = canvas<(f64, f64)>(100.0, 40.0, |_frame: &mut DisplayList, _area: Rect| {})
+    ///     .key("plot")
+    ///     .on_local_event(|input, area| {
+    ///         assert_eq((area.x, area.y, area.width, area.height), (0.0, 0.0, 100.0, 40.0))
+    ///         if let Input.Down(x, y) = input {
+    ///             return Option.Some((x, y))
+    ///         }
+    ///         Option.None
+    ///     })
+    /// tree.rebuild(column([plot]).padding(10.0))
+    /// let bounds = tree.nodes[tree.find_key("plot").unwrap()].bounds
+    /// assert_eq(tree.dispatch(Input.Down(bounds.x + 3.0, bounds.y + 4.0)), Option.Some((3.0, 4.0)))
+    /// ```
+    fn on_local_event(self, handler: Fn(Input, Rect): Option<M>): Element<M> {
+        let mut out = self
+        out.event_handler = Option.Some(replace_event(out.event_handler.take(), EventHandler.Local(handler)))
+        out
+    }
+
+    /// Convert a slider value to an application message. SliderRange emits
+    /// model units; the original slider and split emit a normalized fraction.
     fn on_change(self, handler: Fn(f64): M): Element<M> {
         let mut out = self
         out.value_handler = Option.Some(handler)
@@ -82,7 +267,7 @@ Element<M> {
     /// Activate this widget with a key chord, subject to disabled state and modal scope.
     fn shortcut(self, key: Key, mods: Modifiers): Element<M> {
         let mut out = self
-        out.accelerator = Option.Some((key, mods))
+        out.accelerator = Option.Some((normalize_key(key), mods))
         out
     }
 
@@ -95,7 +280,7 @@ Element<M> {
 }
 
 priv use retained.Tree
-priv use tree.{Kind, Rect, Semantic}
+priv use tree.{Kind, Semantic}
 
 // Keep preferred alignment if the shaped caret fits. Otherwise reveal it
 // with the smallest pan that also fills the opening with the oversized field.
@@ -125,6 +310,8 @@ struct Pointer : Copy, Clone, Debug {
     last_y: f64,
     last_ms: u64,
     double_ms: u64,
+    bar_hover: Option<(usize, Axis)>,
+    bar_grab: Option<(usize, Axis, f64)>,
 }
 
 Pointer {
@@ -140,6 +327,8 @@ Pointer {
             last_y: 0.0,
             last_ms: 0,
             double_ms: 400,
+            bar_hover: Option.None,
+            bar_grab: Option.None,
         }
     }
 
@@ -223,6 +412,7 @@ Tree<M> {
             self.dirty = true
         }
         self.focus_id = 0
+        self.tooltip_hint(Option.None)
     }
 
     priv fn reveal_in(&mut self, parent: usize, index: usize) {
@@ -343,6 +533,12 @@ Tree<M> {
     /// ```
     fn focus(&mut self, id: usize): bool {
         if id == 0 {
+            if !self.nodes.is_empty() {
+                let modal = self.modal()
+                if let Option.Some(message) = self.retire_transient(modal) {
+                    self.queued.push(message)
+                }
+            }
             self.blur_focus()
             return true
         }
@@ -350,11 +546,21 @@ Tree<M> {
             Option.Some(i) => i,
             Option.None => return false,
         }
+        if !self.nodes[index].element.focusable || !self.enabled_at(index) {
+            return false
+        }
+        let active = self.modal()
+        if (index < active || index >= self.nodes[active].end) && self.transient_panel(active) {
+            let outer = self.outer_panel_scope(active)
+            if index < outer || index >= self.nodes[outer].end {
+                return false
+            }
+            if let Option.Some(message) = self.retire_transient(active) {
+                self.queued.push(message)
+            }
+        }
         let modal = self.modal()
-        if index < modal
-            || index >= self.nodes[modal].end
-            || !self.nodes[index].element.focusable
-            || !self.enabled_at(index) {
+        if index < modal || index >= self.nodes[modal].end {
             return false
         }
         if self.focus_id != id {
@@ -362,11 +568,19 @@ Tree<M> {
             self.focus_id = id
             self.nodes[index].focused = true
             let system = self.system_fonts
-            self.nodes[index].configure_editor(system)
+            let startup = self.startup_font.clone()
+            self.nodes[index].configure_editor(system, &startup)
             self.dirty = true
             let mut parent = self.nodes[index].parent
             loop {
                 if self.nodes[parent].element.popover.is_some() {
+                    // A portalled menu owns its own scroll viewport. Reveal
+                    // the row without ever scrolling the covered application.
+                    if self.nodes[parent].modal_menu()
+                        && parent == self.modal_index
+                        && self.nodes[parent].scroll_surface() {
+                        self.reveal_in(parent, index)
+                    }
                     break
                 }
                 if self.nodes[parent].scroll_surface() {
@@ -393,6 +607,9 @@ Tree<M> {
             } else {
                 self.reveal_hidden_focus(index, id)
             }
+        }
+        if self.focus_id == id {
+            self.tooltip_hint(Option.Some(index))
         }
         true
     }
@@ -465,12 +682,68 @@ Tree<M> {
     }
 
     priv fn release(&mut self) {
+        if self.pointer.bar_grab.is_some() {
+            self.pointer.bar_grab = Option.None
+            self.dirty = true
+        }
         if let Option.Some(i) = self.index_of(self.capture_id) {
             self.nodes[i].pressed = false
             self.dirty = true
         }
         self.capture_id = 0
         self.pointer.dragging = false
+    }
+
+    priv fn set_bar_hover(&mut self, hit: Option<(usize, Axis)>) {
+        if self.pointer.bar_hover != hit {
+            self.pointer.bar_hover = hit
+            self.dirty = true
+        }
+    }
+
+    priv fn hover_bar(&mut self, x: f64, y: f64): Option<(usize, Bar)> {
+        let mut hit: Option<(usize, Bar)> = Option.None
+        if let Option.Some(i) = self.pointer_index(x, y) {
+            let modal = self.modal()
+            let mut at = i
+            // Ancestor bars are painted after descendants. Never cross an
+            // active modal or cross from a separately painted portal to its anchor.
+            loop {
+                if self.nodes[at].clip.contains(x, y) && self.enabled_at(at) {
+                    for axis in [Axis.Horizontal, Axis.Vertical] {
+                        if let Option.Some(bar) = self.nodes[at].scrollbar(axis) {
+                            if bar.track.contains(x, y) {
+                                hit = Option.Some((at, bar))
+                            }
+                        }
+                    }
+                }
+                if at == modal || at == 0 || self.nodes[at].element.popover.is_some() {
+                    break
+                }
+                at = self.nodes[at].parent
+            }
+        }
+        if let Option.Some((i, bar)) = hit {
+            let id = self.nodes[i].id
+            self.set_bar_hover(Option.Some((id, bar.axis)))
+            self.hover(Option.None)
+            self.tooltip_hint(Option.None)
+        } else {
+            self.set_bar_hover(Option.None)
+        }
+        hit
+    }
+
+    priv fn move_bar(&mut self, i: usize, bar: Bar, x: f64, y: f64, fraction: f64) {
+        let target = bar.target(x, y, fraction)
+        if bar.axis == Axis.Horizontal {
+            let dx = target - self.nodes[i].scroll_x
+            let _ = self.scroll_by(i, dx, 0.0)
+        } else {
+            let dy = target - self.nodes[i].scroll_y
+            let _ = self.scroll_by(i, 0.0, dy)
+        }
     }
 
     priv fn hover(&mut self, target: Option<usize>) {
@@ -488,7 +761,6 @@ Tree<M> {
             }
         }
         self.hover_id = id
-        self.hover_since = self.now_ms
         if let Option.Some(i) = target {
             self.nodes[i].hovered = true
             if let Option.Some(message) = self.route(i, &Input.Enter) {
@@ -498,11 +770,41 @@ Tree<M> {
         self.dirty = true
     }
 
+    // A hint target is not an interactive hover. Disabled controls may
+    // explain themselves without receiving Enter/Leave, Move or activation.
+    priv fn tooltip_hint(&mut self, target: Option<usize>) {
+        let id = match target {
+            Option.Some(i) => self.nodes[i].id,
+            Option.None => 0,
+        }
+        if self.tooltip_id != id {
+            let before = self.hinted_node().is_some()
+            self.tooltip_id = id
+            self.hover_since = self.now_ms
+            // A disabled, unhinted control remains a complete visual no-op.
+            // Only a real hint transition needs a paint/deadline update.
+            if before || self.hinted_node().is_some() {
+                self.dirty = true
+            }
+        }
+    }
+
+    priv fn hover_at(&mut self, x: f64, y: f64): Option<usize> {
+        let target = self.pointer_index(x, y)
+        self.tooltip_hint(target)
+        let hit = match target {
+            Option.Some(i) => if self.enabled_at(i) { Option.Some(i) } else { Option.None }
+            Option.None => Option.None,
+        }
+        self.hover(hit)
+        hit
+    }
+
     priv fn route(&self, target: usize, input: &Input): Option<M> {
         let mut i = target
         loop {
             if let Option.Some(callback) = self.nodes[i].element.event_handler {
-                let result = callback((*input).clone())
+                let result = callback.invoke((*input).clone(), self.nodes[i].bounds)
                 if result.is_some() {
                     return result
                 }
@@ -522,10 +824,43 @@ Tree<M> {
         Option.None
     }
 
+    // Use model units throughout the new path. A stale capture, disabled
+    // ancestor or covered control must not issue an adjustment.
+    priv fn change_slider_number(&self, index: usize, candidate: f64): Option<M> {
+        let el = &self.nodes[index].element
+        let range = el.slider_range() orelse return Option.None
+        let modal = self.modal()
+        if !candidate.is_finite() || index < modal || index >= self.nodes[modal].end || !self.enabled_at(index) {
+            return Option.None
+        }
+        let next = range.snap(candidate)
+        if next == range.snap(el.value) {
+            return Option.None
+        }
+        if let Option.Some(handler) = el.value_handler {
+            return Option.Some(handler(next))
+        }
+        Option.None
+    }
+
     priv fn slide(&self, index: usize, x: f64, y: f64): Option<M> {
         let bounds = self.nodes[index].bounds
         let element = &self.nodes[index].element
         let pad = element.inset
+        if let Option.Some(range) = element.slider_range() {
+            // Use the same centerline endpoints as paint, not the edge of
+            // the thumb. Captured drags beyond the track reach either bound.
+            let inset = pad + SLIDER_THUMB_RADIUS
+            let width = bounds.width - 2.0 * inset
+            if width <= 0.0 || !x.is_finite() {
+                return Option.None
+            }
+            let mut position = ((x - bounds.x - inset) / width).clamp(0.0, 1.0)
+            if element.rtl {
+                position = 1.0 - position
+            }
+            return self.change_slider_number(index, range.at_fraction(position))
+        }
         let half_gap = if element.kind == Kind.Split { element.gap / 2.0 } else { 0.0 }
         let inset = pad + half_gap
         let mut value = (x - bounds.x - inset) / (bounds.width - 2.0 * inset).max(1.0)
@@ -539,8 +874,23 @@ Tree<M> {
     }
 
     priv fn handle_move(&mut self, x: f64, y: f64, event: &Input): Option<M> {
-        let hit = self.hit_test(x, y)
-        self.hover(hit)
+        if let Option.Some((id, axis, fraction)) = self.pointer.bar_grab {
+            if let Option.Some(i) = self.index_of(id) {
+                let modal = self.modal()
+                if i >= modal && i < self.nodes[modal].end && self.enabled_at(i) {
+                    if let Option.Some(bar) = self.nodes[i].scrollbar(axis) {
+                        self.move_bar(i, bar, x, y, fraction)
+                        return Option.None
+                    }
+                }
+            }
+            self.release()
+            return Option.None
+        }
+        if self.capture_id == 0 && self.hover_bar(x, y).is_some() {
+            return Option.None
+        }
+        let hit = self.hover_at(x, y)
         if let Option.Some(i) = self.index_of(self.capture_id) {
             if self.pointer.beyond(x, y, self.pointer.down_x, self.pointer.down_y) {
                 self.pointer.dragging = true
@@ -564,9 +914,16 @@ Tree<M> {
     }
 
     priv fn handle_down(&mut self, x: f64, y: f64, event: &Input): Option<M> {
-        let hit = self.hit_test(x, y)
-        self.hover(hit)
         self.release()
+        if let Option.Some((i, bar)) = self.hover_bar(x, y) {
+            let fraction = if bar.thumb.contains(x, y) { bar.fraction(x, y) } else { 0.5 }
+            self.pointer.bar_grab = Option.Some((self.nodes[i].id, bar.axis, fraction))
+            self.pointer.last_id = 0
+            self.dirty = true
+            self.move_bar(i, bar, x, y, fraction)
+            return Option.None
+        }
+        let hit = self.hover_at(x, y)
         self.pointer.down_x = x
         self.pointer.down_y = y
         if let Option.Some(i) = hit {
@@ -602,10 +959,52 @@ Tree<M> {
         Option.None
     }
 
+    priv fn wheel_boundary(&self, index: usize): bool {
+        index == 0 || index == self.modal_index || self.nodes[index].element.stop
+    }
+
+    priv fn scroll_wheel_from(&mut self, index: usize, dx: f64, dy: f64): bool {
+        let mut current = index
+        loop {
+            if self.scroll_by(current, dx, dy) {
+                return true
+            }
+            // Try the modal itself before stopping. A dialog that fits
+            // must not scroll the covered application.
+            if self.wheel_boundary(current) {
+                return false
+            }
+            current = self.nodes[current].parent
+        }
+    }
+
+    priv fn wheel_above_disabled(&self, target: usize): Option<usize> {
+        // A locally enabled scroll view may still be disabled by an outer
+        // container. Find the first node above the entire disabled subtree
+        // in one walk, without crossing a modal or propagation boundary.
+        let mut current = target
+        let mut start = target
+        let mut blocked = false
+        loop {
+            let node = &self.nodes[current]
+            let boundary = self.wheel_boundary(current)
+            if !node.element.enabled || node.popover_hidden() {
+                if blocked || boundary {
+                    return Option.None
+                }
+                start = node.parent
+            }
+            if current == 0 {
+                return Option.Some(start)
+            }
+            blocked = blocked || boundary
+            current = node.parent
+        }
+    }
+
     priv fn handle_wheel(&mut self, x: f64, y: f64, dx: f64, dy: f64, event: &Input): Option<M> {
         let target = self.pointer_index(x, y) orelse return Option.None
-        let mut scrolled = false
-        if self.enabled_at(target) {
+        let scrolled = if self.enabled_at(target) {
             let message = self.route(target, event)
             if message.is_some() {
                 return message
@@ -620,42 +1019,38 @@ Tree<M> {
                     return Option.None
                 }
             }
-            let mut current = target
-            loop {
-                if self.scroll_by(current, dx, dy) {
-                    scrolled = true
-                    break
-                }
-                // Try the modal itself, then stop at the same boundary as route().
-                // A dialog or a menu that fits must not scroll the covered app.
-                if current == 0 || current == self.modal_index || self.nodes[current].element.stop {
-                    break
-                }
-                current = self.nodes[current].parent
-            }
+            self.scroll_wheel_from(target, dx, dy)
         } else {
             // A disabled command is not a hit target. It must not trap the
             // pointer over an otherwise scrollable drop-down.
             let menu = self.modal_index
-            if self.nodes[menu].modal_menu() && self.nodes[menu].clip.contains(x, y) {
-                scrolled = self.scroll_by(menu, dx, dy)
-            } else if target > menu && !self.nodes[target].element.stop {
+            let over_menu = self.nodes[menu].modal_menu() && self.nodes[menu].clip.contains(x, y)
+            if !over_menu && target > menu && !self.nodes[target].element.stop {
                 // A disabled option never receives the gesture. Start at its
                 // enabled, in-scope list, never at a covered list.
                 if let Semantic.ComboOption(_) = self.nodes[target].element.semantic_hint {
                     let owner = self.nodes[target].parent
                     if owner >= menu && self.nodes[owner].element.kind == Kind.ListView && self.enabled_at(owner) {
-                        return self.route(owner, event)
+                        let message = self.route(owner, event)
+                        if message.is_some() {
+                            return message
+                        }
                     }
                 }
+            }
+            if over_menu && self.scroll_by(menu, dx, dy) {
+                true
+            } else if let Option.Some(start) = self.wheel_above_disabled(target) {
+                self.scroll_wheel_from(start, dx, dy)
+            } else {
+                false
             }
         }
         // Query the newly arranged controls only for an actual wheel scroll.
         // A consumed wheel, focus reveal or accessibility scroll does not
         // move the pointer. Never invent hover when no pointer was tracked.
         if scrolled && self.hover_id != 0 {
-            let under_pointer = self.hit_test(x, y)
-            self.hover(under_pointer)
+            let _ = self.hover_at(x, y)
         }
         Option.None
     }
@@ -672,7 +1067,7 @@ Tree<M> where M: Clone {
             let mut i = index
             loop {
                 if let Option.Some(callback) = self.nodes[i].element.event_handler {
-                    let result = callback(Input.Activate)
+                    let result = callback.invoke(Input.Activate, self.nodes[i].bounds)
                     if result.is_some() {
                         return result
                     }
@@ -690,8 +1085,13 @@ Tree<M> where M: Clone {
     }
 
     priv fn handle_up(&mut self, x: f64, y: f64, event: &Input): Option<M> {
-        let hit = self.hit_test(x, y)
-        self.hover(hit)
+        if self.pointer.bar_grab.is_some() {
+            let _ = self.handle_move(x, y, event)
+            self.release()
+            let _ = self.hover_bar(x, y)
+            return Option.None
+        }
+        let hit = self.hover_at(x, y)
         let captured = self.index_of(self.capture_id)
         let dragged = self.pointer.dragging || self.pointer.beyond(x, y, self.pointer.down_x, self.pointer.down_y)
         self.release()
@@ -718,10 +1118,59 @@ Tree<M> where M: Clone {
                         return result
                     }
                 }
-                return self.activate(id)
+                return self.activate_control(id)
             }
         }
         Option.None
+    }
+
+    // Paging follows the focused branch rather than the pointer. One viewport
+    // consumes the key, or passes it to its parent once it reaches an edge.
+    priv fn page_scroll(&mut self, focused: usize, modal: usize, key: Key, mods: Modifiers): bool {
+        if mods.ctrl || mods.alt || mods.meta || focused < modal || focused >= self.nodes[modal].end {
+            return false
+        }
+        let direction: f64 = match key {
+            Key.PageUp | Key.Home => -1.0,
+            Key.PageDown | Key.End => 1.0,
+            _ => return false,
+        }
+        let edge = key == Key.Home || key == Key.End
+        let mut at = focused
+        loop {
+            let kind = self.nodes[at].element.kind
+            if kind == Kind.ListView || kind == Kind.TreeView || kind == Kind.Table {
+                return false
+            }
+            if kind == Kind.Scroll && self.enabled_at(at) {
+                let viewport = self.nodes[at].scroll_viewport()
+                let max_x = (self.nodes[at].content_width - viewport.width).max(0.0)
+                let max_y = (self.nodes[at].content_height - viewport.height).max(0.0)
+                let horizontal = mods.shift || max_y == 0.0
+                let distance = if horizontal {
+                    if edge {
+                        max_x
+                    } else {
+                        viewport.width * 0.8
+                    }
+                } else {
+                    if edge {
+                        max_y
+                    } else {
+                        viewport.height * 0.8
+                    }
+                }
+                let delta = direction * distance
+                let moved = if horizontal { self.scroll_by(at, delta, 0.0) } else { self.scroll_by(at, 0.0, delta) }
+                if moved {
+                    return true
+                }
+            }
+            if at == modal || at == 0 {
+                return false
+            }
+            at = self.nodes[at].parent
+        }
     }
 
     priv fn handle_key(&mut self, key: Key, mods: Modifiers, event: &Input): Option<M> {
@@ -730,14 +1179,36 @@ Tree<M> where M: Clone {
         }
         let modal = self.modal()
         let focused = self.index_of(self.focus_id)
+        let mut editor_key = false
+        let enter = key == Key.Enter || key == Key.KeypadEnter
         if let Option.Some(i) = focused {
             if !self.nodes[i].editing.is_empty() {
+                editor_key =
+                    !self.nodes[i].editing[0].readonly
+                    && self.enabled_at(i)
+                    && !mods.ctrl
+                    && !mods.alt
+                    && !mods.meta
+                    && typing_key(key)
                 // Commit/candidate keys belong to the platform IME, not an app shortcut or popup.
                 if !self.nodes[i].editing[0].preedit.is_empty() {
                     if key == Key.Escape {
                         return self.edit(i, event)
                     }
                     return Option.None
+                }
+                if enter
+                    && i >= modal
+                    && i < self.nodes[modal].end
+                    && self.enabled_at(i)
+                    && !self.nodes[i].editing[0].readonly {
+                    if let Option.Some(EventHandler.Submit(owner)) = self.nodes[i].element.event_handler {
+                        let policy = owner.get()
+                        if policy.modifiers == mods {
+                            let submit = policy.callback.get()
+                            return Option.Some(submit(self.nodes[i].editing[0].text.clone()))
+                        }
+                    }
                 }
                 if mods.ctrl || mods.meta {
                     if let Key.Letter(ch) = key {
@@ -749,43 +1220,110 @@ Tree<M> where M: Clone {
                 }
             }
         }
-        if key == Key.Escape && self.nodes[modal].element.dismiss_message.is_some() {
-            return self.dismiss_surface(modal, false)
+        if key == Key.Escape && self.editor_menu_scope(modal).is_some() {
+            let _ = self.close_editor_menu(true)
+            return Option.None
         }
-        for i in modal..self.nodes[modal].end {
-            if let Option.Some((target, required)) = self.nodes[i].element.accelerator {
-                if key == target && mods == required && self.enabled_at(i) {
-                    return self.activate(self.nodes[i].id)
+        if key == Key.Tab && !mods.ctrl && !mods.alt && !mods.meta && self.transient_panel(modal) {
+            let message = self.retire_transient(modal)
+            let _ = self.next_focus(mods.shift)
+            return message
+        }
+        let modal_escape = key == Key.Escape && self.nodes[modal].element.dismiss_message.is_some()
+        if modal_escape {
+            // An editor or nested control can cancel its own interaction
+            // before the default Escape closes this modal. IME handling
+            // above still has first priority.
+            if let Option.Some(i) = focused {
+                if i >= modal && i < self.nodes[modal].end && self.enabled_at(i) {
+                    let result = self.route(i, event)
+                    if result.is_some() {
+                        return result
+                    }
+                }
+            }
+            let dismissed = self.dismiss_surface(modal, false)
+            if dismissed.is_some() {
+                return dismissed
+            }
+        }
+        // Printable keys and Enter belong to the focused editable control,
+        // not sibling accelerators. Shift remains a text modifier; explicit
+        // Ctrl/Alt/Command app shortcuts keep their existing priority.
+        if !editor_key {
+            let chord = normalize_key(key)
+            for i in modal..self.nodes[modal].end {
+                if let Option.Some((target, required)) = self.nodes[i].element.accelerator {
+                    if chord == target && mods == required && self.enabled_at(i) {
+                        return self.activate(self.nodes[i].id)
+                    }
                 }
             }
         }
         if let Option.Some(i) = focused {
-            let result = self.route(i, event)
-            if result.is_some() {
-                return result
+            if !modal_escape {
+                let result = self.route(i, event)
+                if result.is_some() {
+                    return result
+                }
             }
             let kind = self.nodes[i].element.kind
-            if !self.nodes[i].editing.is_empty() && key != Key.Tab && !(key == Key.Enter && kind == Kind.Input) {
+            let menu_key =
+                !mods.ctrl
+                && !mods.alt
+                && !mods.meta
+                && ((key == Key.ContextMenu && !mods.shift) || (key == Key.F10 && mods.shift))
+            if menu_key {
+                let clip = self.nodes[i].clip
+                if self.open_editor_menu(i, clip.x, clip.y + clip.height) {
+                    return Option.None
+                }
+            }
+            if !self.nodes[i].editing.is_empty() && key != Key.Tab && !(enter && kind == Kind.Input) {
+                if key == Key.KeypadEnter {
+                    return self.edit(i, &Input.KeyDown(Key.Enter, mods))
+                }
                 return self.edit(i, event)
             }
-            if key == Key.Enter || key == Key.Space {
-                return self.activate(self.focus_id)
+            if enter || key == Key.Space {
+                let focus = self.focus_id
+                return self.activate_control(focus)
             }
             let previous = key == Key.Left || key == Key.Up
             let next = key == Key.Right || key == Key.Down
             if kind == Kind.Slider || kind == Kind.Split {
                 let value = self.nodes[i].element.value
+                let slider_range = self.nodes[i].element.slider_range()
+                if let Option.Some(range) = slider_range {
+                    if key == Key.Home {
+                        return self.change_slider_number(i, range.minimum_value())
+                    }
+                    if key == Key.End {
+                        return self.change_slider_number(i, range.maximum_value())
+                    }
+                    if previous || next {
+                        let reverse = self.nodes[i].element.rtl && (key == Key.Left || key == Key.Right)
+                        return self.change_slider_number(i, range.adjacent(value, next != reverse))
+                    }
+                }
                 if key == Key.Home {
                     return self.change_value(i, 0.0)
                 }
                 if key == Key.End {
                     return self.change_value(i, 1.0)
                 }
+                // Horizontal arrows describe physical movement. Mirroring
+                // reverses the value axis of a horizontal range, but never
+                // the Up/Down keys or a vertically stacked split.
+                let reverse =
+                    self.nodes[i].element.rtl
+                    && !(kind == Kind.Split && self.nodes[i].element.split_vertical)
+                    && (key == Key.Left || key == Key.Right)
                 if previous {
-                    return self.change_value(i, value - 0.05)
+                    return self.change_value(i, value + if reverse { 0.05 } else { -0.05 })
                 }
                 if next {
-                    return self.change_value(i, value + 0.05)
+                    return self.change_value(i, value + if reverse { -0.05 } else { 0.05 })
                 }
             } else if previous || next {
                 let parent = self.nodes[i].parent
@@ -800,6 +1338,9 @@ Tree<M> where M: Clone {
                     || self.nodes[parent].element.focus_scope {
                     let _ = self.focus_in(parent, previous)
                 }
+            }
+            if self.page_scroll(i, modal, key, mods) {
+                return Option.None
             }
         } else if self.enabled_at(modal) {
             // A root or modal command handler also works before the first focusable control is selected.
@@ -835,16 +1376,33 @@ Tree<M> where M: Clone {
             Input.Scroll(x, y, dx, dy) => self.handle_wheel(x, y, dx, dy, &input),
             Input.ContextMenu(x, y) => {
                 if let Option.Some(i) = self.hit_test(x, y) {
-                    return self.route(i, &input)
+                    let message = self.route(i, &input)
+                    if message.is_some() {
+                        return message
+                    }
+                    let _ = self.open_editor_menu(i, x, y)
+                } else if self.editor_menu.is_some() {
+                    let _ = self.close_editor_menu(true)
                 }
                 Option.None
             }
             Input.KeyDown(key, mods) => self.handle_key(key, mods, &input),
+            Input.SetNumber(_) => Option.None,
+            Input.Leave => {
+                self.set_bar_hover(Option.None)
+                self.hover(Option.None)
+                self.tooltip_hint(Option.None)
+                Option.None
+            }
             Input.Blur => {
+                let _ = self.close_editor_menu(false)
+                let modal = self.modal()
+                let message: Option<M> = if self.nodes.is_empty() { Option.None } else { self.retire_transient(modal) }
                 self.release()
+                self.set_bar_hover(Option.None)
                 self.hover(Option.None)
                 self.blur_focus()
-                Option.None
+                message
             }
             _ => {
                 if let Option.Some(index) = self.index_of(self.focus_id) {

@@ -117,7 +117,7 @@ test "table row checks respond to Space, pointer and assistive activation withou
 test "table row checks mode change and marking preserve a focused draft caret and original data column" {
     let mut d = Driver<Sheet, Msg>.new(Sheet.new(false), 340.0, 160.0)
     let city = d.find_role(Role.ColumnHeader, "City").unwrap()
-    let grip = d.find_role(Role.Label, "Resize City").unwrap()
+    let grip = d.find_role(Role.Splitter, "Resize City").unwrap()
     assert(d.find_role(Role.Checkbox).is_none())?
     let bcn = d.program.model.table.source_id("bcn").unwrap()
     d.program.send(Msg.Table(TableEvent.Edit(bcn, 1)))

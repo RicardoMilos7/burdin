@@ -117,6 +117,8 @@ Element<M> {
     }
 
     /// Dismiss a modal surface with Escape or a pointer press outside it.
+    /// An expanded semantic ComboBox also uses this message for assistive
+    /// Collapse/Activate without changing ordinary pointer activation.
     fn on_dismiss(self, message: M): Element<M> {
         let mut out = self
         out.dismiss_message = Option.Some(message)
@@ -271,11 +273,11 @@ Node<M> {
     }
 
     priv fn modal_menu(&self): bool {
-        self.element.kind == Kind.Menu && self.element.dismiss_message.is_some()
+        self.element.kind == Kind.Menu && (self.element.dismiss_message.is_some() || self.element.popover.is_some())
     }
 
     priv fn modal_surface(&self): bool {
-        (self.element.kind == Kind.Dialog && !self.popover_hidden()) || self.modal_menu()
+        (self.element.kind == Kind.Dialog || self.modal_menu()) && !self.popover_hidden()
     }
 
     // A menu can sit inside a clipped application scroller. Its rows should
@@ -297,7 +299,8 @@ Node<M> {
 }
 
 Tree<M> {
-    /// The visible tooltip target, if hover has remained on a live widget long enough.
+    /// The visible tooltip target after a stable focus or pointer hint delay.
+    /// Disabled widgets can provide hints without becoming interactive.
     fn tooltip_target(&self): Option<usize> {
         if self.capture_id != 0 || self.now_ms.saturating_sub(self.hover_since) < self.tooltip_delay {
             return Option.None
@@ -306,10 +309,13 @@ Tree<M> {
     }
 
     priv fn hinted_node(&self): Option<usize> {
-        if let Option.Some(index) = self.index_of(self.hover_id) {
+        if let Option.Some(index) = self.index_of(self.tooltip_id) {
             // Children can inherit a dialog's own hint, never the covered
             // application's. Use the same scope for scheduling and paint.
-            if index < self.modal_index || index >= self.nodes[self.modal_index].end {
+            if index < self.modal_index
+                || index >= self.nodes[self.modal_index].end
+                || self.nodes[index].clip.width <= 0.0
+                || self.nodes[index].clip.height <= 0.0 {
                 return Option.None
             }
             let mut i = index

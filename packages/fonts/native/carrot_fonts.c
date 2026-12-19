@@ -45,13 +45,44 @@ static int cf_symbol(cf_lib lib, const char *name, void *target) {
 }
 #endif
 
+/* A nonempty override names one explicit provider. Never fall back to a
+ * different library when it cannot load. Windows reads the process's UTF-16
+ * environment directly, so non-ASCII installation paths remain lossless. */
+static cf_lib cf_provider(const char *variable, const char *const *names, size_t count) {
+#ifdef _WIN32
+    wchar_t key[64];
+    const size_t length = strlen(variable);
+    if (length >= sizeof key / sizeof *key) return NULL;
+    for (size_t i = 0; i <= length; ++i) key[i] = (unsigned char)variable[i];
+    DWORD needed = GetEnvironmentVariableW(key, NULL, 0);
+    if (needed > 1) {
+        if (needed > 32768) return NULL;
+        wchar_t *path = (wchar_t *)malloc((size_t)needed * sizeof *path);
+        if (!path) return NULL;
+        DWORD copied = GetEnvironmentVariableW(key, path, needed);
+        cf_lib lib = copied && copied < needed
+            ? LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) : NULL;
+        free(path);
+        return lib;
+    }
+#else
+    const char *path = getenv(variable);
+    if (path && *path) return cf_load(path);
+#endif
+    for (size_t i = 0; i < count; ++i) {
+        cf_lib lib = cf_load(names[i]);
+        if (lib) return lib;
+    }
+    return NULL;
+}
+
 typedef struct cf_font {
     cf_lib hb, ft;
     cf_api api;
     void *library, *face, *font, *buffer;
     unsigned char *bytes, *pixels;
     size_t length, capacity;
-    int32_t scale;
+    int32_t scale, hinting;
     struct cf_font *fallback[CF_MAX_FALLBACKS];
     size_t family_bytes;
     unsigned count, attempts, discover;
@@ -60,21 +91,21 @@ typedef struct cf_font {
 
 static int cf_bind(cf_font *f) {
 #ifdef _WIN32
-    f->hb = cf_load("harfbuzz.dll");
-    if (!f->hb) f->hb = cf_load("libharfbuzz-0.dll");
-    f->ft = cf_load("freetype.dll");
-    if (!f->ft) f->ft = cf_load("libfreetype-6.dll");
+    static const char *const hb[] = {"harfbuzz.dll", "libharfbuzz-0.dll"};
+    static const char *const ft[] = {"freetype.dll", "libfreetype-6.dll"};
 #elif defined(__APPLE__)
-    f->hb = cf_load("libharfbuzz.0.dylib");
-    if (!f->hb) f->hb = cf_load("/opt/homebrew/lib/libharfbuzz.0.dylib");
-    if (!f->hb) f->hb = cf_load("/usr/local/lib/libharfbuzz.0.dylib");
-    f->ft = cf_load("libfreetype.6.dylib");
-    if (!f->ft) f->ft = cf_load("/opt/homebrew/lib/libfreetype.6.dylib");
-    if (!f->ft) f->ft = cf_load("/usr/local/lib/libfreetype.6.dylib");
+    static const char *const hb[] = {
+        "libharfbuzz.0.dylib", "/opt/homebrew/lib/libharfbuzz.0.dylib", "/usr/local/lib/libharfbuzz.0.dylib"
+    };
+    static const char *const ft[] = {
+        "libfreetype.6.dylib", "/opt/homebrew/lib/libfreetype.6.dylib", "/usr/local/lib/libfreetype.6.dylib"
+    };
 #else
-    f->hb = cf_load("libharfbuzz.so.0");
-    f->ft = cf_load("libfreetype.so.6");
+    static const char *const hb[] = {"libharfbuzz.so.0"};
+    static const char *const ft[] = {"libfreetype.so.6"};
 #endif
+    f->hb = cf_provider("CARROT_HARFBUZZ_LIBRARY", hb, sizeof hb / sizeof *hb);
+    f->ft = cf_provider("CARROT_FREETYPE_LIBRARY", ft, sizeof ft / sizeof *ft);
     if (!f->hb || !f->ft) return 0;
 #define CF_BIND(lib, member) if (!cf_symbol(f->lib, #member, &f->api.member)) return 0
     CF_BIND(ft, FT_Init_FreeType);
@@ -83,6 +114,7 @@ static int cf_bind(cf_font *f) {
     CF_BIND(ft, FT_Done_Face);
     CF_BIND(ft, FT_Set_Char_Size);
     CF_BIND(ft, FT_Load_Glyph);
+    CF_BIND(ft, FT_Render_Glyph);
     CF_BIND(hb, hb_blob_create);
     CF_BIND(hb, hb_blob_destroy);
     CF_BIND(hb, hb_face_create);
@@ -235,14 +267,35 @@ void carrot_fonts_close(cf_font *f) {
     free(f);
 }
 
-static cf_font *cf_open(const unsigned char *bytes, size_t len, int32_t scale, uint32_t scalar, int32_t *status) {
+/* Configuration belongs to the owned family, not a global FreeType setting.
+ * Call before giving a font to a glyph cache; HarfBuzz's OT advances stay unhinted. */
+void carrot_fonts_hinting(cf_font *f, int32_t mode) {
+    if (!f || mode < 0 || mode > 2) return;
+    f->hinting = mode;
+    for (unsigned i = 0; i < f->count; ++i) carrot_fonts_hinting(f->fallback[i], mode);
+}
+
+static int32_t cf_raster_flags(const cf_font *f) {
+    /* FT_LOAD_RENDER | FT_LOAD_NO_BITMAP, with one optional hinting target. */
+    int32_t flags = 4 | 8;
+    if (f->hinting == 0) flags |= 2;            /* FT_LOAD_NO_HINTING */
+    if (f->hinting == 1) flags |= (1L << 16);   /* FT_LOAD_TARGET_LIGHT */
+    return flags;                              /* otherwise FT_LOAD_TARGET_NORMAL */
+}
+
+static cf_font *cf_open(const unsigned char *bytes, size_t len, int32_t scale, uint32_t scalar,
+                        uint32_t requested_index, int32_t *status) {
+    *status = 4;
+    /* Upper bits select named variable instances in FT/HB, not collection faces. */
+    if (requested_index > 65535 || (!bytes && requested_index)) return NULL;
     *status = 1;
     if (scale < 64 || scale > 512 * 64 || len > CF_MAX_FILE) return NULL;
     cf_font *f = (cf_font *)calloc(1, sizeof *f);
     if (!f) return NULL;
-    int index = 0;
+    int index = (int)requested_index;
     if (!cf_bind(f)) goto fail;
     f->scale = scale;
+    f->hinting = 1; /* Light grayscale hinting by default. */
     *status = 2;
     if (bytes) {
         if (!len) goto fail;
@@ -253,9 +306,27 @@ static cf_font *cf_open(const unsigned char *bytes, size_t len, int32_t scale, u
     } else if (!cf_system(f, &index, scalar)) goto fail;
     f->discover = bytes == NULL && !scalar;
     f->family_bytes = f->length;
-    if (f->api.FT_Init_FreeType(&f->library) ||
-        f->api.FT_New_Memory_Face(f->library, f->bytes, (long)f->length, index, &f->face) ||
-        f->api.FT_Set_Char_Size(f->face, 0, scale, 72, 72)) goto fail;
+    if (f->api.FT_Init_FreeType(&f->library)) goto fail;
+    if (f->api.FT_New_Memory_Face(f->library, f->bytes, (long)f->length, index, &f->face)) {
+        /* Classify only an actual out-of-range face, not malformed font bytes.
+         * This extra format/count probe is confined to the nonzero-index error path. */
+        if (bytes && requested_index) {
+            void *probe = NULL;
+            if (!f->api.FT_New_Memory_Face(f->library, f->bytes, (long)f->length, -1, &probe) && probe) {
+                long count = 0;
+                memcpy(&count, probe, sizeof count); /* only num_faces is defined for this probe */
+                if (count > 0 && (long)requested_index >= count) *status = 4;
+                f->api.FT_Done_Face(probe);
+            }
+        }
+        goto fail;
+    }
+    if (bytes) {
+        long count = 0;
+        memcpy(&count, f->face, sizeof count);
+        if (count <= 0 || (long)requested_index >= count) { *status = 4; goto fail; }
+    }
+    if (f->api.FT_Set_Char_Size(f->face, 0, scale, 72, 72)) goto fail;
     /* HB_MEMORY_MODE_READONLY. Both engines reference the same owned bytes. */
     void *blob = f->api.hb_blob_create((const char *)f->bytes, (unsigned)f->length, 1, NULL, NULL);
     void *face = f->api.hb_face_create(blob, (unsigned)index);
@@ -282,7 +353,102 @@ fail:
 }
 
 cf_font *carrot_fonts_open(const unsigned char *bytes, size_t len, int32_t scale, int32_t *status) {
-    return cf_open(bytes, len, scale, 0, status);
+    return cf_open(bytes, len, scale, 0, 0, status);
+}
+
+/* A collection index is always the same face in both shaping and rasterization. */
+cf_font *carrot_fonts_open_index(const unsigned char *bytes, size_t len, int32_t scale,
+                                uint32_t index, int32_t *status) {
+    return cf_open(bytes, len, scale, 0, index, status);
+}
+
+/* Fixed six-i32 record: face count/index, 26.6 line gap, units/em, underline
+ * position/thickness in design units. Names are copied through a separate bounded API. */
+void carrot_fonts_details(cf_font *f, int32_t *out) {
+    if (!out) return;
+    memset(out, 0, 6 * sizeof *out);
+    if (!f) return;
+    cf_face_prefix face;
+    memcpy(&face, f->face, sizeof face);
+    out[0] = face.face_count > 0 && face.face_count <= INT32_MAX ? (int32_t)face.face_count : 0;
+    out[1] = (int32_t)((uint32_t)face.face_index & 65535u);
+    cf_extents ext = {0};
+    if (f->api.hb_font_get_h_extents(f->font, &ext)) out[2] = ext.line_gap;
+    if (face.units) {
+        out[3] = face.units;
+        out[4] = face.underline;
+        out[5] = face.underline_thickness;
+    }
+}
+
+/* Public hb-ot-metrics.h tag ABI. Resolve the optional query on demand
+ * so old providers still open and the owned font and binding table stay
+ * unchanged. The enum's maximum keeps the provider argument 32-bit. */
+typedef enum {
+    CF_OT_CAP_HEIGHT = 0x63706874,       /* cpht */
+    CF_OT_X_HEIGHT = 0x78686774,         /* xhgt */
+    CF_OT_STRIKEOUT_TOP = 0x7374726f,    /* stro */
+    CF_OT_STRIKEOUT_THICKNESS = 0x73747273, /* strs */
+    CF_OT_MAX_TAG = INT32_MAX
+} cf_ot_metric_tag;
+
+_Static_assert(sizeof(cf_ot_metric_tag) == sizeof(int32_t), "HarfBuzz metric tags are 32-bit");
+
+typedef int (*cf_ot_metric_getter)(void *, cf_ot_metric_tag, int32_t *);
+
+enum {
+    CF_DESIGN_CAP = 1u,
+    CF_DESIGN_X = 2u,
+    CF_DESIGN_STRIKEOUT = 4u
+};
+
+/* Optional four-i32 result at the selected face's existing 26.6 scale:
+ * cap height, x-height, y-up strikeout top and strikeout thickness.
+ * The availability mask is separate from the numbers. In particular, a
+ * top offset of zero is valid when a positive thickness is also present. */
+uint32_t carrot_fonts_design_metrics(cf_font *f, int32_t *out, size_t capacity) {
+    if (!out || capacity < 4) return 0;
+    memset(out, 0, 4 * sizeof *out);
+    cf_ot_metric_getter get = NULL;
+    if (!f || !f->font || !f->hb || !cf_symbol(f->hb, "hb_ot_metrics_get_position", &get)) return 0;
+
+    /* Never use HarfBuzz's separate synthesizing fallback query. */
+    uint32_t present = 0;
+    int32_t cap = 0, x = 0, top = 0, thickness = 0;
+    if (get(f->font, CF_OT_CAP_HEIGHT, &cap) && cap > 0) {
+        out[0] = cap;
+        present |= CF_DESIGN_CAP;
+    }
+    if (get(f->font, CF_OT_X_HEIGHT, &x) && x > 0) {
+        out[1] = x;
+        present |= CF_DESIGN_X;
+    }
+    if (get(f->font, CF_OT_STRIKEOUT_THICKNESS, &thickness) && thickness > 0 &&
+        get(f->font, CF_OT_STRIKEOUT_TOP, &top)) {
+        out[2] = top;
+        out[3] = thickness;
+        present |= CF_DESIGN_STRIKEOUT;
+    }
+    return present;
+}
+
+/* No borrowed library pointer escapes: capacity includes the trailing NUL.
+ * Names can be absent, non-UTF8 or truncated; the owned Carrot API decodes lossily. */
+size_t carrot_fonts_name(cf_font *f, int32_t style, unsigned char *out, size_t capacity) {
+    if (!out || !capacity) return 0;
+    out[0] = 0;
+    if (!f || (style != 0 && style != 1)) return 0;
+    cf_face_prefix face;
+    memcpy(&face, f->face, sizeof face);
+    const char *name = style ? face.style : face.family;
+    if (!name) return 0;
+    size_t count = 0;
+    while (count + 1 < capacity && name[count]) {
+        out[count] = (unsigned char)name[count];
+        ++count;
+    }
+    out[count] = 0;
+    return count;
 }
 
 cf_font *carrot_fonts_at(cf_font *f, uint32_t slot) {
@@ -303,18 +469,24 @@ static unsigned cf_add(cf_font *f, cf_font *candidate) {
         carrot_fonts_close(candidate);
         return 0;
     }
+    carrot_fonts_hinting(candidate, f->hinting);
     f->family_bytes += candidate->length;
     f->fallback[f->count++] = candidate;
     return f->count;
 }
 
-int32_t carrot_fonts_add(cf_font *f, const unsigned char *bytes, size_t len) {
-    if (!bytes || !len) return 2;
+int32_t carrot_fonts_add_index(cf_font *f, const unsigned char *bytes, size_t len, uint32_t index) {
+    if (index > 65535) return 4;
+    if (!f || !bytes || !len) return 2;
     if (f->count == CF_MAX_FALLBACKS || len > CF_MAX_FILE - f->family_bytes) return 3;
     int32_t status = 0;
-    cf_font *candidate = cf_open(bytes, len, f->scale, 0, &status);
+    cf_font *candidate = cf_open(bytes, len, f->scale, 0, index, &status);
     if (!candidate) return status;
     return cf_add(f, candidate) ? 0 : 3;
+}
+
+int32_t carrot_fonts_add(cf_font *f, const unsigned char *bytes, size_t len) {
+    return carrot_fonts_add_index(f, bytes, len, 0);
 }
 
 /* Joiners, variation selectors and directional controls have shaping semantics
@@ -337,7 +509,7 @@ static unsigned cf_select(cf_font *f, uint32_t scalar) {
         if (f->missing[i] == scalar) return 0;
     f->missing[f->attempts++] = scalar;
     int32_t status = 0;
-    cf_font *candidate = cf_open(NULL, 0, f->scale, scalar, &status);
+    cf_font *candidate = cf_open(NULL, 0, f->scale, scalar, 0, &status);
     if (!candidate) return 0;
     if (!cf_covers(candidate, scalar)) {
         carrot_fonts_close(candidate);
@@ -439,8 +611,7 @@ const unsigned char *carrot_fonts_bitmap(cf_font *f, uint32_t id, int32_t *box) 
     f = carrot_fonts_at(f, id >> 24);
     if (!f) return NULL;
     id &= 0x00FFFFFFu;
-    /* FT_LOAD_NO_HINTING | FT_LOAD_RENDER | FT_LOAD_NO_BITMAP */
-    if (f->api.FT_Load_Glyph(f->face, id, 2 | 4 | 8)) return NULL;
+    if (f->api.FT_Load_Glyph(f->face, id, cf_raster_flags(f))) return NULL;
     cf_face_prefix face;
     cf_slot_prefix slot;
     memcpy(&face, f->face, sizeof face);
@@ -476,12 +647,15 @@ const unsigned char *carrot_fonts_color(cf_font *f, uint32_t id, size_t limit, i
     memcpy(&face, f->face, sizeof face);
     /* FT_FACE_FLAG_COLOR. Do not render ordinary outline-only fonts twice. */
     if (!(face.flags & (1L << 14))) return NULL;
-    /* FT_LOAD_COLOR | FT_LOAD_NO_HINTING | FT_LOAD_RENDER | FT_LOAD_NO_BITMAP.
+    /* FT_LOAD_COLOR and the family's grayscale hinting/load policy.
      * FreeType blends COLR v0 layers at the same scale as the grayscale face.
      * No strike selection, SVG renderer or COLR v1 paint interpreter here. */
-    if (f->api.FT_Load_Glyph(f->face, id & 0x00FFFFFFu, (1L << 20) | 2 | 4 | 8)) return NULL;
+    /* Keep hinting and render mode separate: COLR blending requires NORMAL
+     * rendering even when the outlines request the LIGHT hinting target. */
+    const int32_t flags = (1L << 20) | (cf_raster_flags(f) & ~4);
+    if (f->api.FT_Load_Glyph(f->face, id & 0x00FFFFFFu, flags)) return NULL;
     memcpy(&face, f->face, sizeof face);
-    if (!face.slot) return NULL;
+    if (!face.slot || f->api.FT_Render_Glyph(face.slot, 0)) return NULL;
     cf_slot_prefix slot;
     memcpy(&slot, face.slot, sizeof slot);
     const cf_bitmap *b = &slot.bitmap;

@@ -45,6 +45,12 @@ to require a software adapter for testing. Inspect `adapter.features()` and
 `adapter.limits()` before requesting nondefault capabilities. Unsupported
 requirements return an error rather than silently selecting something else.
 
+On Windows, run `python tests/check_gpu_backends.py` from a Visual Studio
+Native Tools Command Prompt to include the C presentation shader check.
+`cl.exe` on `PATH` alone is not enough: MSVC also needs the SDK/CRT `INCLUDE`
+and `LIB` environment. In a plain shell, the backend matrix still runs and
+the script explains why the optional C check was skipped.
+
 ## Draw a frame
 
 A `QuadBatch` records rectangles, rounded corners and tinted images in
@@ -82,12 +88,68 @@ Update a same-sized atlas with `device.update_rgba` rather than recreating
 the texture. To add one glyph, use `device.update_rgba_region` with its
 rectangle and the byte stride of the source rows. Use `append_batch` to draw over existing content.
 
+Both packed readback methods require copy-source usage. `read_rgba`
+unpremultiplies a texture declared premultiplied, like a `QuadBatch` target.
+`read_rgba_raw` ignores the declaration and keeps exact channel values,
+including RGB at α = 0. Both strip row padding and reorder BGRA to RGBA.
+For native storage order and alignment, use `copy_texture_to_buffer` instead.
+
 Readback intentionally waits for the GPU. For a live window use
 `surface.present(&mut device, &target)` instead. Construct a surface from
 a real `window.RawWindowHandle`, or a CAMetalLayer on macOS, and keep the
 host alive until the surface drops. Only this native handoff requires
 `unsafe`. Resize both the target and surface to the drawable's physical
 dimensions. A zero-sized surface suspends presentation while minimized.
+
+## Render to a texture, then draw it
+
+A minimap, cached UI layer or post-processing pass can stay on the GPU.
+Give the intermediate texture both render-attachment and texture-binding
+usage. Draw it first, then sample it into a **different** target.
+
+```carrot
+use gpu.{Device, GpuError, QuadBatch, TextureFormat, TextureUsage}
+
+fn draw_map(device: &mut Device): Result<(), GpuError> {
+    let uses = TextureUsage.render_attachment().combine(TextureUsage.texture_binding())
+    let map = device.texture_with_usage(16, 16, TextureFormat.Rgba8Unorm, uses)?
+    let frame = device.render_target(64, 40)?
+    let white: [u8; 4] = [255, 255, 255, 255]
+    let atlas = device.rgba_texture(1, 1, white[0..4])?
+    let mut batch = QuadBatch.new()
+    batch.rect(0.0, 0.0, 16.0, 16.0, 0.0, 0x20408080)
+    device.draw_batch(&map, &batch, &atlas, 0)?
+    batch.clear()
+    batch.image(4.0, 4.0, 16.0, 16.0, 0.0, 0.0, 1.0, 1.0, 0xffffffff)
+    device.draw_batch(&frame, &batch, &map, 0)?
+    // Only the final example result is read back. A live app can present it.
+    let pixels = device.read_rgba_raw(&frame)?
+    let i: usize = (4 * 64 + 4) * 4
+    assert_eq(pixels[i], 16)
+    assert_eq(pixels[i + 3], 128)
+    Result.Ok(())
+}
+
+fn main(): Result<()> {
+    let mut device = Device.open()?
+    draw_map(&mut device)?
+    Result.Ok(())
+}
+```
+
+`render_target` and color `Device.texture` create premultiplied targets with
+both copy usages and sampling enabled. `rgba_texture` creates a straight-alpha
+image with sampling and copies, but not rendering. With `texture_with_usage`
+you can opt into just the roles you need. Add `TextureUsage.copy_dst()` to use
+`update_rgba` or `update_rgba_region` on RGBA8 textures. Upload in the
+texture's declared alpha convention; the bytes are not converted.
+
+For a custom pipeline, bind the intermediate texture's `view()` to a
+`texture_2d<f32>` shader slot. If your shader writes straight values, declare
+`TextureAlpha.Straight` when allocating its destination. Clear colors are
+interpreted as straight and converted to the destination convention, but
+custom shader writes and samples are not converted automatically. `QuadBatch`
+can sample either convention and composites into a premultiplied RGBA8 target.
 
 ## Run a compute shader
 
@@ -141,6 +203,12 @@ ready. Views from `mapped_range()`, `mapped_u32()` and `mapped_f32()` borrow
 the buffer, so Carrot rejects unmapping or dropping it while a view is live.
 
 ## Handle failures
+
+If setup fails, `Instance.new` and `Device.open` include the location where
+your Carrot code called them. `Device.open` names that operation and preserves
+the failing stage (runtime, adapter or device) in the message. For a missing
+runtime, check that `CARROT_WGPU_LIBRARY` names the pinned library itself, not
+its directory.
 
 Invalid WGSL reports a shader source position alongside the Carrot call
 site. To inspect provider validation errors across several calls, pair

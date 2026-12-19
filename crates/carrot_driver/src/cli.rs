@@ -1206,12 +1206,13 @@ fn std() -> Command {
 fn new() -> Command {
     Command::new("new")
         .about("Create a new package")
-        .override_usage("carrot new <name> [--lib | --bin]")
+        .override_usage("carrot new <name> [--lib | --bin | --radish]")
         .arg(Arg::new("name").value_name("name").required(true).help("The package directory to create"))
         .args(kind_flags())
+        .arg(flag("radish", "Create a Radish desktop starter with a headless test and local assets"))
         .after_help(
             "Creates <name>/carrot.toml, <name>/src/main.ct (or <name>/src/lib.ct with --lib), and <name>/.gitignore. \
-             It refuses a path that already exists.",
+             The Radish template also adds assets and local staging metadata. It refuses a path that already exists.",
         )
 }
 

@@ -1,0 +1,347 @@
+//! Cached native Markdown previews. Markup is never run as HTML.
+priv use fonts.Font
+priv use markdown.{Document, NodeKind, parse}
+priv use url.Url
+
+priv use render_style.{Style, Theme}
+priv use tree.{Element, button, column_of, scroll, text}
+
+priv const SOURCE_LIMIT: usize = 65536
+priv const NODE_LIMIT: usize = 8192
+priv const BLOCK_LIMIT: usize = 768
+priv const LINK_LIMIT: usize = 128
+priv const DEPTH_LIMIT: usize = 24
+
+/// A web link the user activated. The app decides what to do with it;
+/// Radish neither navigates nor requests network resources.
+struct MarkdownLink : Clone, Eq, Debug {
+    label: String,
+    url: String,
+}
+
+enum MarkdownError : Copy, Clone, Eq, Debug {
+    SourceTooLarge,
+    TooComplex,
+}
+
+priv enum BlockKind : Copy, Clone, Eq, Debug {
+    Paragraph,
+    Heading,
+    Quote,
+    Code,
+    TableRow,
+    Rule,
+}
+
+priv struct Block : Clone {
+    kind: BlockKind,
+    level: u32,
+    indent: usize,
+    body: String,
+    links: List<MarkdownLink>,
+}
+
+/// Parsed, normalized blocks for a small help page, release note, or preview.
+/// Store in the model and replace it only when the Markdown source changes.
+struct MarkdownDocument {
+    priv blocks: List<Block>,
+}
+
+/// A measured view for a particular width and theme's text sizes.
+struct MarkdownLayout {
+    priv blocks: List<Block>,
+    priv width: f64,
+    priv theme: Theme,
+}
+
+priv struct Builder {
+    blocks: List<Block>,
+    remaining: usize,
+    links: usize,
+}
+
+priv fn web_link(raw: str): Option<String> {
+    if raw.len() > 2048 || !(raw.starts_with("https://") || raw.starts_with("http://")) {
+        return Option.None
+    }
+    for byte in raw.as_bytes() {
+        if byte <= 32 || byte == 127 || byte == 92 {
+            return Option.None
+        }
+    }
+    let parsed = Url.parse(raw).ok()?
+    if !parsed.username().is_empty()
+        || !parsed.password().is_empty()
+        || (parsed.scheme() != "https" && parsed.scheme() != "http")
+        || parsed.host().is_empty() {
+        return Option.None
+    }
+    Option.Some(parsed.href())
+}
+
+Builder {
+    priv fn take(&mut self, depth: usize): Result<(), MarkdownError> {
+        if depth > DEPTH_LIMIT || self.remaining == 0 {
+            return Result.Err(MarkdownError.TooComplex)
+        }
+        self.remaining -= 1
+        Result.Ok(())
+    }
+
+    priv fn inline(&mut self, doc: &Document, id: usize, depth: usize, block: &mut Block, links: bool): Result<
+        (),
+        MarkdownError,
+    > {
+        self.take(depth)?
+        match doc.kind(id) {
+            NodeKind.HtmlBlock | NodeKind.HtmlInline => {}
+            NodeKind.Text | NodeKind.Code => { block.body.push_str(doc.literal(id).as_str()) }
+            NodeKind.SoftBreak => { block.body.push_str(" ") }
+            NodeKind.HardBreak => { block.body.push_str("\n") }
+            NodeKind.TaskMarker => { block.body.push_str(if doc.is_checked(id) { "[x] " } else { "[ ] " }) }
+            NodeKind.Link | NodeKind.Image => {
+                let image = doc.kind(id) == NodeKind.Image
+                if image {
+                    block.body.push_str("[Image: ")
+                }
+                let start = block.body.len()
+                for child in doc.children(id) {
+                    self.inline(doc, child, depth + 1, block, false)?
+                }
+                if image {
+                    block.body.push_str("]")
+                }
+                if !image && links && block.body.len() > start {
+                    if let Option.Some(url) = web_link(doc.destination(id).as_str()) {
+                        if self.links >= LINK_LIMIT {
+                            return Result.Err(MarkdownError.TooComplex)
+                        }
+                        self.links += 1
+                        let label = block.body.as_str()[start..block.body.len()].to_string()
+                        block.links.push(MarkdownLink { label: label, url: url })
+                    }
+                }
+            }
+            _ => {
+                for child in doc.children(id) {
+                    self.inline(doc, child, depth + 1, block, links)?
+                }
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn block(&mut self, doc: &Document, id: usize, depth: usize, indent: usize, prefix: str, quote: bool): Result<
+        (),
+        MarkdownError,
+    > {
+        self.take(depth)?
+        let kind = doc.kind(id)
+        match kind {
+            NodeKind.HtmlBlock | NodeKind.FootnoteDefinition => { return Result.Ok(()) }
+            NodeKind.List => {
+                let mut number = doc.list_start(id)
+                for child in doc.children(id) {
+                    let marker = if doc.is_ordered(id) { format("{number}. ") } else { "• ".to_string() }
+                    self.block(doc, child, depth + 1, indent + 1, marker.as_str(), quote)?
+                    number += 1
+                }
+                return Result.Ok(())
+            }
+            NodeKind.Document | NodeKind.Item | NodeKind.BlockQuote | NodeKind.Table => {
+                let quoted = quote || kind == NodeKind.BlockQuote
+                let mut marker = prefix
+                for child in doc.children(id) {
+                    self.block(doc, child, depth + 1, indent, marker, quoted)?
+                    marker = ""
+                }
+                return Result.Ok(())
+            }
+            _ => {}
+        }
+        if self.blocks.len() >= BLOCK_LIMIT {
+            return Result.Err(MarkdownError.TooComplex)
+        }
+        let mut block = Block {
+            kind: BlockKind.Paragraph,
+            level: 0,
+            indent: indent,
+            body: prefix.to_string(),
+            links: List<MarkdownLink>.new(),
+        }
+        match kind {
+            NodeKind.Heading => {
+                block.kind = BlockKind.Heading
+                block.level = doc.heading_level(id)
+            }
+            NodeKind.CodeBlock => {
+                block.kind = BlockKind.Code
+                block.body.push_str(doc.literal(id).as_str())
+            }
+            NodeKind.ThematicBreak => { block.kind = BlockKind.Rule }
+            NodeKind.TableRow => { block.kind = BlockKind.TableRow }
+            _ => {
+                if quote {
+                    block.kind = BlockKind.Quote
+                }
+            }
+        }
+        if block.kind != BlockKind.Code && block.kind != BlockKind.Rule {
+            let mut first = true
+            for child in doc.children(id) {
+                if block.kind == BlockKind.TableRow && !first {
+                    block.body.push_str("  |  ")
+                }
+                self.inline(doc, child, depth + 1, &mut block, true)?
+                first = false
+            }
+        }
+        self.blocks.push(block)
+        Result.Ok(())
+    }
+}
+
+priv fn size(block: &Block, theme: Theme): f64 {
+    if block.kind == BlockKind.Heading {
+        (theme.heading - ((block.level - 1) as f64) * 2.0).max(theme.body)
+    } else {
+        theme.body
+    }
+}
+
+priv fn fitted(text_: str, font: &Font, width: f64): String {
+    let mut result = String.new()
+    let mut first = true
+    for line in font.wrap(text_, width) {
+        if !first {
+            result.push_str("\n")
+        }
+        result.push_str(text_[line.start..line.end])
+        first = false
+    }
+    result
+}
+
+MarkdownDocument {
+    /// Parse up to 64 KiB of Markdown. Raw HTML is omitted and images are
+    /// shown as descriptions. Only explicit http:// and https:// links
+    /// without credentials become actions.
+    fn new(source: str): Result<MarkdownDocument, MarkdownError> {
+        if source.len() > SOURCE_LIMIT {
+            return Result.Err(MarkdownError.SourceTooLarge)
+        }
+        let doc = parse(source)
+        let mut out = Builder { blocks: List<Block>.new(), remaining: NODE_LIMIT, links: 0 }
+        out.block(&doc, doc.root(), 0, 0, "", false)?
+        Result.Ok(MarkdownDocument { blocks: out.blocks })
+    }
+
+    /// Measure prose for the available width. Keep this value while the
+    /// width, theme and document are unchanged; rendering does not parse.
+    /// Use the same system-font setting as the runner or headless driver.
+    fn layout(&self, width: f64, theme: Theme, system_fonts: bool = false): MarkdownLayout {
+        let w = if width.is_finite() { width.clamp(48.0, 4096.0) } else { 360.0 }
+        let mut blocks = List<Block>.with_capacity(self.blocks.len())
+        let mut fonts = Map<u32, Font>.new()
+        for i in 0..self.blocks.len() {
+            let mut block = self.blocks[i].clone()
+            if block.kind != BlockKind.Code && block.kind != BlockKind.Rule {
+                let key = block.level
+                if !fonts.contains_key(&key) {
+                    let px = size(&block, theme)
+                    let font = if system_fonts { Font.system(px) } else { Font.fallback(px) }
+                    let _ = fonts.insert(key, font)
+                }
+                let font = fonts.get(&key).unwrap()
+                let indent = ((block.indent as f64) * 12.0).min(w * 0.3)
+                block.body = fitted(block.body.as_str(), font, w - indent - 12.0)
+            }
+            blocks.push(block)
+        }
+        MarkdownLayout { blocks: blocks, width: w, theme: theme }
+    }
+}
+
+MarkdownLayout {
+    /// Create a scrollable native preview. Action buttons below paragraphs
+    /// emit a typed link; the preview performs no navigation on its own.
+    fn view<M>(&self, on_link: Fn(MarkdownLink): M): Element<M> {
+        let mut children = List<Element<M>>.new()
+        for i in 0..self.blocks.len() {
+            let item = &self.blocks[i]
+            let px = size(item, self.theme)
+            let mut style = Style.new()
+            style.font_size = px
+            let indent = ((item.indent as f64) * 12.0).min(self.width * 0.3)
+            if item.kind == BlockKind.Rule {
+                children.push(text<M>("").styled(Style.new().background(self.theme.border)).height(1.0))
+            } else {
+                if item.kind == BlockKind.Code || item.kind == BlockKind.Quote || item.kind == BlockKind.TableRow {
+                    style = style.background(self.theme.surface)
+                }
+                let mut node = text<M>(item.body.as_str()).styled(style)
+                if item.kind == BlockKind.Code {
+                    node = node.allow_selection()
+                }
+                children.push(column_of(List<Element<M>>.from<1>([node])).padding(indent * 0.5))
+            }
+            for j in 0..item.links.len() {
+                let link = &item.links[j]
+                children.push(
+                    button(link.label.as_str())
+                        .on_press(on_link((*link).clone()))
+                        .key(format("markdown-link-{i}-{j}").as_str())
+                        .width(self.width - 16.0),
+                )
+            }
+        }
+        scroll(column_of(children).padding(6.0).spacing(6.0)).width(self.width).named("Markdown preview")
+    }
+}
+
+test "Markdown preview parses blocks without creating actions for unsafe or local resources" {
+    let source = "# Release\n\n1. [x] Ready\n   - Next\n\n> Quoted\n\nAlpha *emphasis* [safe](https://example.com/note) [blocked](file:///local) ![alt](https://example.com/image.png).\n\n<iframe src='https://example.com/'></iframe>\n\n```text\nsample()\n```\n\n| A | B |\n|---|---|\n| One | Two |\n"
+    let doc = MarkdownDocument.new(source).unwrap()
+    assert_eq(doc.blocks[0].kind, BlockKind.Heading)?
+    let mut safe = 0
+    let mut quote = false
+    let mut code = false
+    let mut table = false
+    let mut task = false
+    for i in 0..doc.blocks.len() {
+        let block = &doc.blocks[i]
+        let body = block.body.as_str()
+        assert(!body.contains("iframe"))?
+        assert(!body.contains("image.png"))?
+        if body.contains("[Image: alt]") {
+            assert(body.contains("emphasis"))?
+            assert_eq(block.links.len(), 1)?
+            assert_eq(block.links[0].url.as_str(), "https://example.com/note")?
+            safe += 1
+        }
+        quote = quote || (block.kind == BlockKind.Quote && body == "Quoted")
+        code = code || (block.kind == BlockKind.Code && body.starts_with("sample()"))
+        table = table || (block.kind == BlockKind.TableRow && body.contains("One  |  Two"))
+        task = task || body.contains("[x] Ready")
+    }
+    assert_eq(safe, 1)?
+    assert(quote && code && table && task)?
+    assert(web_link("https://user:secret@example.com").is_none())?
+    assert(web_link("https://example.com\\elsewhere").is_none())?
+    assert(web_link("https://example.com/\nnext").is_none())?
+    assert(web_link("javascript:alert(1)").is_none())?
+}
+
+test "Markdown preview measures narrower paragraphs without mutating content" {
+    let doc = MarkdownDocument.new("One two three four five six seven eight nine ten.").unwrap()
+    let narrow = doc.layout(90.0, Theme.light())
+    let wide = doc.layout(600.0, Theme.light())
+    assert(narrow.blocks[0].body.as_str().contains("\n"))?
+    assert(!wide.blocks[0].body.as_str().contains("\n"))?
+    assert_eq(wide.blocks[0].body, doc.blocks[0].body)?
+    let mut lots = String.new()
+    for _i in 0..SOURCE_LIMIT + 1 {
+        lots.push_str("x")
+    }
+    assert(MarkdownDocument.new(lots.as_str()).is_err())?
+}

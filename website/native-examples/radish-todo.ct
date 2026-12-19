@@ -1,0 +1,47 @@
+use radish.{App, Element, Kind, checkbox, run, text}
+
+struct Item : Serialize, Deserialize {
+    id: i64,
+    name: String,
+    done: bool,
+}
+
+enum Msg : Clone {
+    Toggle(i64),
+}
+
+struct Todo {
+    items: List<Item>,
+}
+
+Todo : App<Msg> {
+    fn view(&self): Element<Msg> {
+        let mut rows = List<Element<Msg>>.new()
+        rows.push(text<Msg>("Tasks"))
+        for item in self.items {
+            let key = format("task-{item.id}")
+            let row = checkbox(item.name.as_str(), item.done).on_press(Msg.Toggle(item.id)).key(key.as_str())
+            rows.push(row)
+        }
+        Element<Msg>.group(Kind.Column, rows).padding(16.0).spacing(8.0)
+    }
+
+    fn update(&mut self, message: Msg) {
+        let id = match message {
+            Msg.Toggle(id) => id,
+        }
+        for i in 0..self.items.len() {
+            if self.items[i].id == id {
+                self.items[i].done = !self.items[i].done
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let mut items = List<Item>.new()
+    items.push(Item { id: 1, name: String.from("Test UI"), done: true })
+    items.push(Item { id: 2, name: String.from("Write guide"), done: false })
+    items.push(Item { id: 3, name: String.from("Ship desktop build"), done: false })
+    run<Todo, Msg>(Todo { items }, "Tasks", 380, 260)
+}

@@ -1582,6 +1582,11 @@ pub fn manifest_patches(path: &Path) -> Result<Vec<Dependency>, String> {
             continue;
         }
         let at = format!("{}:{line_number}", path.display());
+        // Radish packaging metadata is interpreted by the local stager,
+        // never as build settings, dependency sources or workspace inheritance.
+        if is_radish_tool_section(&section) {
+            continue;
+        }
         let Some((key, value)) = line.split_once('=') else {
             return Err(format!("{at}: expected `key = value`"));
         };
@@ -2197,6 +2202,7 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
                     "workspace.package",
                     "workspace.dependencies",
                     "patch",
+                    "tool.radish",
                 ];
                 return Err(format!(
                     "{}: unknown section `[{section}]`{}: known sections are {}; `[profile.<name>]` and \
@@ -2214,6 +2220,9 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
             } else if let Some(table) = dependency_table(&section) {
                 table.map_err(|e| format!("{}: {e}", where_()))?;
             }
+            continue;
+        }
+        if is_radish_tool_section(&section) {
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
@@ -2602,6 +2611,11 @@ pub fn parse_manifest_text(text: &str, path: &Path) -> Result<Manifest, String> 
     Ok(manifest)
 }
 
+/// The offline app stager owns this namespace; the compiler ignores its values.
+fn is_radish_tool_section(section: &str) -> bool {
+    section == "tool.radish" || section.strip_prefix("tool.radish.").is_some_and(|suffix| !suffix.is_empty())
+}
+
 /// Whether `section` is a section a manifest may have (PKG51): the named tables, `[profile.<name>...]`, and the
 /// `[target.<platform>.<kind>]` tables (validated by `link_table`/`dependency_table`).
 fn is_known_section(section: &str) -> bool {
@@ -2625,6 +2639,7 @@ fn is_known_section(section: &str) -> bool {
             | "patch"
     ) || section.starts_with("profile.")
         || section.starts_with("target.")
+        || is_radish_tool_section(section)
 }
 
 /// The kind of a `[target.<platform>.<kind>]` table.
@@ -3375,6 +3390,31 @@ mod tests {
 
     fn manifest(text: &str) -> Result<Manifest, String> {
         parse_manifest_text(text, Path::new("carrot.toml"))
+    }
+
+    #[test]
+    fn radish_tool_metadata_is_not_build_configuration() {
+        let source = r#"[package]
+name = "field_notes"
+version = "1.2.3"
+[tool.radish]
+identifier = "org.example.field-notes"
+[tool.radish.assets]
+"notes/readme.txt" = "assets/readme.txt"
+[tool.radish.targets.linux-x86_64.providers.wgpu]
+file = "local/libwgpu_native.so"
+version = "29.0.1.1"
+license = "local/WGPU.txt"
+"#;
+        let parsed = manifest(source).unwrap();
+        assert_eq!(parsed.name, "field_notes");
+        assert_eq!(parsed.version.as_deref(), Some("1.2.3"));
+        assert!(parsed.deps.is_empty());
+        assert!(
+            manifest("[package]\nname = \"field_notes\"\n[tool.radishes]\nname = \"wrong\"\n")
+                .unwrap_err()
+                .contains("unknown section")
+        );
     }
 
     #[test]

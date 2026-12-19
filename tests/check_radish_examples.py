@@ -45,6 +45,14 @@ def main():
     for demo in demos:
         run("test", examples / demo)
     with tempfile.TemporaryDirectory(prefix="radish-examples-") as work:
+        starter = Path(work) / "plant_notes"
+        run("new", "--radish", starter)
+        run("test", "--offline", starter)
+        executable = Path(work) / ("radish-starter" + EXE)
+        run("build", "--offline", starter, "-o", executable)
+        if not executable.is_file() or not (starter / "assets/greeting.txt").is_file():
+            raise SystemExit("Radish starter is missing its build output or sample asset")
+        print("PASS Radish starter offline build and headless test", flush=True)
         for source in sorted(examples.glob("*.ct")):
             run("build", source, "-o", Path(work) / (source.stem + EXE))
             print(f"PASS native build: {source.name}", flush=True)

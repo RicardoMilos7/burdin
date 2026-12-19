@@ -1,0 +1,17 @@
+//! A native-window startup diagnostic, separate from deterministic headless rendering.
+
+priv use fonts.Font
+
+// Probe once for each native window, not per glyph or frame. Keep direct
+// Font.system and the default headless Driver silent and source-compatible.
+priv fn system_font_warning(): Option<String> {
+    match Font.system_checked(16.0) {
+        Result.Ok(_) => Option.None,
+        Result.Err(reason) => Option.Some(
+            format(
+                "Radish: native system fonts unavailable ({}); using the embedded bitmap fallback. Install HarfBuzz and FreeType or set CARROT_HARFBUZZ_LIBRARY and CARROT_FREETYPE_LIBRARY to matching absolute provider paths.",
+                reason,
+            ),
+        ),
+    }
+}

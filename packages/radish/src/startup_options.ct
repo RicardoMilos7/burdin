@@ -1,0 +1,742 @@
+//! Startup configuration for the single-window convenience entry point.
+priv use std.sync.Shared
+
+priv use fonts.FontError
+priv use images.{ColorType, Image}
+
+priv use app.{App, Effect, Program}
+priv use assets.Assets
+priv use close_guard.{CloseEvent, CloseGuard}
+priv use diagnostics.{DiagnosticHost, DiagnosticPhase, RunDiagnostic, notify_failure}
+priv use driver.{Driver, DriverOptions, prepare_driver}
+priv use platform.Desktop
+priv use platform_control.WindowPlacement
+priv use platform_events.{DesktopAction, DropPreview}
+priv use render.Renderer
+priv use render_run.{RenderMode, Runner}
+priv use render_style.Theme
+priv use startup_font.StartupFace
+
+priv const STARTUP_SIDE_LIMIT: i32 = 16384
+priv const LAUNCH_ITEM_LIMIT: usize = 4096
+priv const LAUNCH_TOTAL_LIMIT: usize = 32 * 1024
+priv const LAUNCH_COUNT_LIMIT: usize = 64
+
+/// Explicit inert startup data supplied by the application, not an OS event.
+/// The caller decides the variant and validates meaning. No argument, path or
+/// URL is read, classified, resolved, opened or logged by this API.
+enum LaunchActivation : Clone, Eq, Debug {
+    /// Ordered arguments. An empty list or an empty argument is valid.
+    Arguments(List<String>),
+    /// Ordered, nonempty file labels supplied by the app. No existence check.
+    Files(List<String>),
+    /// Nonempty URL text supplied by the app. Its scheme isn't validated.
+    Url(String),
+}
+
+error enum LaunchActivationError : Copy, Clone, Eq, Debug {
+    TooLarge "startup activation exceeds the item count or UTF-8 byte limit",
+    InvalidItem "startup activation has a NUL byte, an empty file list, or an empty file or URL",
+}
+
+priv fn launch_item(value: str, allow_empty: bool, remaining: usize): Result<(), LaunchActivationError> {
+    if value.len() > LAUNCH_ITEM_LIMIT || value.len() > remaining {
+        return Result.Err(LaunchActivationError.TooLarge)
+    }
+    if (!allow_empty && value.is_empty()) || value.contains("\0") {
+        return Result.Err(LaunchActivationError.InvalidItem)
+    }
+    Result.Ok(())
+}
+
+priv fn launch_items(values: [String], allow_empty: bool): Result<(), LaunchActivationError> {
+    if values.len() > LAUNCH_COUNT_LIMIT {
+        return Result.Err(LaunchActivationError.TooLarge)
+    }
+    if !allow_empty && values.is_empty() {
+        return Result.Err(LaunchActivationError.InvalidItem)
+    }
+    let mut remaining = LAUNCH_TOTAL_LIMIT
+    for value in values {
+        launch_item(value.as_str(), allow_empty, remaining)?
+        remaining -= value.len()
+    }
+    Result.Ok(())
+}
+
+LaunchActivation {
+    priv fn validate(&self): Result<(), LaunchActivationError> {
+        match *self {
+            LaunchActivation.Arguments(items) => launch_items(items.as_slice(), true),
+            LaunchActivation.Files(items) => launch_items(items.as_slice(), false),
+            LaunchActivation.Url(value) => launch_item(value.as_str(), false, LAUNCH_TOTAL_LIMIT),
+        }
+    }
+}
+
+priv struct LaunchSetup<M> {
+    value: LaunchActivation,
+    wrap: FnOnce(LaunchActivation): Option<M>,
+}
+
+priv fn submit_launch<A: App<M>, M: Clone>(setup: Option<LaunchSetup<M>>, program: &mut Program<A, M>) {
+    if let Option.Some(setup) = setup {
+        // Preserve a pending close/quit for the owning host or headless
+        // caller. Do not run the mapper against a startup already closing.
+        if !program.has_window_request() {
+            let wrap = setup.wrap
+            if let Option.Some(message) = wrap(setup.value) {
+                program.send(message)
+            }
+        }
+    }
+}
+
+/// How a configured startup size is interpreted. The desktop compositor may
+/// round or defer the actual size; headless physical dimensions are explicit.
+enum StartupSize : Copy, Clone, Eq, Debug {
+    Logical(i32, i32),
+    Physical(i32, i32),
+}
+
+/// Invalid startup choices detected without opening a native window.
+error enum StartupError : Copy, Clone, Eq, Debug {
+    InvalidTitle "window title contains a null byte",
+    InvalidSize "window dimensions must be between 1 and 16384 pixels or layout units",
+    ConflictingPlacement "choose either a startup size or saved placement, not both",
+    InvalidIcon "window icon must be square and between 1 and 512 pixels per side",
+    InvalidScale "headless scale must be finite and positive",
+    InvalidFont "custom font needs 12 bytes to 32 MiB and a logical size between 1 and 512",
+    UnavailableGeometry "the window did not report initial size and pixel density",
+}
+
+priv struct CloseSetup<A, M> {
+    rule: Fn(&A): CloseGuard,
+    wrap: Fn(CloseEvent): M,
+}
+
+/// An app-owned, consuming builder. Nothing is opened or read while building
+/// options; `run_with`, `open`, and `headless` validate them before use.
+struct RunOptions<A, M> {
+    priv title: String,
+    priv size: Option<StartupSize>,
+    priv placement: Option<WindowPlacement>,
+    priv resizable_window: bool,
+    priv decorated_window: bool,
+    priv window_icon: Option<Shared<Image>>,
+    priv mode: RenderMode,
+    priv palette: Option<Theme>,
+    priv native_fonts: Option<bool>,
+    priv font_data: Option<(Shared<List<u8>>, f64)>,
+    priv catalog: Option<Assets>,
+    priv customize: Option<FnOnce(&mut Renderer): Result<()>>,
+    priv close: Option<CloseSetup<A, M>>,
+    priv services: Option<Fn(DesktopAction): Option<M>>,
+    priv preview: Option<Fn(DropPreview): Option<M>>,
+    priv initial: Option<Effect<M>>,
+    priv launch: Option<LaunchSetup<M>>,
+}
+
+priv fn valid_axis(value: i32): bool {
+    value >= 1 && value <= STARTUP_SIDE_LIMIT
+}
+
+RunOptions<A, M>
+where
+    A: App<M>,
+    M: Clone,
+{
+    /// A resizable 800 × 600 window with the current system desktop palette,
+    /// system fonts and automatic presentation. Headless defaults are deterministic.
+    fn new(title: str): RunOptions<A, M> {
+        RunOptions<A, M> {
+            title: title.to_string(),
+            size: Option.None,
+            placement: Option.None,
+            resizable_window: true,
+            decorated_window: true,
+            window_icon: Option.None,
+            mode: RenderMode.Auto,
+            palette: Option.None,
+            native_fonts: Option.None,
+            font_data: Option.None,
+            catalog: Option.None,
+            customize: Option.None,
+            close: Option.None,
+            services: Option.None,
+            preview: Option.None,
+            initial: Option.None,
+            launch: Option.None,
+        }
+    }
+
+    /// Request a size in layout units, independent of pixel density.
+    fn logical_size(self, width: i32, height: i32): RunOptions<A, M> {
+        let mut out = self
+        out.size = Option.Some(StartupSize.Logical(width, height))
+        out
+    }
+
+    /// Request a drawable pixel size instead of a layout size.
+    fn physical_size(self, width: i32, height: i32): RunOptions<A, M> {
+        let mut out = self
+        out.size = Option.Some(StartupSize.Physical(width, height))
+        out
+    }
+
+    /// Restore a versioned placement using the host's stale-monitor policy.
+    /// Do not also set an explicit logical or physical size.
+    fn restore(self, placement: WindowPlacement): RunOptions<A, M> {
+        let mut out = self
+        out.placement = Option.Some(placement)
+        out
+    }
+
+    /// Set user resize permission when creating the native window.
+    fn resizable(self, enabled: bool): RunOptions<A, M> {
+        let mut out = self
+        out.resizable_window = enabled
+        out
+    }
+
+    /// Request standard decorations or a borderless window at creation.
+    /// A borderless app should provide its own accessible close control.
+    fn decorations(self, enabled: bool): RunOptions<A, M> {
+        let mut out = self
+        out.decorated_window = enabled
+        out
+    }
+
+    /// Request a square per-window icon. Hosts without icon support report an error.
+    fn icon(self, image: Image): RunOptions<A, M> {
+        let mut out = self
+        out.window_icon = Option.Some(Shared.new(image))
+        out
+    }
+
+    /// Auto can fall back to software, while Gpu reports unavailable GPU presentation.
+    fn render_mode(self, mode: RenderMode): RunOptions<A, M> {
+        let mut out = self
+        out.mode = mode
+        out
+    }
+
+    /// Stop following system appearance and use this custom palette.
+    fn theme(self, theme: Theme): RunOptions<A, M> {
+        let mut out = self
+        out.palette = Option.Some(theme)
+        out
+    }
+
+    /// Choose platform fonts or the deterministic embedded face for layout and paint.
+    fn system_fonts(self, enabled: bool): RunOptions<A, M> {
+        let mut out = self
+        out.native_fonts = Option.Some(enabled)
+        out
+    }
+
+    /// Load a TrueType/OpenType face for one matching logical size. Other
+    /// widget sizes keep the selected platform or embedded face. The font
+    /// bytes are validated before opening a native window.
+    fn custom_font(self, bytes: List<u8>, size: f64): RunOptions<A, M> {
+        let mut out = self
+        out.font_data = Option.Some((Shared.new(bytes), size))
+        out
+    }
+
+    /// Upsert explicit images after the model's `initial_assets` catalog.
+    fn assets(self, assets: Assets): RunOptions<A, M> {
+        let mut out = self
+        out.catalog = Option.Some(assets)
+        out
+    }
+
+    /// Configure an owned renderer once, after default fonts and catalogs but
+    /// before the first frame. Use `theme` for persistent palette selection.
+    fn configure_renderer(self, init: FnOnce(&mut Renderer): Result<()>): RunOptions<A, M> {
+        let mut out = self
+        out.customize = Option.Some(init)
+        out
+    }
+
+    /// Use the same model-owned close guard and event wrapping as Runner.on_close.
+    fn on_close(self, rule: Fn(&A): CloseGuard, wrap: Fn(CloseEvent): M): RunOptions<A, M> {
+        let mut out = self
+        out.close = Option.Some(CloseSetup<A, M> { rule, wrap })
+        out
+    }
+
+    /// Route native file/drop/command services through application messages.
+    fn on_service(self, handler: Fn(DesktopAction): Option<M>): RunOptions<A, M> {
+        let mut out = self
+        out.services = Option.Some(handler)
+        out
+    }
+
+    /// Route advisory native drag previews through application messages.
+    fn on_drop_preview(self, handler: Fn(DropPreview): Option<M>): RunOptions<A, M> {
+        let mut out = self
+        out.preview = Option.Some(handler)
+        out
+    }
+
+    /// Queue additional startup work after App.init_effect. Timers, work and
+    /// subscriptions use the Program's usual scheduling and teardown rules.
+    fn initial_effect(self, effect: Effect<M>): RunOptions<A, M> {
+        let mut out = self
+        out.initial = Option.Some(effect)
+        out
+    }
+
+    /// Set app-supplied data for one startup. The consuming mapper runs
+    /// after successful setup and initial work submission, before the first
+    /// frame. An already-pending close/quit skips it; None sends no message.
+    /// A later call replaces the setup. This accepts at most 64 items,
+    /// 4096 UTF-8 bytes per item and 32 KiB total, without partial delivery.
+    fn launch_activation(
+        self,
+        value: LaunchActivation,
+        wrap: FnOnce(LaunchActivation): Option<M>,
+    ): Result<RunOptions<A, M>, LaunchActivationError> {
+        value.validate()?
+        let mut out = self
+        out.launch = Option.Some(LaunchSetup<M> { value, wrap })
+        Result.Ok(out)
+    }
+
+    /// Validate dimensions, placement conflicts, title and icon before opening.
+    fn validate(&self): Result<(), StartupError> {
+        if self.title.contains("\0") {
+            return Result.Err(StartupError.InvalidTitle)
+        }
+        if self.placement.is_some() && self.size.is_some() {
+            return Result.Err(StartupError.ConflictingPlacement)
+        }
+        let (width, height) = self.dimensions()
+        if !valid_axis(width) || !valid_axis(height) {
+            return Result.Err(StartupError.InvalidSize)
+        }
+        if let Option.Some(source) = self.window_icon.clone() {
+            let icon = source.get()
+            if icon.width() == 0 || icon.width() != icon.height() || icon.width() > 512 {
+                return Result.Err(StartupError.InvalidIcon)
+            }
+        }
+        if let Option.Some((bytes, size)) = self.font_data.clone() {
+            if bytes.get().len() < 12 || bytes.get().len() > 32 * 1024 * 1024 || !(size >= 1.0 && size <= 512.0) {
+                return Result.Err(StartupError.InvalidFont)
+            }
+        }
+        Result.Ok(())
+    }
+
+    priv fn prepare_font(&self): Result<Option<Shared<StartupFace>>, FontError> {
+        if let Option.Some((bytes, size)) = self.font_data.clone() {
+            return Result.Ok(Option.Some(Shared.new(StartupFace.open(bytes, size)?)))
+        }
+        Result.Ok(Option.None)
+    }
+
+    priv fn dimensions(&self): (i32, i32) {
+        if let Option.Some(saved) = self.placement {
+            return (saved.state.width, saved.state.height)
+        }
+        match self.size {
+            Option.Some(StartupSize.Logical(w, h)) | Option.Some(StartupSize.Physical(w, h)) => (w, h),
+            Option.None => (800, 600),
+        }
+    }
+
+    /// Open a preconfigured Runner for advanced hosts without starting the loop.
+    fn open(self, model: A): Result<Runner<A, M>> {
+        self.validate()?
+        let font = self.prepare_font()?
+        let (width, height) = self.dimensions()
+        let physical = match self.size {
+            Option.Some(StartupSize.Physical(_, _)) => true,
+            _ => false,
+        }
+        let host = Desktop.open_for_startup(
+            self.title.as_str(),
+            width,
+            height,
+            self.resizable_window,
+            self.placement,
+            physical,
+            self.decorated_window,
+        )?
+        if let Option.Some(source) = self.window_icon {
+            let icon = source.get()
+            if icon.color_type() == ColorType.Rgba8 {
+                host.set_icon(icon.width() as i32, icon.as_bytes())?
+            } else {
+                let pixels = icon.to_rgba8()
+                host.set_icon(pixels.width() as i32, pixels.as_bytes())?
+            }
+        }
+        let program = Program<A, M>.new(model, width as f64, height as f64)
+        let mut runner = Runner<A, M>.from_desktop(
+            program,
+            host,
+            self.mode,
+            self.palette,
+            self.native_fonts.unwrap_or(true),
+        )?
+        if let Option.Some(face) = font {
+            runner.program.tree.use_startup_font(face)
+        }
+        if let Option.Some(catalog) = self.catalog {
+            let _ = runner.install_assets(&catalog)
+        }
+        if let Option.Some(init) = self.customize {
+            init(&mut runner.renderer)?
+        }
+        if let Option.Some(setup) = self.close {
+            runner.on_close(setup.rule, setup.wrap)
+        }
+        if let Option.Some(handler) = self.services {
+            runner.on_service(handler)
+        }
+        if let Option.Some(handler) = self.preview {
+            runner.on_drop_preview(handler)
+        }
+        if let Option.Some(effect) = self.initial {
+            runner.program.submit(effect)
+        }
+        submit_launch(self.launch, &mut runner.program)
+        Result.Ok(runner)
+    }
+
+    /// Use the same palette, viewport, fonts, assets, renderer hook, and
+    /// startup work without a window or a GPU. Native placement, icon, resizing
+    /// restrictions, native events and close callbacks aren't simulated here.
+    fn headless(self, model: A, scale: f64 = 1.0): Result<Driver<A, M>> {
+        self.validate()?
+        if !(scale > 0.0 && scale.is_finite()) {
+            return Result.Err(StartupError.InvalidScale)
+        }
+        let (width, height) = self.dimensions()
+        let physical = match self.size {
+            Option.Some(StartupSize.Physical(_, _)) => true,
+            _ => false,
+        }
+        if !physical
+            && (
+                (width as f64) * scale > STARTUP_SIDE_LIMIT as f64
+                    || (height as f64) * scale > STARTUP_SIDE_LIMIT as f64
+            ) {
+            return Result.Err(StartupError.InvalidSize)
+        }
+        let font = self.prepare_font()?
+        let options = DriverOptions {
+            scale,
+            system_fonts: self.native_fonts.unwrap_or(false),
+            theme: self.palette.unwrap_or(Theme.light()),
+            physical_pixels: physical,
+        }
+        let mut driver = match self.catalog {
+            Option.Some(catalog) => prepare_driver<A, M>(
+                model,
+                width as f64,
+                height as f64,
+                options,
+                Option.Some(&catalog),
+            ),
+            Option.None => prepare_driver<A, M>(model, width as f64, height as f64, options, Option.None),
+        }
+        if let Option.Some(face) = font {
+            driver.program.tree.use_startup_font(face)
+        }
+        if let Option.Some(init) = self.customize {
+            init(&mut driver.renderer)?
+        }
+        if let Option.Some(effect) = self.initial {
+            driver.program.submit(effect)
+        }
+        submit_launch(self.launch, &mut driver.program)
+        let _ = driver.program.frame()
+        Result.Ok(driver)
+    }
+}
+
+/// Run one configured desktop window without writing an event loop.
+fn run_with<A: App<M>, M: Clone>(model: A, options: RunOptions<A, M>): Result<()> {
+    let mut runner = options.open(model)?
+    runner.run()
+}
+
+/// Open and run a desktop window, observing a sanitized startup or frame
+/// error once. Nothing is written or uploaded by this function. Ordinary
+/// shutdown is silent, and the original error still goes to the caller.
+fn run_with_diagnostics<A: App<M>, M: Clone>(
+    model: A,
+    options: RunOptions<A, M>,
+    observer: Fn(RunDiagnostic),
+): Result<()> {
+    match options.open(model) {
+        Result.Ok(mut runner) => runner.run_reported(observer),
+        Result.Err(original) => {
+            notify_failure(DiagnosticPhase.Startup, DiagnosticHost.Desktop, Option.None, 0, Option.None, observer)
+            Result.Err(original)
+        }
+    }
+}
+
+priv use images.Rgba
+
+// The same builder accepts pure/headless verification without opening a window.
+priv use app.WindowRequest
+priv use close_guard.ClosePhase
+priv use platform.WindowState
+priv use tree.{Element, column, image}
+
+priv struct LaunchTest {
+    seen: List<LaunchActivation>,
+}
+
+LaunchTest : App<LaunchActivation> {
+    fn view(&self): Element<LaunchActivation> {
+        tree.text<LaunchActivation>(if self.seen.is_empty() { "Ready" } else { "Launch received" })
+    }
+
+    fn update(&mut self, value: LaunchActivation) {
+        self.seen.push(value)
+    }
+}
+
+priv fn launch_model(): LaunchTest {
+    LaunchTest { seen: List<LaunchActivation>.new() }
+}
+
+priv fn launch_message(value: LaunchActivation): Option<LaunchActivation> {
+    Option.Some(value)
+}
+
+priv fn unexpected_launch(_value: LaunchActivation): Option<LaunchActivation> {
+    panic("unexpected startup launch callback")
+}
+
+test "startup delivers explicitly typed launch data once before the first headless frame" {
+    let cases = List<LaunchActivation>.from([
+        LaunchActivation.Arguments(List<String>.from(["radish://notes/a%20b".to_string(), String.new()])),
+        LaunchActivation.Files(List<String>.from(["Not opened 🥕.txt".to_string(), "./local draft.md".to_string()])),
+        LaunchActivation.Url("radish://notes/a%20b".to_string()),
+    ])
+    for value in cases.into_iter() {
+        let expected = value.clone()
+        let mut driver = RunOptions<LaunchTest, LaunchActivation>
+            .new("Typed launch")
+            .launch_activation(value, launch_message)
+            .unwrap()
+            .headless(launch_model())?
+        assert_eq(driver.program.frames, 1)?
+        assert(driver.find_text("Launch received").is_some())?
+        assert_eq(driver.program.model.seen.len(), 1)?
+        assert_eq(driver.program.model.seen[0], expected)?
+        driver.advance(10)
+        assert_eq(driver.program.model.seen.len(), 1)?
+    }
+    let default_driver = RunOptions<LaunchTest, LaunchActivation>.new("Ordinary startup").headless(launch_model())?
+    assert(default_driver.program.model.seen.is_empty())?
+}
+
+test "startup launch mapper is skipped on setup failure and an earlier close" {
+    let value = LaunchActivation.Url("radish://notes/recent".to_string())
+    let failed = RunOptions<LaunchTest, LaunchActivation>
+        .new("Setup failure")
+        .configure_renderer(|_renderer: &mut Renderer|: Result<()> { Result.Err(StartupError.InvalidIcon) })
+        .launch_activation(value.clone(), unexpected_launch)
+        .unwrap()
+        .headless(launch_model())
+    assert(failed.is_err())?
+    let mut closing = RunOptions<LaunchTest, LaunchActivation>
+        .new("Closing")
+        .initial_effect(Effect<LaunchActivation>.close_window())
+        .launch_activation(value, unexpected_launch)
+        .unwrap()
+        .headless(launch_model())?
+    assert(closing.program.model.seen.is_empty())?
+    assert_eq(closing.take_window_request(), Option.Some(WindowRequest.Close))?
+}
+
+test "startup launch validation rejects incomplete and oversized payloads without invoking the mapper" {
+    let empty = LaunchActivation.Files(List<String>.new())
+    assert_eq(empty.validate(), Result.Err(LaunchActivationError.InvalidItem))?
+    let nul = LaunchActivation.Url("radish://notes/\0".to_string())
+    assert_eq(nul.validate(), Result.Err(LaunchActivationError.InvalidItem))?
+    let large = LaunchActivation.Url("x".repeat(LAUNCH_ITEM_LIMIT + 1))
+    let invalid = RunOptions<LaunchTest, LaunchActivation>.new("Invalid").launch_activation(large, unexpected_launch)
+    assert_eq(invalid.err(), Option.Some(LaunchActivationError.TooLarge))?
+    let mut parts = List<String>.new()
+    for _ in 0..9 {
+        parts.push("x".repeat(LAUNCH_ITEM_LIMIT))
+    }
+    assert_eq(LaunchActivation.Arguments(parts).validate(), Result.Err(LaunchActivationError.TooLarge))?
+    let mut too_many = List<String>.new()
+    for _ in 0..(LAUNCH_COUNT_LIMIT + 1) {
+        too_many.push(String.new())
+    }
+    assert_eq(LaunchActivation.Arguments(too_many).validate(), Result.Err(LaunchActivationError.TooLarge))?
+}
+
+priv struct SetupTest {
+    sum: i32,
+}
+
+SetupTest : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            image<i32>("configured", 12.0, 12.0).named("Startup asset"),
+            image<i32>("registered", 12.0, 12.0).named("Setup callback asset"),
+        ])
+    }
+
+    fn init_effect(&mut self): Effect<i32> {
+        Effect<i32>.after(5, 1)
+    }
+
+    fn update(&mut self, message: i32) {
+        self.sum += message
+    }
+}
+
+test "startup options share theme assets font selection and initial work with headless frames" {
+    let mut assets = Assets.new()
+    let blue = Rgba.rgb(30, 75, 235)
+    let red = Rgba.rgb(235, 43, 65)
+    assets.put_image("configured", Image.filled(1, 1, blue).unwrap()).unwrap()
+    let mut theme = Theme.dark()
+    theme.background = 0x31182aff
+    let settings = RunOptions<SetupTest, i32>
+        .new("Startup test")
+        .render_mode(RenderMode.Software)
+        .physical_size(96, 64)
+        .theme(theme)
+        .system_fonts(false)
+        .assets(assets)
+        .configure_renderer(|renderer: &mut Renderer|: Result<()> {
+            renderer.register_image("registered", Image.filled(1, 1, Rgba.rgb(235, 43, 65)).unwrap())
+            Result.Ok(())
+        })
+        .initial_effect(Effect<i32>.after(5, 2))
+    assert_eq(settings.mode, RenderMode.Software)?
+    let mut driver = settings.headless(SetupTest { sum: 0 }, 2.0).unwrap()
+    assert(!driver.program.tree.system_fonts && driver.renderer.theme.is_dark)?
+    assert_eq(driver.program.tree.width, 48.0)?
+    assert_eq(driver.program.frames, 1)?
+    let frame = driver.screenshot().unwrap()
+    assert_eq(frame.width(), 96)?
+    assert_eq(frame.height(), 64)?
+    assert_eq(frame.get_pixel(10, 10), Option.Some(blue))?
+    assert_eq(frame.get_pixel(10, 30), Option.Some(red))?
+    assert_eq(frame.get_pixel(95, 63), Option.Some(Rgba.rgb(49, 24, 42)))?
+    driver.program.advance(5)
+    assert_eq(driver.program.model.sum, 3)?
+}
+
+test "startup options reject invalid window requests before opening any display" {
+    let state = WindowState { x: 0, y: 0, width: 640, height: 480, maximized: false }
+    let saved = WindowPlacement { state, fullscreen: false }
+    assert_eq(RunOptions<SetupTest, i32>.new("bad\0title").validate(), Result.Err(StartupError.InvalidTitle))?
+    assert_eq(
+        RunOptions<SetupTest, i32>.new("Oversized").logical_size(0, 480).validate(),
+        Result.Err(StartupError.InvalidSize),
+    )?
+    assert_eq(
+        RunOptions<SetupTest, i32>.new("Conflict").physical_size(640, 480).restore(saved).validate(),
+        Result.Err(StartupError.ConflictingPlacement),
+    )?
+    let icon = Image.filled(2, 1, Rgba.white()).unwrap()
+    assert_eq(RunOptions<SetupTest, i32>.new("Icon").icon(icon).validate(), Result.Err(StartupError.InvalidIcon))?
+    let settings = RunOptions<SetupTest, i32>.new("GPU").render_mode(RenderMode.Gpu).resizable(false)
+    assert_eq(settings.mode, RenderMode.Gpu)?
+    assert(!settings.resizable_window)?
+    assert(settings.validate().is_ok())?
+}
+
+priv struct DraftSetup {
+    guard: CloseGuard,
+    requests: usize,
+}
+
+DraftSetup : App<CloseEvent> {
+    fn view(&self): Element<CloseEvent> {
+        image<CloseEvent>("draft-awake", 16.0, 16.0)
+    }
+
+    fn update(&mut self, event: CloseEvent) {
+        self.requests += 1
+        let _ = self.guard.update(event)
+    }
+}
+
+test "startup options close callbacks keep an unsaved draft pending without an OS window" {
+    let mut draft = DraftSetup { guard: CloseGuard.new(true), requests: 0 }
+    let options = RunOptions<DraftSetup, CloseEvent>
+        .new("Unsaved")
+        .on_close(|model: &DraftSetup| model.guard, |event: CloseEvent| event)
+    let config = options.close.unwrap()
+    assert(config.rule(&draft).dirty())?
+    draft.update(config.wrap(CloseEvent.request(1, 1)))
+    assert_eq(draft.requests, 1)?
+    assert_eq(draft.guard.phase(), ClosePhase.Prompt)?
+    let current = draft.guard.ticket().unwrap()
+    draft.update(config.wrap(CloseEvent.Cancel(current)))
+    assert(draft.guard.dirty())?
+    assert_eq(draft.guard.phase(), ClosePhase.Idle)?
+}
+
+priv struct FontSetup {}
+
+FontSetup : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            tree.text<i32>("WiiiMMMM").key("headline"),
+            editor_widget.text_input<i32>("WiiiMMMM").key("font-input").named("Font input"),
+        ])
+    }
+}
+
+test "startup options reject empty custom fonts during validation" {
+    let bad = RunOptions<FontSetup, i32>.new("Font").custom_font(List<u8>.new(), 16.0)
+    assert_eq(bad.validate(), Result.Err(StartupError.InvalidFont))?
+}
+
+#[
+    only_if(env: "CARROT_STARTUP_FONT_FIXTURE"),
+    pass_env("CARROT_STARTUP_FONT_FIXTURE"),
+    pass_env("CARROT_HARFBUZZ_LIBRARY"),
+    pass_env("CARROT_FREETYPE_LIBRARY"),
+]
+test "startup options use a supplied face in first layout editor and paint" {
+    let path = env.get("CARROT_STARTUP_FONT_FIXTURE").unwrap()
+    let bytes = fs.read(path.as_str()).unwrap()
+    let logical = fonts.Font.from_bytes(bytes.as_slice(), 16.0).unwrap()
+    let mut driver = RunOptions<FontSetup, i32>
+        .new("Custom face")
+        .logical_size(220, 88)
+        .system_fonts(false)
+        .custom_font(bytes, 16.0)
+        .headless(FontSetup {}, 2.0)
+        .unwrap()
+    let label = driver.find_key("headline").unwrap()
+    let row = driver.program.tree.index_of(label).unwrap()
+    assert((driver.program.tree.nodes[row].natural_width - logical.measure("WiiiMMMM")).abs() < 0.000001)?
+    let field = driver.find_key("font-input").unwrap()
+    let index = driver.program.tree.index_of(field).unwrap()
+    assert(driver.focus("font-input"))?
+    let editor = &driver.program.tree.nodes[index].editing[0]
+    assert(editor.active_face().is_native())?
+    assert((editor.active_face().measure("WiiiMMMM") - logical.measure("WiiiMMMM")).abs() < 0.000001)?
+    let first = driver.screenshot().unwrap()
+    assert_eq(first.width(), 440)?
+    assert_eq(first.height(), 176)?
+    let mut plain = RunOptions<FontSetup, i32>
+        .new("Embedded face")
+        .logical_size(220, 88)
+        .system_fonts(false)
+        .headless(FontSetup {}, 2.0)
+        .unwrap()
+    assert(plain.focus("font-input"))?
+    assert(!plain.matches(&first))?
+}

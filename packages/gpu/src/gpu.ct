@@ -2,8 +2,24 @@
 priv use std.build
 
 priv use ffi
+use bc1.Bc1Texture
 use commands.{Buffer, BufferUsage, CommandBuffer, CommandEncoder, MapMode}
-use drawing.{QuadBatch, Region, Sampler, Texture, TextureFormat, TextureView}
+use drawing.{
+    MultisampledColor,
+    QuadBatch,
+    QuadBlend,
+    Region,
+    Sampler,
+    SamplerAddress,
+    SamplerConfig,
+    SamplerFilter,
+    Texture,
+    TextureAlpha,
+    TextureFormat,
+    TextureUsage,
+    TextureView,
+}
+use mask.{R8Mask, Rg8Texture}
 use pipelines.{
     BindGroup,
     BindGroupBuilder,
@@ -17,11 +33,28 @@ use pipelines.{
     ShaderStage,
     timestamp_period,
 }
-use presentation.{FrameStatus, Surface}
+use presentation.{
+    FrameStatus,
+    Surface,
+    SurfaceAlphaMode,
+    SurfaceCapabilities,
+    SurfaceConfig,
+    SurfaceFormat,
+    SurfacePresentMode,
+}
 use render.{
+    AttachmentStore,
+    BlendComponent,
+    BlendFactor,
     BlendMode,
+    BlendOperation,
+    BlendState,
+    ColorTargetConfig,
+    ColorWrites,
     Compare,
     CullMode,
+    DepthBias,
+    DepthLoad,
     IndexFormat,
     RenderConfig,
     RenderPass,
@@ -29,8 +62,10 @@ use render.{
     StencilMode,
     Topology,
     VertexAttribute,
+    VertexBufferLayout,
     VertexFormat,
 }
+use timing.TimestampQueries
 
 /// A provider, validation or device error with the failing operation.
 ///
@@ -246,6 +281,70 @@ struct Limits : Copy, Clone, Eq, Debug {
     max_compute_invocations_per_workgroup: u32,
 }
 
+/// Additional resource bounds, separate from the compact Limits value.
+/// Alignment, binding-size, storage-size and stride fields are in bytes.
+/// An adapter describes capacity; query the enabled device for actual bounds.
+struct ResourceLimits : Copy, Clone, Eq, Debug {
+    max_texture_dimension_1d: u32,
+    max_texture_dimension_3d: u32,
+    max_texture_array_layers: u32,
+    max_bind_groups_plus_vertex_buffers: u32,
+    max_bindings_per_bind_group: u32,
+    max_dynamic_uniform_buffers_per_pipeline_layout: u32,
+    max_dynamic_storage_buffers_per_pipeline_layout: u32,
+    max_sampled_textures_per_shader_stage: u32,
+    max_samplers_per_shader_stage: u32,
+    max_storage_buffers_per_shader_stage: u32,
+    max_storage_textures_per_shader_stage: u32,
+    max_uniform_buffers_per_shader_stage: u32,
+    max_uniform_buffer_binding_size: u64,
+    min_uniform_buffer_offset_alignment: u32,
+    min_storage_buffer_offset_alignment: u32,
+    max_vertex_buffers: u32,
+    max_vertex_attributes: u32,
+    max_vertex_buffer_array_stride: u32,
+    max_inter_stage_shader_variables: u32,
+    max_color_attachments: u32,
+    max_color_attachment_bytes_per_sample: u32,
+    max_compute_workgroup_storage_size: u32,
+    max_compute_workgroup_size_x: u32,
+    max_compute_workgroup_size_y: u32,
+    max_compute_workgroup_size_z: u32,
+}
+
+priv fn resource_limits(ptr: CPtr<CVoid>, operation: str): Result<ResourceLimits, GpuError> {
+    let mut values: [u64; 25] = [0; 25]
+    let status = unsafe { ffi.cgp_resource_limits(ptr, (&mut values[0]) as CPtr<u64>, values.len()) }
+    checked(status, operation)?
+    Result.Ok(ResourceLimits {
+        max_texture_dimension_1d: values[0] as u32,
+        max_texture_dimension_3d: values[1] as u32,
+        max_texture_array_layers: values[2] as u32,
+        max_bind_groups_plus_vertex_buffers: values[3] as u32,
+        max_bindings_per_bind_group: values[4] as u32,
+        max_dynamic_uniform_buffers_per_pipeline_layout: values[5] as u32,
+        max_dynamic_storage_buffers_per_pipeline_layout: values[6] as u32,
+        max_sampled_textures_per_shader_stage: values[7] as u32,
+        max_samplers_per_shader_stage: values[8] as u32,
+        max_storage_buffers_per_shader_stage: values[9] as u32,
+        max_storage_textures_per_shader_stage: values[10] as u32,
+        max_uniform_buffers_per_shader_stage: values[11] as u32,
+        max_uniform_buffer_binding_size: values[12],
+        min_uniform_buffer_offset_alignment: values[13] as u32,
+        min_storage_buffer_offset_alignment: values[14] as u32,
+        max_vertex_buffers: values[15] as u32,
+        max_vertex_attributes: values[16] as u32,
+        max_vertex_buffer_array_stride: values[17] as u32,
+        max_inter_stage_shader_variables: values[18] as u32,
+        max_color_attachments: values[19] as u32,
+        max_color_attachment_bytes_per_sample: values[20] as u32,
+        max_compute_workgroup_storage_size: values[21] as u32,
+        max_compute_workgroup_size_x: values[22] as u32,
+        max_compute_workgroup_size_y: values[23] as u32,
+        max_compute_workgroup_size_z: values[24] as u32,
+    })
+}
+
 priv fn limits(ptr: CPtr<CVoid>): Limits {
     unsafe {
         Limits {
@@ -299,12 +398,14 @@ struct Instance {
 }
 
 Instance {
-    /// Open the pinned runtime. Enable backend validation by default on debug builds.
+    /// Open the pinned runtime. Errors include the caller's location. Enable
+    /// backend validation by default on debug builds.
     ///
     /// ```
     /// use gpu.{Backend, Instance}
     /// let _ = Instance.new(Backend.Vulkan)
     /// ```
+    #[track_caller]
     fn new(backend: Backend = Backend.Auto, validation: bool = build.debug): Result<Instance, GpuError> {
         let raw = unsafe { ffi.cgp_instance(backend_id(backend), if validation { 1 } else { 0 }) }
         Result.Ok(
@@ -432,17 +533,26 @@ struct Device {
     priv atlas_table: List<CPtr<CVoid>>,
 }
 
+// Keep the failed setup stage and its tracked site, while naming the convenience
+// operation the application actually requested.
+priv fn open_failure(problem: GpuError): GpuError {
+    GpuError { operation: "Device.open".to_string(), message: format("{problem}") }
+}
+
 Device {
     /// The common setup path: open a provider, choose an adapter and request a device.
+    /// On failure, Device.open is the operation; the diagnostic retains the
+    /// failed setup stage, provider message and caller's location.
     ///
     /// ```
     /// use gpu.{Device, Backend}
     /// if let Result.Ok(device) = Device.open(Backend.Auto) { println("{}", device.info().name) }
     /// ```
+    #[track_caller]
     fn open(backend: Backend = Backend.Auto): Result<Device, GpuError> {
-        let instance = Instance.new(backend)?
-        let adapter = instance.request_adapter()?
-        adapter.request_device()
+        let instance = Instance.new(backend).map_err(open_failure)?
+        let adapter = instance.request_adapter().map_err(open_failure)?
+        adapter.request_device().map_err(open_failure)
     }
 
     /// Open a fresh device with the original backend, adapter preference,
@@ -477,6 +587,11 @@ Device {
     #[track_caller]
     fn queue(&self): Result<Queue, GpuError> {
         Result.Ok(Queue { handle: handle(unsafe { ffi.cgp_queue(self.handle.ptr) }, "Device.queue")? })
+    }
+
+    /// Alignment in bytes for uniform binding base offsets and dynamic offsets.
+    fn uniform_offset_alignment(&self): u32 {
+        unsafe { ffi.cgp_limit(self.handle.ptr, 6) as u32 }
     }
 
     /// Poll once without blocking. Device loss remains an error on later polls.
@@ -550,6 +665,12 @@ Adapter {
         unsafe { limits(self.handle.ptr) }
     }
 
+    /// Additional texture, pipeline and binding resource bounds.
+    #[track_caller]
+    fn resource_limits(&self): Result<ResourceLimits, GpuError> {
+        unsafe { resource_limits(self.handle.ptr, "Adapter.resource_limits") }
+    }
+
     /// Borrow the native handle. Do not release it or use it after its owner drops.
     ///
     /// ```
@@ -592,6 +713,12 @@ Device {
     /// ```
     fn limits(&self): Limits {
         unsafe { limits(self.handle.ptr) }
+    }
+
+    /// Additional texture, pipeline and binding resource bounds.
+    #[track_caller]
+    fn resource_limits(&self): Result<ResourceLimits, GpuError> {
+        unsafe { resource_limits(self.handle.ptr, "Device.resource_limits") }
     }
 
     /// Borrow the native handle. Do not release it or use it after its owner drops.

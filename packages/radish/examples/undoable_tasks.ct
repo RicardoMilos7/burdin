@@ -1,0 +1,131 @@
+//! A small undoable task list. Focused text fields retain their local undo.
+use radish.{App, Element, History, Key, MenuCommand, button, column, row, run, text, text_input}
+
+enum Message : Clone {
+    Draft(String),
+    Add,
+    Remove,
+    Undo,
+    Redo,
+}
+
+struct Tasks {
+    draft: String,
+    journal: History<List<String>>,
+}
+
+priv fn estimated(rows: &List<String>): usize {
+    let mut bytes = rows.len().saturating_mul(32)
+    for name in *rows {
+        bytes = bytes.saturating_add(name.len())
+    }
+    bytes
+}
+
+Tasks : App<Message> {
+    fn view(&self): Element<Message> {
+        let primary = MenuCommand.new("Undo", 1).primary('z').modifiers
+        let mut shifted = primary
+        shifted.shift = true
+        let undo = self.journal.undo_label()
+        let redo = self.journal.redo_label()
+        let controls = row([
+            button("Add task").on_press(Message.Add).disabled(self.draft.trim().is_empty()),
+            button("Remove last").on_press(Message.Remove).disabled(self.journal.current().is_empty()),
+            button(undo.as_str())
+                .on_press(Message.Undo)
+                .key("undo")
+                .disabled(!self.journal.can_undo())
+                .shortcut(Key.Letter('z'), primary),
+            button(redo.as_str())
+                .on_press(Message.Redo)
+                .key("redo")
+                .disabled(!self.journal.can_redo())
+                .shortcut(Key.Letter('z'), shifted),
+        ]).spacing(8.0)
+        let rows = self.journal.current()
+        let mut content = column([
+            text_input<Message>(self.draft.as_str(), "Task title")
+                .key("draft")
+                .width(420.0)
+                .on_input(Message.Draft)
+                .on_submit(|_| Message.Add),
+            controls,
+        ]).padding(18.0).spacing(10.0)
+        for name in *rows {
+            content = content.child(text<Message>(name.as_str()))
+        }
+        content
+    }
+
+    fn update(&mut self, message: Message) {
+        match message {
+            Message.Draft(value) => { self.draft = value }
+            Message.Add => {
+                if !self.draft.trim().is_empty() {
+                    let mut next = (*self.journal.current()).clone()
+                    next.push(self.draft.trim().to_string())
+                    let bytes = estimated(&next)
+                    let _ = self.journal.apply(next, bytes, "Add task")
+                    self.draft = String.new()
+                }
+            }
+            Message.Remove => {
+                let mut next = (*self.journal.current()).clone()
+                if next.pop().is_some() {
+                    let bytes = estimated(&next)
+                    let _ = self.journal.apply(next, bytes, "Remove task")
+                }
+            }
+            Message.Undo => {
+                let _ = self.journal.undo()
+            }
+            Message.Redo => {
+                let _ = self.journal.redo()
+            }
+        }
+    }
+}
+
+fn main(): Result<()> {
+    let tasks = List<String>.from(["Write release notes".to_string(), "Check settings".to_string()])
+    let bytes = estimated(&tasks)
+    run<Tasks, Message>(
+        Tasks { draft: String.new(), journal: History<List<String>>.new(tasks, bytes) },
+        "Undoable Radish tasks",
+        680,
+        360,
+    )
+}
+
+priv use radish.{Driver, Role}
+
+test "history shortcuts give the focused editor priority and project enabled action labels" {
+    let mut driver = Driver<Tasks, Message>.new(
+        Tasks { draft: "First".to_string(), journal: History<List<String>>.new(List<String>.new(), 0) },
+        680.0,
+        360.0,
+    )
+    let undo_before = driver.find_role(Role.Button, "Undo").unwrap()
+    assert(!driver.semantics().get(undo_before).unwrap().enabled)?
+    driver.program.send(Message.Add)
+    let _ = driver.program.frame()
+    assert_eq(driver.program.model.journal.current().len(), 1)?
+    assert(driver.semantics().get(driver.find_role(Role.Button, "Undo Add task").unwrap()).unwrap().enabled)?
+    assert(driver.focus("draft"))?
+    let _ = driver.type_text("A local edit")
+    let primary = MenuCommand.new("Undo", 1).primary('z').modifiers
+    let _ = driver.press(Key.Letter('z'), primary)
+    assert_eq(driver.program.model.draft.as_str(), "")?
+    assert_eq(driver.program.model.journal.current().len(), 1)?
+    assert(driver.focus("undo"))?
+    let _ = driver.press(Key.Letter('z'), primary)
+    assert_eq(driver.program.model.journal.current().len(), 0)?
+    let redo = driver.find_role(Role.Button, "Redo Add task").unwrap()
+    assert(driver.semantics().get(redo).unwrap().enabled)?
+    let mut shifted = primary
+    shifted.shift = true
+    assert(driver.focus("redo"))?
+    let _ = driver.press(Key.Letter('z'), shifted)
+    assert_eq(driver.program.model.journal.current().len(), 1)?
+}

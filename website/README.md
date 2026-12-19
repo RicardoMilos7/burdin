@@ -60,15 +60,31 @@ $ CARROT=/path/to/carrot bun run check:examples
 
 The checker is plain Node-compatible JavaScript that uses only built-in modules, so it runs under Bun as above.
 
-It runs three kinds of check:
+It runs five kinds of check:
 
 1. **Examples** in `examples/`. Each `name.ct` is run, and its standard output is compared with `name.out`. If the file
    `name.status` exists, the exit status must match it, and if `name.in` exists, it is the standard input.
 2. **Snippets** in `snippets/`. Each `.ct` file must compile and run.
-3. **Doc blocks.** Each ` ```carrot ` block in `src/content/docs` is compiled. A block with `test` items is run with
-   `carrot test`; any other block is type-checked with `carrot check`. A block whose info string is
+3. **Native examples** in `native-examples/` and `packages/radish/examples/` are compiled without
+   opening a window; package examples are checked as one unit.
+4. **Doc blocks.** Each ` ```carrot ` block in `src/content/docs` is compiled. A block with `test` items is run with
+   `carrot test`. Radish guide blocks run with `carrot run` so their assertions execute; a desktop
+   main that opens a native window uses `carrot no-run` and is compiled only (a desktop
+   session is intentionally unavailable in this offline check). Other guides remain type-checked with
+   `carrot check`, because their examples may start servers or access remote services. A block whose info string is
    ` ```carrot fragment ` is not checked. Use that for an illustration that depends on other files or that fails on
    purpose; show the compiler's real output in a ` ```text ` block next to it.
+5. **Embedded Radish sources.** Every source string in `src/components/radish/examples.ts` is
+   compiled without launching a native window. Architecture imports its source from
+   `src/components/radish/architecture-example.ts`; that shared headless program is executed.
+   The checker imports those same strings rather than maintaining a second copy or parsing templates with a regex.
+
+To check one source quickly, pass a substring of its label, for example:
+
+```console
+$ bun run check:examples --filter radish/docs/testing.md
+$ bun run check:examples --filter examples.ts#counter
+```
 
 The checker runs every check, prints each failing block with the compiler's messages, and exits with a non-zero status
 if any check failed.
@@ -91,6 +107,14 @@ $ bun run check:links        # every internal link leads to a file or an id
 
 `CARROT_SITE_URL` (default `https://ricardomilos7.github.io`) sets the site address; with a custom domain, set it and
 build without a base.
+
+## Social previews
+
+Every Radish route shares its page title and description through Open Graph and
+Twitter metadata, with an absolute canonical URL and the shared Carrot `social.png`
+card. The URLs honor `CARROT_SITE_URL` and `CARROT_SITE_BASE`, including nightly
+docs deployments. `check:links` checks the metadata on every built Radish route
+and verifies that the preview image exists in the same static build.
 
 ## The API reference
 
@@ -155,3 +179,13 @@ Markdown, and a stale cache keeps the old colours on the docs pages.
 `/errors/<code>` and `/lints/<code>`, the addresses every diagnostic links to (`URL_BASE` in
 `crates/carrot_diag/src/lib.rs`). `dev`, `build`, and `build:pages` run it first; the generated pages in
 `src/content/docs/errors/` and `src/content/docs/lints/` are not committed. Edit the `docs/` files, never the pages.
+
+### Radish example card sources
+
+The example card manifest links directly to the maintained `.ct` programs; it
+contains no copied code strings. Keep the program path and capture generator
+path explicit. If they differ, the card labels the runnable file as companion
+code and links to the screenshot generator. `bun run check:examples` compiles
+the card programs without opening native windows. The Radish website check
+compares the rendered, highlighted code against the repository file and checks
+the capture image and provenance labels.

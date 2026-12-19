@@ -568,7 +568,9 @@ jobs:
         run: target/ci/carrot test packages/radish
       - name: Build and smoke-test the Radish examples
         if: matrix.part == 'tools-pkg-native'
-        run: python tests/check_radish_examples.py
+        run: |
+          python tests/check_radish_examples.py
+          python tests/check_accesskit_provider.py
       - name: Check the Unicode package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/unicode
@@ -1328,7 +1330,9 @@ jobs:
         run: target/ci/carrot test packages/radish
       - name: Build and smoke-test the Radish examples
         if: matrix.part == 'tools-pkg-native'
-        run: python tests/check_radish_examples.py
+        run: |
+          python tests/check_radish_examples.py
+          python tests/check_accesskit_provider.py
       - name: Check the Unicode package
         if: matrix.part == 'tools-pkg-native'
         run: target/ci/carrot test packages/unicode

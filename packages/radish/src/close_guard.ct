@@ -42,6 +42,16 @@ CloseEvent {
     }
 }
 
+/// Where an open document is in its guarded close flow. A prompt or
+/// pending save does not itself destroy the host window.
+///
+/// ```
+/// # use radish.{CloseEvent, CloseGuard, ClosePhase}
+/// let mut guard = CloseGuard.new(true)
+/// assert_eq(guard.phase(), ClosePhase.Idle)
+/// let _ = guard.update(CloseEvent.request(1, 1))
+/// assert_eq(guard.phase(), ClosePhase.Prompt)
+/// ```
 enum ClosePhase : Copy, Clone, Eq, Debug {
     Idle,
     Prompt,

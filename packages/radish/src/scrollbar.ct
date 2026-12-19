@@ -1,0 +1,88 @@
+//! Shared scrollbar geometry for input and painting; no additional arena nodes.
+priv use retained.Node
+priv use tree.{Kind, Rect}
+
+enum Axis : Copy, Clone, Eq, Debug {
+    Horizontal,
+    Vertical,
+}
+
+struct Bar : Copy, Clone, Debug {
+    track: Rect,
+    thumb: Rect,
+    axis: Axis,
+    length: f64,
+    travel: f64,
+    maximum: f64,
+}
+
+Bar {
+    priv fn position(&self, x: f64, y: f64): f64 {
+        if self.axis == Axis.Horizontal {
+            x - self.track.x
+        } else {
+            y - self.track.y
+        }
+    }
+
+    priv fn fraction(&self, x: f64, y: f64): f64 {
+        let start = if self.axis == Axis.Horizontal { self.thumb.x - self.track.x } else { self.thumb.y - self.track.y }
+        ((self.position(x, y) - start) / self.length).clamp(0.0, 1.0)
+    }
+
+    priv fn target(&self, x: f64, y: f64, fraction: f64): f64 {
+        ((self.position(x, y) - self.length * fraction) / self.travel).clamp(0.0, 1.0) * self.maximum
+    }
+}
+
+Node<M> {
+    priv fn scrollbar(&self, axis: Axis): Option<Bar> {
+        if self.element.kind != Kind.Scroll || self.element.skip_self_hit || self.popover_hidden() {
+            return Option.None
+        }
+        let view = self.scroll_viewport()
+        let max_x = self.content_width - view.width
+        let max_y = self.content_height - view.height
+        let thickness = 10.0
+        if view.width <= 2.0 * thickness || view.height <= 2.0 * thickness {
+            return Option.None
+        }
+        let horizontal = axis == Axis.Horizontal
+        let maximum = if horizontal { max_x } else { max_y }
+        if maximum < 0.5 {
+            return Option.None
+        }
+        let both = max_x >= 0.5 && max_y >= 0.5
+        let corner = if both { thickness } else { 0.0 }
+        let (track, room, size, offset) = if horizontal {
+            (
+                Rect.new(view.x, view.y + view.height - thickness, view.width - corner, thickness),
+                view.width - corner,
+                view.width,
+                self.scroll_x,
+            )
+        } else {
+            let x = if self.element.rtl { view.x } else { view.x + view.width - thickness }
+            (
+                Rect.new(x, view.y, thickness, view.height - corner),
+                view.height - corner,
+                view.height,
+                self.scroll_y,
+            )
+        }
+        let track = if horizontal && both && self.element.rtl {
+            Rect.new(track.x + corner, track.y, track.width, track.height)
+        } else {
+            track
+        }
+        let length = (room * size / (size + maximum)).max(12.0).min(room - 2.0)
+        let travel = room - length
+        let start = travel * (offset / maximum).clamp(0.0, 1.0)
+        let thumb = if horizontal {
+            Rect.new(track.x + start, track.y + 2.0, length, thickness - 4.0)
+        } else {
+            Rect.new(track.x + 2.0, track.y + start, thickness - 4.0, length)
+        }
+        Option.Some(Bar { track, thumb, axis, length, travel, maximum })
+    }
+}

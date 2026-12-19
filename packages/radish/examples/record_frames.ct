@@ -1,0 +1,41 @@
+//! Record three headless app frames in memory. Never opens a window or file.
+use radish.{App, Driver, Element, FrameRecorder, button, column, text}
+
+struct Counter {
+    count: i32,
+}
+
+Counter : App<i32> {
+    fn view(&self): Element<i32> {
+        column([
+            text<i32>("RADISH / FRAME SEQUENCE"),
+            text<i32>(format("Count: {}", self.count).as_str()),
+            button("Next").on_press(1).key("next"),
+        ]).padding(18.0).spacing(10.0)
+    }
+
+    fn update(&mut self, amount: i32) {
+        self.count += amount
+    }
+}
+
+fn main(): Result<()> {
+    let mut driver = Driver<Counter, i32>.new(Counter { count: 0 }, 320.0, 144.0)
+    let mut recorder = FrameRecorder.start(320, 144, interval_ms: 100)?
+    let times: [u64; 3] = [0, 100, 300]
+    for at in times {
+        if at != 0 {
+            assert(driver.click("next"))
+        }
+        if recorder.wants_frame(at)? {
+            let frame = driver.screenshot().unwrap()
+            let _ = recorder.push_frame(at, frame)?
+        }
+    }
+    let frames = recorder.stop(450)?
+    for frame in frames.frames() {
+        let png = frame.encode_png()?
+        println("Frame at {} ms, hold {} ms, {} PNG bytes", frame.offset_ms(), frame.delay_ms(), png.len())
+    }
+    Result.Ok(())
+}

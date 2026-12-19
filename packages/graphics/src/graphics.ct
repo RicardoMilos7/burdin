@@ -8,4 +8,4 @@ use geometry.{Path, Point, Rect, Transform}
 use paint.{GradientStop, LinearGradient, Paint, Pattern, PatternFilter, RadialGradient, Spread}
 use raster.{BlendMode, Canvas, FillRule, blend}
 use stroke.{LineCap, LineJoin, Stroke}
-use svg.{parse_path_data, render_svg, render_svg_with_size}
+use svg.{parse_path_data, render_svg, render_svg_standalone_with_size, render_svg_with_size}

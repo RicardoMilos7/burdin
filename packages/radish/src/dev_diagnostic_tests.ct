@@ -1,0 +1,123 @@
+priv use dev_diagnostic.{DevDiagnostic, DevDiagnosticAction, DevDiagnosticError, ENABLED, dev_diagnostic_overlay}
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility, check_accessibility}
+priv use retained.Tree
+priv use tree.{Element, button}
+
+priv fn development_view(issue: Option<&DevDiagnostic>, width: f64, height: f64): Element<DevDiagnosticAction> {
+    let base = button("Continue editing").on_press(DevDiagnosticAction.Dismiss(0)).key("editing")
+    dev_diagnostic_overlay(base, issue, width, height, |action| action)
+}
+
+priv fn widget_id(tree: &Tree<DevDiagnosticAction>, key: str): usize {
+    tree.nodes[tree.find_key(key).unwrap()].id
+}
+
+test "development diagnostic preserves base identity and normal modal focus across replacement" {
+    if !ENABLED {
+        // A release build refuses every diagnostic, so there is no overlay to check.
+        assert_eq(DevDiagnostic.new(1, "Title", "Body").err(), Option.Some(DevDiagnosticError.Disabled))?
+        return Result.Ok(())
+    }
+    let mut tree = Tree<DevDiagnosticAction>.new(440.0, 280.0)
+    tree.rebuild(development_view(Option.None, 440.0, 280.0))
+    let base = widget_id(&tree, "editing")
+    assert(tree.focus(base))?
+
+    let first = DevDiagnostic.new(7, "Preview error", "Expected <Cell>\nFound Café", "src/preview.ct:12:3").unwrap()
+    tree.rebuild(development_view(Option.Some(&first), 440.0, 280.0))
+    let modal = widget_id(&tree, "dev-diagnostic")
+    let retry = widget_id(&tree, "dev-diagnostic-retry:7")
+    let dismiss = widget_id(&tree, "dev-diagnostic-dismiss:7")
+    let location = widget_id(&tree, "dev-diagnostic-location")
+    let detail = widget_id(&tree, "dev-diagnostic-detail")
+    assert(check_accessibility(&tree).is_ok())?
+    let snap = accessibility(&tree)
+    assert_eq(snap.nodes[0].role, Role.Dialog)?
+    assert_eq(snap.nodes[0].name.as_str(), "Preview error")?
+    assert_eq(snap.get(location).unwrap().value.as_str(), "src/preview.ct:12:3")?
+    assert_eq(snap.get(detail).unwrap().value.as_str(), "Expected <Cell>\nFound Café")?
+    assert_eq(snap.focus, dismiss)?
+    assert(snap.get(base).is_none())?
+    assert(access_action(&mut tree, base, AccessAction.Activate).is_none())?
+    assert_eq(tree.dispatch(Input.KeyDown(Key.Enter, Modifiers.none())), Option.Some(DevDiagnosticAction.Dismiss(7)))?
+    let queued = access_action(&mut tree, retry, AccessAction.Activate).unwrap()
+    assert_eq(queued, DevDiagnosticAction.Retry(7))?
+    assert_eq(widget_id(&tree, "dev-diagnostic"), modal)?
+
+    let clip = tree.nodes[tree.index_of(retry).unwrap()].clip
+    assert(clip.width > 0.0 && clip.height > 0.0)?
+    let x = clip.x + clip.width * 0.5
+    let y = clip.y + clip.height * 0.5
+    assert(tree.dispatch(Input.Down(x, y)).is_none())?
+    let next = DevDiagnostic.new(8, "Preview still unavailable", "An app-supplied error.").unwrap()
+    tree.rebuild(development_view(Option.Some(&next), 440.0, 280.0))
+    assert_eq(widget_id(&tree, "dev-diagnostic"), modal)?
+    assert_eq(widget_id(&tree, "editing"), base)?
+    assert_eq(tree.focus_id, widget_id(&tree, "dev-diagnostic-dismiss:8"))?
+    assert(queued.ticket() != next.ticket())?
+    assert(access_action(&mut tree, retry, AccessAction.Activate).is_none())?
+    assert(tree.dispatch(Input.Up(x, y)).is_none())?
+    let escape = tree.dispatch(Input.KeyDown(Key.Escape, Modifiers.none())).unwrap()
+    assert_eq(escape, DevDiagnosticAction.Dismiss(8))?
+    tree.rebuild(development_view(Option.None, 440.0, 280.0))
+    assert_eq(widget_id(&tree, "editing"), base)?
+    assert_eq(tree.focus_id, base)?
+    assert(tree.find_key("dev-diagnostic").is_none())?
+}
+
+test "development diagnostic keeps safe actions and scrollable detail on a small viewport" {
+    if !ENABLED {
+        // A release build refuses every diagnostic, so there is no overlay to check.
+        assert_eq(DevDiagnostic.new(1, "Title", "Body").err(), Option.Some(DevDiagnosticError.Disabled))?
+        return Result.Ok(())
+    }
+    let mut tree = Tree<DevDiagnosticAction>.new(190.0, 126.0)
+    let detail = "One line of plain diagnostic text.\n".repeat(16)
+    let issue = DevDiagnostic.new(10, "Preview", detail.as_str(), "", false).unwrap()
+    tree.rebuild(development_view(Option.Some(&issue), 190.0, 126.0))
+    let dismiss = widget_id(&tree, "dev-diagnostic-dismiss:10")
+    let index = tree.find_key("dev-diagnostic-scroll").unwrap()
+    let bounds = tree.nodes[tree.index_of(dismiss).unwrap()].clip
+    assert(bounds.width > 0.0 && bounds.height > 0.0)?
+    assert(tree.find_key("dev-diagnostic-retry:10").is_none())?
+    assert(tree.find_key("dev-diagnostic-location").is_none())?
+    assert_eq(tree.focus_id, dismiss)?
+    let before = tree.nodes[index].scroll_y
+    assert(tree.dispatch(Input.KeyDown(Key.PageDown, Modifiers.none())).is_none())?
+    assert(tree.nodes[index].scroll_y > before)?
+}
+
+test "development diagnostic bounds UTF-8 fields and rejects non-display controls" {
+    if !ENABLED {
+        // A release build refuses every diagnostic, so there is no overlay to check.
+        assert_eq(DevDiagnostic.new(1, "Title", "Body").err(), Option.Some(DevDiagnosticError.Disabled))?
+        return Result.Ok(())
+    }
+    let title = "é".repeat(80)
+    let detail = "a".repeat(4096)
+    let location = "b".repeat(384)
+    assert(DevDiagnostic.new(1, title.as_str(), detail.as_str(), location.as_str()).is_ok())?
+    assert_eq(
+        DevDiagnostic.new(1, "é".repeat(81).as_str(), "Body").err(),
+        Option.Some(DevDiagnosticError.TooLong),
+    )?
+    assert_eq(
+        DevDiagnostic.new(1, "Title", "a".repeat(4097).as_str()).err(),
+        Option.Some(DevDiagnosticError.TooLong),
+    )?
+    assert_eq(
+        DevDiagnostic.new(1, "Title", "Body", "a".repeat(385).as_str()).err(),
+        Option.Some(DevDiagnosticError.TooLong),
+    )?
+    for (title, detail, location) in [
+        ("", "Body", ""),
+        ("Title", " ", ""),
+        ("T\t", "Body", ""),
+        ("T", "A\0B", ""),
+        ("T", "Body", "x\ny"),
+    ] {
+        assert_eq(DevDiagnostic.new(2, title, detail, location).err(), Option.Some(DevDiagnosticError.InvalidText))?
+    }
+    assert(DevDiagnostic.new(3, "Échec", "first\tcell\nsecond", "src/view.ct:3").is_ok())?
+}

@@ -1,0 +1,67 @@
+priv use editor_widget.{text_area, text_input}
+priv use events.{Input, Key, Modifiers}
+priv use retained.Tree
+priv use tree.{button, column}
+
+priv fn focus(scene: &mut Tree<String>) {
+    let index = scene.find_key("field").unwrap()
+    let id = scene.nodes[index].id
+    let _ = scene.focus(id)
+}
+
+priv fn press(scene: &mut Tree<String>, key: Key, mods: Modifiers): Option<String> {
+    scene.dispatch(Input.KeyDown(key, mods))
+}
+
+test "focused submit fires once with current input instead of the sibling accelerator" {
+    let field = text_input<String>("Draft").key("field").on_submit(|value| format("Submitted: {value}"))
+    let action = button("Other").on_press("Not this".to_string()).shortcut(Key.Enter, Modifiers.none())
+    let mut scene = Tree<String>.new(250.0, 100.0)
+    scene.rebuild(column([field, action]))
+    focus(&mut scene)
+    let _ = press(&mut scene, Key.End, Modifiers.none())
+    let _ = scene.dispatch(Input.Text("!".to_string()))
+    assert_eq(press(&mut scene, Key.Enter, Modifiers.none()).unwrap().as_str(), "Submitted: Draft!")?
+    assert_eq(press(&mut scene, Key.KeypadEnter, Modifiers.none()).unwrap().as_str(), "Submitted: Draft!")?
+    assert(scene.queued.is_empty())?
+}
+
+test "multiline submit uses its binding while plain Enter edits the draft" {
+    let field = text_area<String>("hello")
+        .key("field")
+        .on_input(|value| format("Edited: {value}"))
+        .on_submit(|value| format("Submitted: {value}"))
+    let mut scene = Tree<String>.new(250.0, 100.0)
+    scene.rebuild(field)
+    focus(&mut scene)
+    let _ = press(&mut scene, Key.End, Modifiers.none())
+    assert_eq(press(&mut scene, Key.Enter, Modifiers.none()).unwrap().as_str(), "Edited: hello\n")?
+    let mut ctrl = Modifiers.none()
+    ctrl.ctrl = true
+    assert_eq(press(&mut scene, Key.Enter, ctrl).unwrap().as_str(), "Submitted: hello\n")?
+}
+
+test "configured submit preserves mapped events and does not commit an IME candidate" {
+    let mut alt = Modifiers.none()
+    alt.alt = true
+    let field = text_input<i32>("input")
+        .key("field")
+        .on_submit_with(alt, |_| 21)
+        .on_event(|event| if let Input.ContextMenu(_, _) = event { Option.Some(7) } else { Option.None })
+        .map<String>(|value| format("{value}"))
+    let mut scene = Tree<String>.new(250.0, 100.0)
+    scene.rebuild(field)
+    focus(&mut scene)
+    assert(press(&mut scene, Key.Enter, Modifiers.none()).is_none())?
+    assert_eq(scene.dispatch(Input.ContextMenu(18.0, 10.0)).unwrap().as_str(), "7")?
+    let _ = scene.dispatch(Input.Preedit("候".to_string()))
+    assert(press(&mut scene, Key.Enter, alt).is_none())?
+    let _ = scene.dispatch(Input.Text("表".to_string()))
+    assert_eq(press(&mut scene, Key.Enter, alt).unwrap().as_str(), "21")?
+    let index = scene.find_key("field").unwrap()
+    scene.nodes[index].editing[0].readonly = true
+    assert(press(&mut scene, Key.Enter, alt).is_none())?
+    scene.rebuild(text_input<String>("disabled").key("field").on_submit(|value| value).disabled())
+    focus(&mut scene)
+    assert(press(&mut scene, Key.Enter, Modifiers.none()).is_none())?
+}

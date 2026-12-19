@@ -8,7 +8,10 @@ priv use gpu.{AdapterInfo, Backend, Device, FrameStatus, Surface, Texture}
 priv use window.WindowError
 
 priv use app.{App, Program}
+priv use assets.Assets
 priv use close_guard.{CloseEvent, CloseGuard, ClosePhase}
+priv use diagnostics.{DiagnosticHost, DiagnosticPhase, RunDiagnostic, notify_failure}
+priv use editor_menu.EditorMenuClipboard
 priv use events.Input
 priv use inspect_stats.{FrameSample, FrameStats}
 priv use platform.{Desktop, DesktopMetrics, NativeSurface}
@@ -24,9 +27,12 @@ priv use platform_events.{
     next_routed_signal,
 }
 priv use platform_system.{clipboard_text, set_clipboard_text, system_theme}
-priv use render.Renderer
+priv use render.{CaptureError, GpuCaptureError, GpuCaptureStamp, Renderer, SceneCapture}
+priv use render_fonts.system_font_warning
+priv use render_list.Scissor
 priv use render_style.Theme
 priv use retained.Tree
+priv use startup_font.AppFont
 
 /// How a desktop window should render. Auto prefers GPU and falls back on a failed adapter,
 /// device or draw. Gpu reports errors rather than silently switching. Software never opens a device.
@@ -62,14 +68,16 @@ priv struct SurfacePacing {
     shown: bool,
     retry_at: Option<u64>,
     delay_ms: u64,
+    metrics_stale: bool,
 }
 
 SurfacePacing {
     priv fn new(): SurfacePacing {
-        SurfacePacing { status: Option.None, shown: false, retry_at: Option.None, delay_ms: 16 }
+        SurfacePacing { status: Option.None, shown: false, retry_at: Option.None, delay_ms: 16, metrics_stale: false }
     }
 
     priv fn observe(&mut self, status: Option<FrameStatus>, now: u64) {
+        self.metrics_stale = false
         self.status = status
         self.shown = status.is_none() || status == Option.Some(FrameStatus.Presented)
         if status == Option.Some(FrameStatus.TimedOut) {
@@ -79,6 +87,14 @@ SurfacePacing {
             self.retry_at = Option.None
             self.delay_ms = 16
         }
+    }
+
+    priv fn defer_metrics(&mut self, now: u64) {
+        self.metrics_stale = true
+        self.shown = false
+        self.status = Option.None
+        self.retry_at = Option.Some(now.saturating_add(self.delay_ms))
+        self.delay_ms = (self.delay_ms * 2).min(250)
     }
 
     priv fn ready(&self, dirty: bool, now: u64): bool {
@@ -127,7 +143,7 @@ DeviceWindow {
     }
 
     priv fn draw<M>(&mut self, host: &Desktop, m: DesktopMetrics, renderer: &mut Renderer, tree: &Tree<M>): Result<
-        (Presentation, Option<FrameStatus>),
+        (Presentation, Option<FrameStatus>, bool),
     > {
         let w = m.width as u32
         let h = m.height as u32
@@ -142,11 +158,11 @@ DeviceWindow {
             }
             let status = surface.try_present(&mut self.device, &self.target)?
             self.surface = Option.Some(surface)
-            return Result.Ok((Presentation.GpuSurface, Option.Some(status)))
+            return Result.Ok((Presentation.GpuSurface, Option.Some(status), true))
         }
         let bytes = self.device.read_rgba(&self.target)?
-        host.present(m.width, m.height, bytes.as_slice())?
-        Result.Ok((Presentation.GpuReadback, Option.None))
+        let current = host.present_snapshot(m.width, m.height, bytes.as_slice())?
+        Result.Ok((Presentation.GpuReadback, Option.None, current))
     }
 }
 
@@ -234,6 +250,19 @@ Presenter {
         self.pacing.ready(dirty, self.started.elapsed().as_millis())
     }
 
+    priv fn refresh_metrics(&mut self): Result<Option<DesktopMetrics>> {
+        if !self.pacing.metrics_stale || !self.should_present(false) {
+            return Result.Ok(Option.None)
+        }
+        let metrics = self.host.metrics()?
+        self.pacing.metrics_stale = false
+        if metrics.width <= 0 || metrics.height <= 0 {
+            // A minimized/empty window waits for a new native event.
+            self.pacing.observe(Option.Some(FrameStatus.Suspended), self.started.elapsed().as_millis())
+        }
+        Result.Ok(Option.Some(metrics))
+    }
+
     /// Did the most recent attempt reach a presentable window rather than being deferred?
     fn presented(&self): bool {
         self.pacing.shown
@@ -277,8 +306,13 @@ Presenter {
             }
         }
         renderer.paint(tree, m.width, m.height, m.scale)
-        self.host.present(m.width, m.height, renderer.bytes())?
-        self.pacing.observe(Option.None, self.started.elapsed().as_millis())
+        let current = self.host.present_snapshot(m.width, m.height, renderer.bytes())?
+        let now = self.started.elapsed().as_millis()
+        if current {
+            self.pacing.observe(Option.None, now)
+        } else {
+            self.pacing.defer_metrics(now)
+        }
         Result.Ok(Presentation.Software)
     }
 
@@ -290,8 +324,13 @@ Presenter {
             self.devices.push(opened)
         }
         let active = self.devices.first_mut().unwrap()
-        let (path, status) = active.draw(&self.host, m, renderer, tree)?
-        self.pacing.observe(status, self.started.elapsed().as_millis())
+        let (path, status, current) = active.draw(&self.host, m, renderer, tree)?
+        let now = self.started.elapsed().as_millis()
+        if current {
+            self.pacing.observe(status, now)
+        } else {
+            self.pacing.defer_metrics(now)
+        }
         Result.Ok(path)
     }
 }
@@ -317,6 +356,7 @@ struct Runner<A: App<M>, M: Clone> {
     priv preview_handler: Option<Fn(DropPreview): Option<M>>,
     priv preview: DropCue,
     priv output: Presenter,
+    priv gpu_capture: Option<GpuCaptureStamp>,
     priv metrics: DesktopMetrics,
     priv started: Instant,
     priv elapsed_ms: u64,
@@ -334,15 +374,40 @@ where
     /// Open using the program's logical width and height. Desktop text uses the same system
     /// face as its layout; the headless renderer remains deterministic by default.
     fn open(program: Program<A, M>, title: str, mode: RenderMode = RenderMode.Auto): Result<Runner<A, M>> {
-        let mut app = program
-        let width = app.tree.width.clamp(1.0, 16384.0).ceil() as i32
-        let height = app.tree.height.clamp(1.0, 16384.0).ceil() as i32
+        let width = program.tree.width.clamp(1.0, 16384.0).ceil() as i32
+        let height = program.tree.height.clamp(1.0, 16384.0).ceil() as i32
         let host = Desktop.open(title, width, height)?
+        Runner<A, M>.from_desktop(program, host, mode, Option.None, true)
+    }
+
+    /// Use a configured desktop host and apply the requested palette/font
+    /// policy before creating any presentation resources.
+    fn from_desktop(
+        program: Program<A, M>,
+        host: Desktop,
+        mode: RenderMode,
+        theme: Option<Theme>,
+        system_fonts: bool,
+    ): Result<Runner<A, M>> {
+        let mut app = program
         let metrics = host.metrics()?
         let mut renderer = Renderer.new()
-        renderer.theme = system_theme(&host)
-        app.tree.reduced_motion = renderer.theme.reduced_motion
-        app.tree.use_system_fonts(true)
+        let follow_system_theme = theme.is_none()
+        renderer.theme = match theme {
+            Option.Some(value) => value,
+            Option.None => system_theme(&host),
+        }
+        if let Option.Some(catalog) = app.model.initial_assets() {
+            let _ = catalog.install(&mut renderer)
+        }
+        app.tree.set_editor_menu_clipboard(EditorMenuClipboard.HostExport)
+        app.tree.set_reduced_motion(renderer.theme.reduced_motion)
+        if system_fonts {
+            if let Option.Some(warning) = system_font_warning() {
+                eprintln(warning.as_str())
+            }
+        }
+        app.tree.use_system_fonts(system_fonts)
         app.tree.set_scale(metrics.scale)
         app.tree.resize(metrics.logical_width(), metrics.logical_height())
         app.tree.dirty = true
@@ -352,11 +417,12 @@ where
             stats: FrameStats.new(),
             presentation: Option.None,
             fallback_reason: Option.None,
-            follow_system_theme: true,
+            follow_system_theme,
             services: Option.None,
             preview_handler: Option.None,
             preview: DropCue.new(),
             output: Presenter.new(host, mode),
+            gpu_capture: Option.None,
             metrics,
             started: Instant.now(),
             elapsed_ms: 0,
@@ -365,6 +431,64 @@ where
             close_message: Option.None,
             close_serial: 0,
         })
+    }
+
+    /// Register a catalog before the first frame; ordinary open remains available.
+    fn open_with_assets(
+        program: Program<A, M>,
+        title: str,
+        assets: &Assets,
+        mode: RenderMode = RenderMode.Auto,
+    ): Result<Runner<A, M>> {
+        let mut runner = Runner<A, M>.open(program, title, mode)?
+        let _ = runner.install_assets(assets)
+        Result.Ok(runner)
+    }
+
+    /// Upsert named resources and schedule a repaint only when a handle changed.
+    fn install_assets(&mut self, assets: &Assets): bool {
+        let changed = assets.install(&mut self.renderer)
+        if changed {
+            self.program.tree.dirty = true
+        }
+        changed
+    }
+
+    /// Capture the last committed app scene, not the desktop or GPU
+    /// swapchain. A nonempty occluded window can still render the scene.
+    /// Call step before capture and after a resize to commit current geometry.
+    fn capture_scene(&mut self, crop: Option<Scissor>): Result<SceneCapture, CaptureError> {
+        let live = self.capture_metrics()?
+        self.renderer.capture_scene(&self.program.tree, live.width, live.height, live.scale, crop)
+    }
+
+    /// Read the current committed GPU scene from this runner's own offscreen
+    /// target. Unlike capture_scene, this never repaints, falls back, or reads
+    /// compositor pixels. Call step to commit/pixel-paint any pending changes.
+    /// The one readback is synchronous and bounded to 16 Mi pixels.
+    fn capture_gpu_scene(&self, crop: Option<Scissor>): Result<SceneCapture, GpuCaptureError> {
+        let live = self.capture_metrics().map_err(|e| GpuCaptureError.Scene(e))?
+        let active = self.output.devices.first().ok_or(GpuCaptureError.NoTarget)?
+        let stamp = GpuCaptureStamp.new(self.program.frames, live.width, live.height, live.scale)
+        stamp.require(self.gpu_capture, self.program.view_dirty || self.program.tree.dirty)?
+        self.renderer.capture_gpu_target(&active.device, &active.target, crop, Option.Some(stamp))
+    }
+
+    priv fn capture_metrics(&self): Result<DesktopMetrics, CaptureError> {
+        if self.closed {
+            return Result.Err(CaptureError.WindowUnavailable)
+        }
+        let live = self.output.host.metrics().map_err(|_| CaptureError.WindowUnavailable)?
+        if live.width <= 0 || live.height <= 0 {
+            return Result.Err(CaptureError.Empty)
+        }
+        if self.program.frames == 0
+            || self.metrics.width != live.width
+            || self.metrics.height != live.height
+            || self.metrics.scale != live.scale {
+            return Result.Err(CaptureError.NotReady)
+        }
+        Result.Ok(live)
     }
 
     /// Borrow the native host for options such as updating the window title.
@@ -394,12 +518,23 @@ where
         self.output.gpu_attempts
     }
 
+    /// Read the palette currently used for drawing, including system changes
+    /// if this runner follows them.
+    fn theme(&self): Theme {
+        self.renderer.theme
+    }
+
     /// Change the palette, stop following system theme changes and request a redraw.
     fn set_theme(&mut self, theme: Theme) {
         self.follow_system_theme = false
         self.renderer.theme = theme
-        self.program.tree.reduced_motion = theme.reduced_motion
+        self.program.tree.set_reduced_motion(theme.reduced_motion)
         self.program.tree.dirty = true
+    }
+
+    /// Apply or clear the tree's matching-size app face and request repaint.
+    fn set_font(&mut self, font: Option<AppFont>): bool {
+        self.renderer.set_font(&mut self.program.tree, font)
     }
 
     /// Map dropped paths, asynchronous file chooser answers and tray/menu commands into messages.
@@ -429,6 +564,7 @@ where
     /// Opt into a model-owned close guard. The first callback reads its
     /// current state; the second wraps close events as application messages.
     /// Return the ticket from CloseGuard.update through your save effect.
+    /// Destroyed is a final model notification; its returned effect is ignored.
     fn on_close(&mut self, guard: Fn(&A): CloseGuard, message: Fn(CloseEvent): M) {
         self.guard = Option.Some(guard)
         self.close_message = Option.Some(message)
@@ -448,8 +584,11 @@ where
             let _ = self.program.model.update_effect(message)
         }
         if let Option.Some(wrap) = self.close_message {
-            self.program.send(wrap(CloseEvent.Destroyed(1)))
+            // Like WindowSet, accept final model cleanup without submitting
+            // any effect after the host has been released.
+            let _ = self.program.model.update_effect(wrap(CloseEvent.Destroyed(1)))
         }
+        self.program.abandon_work()
     }
 
     priv fn settle_close(&mut self) {
@@ -459,6 +598,12 @@ where
                     self.finish()
                 }
             }
+        }
+    }
+
+    priv fn model_close(&mut self) {
+        if self.program.take_window_request().is_some() {
+            self.request_close()
         }
     }
 
@@ -513,7 +658,7 @@ where
             DesktopAction.Theme => {
                 if self.follow_system_theme {
                     self.renderer.theme = system_theme(&self.output.host)
-                    self.program.tree.reduced_motion = self.renderer.theme.reduced_motion
+                    self.program.tree.set_reduced_motion(self.renderer.theme.reduced_motion)
                     self.program.tree.dirty = true
                 }
             }
@@ -535,20 +680,21 @@ where
                     return Result.Ok(())
                 }
                 let _ = self.program.dispatch(input)
-                if self.program.tree.clipboard_changed {
-                    self.program.tree.clipboard_changed = false
-                    set_clipboard_text(&self.output.host, self.program.tree.clipboard.as_str())?
-                }
+                self.flush_clipboard()?
             }
             DesktopAction.Access(id, action) => {
                 if let Option.Some(msg) = access_action(&mut self.program.tree, id, action) {
                     self.program.send(msg)
                 }
+                self.flush_clipboard()?
             }
             DesktopAction.DropText(text) => {
                 let _ = self.program.dispatch(Input.Text(text))
             }
-            DesktopAction.Files(_) | DesktopAction.File(_, _) | DesktopAction.Command(_) => {
+            DesktopAction.Files(_)
+                | DesktopAction.File(_, _)
+                | DesktopAction.FileSelection(_, _)
+                | DesktopAction.Command(_) => {
                 if let Option.Some(handler) = self.services {
                     if let Option.Some(message) = handler(action) {
                         self.program.send(message)
@@ -560,9 +706,22 @@ where
         Result.Ok(())
     }
 
+    priv fn flush_clipboard(&mut self): Result<()> {
+        if self.program.tree.clipboard_changed {
+            self.program.tree.clipboard_changed = false
+            set_clipboard_text(&self.output.host, self.program.tree.clipboard.as_str())?
+        }
+        Result.Ok(())
+    }
+
     priv fn draw(&mut self): Result<Presentation> {
         self.renderer.inspect_frame(&self.stats)
-        let path = self.output.present(self.metrics, &mut self.renderer, &self.program.tree)?
+        self.gpu_capture = Option.None
+        let m = self.metrics
+        let path = self.output.present(m, &mut self.renderer, &self.program.tree)?
+        if path != Presentation.Software {
+            self.gpu_capture = Option.Some(GpuCaptureStamp.new(self.program.frames, m.width, m.height, m.scale))
+        }
         if self.fallback_reason != self.output.fallback_reason {
             self.fallback_reason = self.output.fallback_reason.clone()
         }
@@ -572,6 +731,7 @@ where
     /// Pump up to 128 events and present at most one dirty frame. Pass zero for non-blocking
     /// integration with another main-thread loop. False indicates that the user closed the window.
     fn step(&mut self, max_wait_ms: u64 = 250): Result<bool> {
+        self.model_close()
         self.settle_close()
         if self.closed {
             return Result.Ok(false)
@@ -594,6 +754,7 @@ where
                 self.program.tree.reduced_motion = self.renderer.theme.reduced_motion
                 self.program.advance(now.saturating_sub(self.elapsed_ms))
                 self.elapsed_ms = now
+                self.model_close()
                 self.settle_close()
                 if self.closed {
                     return Result.Ok(false)
@@ -611,6 +772,7 @@ where
                     if id.raw == 0 || id == self.output.host.id() {
                         if let Option.Some(value) = action {
                             self.handle(value)?
+                            self.model_close()
                             if self.closed {
                                 return Result.Ok(false)
                             }
@@ -625,10 +787,17 @@ where
         }
         let start = Instant.now()
         let rebuild = self.program.view_dirty || self.program.frames == 0
-        let changed = self.program.frame()
+        let mut changed = self.program.frame()
+        self.model_close()
         self.settle_close()
         if self.closed {
             return Result.Ok(false)
+        }
+        if let Option.Some(metrics) = self.output.refresh_metrics()? {
+            self.metrics = metrics
+            self.program.tree.set_scale(metrics.scale)
+            self.program.tree.resize(metrics.logical_width(), metrics.logical_height())
+            changed = true
         }
         let m = self.metrics
         if changed {
@@ -649,6 +818,25 @@ where
         Result.Ok(true)
     }
 
+    /// Observe one returned frame error without changing normal shutdown.
+    /// The original error is returned unchanged. Panics are not caught.
+    fn run_reported(&mut self, observer: Fn(RunDiagnostic)): Result<()> {
+        match self.run() {
+            Result.Ok(()) => Result.Ok(()),
+            Result.Err(original) => {
+                notify_failure(
+                    DiagnosticPhase.Frame,
+                    DiagnosticHost.Desktop,
+                    Option.Some(self.desktop().id().as_u64()),
+                    self.elapsed_ms,
+                    self.presentation,
+                    observer,
+                )
+                Result.Err(original)
+            }
+        }
+    }
+
     /// Block in the native event loop until Close or Quit. Idle frames wait for input or a timer.
     fn run(&mut self): Result<()> {
         while self.step()? {}
@@ -656,7 +844,8 @@ where
     }
 }
 
-/// Open one desktop window for an Elm application. For preconfigured timers and images use `Runner.open`.
+/// Open one desktop window for an Elm application. Width and height are
+/// logical layout pixels. For an explicit drawable size use `RunOptions.physical_size`.
 ///
 /// ```
 /// # use radish
@@ -720,4 +909,46 @@ test "hidden surfaces wait for exposure while software and GPU readback count su
         pacing.observe(Option.None, 302)
         assert(pacing.shown)?
     }
+}
+
+test "stale window metrics defer presentation without reporting a GPU timeout" {
+    let mut pacing = SurfacePacing.new()
+    pacing.observe(Option.None, 9)
+    assert(pacing.shown)?
+    pacing.defer_metrics(10)
+    assert(pacing.metrics_stale && !pacing.shown && pacing.status.is_none())?
+    assert_eq(pacing.wait(250, 10), 16)?
+    assert(!pacing.ready(true, 25))?
+    assert(pacing.ready(false, 26))?
+    pacing.defer_metrics(26)
+    assert_eq(pacing.wait(250, 26), 32)?
+    pacing.observe(Option.None, 58)
+    assert(pacing.shown && !pacing.metrics_stale)?
+    assert(!pacing.ready(false, 59))?
+    assert_eq(pacing.wait(250, 59), 250)?
+}
+
+#[only_if(env: "CARROT_UI_TEST_DESKTOP"), pass_env("LD_LIBRARY_PATH")]
+test "the headless presenter refreshes a stale snapshot and draws the next frame" {
+    let _ = env.set("CARROT_WINDOW_BACKEND", "headless")
+    let host = match Desktop.open("Stale metrics", 120, 80) {
+        Result.Ok(value) => value,
+        Result.Err(reason) => panic(format("could not create the headless fixture: {reason}").as_str()),
+    }
+    let actual = host.metrics().unwrap()
+    let mut stale = actual
+    stale.width -= 1
+    let mut present = Presenter.new(host, RenderMode.Software)
+    let mut renderer = Renderer.new()
+    let mut view = Tree<i32>.new(actual.logical_width(), actual.logical_height())
+    view.rebuild(tree.text<i32>("Paint"))
+    assert_eq(present.present(stale, &mut renderer, &view).unwrap(), Presentation.Software)?
+    assert(!present.presented())?
+    assert(present.surface_status().is_none())?
+    present.pacing.retry_at = Option.Some(0)
+    let next = present.refresh_metrics().unwrap().unwrap()
+    assert_eq(next.width, actual.width)?
+    assert_eq(next.height, actual.height)?
+    assert_eq(present.present(next, &mut renderer, &view).unwrap(), Presentation.Software)?
+    assert(present.presented())?
 }

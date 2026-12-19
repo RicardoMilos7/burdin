@@ -1,0 +1,79 @@
+priv use graphics.Rgba
+
+priv use app.App
+priv use data_table.{DataTable, TableColumn, TableEvent, TableRow}
+priv use driver.Driver
+priv use events.{Input, Key, Modifiers}
+priv use platform_access.{AccessAction, Role, access_action, accessibility}
+priv use retained.Tree
+priv use tree.Element
+
+priv fn grid(): DataTable {
+    let mut titles = List<TableColumn>.new()
+    for i in 0..8 {
+        let name = format("C{i}")
+        titles.push(TableColumn.new(name.as_str(), 100.0))
+    }
+    let mut table = DataTable.new(titles, 56.0)
+    let _ = table.push(TableRow.new("row", ["", "", "", "", "", "", "", ""]))
+    table
+}
+
+priv struct Model {
+    table: DataTable,
+}
+
+Model : App<TableEvent> {
+    fn view(&self): Element<TableEvent> {
+        self.table.view_in(180.0, |event| event).key("pan")
+    }
+    fn update(&mut self, event: TableEvent) {
+        let _ = self.table.update(event)
+    }
+}
+
+test "table resize splitter supports keyboard bursts and direct accessible sizing" {
+    let mut table = grid()
+    let mut scene = Tree<TableEvent>.new(180.0, 96.0)
+    scene.rebuild(table.view_in(180.0, |event| event))
+    let grip = scene.find_key("resize:0").unwrap()
+    let id = scene.nodes[grip].id
+    let snapshot = accessibility(&scene)
+    let item = snapshot.get(id).unwrap()
+    assert_eq(item.role, Role.Splitter)?
+    assert_eq(item.name.as_str(), "Resize C0")?
+    assert(item.can_focus && item.can_adjust && item.can_set_number)?
+    assert_eq(item.number, Option.Some(100.0))?
+    assert(scene.focus(id))?
+    for _ in 0..2 {
+        let event = scene.dispatch(Input.KeyDown(Key.Right, Modifiers.none())).unwrap()
+        assert(table.update(event))?
+    }
+    assert_eq(table.columns[0].width, 116.0)?
+    scene.rebuild(table.view_in(180.0, |event| event))
+    let increase = access_action(&mut scene, id, AccessAction.Increment).unwrap()
+    assert(table.update(increase))?
+    assert_eq(table.columns[0].width, 124.0)?
+    let exact = access_action(&mut scene, id, AccessAction.SetNumber(130.5)).unwrap()
+    assert(table.update(exact))?
+    assert_eq(table.columns[0].width, 130.5)?
+    let minimum = scene.dispatch(Input.KeyDown(Key.Home, Modifiers.none())).unwrap()
+    assert(table.update(minimum))?
+    assert_eq(table.columns[0].width, 32.0)?
+}
+
+test "wide table viewport pans matching headers and cells with working paint and hit targets" {
+    let mut scene = Driver<Model, TableEvent>.new(Model { table: grid() }, 180.0, 96.0)
+    let cell = scene.find_key("cell:0:7").unwrap()
+    let header = scene.find_role(Role.ColumnHeader, "C7").unwrap()
+    assert(!scene.click_id(cell))?
+    let _ = scene.scroll("pan", 620.0, 0.0)
+    assert_eq(scene.program.tree.nodes[0].scroll_x, 620.0)?
+    let c = scene.program.tree.index_of(cell).unwrap()
+    let h = scene.program.tree.index_of(header).unwrap()
+    assert_eq(scene.program.tree.nodes[h].bounds.x, 80.0)?
+    assert_eq(scene.program.tree.nodes[c].bounds.x, 80.0)?
+    assert(scene.click_id(cell))?
+    assert_eq(scene.program.model.table.selection(), Option.Some((0, 7)))?
+    assert_eq(scene.screenshot().unwrap().get_pixel(130, 44), Option.Some(Rgba.new(40, 88, 207, 255)))?
+}

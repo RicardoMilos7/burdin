@@ -1,0 +1,1633 @@
+//! Offline staging of an explicitly selected, prebuilt Radish application on Linux.
+priv use std.env
+priv use std.fs
+priv use std.fs.{File, OpenOptions}
+priv use std.io.IoErrorKind
+priv use std.path.Path
+priv use std.rw.SeekFrom
+priv use std.serialize.DeError
+priv use std.target.{Os, os}
+priv use unicode.{case_fold, nfd}
+
+priv use crypto.{Sha256, sha256}
+priv use json
+priv use tempfile.TempDir
+priv use toml
+
+priv use verified.verify_stage
+
+priv const MANIFEST_LIMIT: usize = 1048576
+priv const REPORT_LIMIT: usize = 512 * 1024
+priv const STAGE_LIMIT: u64 = 4294967296
+priv const ENTRY_LIMIT: usize = 4096
+priv const BUFFER_SIZE: usize = 65536
+
+// Names and overrides are loader contracts, not supplied by the project.
+priv const PROVIDERS: [(str, str, str); 4] = [
+    ("wgpu", "libwgpu_native.so", "CARROT_WGPU_LIBRARY"),
+    ("accesskit", "libaccesskit-0.24.0.so", "CARROT_ACCESSKIT_LIBRARY"),
+    ("harfbuzz", "libharfbuzz.so.0", "CARROT_HARFBUZZ_LIBRARY"),
+    ("freetype", "libfreetype.so.6", "CARROT_FREETYPE_LIBRARY"),
+]
+
+priv const WINDOWS_PROVIDERS: [(str, str, str); 4] = [
+    ("wgpu", "wgpu_native.dll", "CARROT_WGPU_LIBRARY"),
+    ("accesskit", "accesskit-0.24.0.dll", "CARROT_ACCESSKIT_LIBRARY"),
+    ("harfbuzz", "harfbuzz.dll", "CARROT_HARFBUZZ_LIBRARY"),
+    ("freetype", "freetype.dll", "CARROT_FREETYPE_LIBRARY"),
+]
+
+priv const MACOS_PROVIDERS: [(str, str, str); 4] = [
+    ("wgpu", "libwgpu_native.dylib", "CARROT_WGPU_LIBRARY"),
+    ("accesskit", "libaccesskit-0.24.0.dylib", "CARROT_ACCESSKIT_LIBRARY"),
+    ("harfbuzz", "libharfbuzz.0.dylib", "CARROT_HARFBUZZ_LIBRARY"),
+    ("freetype", "libfreetype.6.dylib", "CARROT_FREETYPE_LIBRARY"),
+]
+
+priv const KNOWN_TARGETS: [str; 6] = [
+    "linux-x86_64",
+    "linux-aarch64",
+    "macos-x86_64",
+    "macos-aarch64",
+    "windows-x86_64",
+    "windows-aarch64",
+]
+
+struct StageSummary {
+    /// Launcher relative to the new staging directory.
+    entrypoint: String,
+    manifest_sha256: String,
+}
+
+priv enum InputKind : Copy, Clone, Eq {
+    Program,
+    Library,
+    Notice,
+    Asset,
+}
+
+priv struct InputFile {
+    destination: String,
+    source: String,
+    kind: InputKind,
+    size: u64,
+}
+
+priv struct Reservation {
+    spelling: String,
+    directory: bool,
+}
+
+priv struct Runtime {
+    file: String,
+    version: String,
+    license: String,
+    loader_name: Option<String>,
+}
+
+priv struct StageLayout {
+    binary: String,
+    entrypoint: String,
+    library_prefix: String,
+    resources: String,
+    // Empty on targets that do not emit an Info.plist.
+    plist: String,
+}
+
+priv struct StagePlan {
+    layout: StageLayout,
+    name: String,
+    version: String,
+    identifier: String,
+    target: String,
+    title: Option<String>,
+    icon: Option<String>,
+    destinations: Map<String, Reservation>,
+    inputs: List<InputFile>,
+    providers: Map<String, Runtime>,
+    libraries: Map<String, Runtime>,
+}
+
+priv fn require_stage(ok: bool, message: str): Result<(), String> {
+    if ok {
+        Result.Ok(())
+    } else {
+        Result.Err(message.to_string())
+    }
+}
+
+priv fn text(value: str): bool {
+    !value.trim().is_empty() && !value.contains("\0")
+}
+
+priv fn alpha(b: u8): bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn digit(b: u8): bool {
+    b >= 48 && b <= 57
+}
+
+priv fn number(value: str): bool {
+    if value.is_empty() {
+        return false
+    }
+    for b in value.as_bytes() {
+        if !digit(b) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn version_parts(value: str): usize {
+    let mut count: usize = 0
+    for part in value.split(".") {
+        if !number(part) {
+            return 0
+        }
+        count += 1
+    }
+    count
+}
+
+priv fn app_name(name: str): bool {
+    let bytes = name.as_bytes()
+    if bytes.is_empty() || bytes.len() > 63 || !alpha(bytes[0]) {
+        return false
+    }
+    for b in bytes {
+        if !alpha(b) && !digit(b) && b != 95 && b != 45 {
+            return false
+        }
+    }
+    portable(name)
+}
+
+priv fn app_identifier(identifier: str): bool {
+    if identifier.len() > 128 || !identifier.contains(".") {
+        return false
+    }
+    for part in identifier.split(".") {
+        if part.is_empty() {
+            return false
+        }
+        for b in part.as_bytes() {
+            if !alpha(b) && !digit(b) && b != 45 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn reserved_device(part: str): bool {
+    let end = part.find('.').unwrap_or(part.len())
+    let stem = case_fold(part[0..end].trim())
+    let name = stem.as_str()
+    if name == "con" || name == "conin$" || name == "conout$" || name == "prn" || name == "aux" || name == "nul" {
+        return true
+    }
+    if name.starts_with("com") || name.starts_with("lpt") {
+        return match name[3..name.len()] {
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³" => true,
+            _ => false,
+        }
+    }
+    false
+}
+
+priv fn portable(path: str): bool {
+    if path.is_empty() || path.len() > 512 {
+        return false
+    }
+    let mut depth = 0
+    for part in path.split("/") {
+        depth += 1
+        if depth > 32
+            || part.is_empty()
+            || part.len() > 255
+            || part.ends_with(".")
+            || part.ends_with(" ")
+            || reserved_device(part)
+            || part.chars().any(|ch| ch.is_control()) {
+            return false
+        }
+        for b in part.as_bytes() {
+            if b < 32
+                || b == 127
+                || b == 34
+                || b == 42
+                || b == 58
+                || b == 60
+                || b == 62
+                || b == 63
+                || b == 92
+                || b == 124 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn reservation_exists(
+    destinations: &Map<String, Reservation>,
+    key: &String,
+    prefix: str,
+    directory: bool,
+    dest: str,
+): Result<bool, String> {
+    if let Option.Some(known) = destinations.get(key) {
+        require_stage(
+            directory && known.directory && known.spelling.as_str() == prefix,
+            format("Conflicting bundle destination: {dest}").as_str(),
+        )?
+        return Result.Ok(true)
+    }
+    Result.Ok(false)
+}
+
+priv fn reserve(destinations: &mut Map<String, Reservation>, dest: str): Result<(), String> {
+    require_stage(portable(dest), format("Unsafe bundle destination: {dest}").as_str())?
+    let mut prefix = String.new()
+    for part in dest.split("/") {
+        if !prefix.is_empty() {
+            prefix.push('/')
+        }
+        prefix.push_str(part)
+        let directory = prefix.len() != dest.len()
+        let folded = case_fold(prefix.as_str())
+        let key = nfd(folded.as_str())
+        if reservation_exists(&*destinations, &key, prefix.as_str(), directory, dest)? {
+            continue
+        }
+        require_stage(destinations.len() < ENTRY_LIMIT, "Too many staged paths")?
+        destinations.insert(key, Reservation { spelling: prefix.clone(), directory })
+    }
+    Result.Ok(())
+}
+
+priv fn as_table(value: &toml.Value, field: str): Result<[toml.Entry], String> {
+    match *value {
+        toml.Value.Table(entries) => Result.Ok(entries.as_slice()),
+        _ => Result.Err(format("{field}: expected a TOML table")),
+    }
+}
+
+priv fn find_field(entries: [toml.Entry], key: str): Option<&toml.Value> {
+    for i in 0..entries.len() {
+        if entries[i].key.as_str() == key {
+            return Option.Some(&*entries[i].item.value)
+        }
+    }
+    Option.None
+}
+
+priv fn required_field(entries: [toml.Entry], key: str, field: str): Result<&toml.Value, String> {
+    match find_field(entries, key) {
+        Option.Some(value) => Result.Ok(value),
+        Option.None => Result.Err(format("{field}: missing {key}")),
+    }
+}
+
+priv fn strict_fields(entries: [toml.Entry], allowed: [str], field: str): Result<(), String> {
+    for entry in entries.iter() {
+        let key = entry.key.as_str()
+        require_stage(allowed.contains(&key), format("{field}: unknown key {key}").as_str())?
+    }
+    Result.Ok(())
+}
+
+priv fn as_text(value: &toml.Value, field: str): Result<String, String> {
+    match *value {
+        toml.Value.Str(raw) if text(raw.as_str()) => Result.Ok(raw.clone()),
+        _ => Result.Err(format("{field}: expected a nonempty string without NUL")),
+    }
+}
+
+priv fn required_text(entries: [toml.Entry], key: str, field: str): Result<String, String> {
+    as_text(required_field(entries, key, field)?, format("{field}.{key}").as_str())
+}
+
+priv fn optional_text(entries: [toml.Entry], key: str): Result<Option<String>, String> {
+    if let Option.Some(value) = find_field(entries, key) {
+        return Result.Ok(Option.Some(as_text(value, key)?))
+    }
+    Result.Ok(Option.None)
+}
+
+priv fn inherited(radish: [toml.Entry], package: [toml.Entry], key: str): Result<String, String> {
+    if let Option.Some(value) = find_field(radish, key) {
+        return as_text(value, key)
+    }
+    required_text(package, key, "package")
+}
+
+priv fn checked_version(key: str, value: str): bool {
+    let parts = version_parts(value)
+    match key {
+        "wgpu" => value == "29.0.1.1",
+        "accesskit" => value == "0.24.0",
+        "harfbuzz" => parts == 2 || parts == 3,
+        "freetype" => (parts == 2 || parts == 3) && value.starts_with("2."),
+        _ => true,
+    }
+}
+
+priv fn extra_library(name: str): bool {
+    let mut offset: usize = 0
+    let mut so = false
+    for b in name.as_bytes() {
+        if !alpha(b) && !digit(b) && b != 95 && b != 45 && b != 46 && b != 43 {
+            return false
+        }
+    }
+    let lower = case_fold(name)
+    for part in lower.as_str().split(".") {
+        if part == "so" && offset > 1 {
+            so = true
+        } else if !number(part) {
+            so = false
+        }
+        offset += part.len() + 1
+    }
+    if !so {
+        return false
+    }
+    for (_, filename, _) in PROVIDERS {
+        if lower.as_str() == case_fold(filename).as_str() {
+            return false
+        }
+    }
+    true
+}
+
+priv fn windows_target(target: str): bool {
+    target == "windows-x86_64" || target == "windows-aarch64"
+}
+
+priv fn macos_target(target: str): bool {
+    target == "macos-x86_64" || target == "macos-aarch64"
+}
+
+priv fn supported_target(target: str): bool {
+    target == "linux-x86_64" || target == "linux-aarch64" || windows_target(target) || macos_target(target)
+}
+
+priv fn stage_layout(name: str, target: str): StageLayout {
+    if macos_target(target) {
+        let contents = format("{name}.app/Contents")
+        return StageLayout {
+            binary: format("{contents}/MacOS/{name}"),
+            entrypoint: format("{contents}/MacOS/run"),
+            library_prefix: format("{contents}/Frameworks/"),
+            resources: format("{contents}/Resources"),
+            plist: format("{contents}/Info.plist"),
+        }
+    }
+    if windows_target(target) {
+        return StageLayout {
+            binary: format("{name}.exe"),
+            entrypoint: "run.cmd".to_string(),
+            library_prefix: String.new(),
+            resources: "resources".to_string(),
+            plist: String.new(),
+        }
+    }
+    StageLayout {
+        binary: format("bin/{name}"),
+        entrypoint: "run".to_string(),
+        library_prefix: "lib/".to_string(),
+        resources: "resources".to_string(),
+        plist: String.new(),
+    }
+}
+
+priv fn windows_font_alias(key: str, loader: str): Option<str> {
+    match (key, loader) {
+        ("harfbuzz", "libharfbuzz-0.dll") => Option.Some("libharfbuzz-0.dll"),
+        ("freetype", "libfreetype-6.dll") => Option.Some("libfreetype-6.dll"),
+        _ => Option.None,
+    }
+}
+
+priv fn extra_windows_library(name: str): bool {
+    if name.len() <= 4
+        || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' || ch == '+') {
+        return false
+    }
+    let lower = name.to_ascii_lowercase()
+    if !lower.ends_with(".dll") || lower.as_str() == "libharfbuzz-0.dll" || lower.as_str() == "libfreetype-6.dll" {
+        return false
+    }
+    for (_, loader, _) in WINDOWS_PROVIDERS {
+        if lower == loader.to_ascii_lowercase() {
+            return false
+        }
+    }
+    true
+}
+
+priv fn extra_macos_library(name: str): bool {
+    if name.len() <= 6
+        || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' || ch == '+') {
+        return false
+    }
+    let lower = name.to_ascii_lowercase()
+    if !lower.ends_with(".dylib") {
+        return false
+    }
+    for (_, loader, _) in MACOS_PROVIDERS {
+        if lower == loader.to_ascii_lowercase() {
+            return false
+        }
+    }
+    true
+}
+
+priv fn add_source(plan: &mut StagePlan, destination: String, source: String, kind: InputKind): Result<(), String> {
+    reserve(&mut plan.destinations, destination.as_str())?
+    plan.inputs.push(InputFile { destination, source, kind, size: 0 })
+    Result.Ok(())
+}
+
+priv fn add_runtime(plan: &mut StagePlan, entry: &toml.Entry, provider: bool): Result<(), String> {
+    let key = entry.key.as_str()
+    let mut filename = key
+    let windows = windows_target(plan.target.as_str())
+    let macos = macos_target(plan.target.as_str())
+    if provider {
+        let loader_table = if windows { WINDOWS_PROVIDERS } else if macos { MACOS_PROVIDERS } else { PROVIDERS }
+        let mut known = false
+        for (name, loader, _) in loader_table {
+            if key == name {
+                filename = loader
+                known = true
+                break
+            }
+        }
+        require_stage(known, format("Unknown provider: {key}").as_str())?
+    } else {
+        let valid = if windows {
+            extra_windows_library(key)
+        } else if macos {
+            extra_macos_library(key)
+        } else {
+            extra_library(key)
+        }
+        require_stage(key.len() <= 128 && valid, format("Invalid or reserved extra library: {key}").as_str())?
+    }
+
+    let runtime = as_table(&*entry.item.value, key)?
+    let fixed_font = provider && (key == "harfbuzz" || key == "freetype")
+    let mut loader_name: Option<String> = Option.None
+    if fixed_font {
+        strict_fields(runtime, ["file", "version", "license", "loader_name"][0..4], key)?
+        if let Option.Some(value) = optional_text(runtime, "loader_name")? {
+            if value.as_str() != filename {
+                if !windows {
+                    let system = if macos { "macOS" } else { "Linux" }
+                    return Result.Err(format("Invalid {system} {key}.loader_name"))
+                }
+                filename =
+                    windows_font_alias(key, value.as_str())
+                    orelse return Result.Err(format("Invalid Windows {key}.loader_name"))
+            }
+        }
+        loader_name = Option.Some(filename.to_string())
+    } else {
+        strict_fields(runtime, ["file", "version", "license"][0..3], key)?
+    }
+    let declared = required_text(runtime, "version", key)?
+    require_stage(
+        declared.len() <= 128
+            && !declared.as_str().chars().any(|c| c.is_control())
+            && (!provider || checked_version(key, declared.as_str())),
+        format("Unsupported declared version for {key}: {declared}").as_str(),
+    )?
+    let file = format("{}{filename}", plan.layout.library_prefix)
+    let license = format("{}/licenses/{key}.txt", plan.layout.resources)
+    add_source(plan, file.clone(), required_text(runtime, "file", key)?, InputKind.Library)?
+    add_source(plan, license.clone(), required_text(runtime, "license", key)?, InputKind.Notice)?
+    let report = Runtime { file, version: declared, license, loader_name }
+    if provider {
+        plan.providers.insert(entry.key.clone(), report)
+    } else {
+        plan.libraries.insert(entry.key.clone(), report)
+    }
+    Result.Ok(())
+}
+
+priv fn plan_project(source: str, target: str, executable: str): Result<StagePlan, String> {
+    require_stage(
+        supported_target(target),
+        "Native staging supports Linux, macOS and Windows targets: x86_64 or aarch64",
+    )?
+    require_stage(source.len() <= MANIFEST_LIMIT, "carrot.toml is larger than 1 MiB")?
+    let document = toml.parse(source).map_err(|e| format("Invalid carrot.toml: {e}"))?
+    let root = as_table(&document, "carrot.toml")?
+    let package = as_table(required_field(root, "package", "carrot.toml")?, "package")?
+    let tool = as_table(required_field(root, "tool", "carrot.toml")?, "tool")?
+    let radish = as_table(required_field(tool, "radish", "tool")?, "tool.radish")?
+    strict_fields(
+        radish,
+        ["name", "version", "identifier", "title", "icon", "assets", "notices", "targets"][0..8],
+        "tool.radish",
+    )?
+    let targets = as_table(required_field(radish, "targets", "tool.radish")?, "tool.radish.targets")?
+    strict_fields(targets, KNOWN_TARGETS[0..6], "tool.radish.targets")?
+    let selected = as_table(required_field(targets, target, "tool.radish.targets")?, target)?
+    strict_fields(selected, ["providers", "libraries"][0..2], target)?
+
+    let name = inherited(radish, package, "name")?
+    require_stage(app_name(name.as_str()), "Expected a portable app name (an ASCII slug)")?
+    let identifier = required_text(radish, "identifier", "tool.radish")?
+    require_stage(app_identifier(identifier.as_str()), "Invalid bundle identifier")?
+    let version = inherited(radish, package, "version")?
+    let parts = version_parts(version.as_str())
+    require_stage(
+        parts > 0 && parts <= 3 && version.len() <= 64,
+        "Set a numeric [tool.radish] version if the package version is inherited or pre-release",
+    )?
+    let title = optional_text(radish, "title")?
+    require_stage(
+        !title.is_some_and(|value|
+            value.as_str().chars().count() > 128 || value.as_str().chars().any(|c| c.is_control())),
+        "The display title must be at most 128 characters and contain no controls",
+    )?
+    if macos_target(target) {
+        require_stage(
+            name.as_str().to_ascii_lowercase().as_str() != "run",
+            "The macOS launcher reserves the app name run",
+        )?
+        require_stage(
+            !title.is_some_and(|value| value.as_str().chars().any(|ch| ch as u32 == 0xfffe || ch as u32 == 0xffff)),
+            "The macOS title contains a character that is not valid XML",
+        )?
+    }
+    let layout = stage_layout(name.as_str(), target)
+    let binary = layout.binary.clone()
+    let mut plan = StagePlan {
+        layout,
+        name,
+        version,
+        identifier,
+        target: target.to_string(),
+        title,
+        icon: Option.None,
+        destinations: Map<String, Reservation>.new(),
+        inputs: List<InputFile>.new(),
+        providers: Map<String, Runtime>.new(),
+        libraries: Map<String, Runtime>.new(),
+    }
+    reserve(&mut plan.destinations, plan.layout.entrypoint.as_str())?
+    reserve(&mut plan.destinations, "bundle.json")?
+    if !plan.layout.plist.is_empty() {
+        reserve(&mut plan.destinations, plan.layout.plist.as_str())?
+    }
+    add_source(&mut plan, binary, executable.to_string(), InputKind.Program)?
+    if let Option.Some(value) = find_field(selected, "providers") {
+        let providers = as_table(value, "providers")?
+        for entry in providers.iter() {
+            add_runtime(&mut plan, &entry, true)?
+        }
+    }
+    if let Option.Some(value) = find_field(selected, "libraries") {
+        let libraries = as_table(value, "libraries")?
+        for entry in libraries.iter() {
+            add_runtime(&mut plan, &entry, false)?
+        }
+    }
+
+    for (group, folder, kind) in [("assets", "assets", InputKind.Asset), ("notices", "licenses", InputKind.Notice)] {
+        if let Option.Some(value) = find_field(radish, group) {
+            let inputs = as_table(value, group)?
+            for entry in inputs.iter() {
+                let destination = format("{}/{folder}/{entry.key}", plan.layout.resources)
+                let source_path = as_text(&*entry.item.value, group)?
+                add_source(&mut plan, destination, source_path, kind)?
+            }
+        }
+    }
+    if let Option.Some(value) = optional_text(radish, "icon")? {
+        let icon = format("{}/assets/{value}", plan.layout.resources)
+        let mut found = false
+        for input in plan.inputs.iter() {
+            if input.kind == InputKind.Asset && input.destination == icon {
+                found = true
+                break
+            }
+        }
+        require_stage(found, "The icon must name a destination declared in [tool.radish.assets]")?
+        plan.icon = Option.Some(icon)
+    }
+    plan.inputs.sort_by(|a, b| a.destination.cmp(&b.destination))
+    Result.Ok(plan)
+}
+
+/// Check the same bounded ELF identity as Python staging: 64-bit,
+/// little-endian, correct OS/architecture and program vs shared object.
+/// Header checks neither authenticate nor execute the named artifact.
+fn linux_binary_header(header: [u8], target: str, library: bool): bool {
+    let machine: u16 = match target {
+        "linux-x86_64" => 62,
+        "linux-aarch64" => 183,
+        _ => return false,
+    }
+    if header.len() < 64 || !header.starts_with([127 as u8, 69, 76, 70, 2, 1, 1][0..7]) {
+        return false
+    }
+    let kind = (header[16] as u16) | ((header[17] as u16) << 8)
+    let actual = (header[18] as u16) | ((header[19] as u16) << 8)
+    if actual != machine {
+        return false
+    }
+    let mut entry = false
+    for b in header[24..32] {
+        entry = entry || b != 0
+    }
+    if library {
+        kind == 3 && !entry
+    } else {
+        (kind == 2 || kind == 3) && entry
+    }
+}
+
+// Match the staging schema's thin, little-endian 64-bit Mach-O identity.
+// CPU family and file role are not a loader, ABI, or code signature check.
+priv fn macho_binary_header(header: [u8], target: str, library: bool): bool {
+    let machine: u32 = match target {
+        "macos-x86_64" => 0x01000007,
+        "macos-aarch64" => 0x0100000c,
+        _ => return false,
+    }
+    if header.len() < 32 || !header.starts_with([207 as u8, 250, 237, 254][0..4]) {
+        return false
+    }
+    let actual =
+        (header[4] as u32) | ((header[5] as u32) << 8) | ((header[6] as u32) << 16) | ((header[7] as u32) << 24)
+    let kind =
+        (header[12] as u32) | ((header[13] as u32) << 8) | ((header[14] as u32) << 16) | ((header[15] as u32) << 24)
+    actual == machine && kind == (if library { 6 } else { 2 })
+}
+
+// A PE image may place its signature after a DOS stub. Accept only offsets
+// at or beyond that fixed header with room for our full bounded second read.
+priv fn pe_offset(dos: [u8], size: u64): Option<u64> {
+    if dos.len() < 64 || dos[0] != 77 || dos[1] != 90 || size < 64 + 26 {
+        return Option.None
+    }
+    let at = (dos[60] as u64) | ((dos[61] as u64) << 8) | ((dos[62] as u64) << 16) | ((dos[63] as u64) << 24)
+    if at < 64 || at > size - 26 {
+        return Option.None
+    }
+    Option.Some(at)
+}
+
+priv fn windows_binary_header(pe: [u8], target: str, library: bool): bool {
+    let machine: u16 = match target {
+        "windows-x86_64" => 0x8664,
+        "windows-aarch64" => 0xaa64,
+        _ => return false,
+    }
+    if pe.len() < 26 || !pe.starts_with([80 as u8, 69, 0, 0][0..4]) {
+        return false
+    }
+    let actual = (pe[4] as u16) | ((pe[5] as u16) << 8)
+    let dll = (pe[23] & 32) != 0
+    actual == machine && (pe[22] & 2) != 0 && dll == library && pe[24] == 11 && pe[25] == 2
+}
+
+priv fn local_path(path: str): bool {
+    text(path)
+        && path.len() <= 4096
+        && !path.starts_with("//")
+        && !path.starts_with("\\\\")
+        && !path.chars().any(|c| c.is_control())
+}
+
+priv fn within(root: str, path: str): bool {
+    if root == "/" {
+        return path.starts_with("/") && path.len() > 1
+    }
+    path.starts_with(root) && path.len() > root.len() && path.as_bytes()[root.len()] == 47
+}
+
+priv fn resolve_file(base: str, raw: str): Result<String, String> {
+    require_stage(local_path(raw), "Expected a named local input file")?
+    let path = Path.unix(raw)
+    let boundary = if path.is_absolute() {
+        let parent = path.parent() orelse return Result.Err("Input file needs a parent directory".to_string())
+        fs.canonicalize(parent.as_str()).map_err(|e| format("Cannot resolve input parent: {e}"))?
+    } else {
+        base.to_string()
+    }
+    let joined = Path.unix(base).join(raw)
+    let actual = fs.canonicalize(joined.as_str()).map_err(|e| format("Cannot resolve input {raw}: {e}"))?
+    require_stage(
+        within(boundary.as_str(), actual.as_str()),
+        format("Input escapes its named directory: {raw}").as_str(),
+    )?
+    Result.Ok(actual)
+}
+
+priv fn read_project(path: str): Result<String, String> {
+    let meta = fs.metadata(path).map_err(|e| format("Cannot stat carrot.toml: {e}"))?
+    require_stage(
+        meta.is_file() && meta.size <= MANIFEST_LIMIT as u64,
+        "Expected a regular carrot.toml no larger than 1 MiB",
+    )?
+    let mut file = File.open(path).map_err(|e| format("Cannot open carrot.toml: {e}"))?
+    let mut bytes = List<u8>.with_capacity(meta.size as usize + 1)
+    file.read_exact(&mut bytes, meta.size as usize).map_err(|e| format("Cannot read carrot.toml: {e}"))?
+    let trailing = file.read(&mut bytes, 1).map_err(|e| format("Cannot finish reading carrot.toml: {e}"))?
+    require_stage(trailing == 0, "carrot.toml changed while reading")?
+    file.close().map_err(|e| format("Cannot close carrot.toml: {e}"))?
+    String.from_utf8(bytes).map_err(|_| "Expected UTF-8 carrot.toml".to_string())
+}
+
+priv fn binary_kind(kind: InputKind): bool {
+    kind == InputKind.Program || kind == InputKind.Library
+}
+
+priv fn read_header(
+    source: &mut File,
+    block: &mut List<u8>,
+    input: &InputFile,
+    target: str,
+): Result<(), String> {
+    source.read_exact(block, 64).map_err(|e| format("Cannot read ELF header for {}: {e}", input.destination))?
+    require_stage(
+        linux_binary_header(block.as_slice(), target, input.kind == InputKind.Library),
+        format("Wrong {target} ELF executable or library type for {}", input.destination).as_str(),
+    )
+}
+
+priv fn read_pe_header(
+    source: &mut File,
+    block: &mut List<u8>,
+    input: &InputFile,
+    target: str,
+): Result<(), String> {
+    block.clear()
+    source.read_exact(block, 64).map_err(|e| format("Cannot read DOS header for {}: {e}", input.destination))?
+    let offset =
+        pe_offset(block.as_slice(), input.size)
+        orelse return Result.Err(format("Invalid PE header offset for {}", input.destination))
+    let _ = source.seek(SeekFrom.Start(offset)).map_err(|e| format("Cannot seek to PE header: {e}"))?
+    block.clear()
+    source.read_exact(block, 26).map_err(|e| format("Cannot read PE header for {}: {e}", input.destination))?
+    require_stage(
+        windows_binary_header(block.as_slice(), target, input.kind == InputKind.Library),
+        format("Wrong {target} PE32+ executable or DLL type for {}", input.destination).as_str(),
+    )
+}
+
+priv fn read_macho_header(
+    source: &mut File,
+    block: &mut List<u8>,
+    input: &InputFile,
+    target: str,
+): Result<(), String> {
+    source.read_exact(block, 32).map_err(|e| format("Cannot read Mach-O header for {}: {e}", input.destination))?
+    require_stage(
+        macho_binary_header(block.as_slice(), target, input.kind == InputKind.Library),
+        format("Wrong {target} thin Mach-O executable or dylib type for {}", input.destination).as_str(),
+    )
+}
+
+priv fn prepare_inputs(plan: &mut StagePlan, base: str): Result<u64, String> {
+    let mut total: u64 = 0
+    let target = plan.target.clone()
+    let mut block = List<u8>.with_capacity(64)
+    for input in plan.inputs.iter_mut() {
+        let source = resolve_file(base, input.source.as_str())?
+        let meta = fs.metadata(source.as_str()).map_err(|e| format("Cannot stat input: {e}"))?
+        require_stage(meta.is_file(), format("Input is not a regular file: {}", input.destination).as_str())?
+        require_stage(meta.size <= STAGE_LIMIT - total, "Staged files exceed 4 GiB")?
+        require_stage(
+            input.kind != InputKind.Notice || meta.size > 0,
+            format("Empty license or notice: {}", input.destination).as_str(),
+        )?
+        input.size = meta.size
+        input.source = source
+        if binary_kind(input.kind) {
+            if windows_target(target.as_str()) {
+                let mut file = File.open(input.source.as_str()).map_err(|e| format("Cannot open PE input: {e}"))?
+                read_pe_header(&mut file, &mut block, &*input, target.as_str())?
+                file.close().map_err(|e| format("Cannot close PE input: {e}"))?
+            } else if macos_target(target.as_str()) {
+                require_stage(input.size >= 32, "Mach-O input is shorter than 32 bytes")?
+                let mut file = File.open(input.source.as_str()).map_err(|e| format("Cannot open Mach-O input: {e}"))?
+                block.clear()
+                read_macho_header(&mut file, &mut block, &*input, target.as_str())?
+                file.close().map_err(|e| format("Cannot close Mach-O input: {e}"))?
+            } else {
+                require_stage(input.size >= 64, "ELF input is shorter than 64 bytes")?
+                let mut file = File.open(input.source.as_str()).map_err(|e| format("Cannot open ELF input: {e}"))?
+                block.clear()
+                read_header(&mut file, &mut block, &*input, target.as_str())?
+                file.close().map_err(|e| format("Cannot close ELF input: {e}"))?
+            }
+        }
+        total += meta.size
+    }
+    Result.Ok(total)
+}
+
+priv fn new_file(path: str): Result<File, String> {
+    let mut options = OpenOptions.new()
+    options.write(true)
+    options.create_new(true)
+    options.open(path).map_err(|e| format("Cannot create staged file: {e}"))
+}
+
+priv fn write_new(path: str, bytes: [u8], mode: u32): Result<(), String> {
+    let mut file = new_file(path)?
+    file.write_all(bytes).map_err(|e| format("Cannot write staged file: {e}"))?
+    file.close().map_err(|e| format("Cannot close staged file: {e}"))?
+    fs.set_permissions(path, mode).map_err(|e| format("Cannot set staged file permissions: {e}"))
+}
+
+priv fn copy_input(
+    root: &Path,
+    input: &InputFile,
+    target: str,
+    buffer: &mut List<u8>,
+): Result<String, String> {
+    let meta = fs.metadata(input.source.as_str()).map_err(|e| format("Cannot stat staging input: {e}"))?
+    require_stage(meta.is_file() && meta.size == input.size, "Staging input changed after planning")?
+    let mut in_file = File.open(input.source.as_str()).map_err(|e| format("Cannot open staging input: {e}"))?
+    let destination = root.join(input.destination.as_str())
+    let mut out_file = new_file(destination.as_str())?
+    let mut hasher = Sha256.new()
+    let mut size: u64 = 0
+    buffer.clear()
+    if binary_kind(input.kind) {
+        if windows_target(target) {
+            // Check both header regions on the same handle we copy. Start the
+            // copy at offset zero to preserve the DOS stub and every gap byte.
+            read_pe_header(&mut in_file, buffer, input, target)?
+            let position = in_file.seek(SeekFrom.Start(0)).map_err(|e| format("Cannot rewind PE input: {e}"))?
+            require_stage(position == 0, "PE input could not be rewound")?
+        } else if macos_target(target) {
+            read_macho_header(&mut in_file, buffer, input, target)?
+            out_file.write_all(buffer.as_slice()).map_err(|e| format("Cannot write Mach-O header: {e}"))?
+            hasher.update(buffer.as_slice())
+            size = 32
+        } else {
+            // Validate the exact first bytes copied from this already-open handle.
+            read_header(&mut in_file, buffer, input, target)?
+            out_file.write_all(buffer.as_slice()).map_err(|e| format("Cannot write ELF header: {e}"))?
+            hasher.update(buffer.as_slice())
+            size = 64
+        }
+    }
+    loop {
+        buffer.clear()
+        let remaining = input.size - size
+        let want: usize = if remaining == 0 { 1 } else { remaining.min(BUFFER_SIZE as u64) as usize }
+        let n = in_file.read(buffer, want).map_err(|e| format("Cannot read staging input: {e}"))?
+        if n == 0 {
+            break
+        }
+        require_stage(n as u64 <= remaining, "Staging input grew while being copied")?
+        hasher.update(buffer.as_slice())
+        out_file.write_all(buffer.as_slice()).map_err(|e| format("Cannot copy staging input: {e}"))?
+        size += n as u64
+    }
+    require_stage(size == input.size, "Staging input shrank while being copied")?
+    in_file.close().map_err(|e| format("Cannot close staging input: {e}"))?
+    out_file.close().map_err(|e| format("Cannot close staged file: {e}"))?
+    let mode: u32 = if input.kind == InputKind.Program { 0o755 } else { 0o644 }
+    fs.set_permissions(destination.as_str(), mode).map_err(|e| format("Cannot set staged file permissions: {e}"))?
+    Result.Ok(hasher.finish().to_hex())
+}
+
+priv fn staging_parent(raw: str): Result<(String, String), String> {
+    require_stage(local_path(raw) && !raw.ends_with("/"), "Expected a new local staging directory")?
+    let path = Path.unix(raw)
+    let name = path.file_name() orelse return Result.Err("Expected a new local staging directory name".to_string())
+    require_stage(name.as_str() != "." && name.as_str() != "..", "Expected a normal output directory name")?
+    let parent = path.parent() orelse return Result.Err("Expected a parent directory".to_string())
+    let from = if parent.as_str().is_empty() { "." } else { parent.as_str() }
+    let meta = fs.metadata(from).map_err(|e| format("Staging output parent must exist: {e}"))?
+    require_stage(meta.is_dir(), "Staging output parent must be a local directory, not a link")?
+    let canonical = fs.canonicalize(from).map_err(|e| format("Cannot resolve staging output parent: {e}"))?
+    let output = Path.unix(canonical.as_str()).join(name.as_str()).as_str().to_string()
+    match fs.metadata(output.as_str()) {
+        Result.Err(e) if e.kind() == IoErrorKind.NotFound => Result.Ok((canonical, output)),
+        Result.Ok(_) => Result.Err("Refusing to replace an existing staging destination".to_string()),
+        Result.Err(e) => Result.Err(format("Cannot check staging destination: {e}")),
+    }
+}
+
+priv fn launcher(plan: &StagePlan): String {
+    // This is data written into the package; staging never runs a shell.
+    // Only the validated ASCII slug and the fixed loader table are inserted.
+    let mut line = r#"#!/bin/sh
+set -eu
+case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
+root=$(CDPATH= cd -P -- "$here/./" && pwd -P)
+case "$root" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac
+lib="$root/lib"
+export LD_LIBRARY_PATH="$lib" RADISH_RESOURCES="$root/resources"
+export RADISH_BUNDLE_MANIFEST="$root/bundle.json"
+"#.to_string()
+    for (key, filename, variable) in PROVIDERS {
+        if plan.providers.contains_key(&key.to_string()) {
+            line.push_str(format("export {variable}=\"$lib/{filename}\"\n").as_str())
+        } else {
+            line.push_str(format("unset {variable}\n").as_str())
+        }
+    }
+    line.push_str(format("exec \"$root/bin/{}\" \"$@\"\n", plan.name).as_str())
+    line
+}
+
+priv fn windows_launcher(plan: &StagePlan): String {
+    // The staged command is data. Use the same quoting and CRLF layout as
+    // Python; no user-supplied commands, labels, or host paths enter it.
+    let mut line = "@echo off\r\nsetlocal DisableDelayedExpansion\r\n".to_string()
+    line.push_str("set \"RADISH_RESOURCES=%~dp0resources\"\r\n")
+    line.push_str("set \"RADISH_BUNDLE_MANIFEST=%~dp0bundle.json\"\r\n")
+    for (key, _, variable) in WINDOWS_PROVIDERS {
+        let value = match plan.providers.get(&key.to_string()) {
+            Option.Some(runtime) => format("%~dp0{}", runtime.file),
+            Option.None => String.new(),
+        }
+        line.push_str(format("set \"{variable}={value}\"\r\n").as_str())
+    }
+    line.push_str(format("\"%~dp0{}.exe\" %*\r\nexit /b %errorlevel%\r\n", plan.name).as_str())
+    line
+}
+
+priv fn macos_launcher(plan: &StagePlan): String {
+    // Match the staging tool's launcher because the separate pkg workflow
+    // checks its exact digest. Staging only writes these bytes.
+    let mut line = r#"#!/bin/sh
+set -eu
+case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
+root=$(CDPATH= cd -P -- "$here/../" && pwd -P)
+case "$root" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac
+lib="$root/Frameworks"
+export DYLD_LIBRARY_PATH="$lib" RADISH_RESOURCES="$root/Resources"
+export RADISH_BUNDLE_MANIFEST="$root/../../bundle.json"
+"#.to_string()
+    for (key, filename, variable) in MACOS_PROVIDERS {
+        if plan.providers.contains_key(&key.to_string()) {
+            line.push_str(format("export {variable}=\"$lib/{filename}\"\n").as_str())
+        } else {
+            line.push_str(format("unset {variable}\n").as_str())
+        }
+    }
+    line.push_str(format("exec \"$root/MacOS/{}\" \"$@\"\n", plan.name).as_str())
+    line
+}
+
+priv fn plist_text(out: &mut String, key: str, value: str) {
+    // Every key here is a fixed literal; values occur only as XML text.
+    out.push_str("\t<key>")
+    out.push_str(key)
+    out.push_str("</key>\n\t<string>")
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out.push_str("</string>\n")
+}
+
+priv fn macos_info_plist(plan: &StagePlan): String {
+    // Exact UTF-8 plistlib form: fixed declaration and DOCTYPE, sorted keys,
+    // tab-indented entries but not the enclosing dict. Never read a DTD.
+    let mut out = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+"#.to_string()
+    if let Option.Some(title) = plan.title {
+        plist_text(&mut out, "CFBundleDisplayName", title.as_str())
+    }
+    plist_text(&mut out, "CFBundleExecutable", "run")
+    plist_text(&mut out, "CFBundleIdentifier", plan.identifier.as_str())
+    plist_text(&mut out, "CFBundleName", plan.name.as_str())
+    plist_text(&mut out, "CFBundlePackageType", "APPL")
+    plist_text(&mut out, "CFBundleShortVersionString", plan.version.as_str())
+    plist_text(&mut out, "CFBundleVersion", plan.version.as_str())
+    out.push_str("</dict>\n</plist>\n")
+    out
+}
+
+priv fn text_member(writer: &mut json.Writer, key: str, value: str): Result<(), DeError> {
+    writer.map_key(key)?
+    writer.serialize_str(value)
+}
+
+priv fn write_runtimes(writer: &mut json.Writer, runtimes: &Map<String, Runtime>): Result<(), DeError> {
+    let mut keys = List<String>.new()
+    for (key, _) in runtimes.iter() {
+        keys.push((*key).clone())
+    }
+    keys.sort_by(|a, b| a.cmp(b))
+    writer.begin_map(keys.len())?
+    for key in keys {
+        let runtime = runtimes.get(&key).unwrap()
+        writer.map_key(key.as_str())?
+        let members: usize = if runtime.loader_name.is_some() { 4 } else { 3 }
+        writer.begin_map(members)?
+        text_member(writer, "file", runtime.file.as_str())?
+        text_member(writer, "license", runtime.license.as_str())?
+        if let Option.Some(name) = runtime.loader_name {
+            text_member(writer, "loader_name", name.as_str())?
+        }
+        text_member(writer, "version", runtime.version.as_str())?
+        writer.end_map()?
+    }
+    writer.end_map()
+}
+
+priv fn render_manifest(plan: &StagePlan, digests: &List<(String, String)>): Result<String, DeError> {
+    let mut writer = json.Writer.new_pretty()
+    let mut members: usize = 9
+    if plan.title.is_some() {
+        members += 1
+    }
+    if plan.icon.is_some() {
+        members += 1
+    }
+    writer.begin_map(members)?
+    text_member(&mut writer, "entrypoint", plan.layout.entrypoint.as_str())?
+    writer.map_key("files")?
+    writer.begin_map(digests.len())?
+    for (name, digest) in digests.iter() {
+        text_member(&mut writer, name.as_str(), digest.as_str())?
+    }
+    writer.end_map()?
+    if let Option.Some(icon) = plan.icon {
+        text_member(&mut writer, "icon", icon.as_str())?
+    }
+    text_member(&mut writer, "identifier", plan.identifier.as_str())?
+    writer.map_key("libraries")?
+    write_runtimes(&mut writer, &plan.libraries)?
+    text_member(&mut writer, "name", plan.name.as_str())?
+    writer.map_key("providers")?
+    write_runtimes(&mut writer, &plan.providers)?
+    text_member(&mut writer, "resources", plan.layout.resources.as_str())?
+    text_member(&mut writer, "target", plan.target.as_str())?
+    if let Option.Some(title) = plan.title {
+        text_member(&mut writer, "title", title.as_str())?
+    }
+    text_member(&mut writer, "version", plan.version.as_str())?
+    writer.end_map()?
+    let mut report = writer.finish()
+    report.push('\n')
+    Result.Ok(report)
+}
+
+priv fn make_directories(root: &Path, plan: &StagePlan): Result<(), String> {
+    let mut directories = List<String>.new()
+    for (_, entry) in plan.destinations.iter() {
+        if entry.directory {
+            directories.push(entry.spelling.clone())
+        }
+    }
+    // Each exact parent sorts before all of its descendants.
+    directories.sort_by(|a, b| a.cmp(b))
+    for relative in directories {
+        let path = root.join(relative.as_str())
+        fs.create_dir(path.as_str()).map_err(|e| format("Cannot make staging directory: {e}"))?
+        fs.set_permissions(path.as_str(), 0o755).map_err(|e| format("Cannot set staging directory permissions: {e}"))?
+    }
+    Result.Ok(())
+}
+
+/// On a Linux host, stage a prebuilt 64-bit Linux, macOS or Windows app from local inputs.
+/// Paths from the manifest are relative to its containing directory; the
+/// executable argument is relative to the caller. The output parent must
+/// already exist. Use trusted, immutable inputs and a trusted output parent.
+/// No app or provider is loaded or run. On success the new directory appears
+/// at once; existing destinations are never replaced.
+fn stage_project(manifest: str, output: str, target: str, executable: str): Result<StageSummary, String> {
+    require_stage(os == Os.Linux, "Prebuilt native staging currently requires a Linux host")?
+    require_stage(
+        supported_target(target),
+        "Native staging supports Linux, macOS and Windows targets: x86_64 or aarch64",
+    )?
+    require_stage(local_path(manifest) && local_path(executable), "Expected local carrot.toml and executable paths")?
+    let requested = Path.unix(manifest)
+    require_stage(requested.file_name().is_some_and(|name| name.as_str() == "carrot.toml"), "Expected carrot.toml")?
+    let (parent, destination) = staging_parent(output)?
+    let manifest_path = fs.canonicalize(manifest).map_err(|e| format("Cannot resolve carrot.toml: {e}"))?
+    let base =
+        Path.unix(manifest_path.as_str()).parent()
+        orelse return Result.Err("carrot.toml has no parent directory".to_string())
+    let source = read_project(manifest_path.as_str())?
+    let cwd = env.current_dir().map_err(|e| format("Cannot read the current directory: {e}"))?
+    let executable_path = Path.unix(cwd.as_str()).join(executable)
+    let mut plan = plan_project(source.as_str(), target, executable_path.as_str())?
+    let input_bytes = prepare_inputs(&mut plan, base.as_str())?
+
+    let temporary = TempDir.new_in(parent.as_str()).map_err(|e| format("Cannot create private staging directory: {e}"))?
+    let root = Path.unix(temporary.path())
+    fs.set_permissions(root.as_str(), 0o700).map_err(|e| format("Cannot protect staging directory: {e}"))?
+    make_directories(&root, &plan)?
+    let mut digests = List<(String, String)>.with_capacity(plan.inputs.len() + 1)
+    let mut block = List<u8>.with_capacity(BUFFER_SIZE)
+    for input in plan.inputs.iter() {
+        let digest = copy_input(&root, &input, target, &mut block)?
+        digests.push((input.destination.clone(), digest))
+    }
+    let entry = plan.layout.entrypoint.as_str()
+    let run = if windows_target(target) {
+        windows_launcher(&plan)
+    } else if macos_target(target) {
+        macos_launcher(&plan)
+    } else {
+        launcher(&plan)
+    }
+    write_new(root.join(entry).as_str(), run.as_bytes(), 0o755)?
+    digests.push((entry.to_string(), sha256(run.as_bytes()).to_hex()))
+    let mut generated_bytes = run.len() as u64
+    if !plan.layout.plist.is_empty() {
+        let plist = macos_info_plist(&plan)
+        write_new(root.join(plan.layout.plist.as_str()).as_str(), plist.as_bytes(), 0o644)?
+        generated_bytes += plist.len() as u64
+        digests.push((plan.layout.plist.clone(), sha256(plist.as_bytes()).to_hex()))
+    }
+    digests.sort_by(|a, b| a.0.cmp(&b.0))
+    let report = render_manifest(&plan, &digests).map_err(|e| format("Cannot encode bundle.json: {e}"))?
+    require_stage(report.len() <= REPORT_LIMIT, "bundle.json is larger than 512 KiB")?
+    require_stage(report.len() as u64 + generated_bytes <= STAGE_LIMIT - input_bytes, "Staged payload exceeds 4 GiB")?
+    write_new(root.join("bundle.json").as_str(), report.as_bytes(), 0o644)?
+    let manifest_sha256 = sha256(report.as_bytes()).to_hex()
+    let _ = verify_stage(root.as_str(), manifest_sha256.as_str())?
+    fs.set_permissions(root.as_str(), 0o755).map_err(|e| format("Cannot set staging root permissions: {e}"))?
+    temporary
+        .persist_noclobber(destination.as_str())
+        .map_err(|e| format("Could not publish stage without replacing it: {e}"))?
+    Result.Ok(StageSummary { entrypoint: entry.to_string(), manifest_sha256 })
+}
+
+priv const SAMPLE: str = r#"[package]
+name = "ordinary_package"
+version = { workspace = true }
+edition = "2027"
+
+[tool.radish]
+name = "field_notes"
+version = "1.2.3"
+identifier = "org.example.fieldnotes"
+title = "Notes ✨"
+icon = "badge.png"
+
+[tool.radish.assets]
+"badge.png" = "badge-source.txt"
+
+[tool.radish.notices]
+"APP.txt" = "NOTICE"
+
+[tool.radish.targets.linux-x86_64.providers.accesskit]
+file = "access.bin"
+version = "0.24.0"
+license = "ACCESS-LICENSE"
+
+[tool.radish.targets.linux-x86_64.providers.harfbuzz]
+file = "text.bin"
+version = "10.2.0"
+license = "HB-LICENSE"
+
+[tool.radish.targets.linux-x86_64.libraries."libsample.so.7"]
+file = "extra.bin"
+version = "1"
+license = "EXTRA-LICENSE"
+
+[tool.radish.targets.windows-x86_64.providers.accesskit]
+file = "not-used-windows.dll"
+version = "0.24.0"
+license = "not-used-on-linux"
+"#
+
+priv const BARE_SAMPLE: str = r#"[package]
+name = "bare"
+version = "1.0.0"
+
+[tool.radish]
+identifier = "org.example.bare"
+
+[tool.radish.targets.linux-x86_64]
+"#
+
+priv fn fixture_elf(machine: u8, kind: u8, has_entry: bool): [u8; 64] {
+    let mut header: [u8; 64] = [0; 64]
+    header[0] = 127
+    header[1] = 69
+    header[2] = 76
+    header[3] = 70
+    header[4] = 2
+    header[5] = 1
+    header[6] = 1
+    header[16] = kind
+    header[18] = machine
+    if has_entry {
+        header[24] = 1
+    }
+    header
+}
+
+test "native staging plans the selected project target and keeps provider loader names fixed" {
+    let plan = plan_project(SAMPLE, "linux-x86_64", "app.bin").unwrap_or_else(|why| panic(why.as_str()))
+    assert_eq(plan.name.as_str(), "field_notes")?
+    assert_eq(plan.version.as_str(), "1.2.3")?
+    assert_eq(plan.icon, Option.Some("resources/assets/badge.png".to_string()))?
+    assert_eq(plan.providers.len(), 2)?
+    assert_eq(plan.libraries.len(), 1)?
+    assert_eq(plan.providers.get(&"harfbuzz".to_string()).unwrap().file.as_str(), "lib/libharfbuzz.so.0")?
+    let script = launcher(&plan)
+    assert(script.as_str().contains("export CARROT_HARFBUZZ_LIBRARY=\"$lib/libharfbuzz.so.0\""))?
+    assert(script.as_str().contains("unset CARROT_WGPU_LIBRARY"))?
+    assert(!script.as_str().contains("Notes"))?
+    assert(plan_project(SAMPLE, "macos-x86_64", "app.bin").is_err())?
+    assert(plan_project(SAMPLE, "linux-aarch64", "app.bin").is_err())?
+    assert(extra_library("libsomelib.so.4.2"))?
+    // A target table is required, but nothing in it is: a software-rendered app bundles no library.
+    let bare = plan_project(BARE_SAMPLE, "linux-x86_64", "app.bin").unwrap_or_else(|why| panic(why.as_str()))
+    assert_eq(bare.providers.len() + bare.libraries.len(), 0)?
+    assert(launcher(&bare).as_str().contains("unset CARROT_ACCESSKIT_LIBRARY"))?
+    assert(plan_project(BARE_SAMPLE, "linux-aarch64", "app.bin").is_err())?
+    assert(!extra_library("libharfbuzz.SO.0"))?
+}
+
+test "native staging checks path aliases and distinguishes thin ELF app and library headers" {
+    let good = fixture_elf(62, 3, true)
+    let library = fixture_elf(183, 3, false)
+    assert(linux_binary_header(good[0..64], "linux-x86_64", false))?
+    assert(linux_binary_header(library[0..64], "linux-aarch64", true))?
+    assert(!linux_binary_header(good[0..64], "linux-x86_64", true))?
+    assert(!linux_binary_header(good[0..64], "linux-aarch64", false))?
+    assert(!linux_binary_header(good[0..63], "linux-x86_64", false))?
+    let mut paths = Map<String, Reservation>.new()
+    assert(reserve(&mut paths, "resources/assets/É/one.txt").is_ok())?
+    assert(reserve(&mut paths, "resources/assets/é/two.txt").is_err())?
+    assert(!portable("resources/assets/COM¹.txt"))?
+    assert(within("/workspace/project", "/workspace/project/file"))?
+    assert(!within("/workspace/project", "/workspace/project-other/file"))?
+}
+
+#[only_if(os: "linux")]
+test "native staging builds and verifies a deterministic bundle without launching binaries" {
+    let dir = TempDir.new().unwrap()
+    let manifest = dir.join("carrot.toml")
+    let program = dir.join("app.bin")
+    let staged = dir.join("staged")
+    let again = dir.join("again")
+    fs.write(manifest.as_str(), SAMPLE.as_bytes()).unwrap()
+    let app = fixture_elf(62, 3, true)
+    let library = fixture_elf(62, 3, false)
+    fs.write(program.as_str(), app[0..64]).unwrap()
+    for name in ["access.bin", "text.bin", "extra.bin"] {
+        fs.write(dir.join(name).as_str(), library[0..64]).unwrap()
+    }
+    for name in ["ACCESS-LICENSE", "HB-LICENSE", "EXTRA-LICENSE", "NOTICE", "badge-source.txt"] {
+        fs.write(dir.join(name).as_str(), "fixture bytes".as_bytes()).unwrap()
+    }
+    let summary = stage_project(manifest.as_str(), staged.as_str(), "linux-x86_64", program.as_str()).unwrap_or_else(
+        |why| panic(why.as_str()),
+    )
+    let other = stage_project(manifest.as_str(), again.as_str(), "linux-x86_64", program.as_str()).unwrap_or_else(
+        |why| panic(why.as_str()),
+    )
+    assert_eq(summary.entrypoint.as_str(), "run")?
+    assert_eq(summary.manifest_sha256, other.manifest_sha256)?
+    let checked = verify_stage(staged.as_str(), summary.manifest_sha256.as_str()).unwrap()
+    assert_eq(checked.files.len(), 10)?
+    let run_info = fs.metadata(Path.unix(staged.as_str()).join("run").as_str()).unwrap()
+    assert_eq(run_info.mode & 0o777, 0o755)?
+    assert(stage_project(manifest.as_str(), staged.as_str(), "linux-x86_64", program.as_str()).is_err())?
+    let empty = dir.join("existing")
+    fs.create_dir(empty.as_str()).unwrap()
+    assert(stage_project(manifest.as_str(), empty.as_str(), "linux-x86_64", program.as_str()).is_err())?
+    assert(fs.read_dir(empty.as_str()).unwrap().is_empty())?
+    let bad = dir.join("bad")
+    fs.write(program.as_str(), library[0..64]).unwrap()
+    assert(stage_project(manifest.as_str(), bad.as_str(), "linux-x86_64", program.as_str()).is_err())?
+    assert(!fs.exists(bad.as_str()))?
+}
+
+priv const WINDOWS_SAMPLE: str = r#"[package]
+name = "Poppy"
+version = "2.0.1"
+edition = "2027"
+
+[tool.radish]
+identifier = "org.example.poppy"
+title = "Notes & files"
+
+[tool.radish.targets.windows-x86_64.providers.wgpu]
+file = "x64-gpu.bin"
+version = "29.0.1.1"
+license = "NOTICE"
+
+[tool.radish.targets.windows-x86_64.providers.harfbuzz]
+file = "x64-text.bin"
+version = "10.2.0"
+license = "NOTICE"
+loader_name = "libharfbuzz-0.dll"
+
+[tool.radish.targets.windows-x86_64.libraries."extra.DLL"]
+file = "x64-extra.bin"
+version = "1"
+license = "NOTICE"
+
+[tool.radish.targets.windows-aarch64.providers.wgpu]
+file = "arm-gpu.bin"
+version = "29.0.1.1"
+license = "NOTICE"
+
+[tool.radish.targets.windows-aarch64.providers.freetype]
+file = "arm-text.bin"
+version = "2.14.1"
+license = "NOTICE"
+loader_name = "libfreetype-6.dll"
+"#
+
+// These are inert headers without runnable sections, not programs or DLLs.
+priv fn fixture_pe(machine: u16, dll: bool): [u8; 256] {
+    let mut bytes: [u8; 256] = [0; 256]
+    bytes[0] = 77
+    bytes[1] = 90
+    bytes[60] = 160
+    bytes[115] = 67
+    bytes[160] = 80
+    bytes[161] = 69
+    bytes[164] = (machine & 255) as u8
+    bytes[165] = (machine >> 8) as u8
+    bytes[182] = 2
+    if dll {
+        bytes[183] = 32
+    }
+    bytes[184] = 11
+    bytes[185] = 2
+    bytes[251] = 33
+    bytes
+}
+
+test "Windows native staging validates a bounded PE header at the DOS offset" {
+    let a = fixture_pe(0x8664, false)
+    let b = fixture_pe(0xaa64, true)
+    assert_eq(pe_offset(a[0..64], 256), Option.Some(160 as u64))?
+    assert(pe_offset(a[0..64], 185).is_none())?
+    assert(windows_binary_header(a[160..186], "windows-x86_64", false))?
+    assert(windows_binary_header(b[160..186], "windows-aarch64", true))?
+    assert(!windows_binary_header(a[160..185], "windows-x86_64", false))?
+    assert(!windows_binary_header(b[160..186], "windows-aarch64", false))?
+    assert(!windows_binary_header(a[160..186], "windows-aarch64", false))?
+}
+
+test "Windows native staging reserves font aliases and encodes the fixed CRLF launcher" {
+    let plan = plan_project(WINDOWS_SAMPLE, "windows-x86_64", "app.bin").unwrap_or_else(|why| panic(why.as_str()))
+    assert_eq(plan.providers.get(&"wgpu".to_string()).unwrap().file.as_str(), "wgpu_native.dll")?
+    assert_eq(plan.providers.get(&"harfbuzz".to_string()).unwrap().file.as_str(), "libharfbuzz-0.dll")?
+    assert_eq(plan.libraries.get(&"extra.DLL".to_string()).unwrap().file.as_str(), "extra.DLL")?
+    assert(extra_windows_library("private.DLL"))?
+    assert(!extra_windows_library("LIBHARFBUZZ-0.dll"))?
+    assert(!extra_windows_library("libfreetype-6.DLL"))?
+    assert(!extra_windows_library("WGPU_native.dll"))?
+    let mut expected = String.new()
+    for line in [
+        "@echo off",
+        "setlocal DisableDelayedExpansion",
+        "set \"RADISH_RESOURCES=%~dp0resources\"",
+        "set \"RADISH_BUNDLE_MANIFEST=%~dp0bundle.json\"",
+        "set \"CARROT_WGPU_LIBRARY=%~dp0wgpu_native.dll\"",
+        "set \"CARROT_ACCESSKIT_LIBRARY=\"",
+        "set \"CARROT_HARFBUZZ_LIBRARY=%~dp0libharfbuzz-0.dll\"",
+        "set \"CARROT_FREETYPE_LIBRARY=\"",
+        "\"%~dp0Poppy.exe\" %*",
+        "exit /b %errorlevel%",
+    ] {
+        expected.push_str(line)
+        expected.push_str("\r\n")
+    }
+    assert_eq(windows_launcher(&plan), expected)?
+    let arm = plan_project(WINDOWS_SAMPLE, "windows-aarch64", "app.bin").unwrap_or_else(|why| panic(why.as_str()))
+    assert(windows_launcher(&arm).as_str().contains("CARROT_FREETYPE_LIBRARY=%~dp0libfreetype-6.dll"))?
+}
+
+#[only_if(os: "linux")]
+test "Windows native staging copies the entire PE payload on Linux without launching it" {
+    let dir = TempDir.new().unwrap()
+    let manifest = dir.join("carrot.toml")
+    fs.write(manifest.as_str(), WINDOWS_SAMPLE.as_bytes()).unwrap()
+    fs.write(dir.join("NOTICE").as_str(), "license fixture".as_bytes()).unwrap()
+    for (target, source, machine, dlls) in [
+        ("windows-x86_64", "x64-app.bin", 0x8664 as u16, ["x64-gpu.bin", "x64-text.bin"]),
+        ("windows-aarch64", "arm-app.bin", 0xaa64 as u16, ["arm-gpu.bin", "arm-text.bin"]),
+    ] {
+        let image = fixture_pe(machine, false)
+        let dll = fixture_pe(machine, true)
+        fs.write(dir.join(source).as_str(), image[0..256]).unwrap()
+        for filename in dlls {
+            fs.write(dir.join(filename).as_str(), dll[0..256]).unwrap()
+        }
+        if target == "windows-x86_64" {
+            fs.write(dir.join("x64-extra.bin").as_str(), dll[0..256]).unwrap()
+        }
+        let local = dir.join(target)
+        let result = stage_project(manifest.as_str(), local.as_str(), target, dir.join(source).as_str()).unwrap_or_else(
+            |why| panic(why.as_str()),
+        )
+        assert_eq(result.entrypoint.as_str(), "run.cmd")?
+        let verified = verify_stage(local.as_str(), result.manifest_sha256.as_str()).unwrap()
+        assert_eq(verified.binary.as_str(), "Poppy.exe")?
+        assert_eq(verified.target.as_str(), target)?
+        let root = Path.unix(local.as_str())
+        assert_eq(fs.read(root.join("Poppy.exe").as_str()).unwrap(), image[0..256].to_list())?
+        assert_eq(fs.read(root.join("wgpu_native.dll").as_str()).unwrap(), dll[0..256].to_list())?
+    }
+    let invalid = dir.join("wrong-machine")
+    assert(
+        stage_project(
+            manifest.as_str(),
+            invalid.as_str(),
+            "windows-aarch64",
+            dir.join("x64-app.bin").as_str(),
+        ).is_err(),
+    )?
+    assert(!fs.exists(invalid.as_str()))?
+}
+
+priv const MACOS_SAMPLE: str = r#"[package]
+name = "Field"
+version = "1.2.3"
+edition = "2027"
+
+[tool.radish]
+identifier = "org.example.field"
+title = "Poppy & <Co> \"Docs\" 'Lab' 🥕"
+icon = "badge.svg"
+
+[tool.radish.assets]
+"badge.svg" = "icon.svg"
+
+[tool.radish.targets.macos-x86_64.providers.accesskit]
+file = "x64-access.bin"
+version = "0.24.0"
+license = "NOTICE"
+
+[tool.radish.targets.macos-x86_64.providers.wgpu]
+file = "x64-extra.bin"
+version = "29.0.1.1"
+license = "NOTICE"
+
+[tool.radish.targets.macos-x86_64.libraries."Extra.DYLIB"]
+file = "x64-extra.bin"
+version = "1"
+license = "NOTICE"
+
+[tool.radish.targets.macos-aarch64.providers.accesskit]
+file = "arm-access.bin"
+version = "0.24.0"
+license = "NOTICE"
+
+[tool.radish.targets.macos-aarch64.providers.harfbuzz]
+file = "arm-extra.bin"
+version = "10.2.0"
+license = "NOTICE"
+loader_name = "libharfbuzz.0.dylib"
+"#
+
+// Deliberately incomplete images: no segments, entry, or code to execute.
+priv fn fixture_macho(cpu: u8, kind: u8): [u8; 48] {
+    let mut bytes: [u8; 48] = [0; 48]
+    bytes[0] = 207
+    bytes[1] = 250
+    bytes[2] = 237
+    bytes[3] = 254
+    bytes[4] = cpu
+    bytes[7] = 1
+    bytes[12] = kind
+    bytes[40] = 71
+    bytes
+}
+
+test "macOS native staging matches thin Mach-O role and CPU" {
+    let a = fixture_macho(7, 2)
+    let b = fixture_macho(12, 6)
+    assert(macho_binary_header(a[0..32], "macos-x86_64", false))?
+    assert(macho_binary_header(b[0..32], "macos-aarch64", true))?
+    assert(!macho_binary_header(a[0..32], "macos-aarch64", false))?
+    assert(!macho_binary_header(b[0..32], "macos-aarch64", false))?
+    assert(!macho_binary_header(a[0..31], "macos-x86_64", false))?
+}
+
+test "macOS native staging matches fixed launcher and plistlib bytes" {
+    let plan = plan_project(MACOS_SAMPLE, "macos-x86_64", "unused").unwrap_or_else(|why| panic(why.as_str()))
+    assert_eq(plan.layout.entrypoint.as_str(), "Field.app/Contents/MacOS/run")?
+    assert_eq(plan.icon, Option.Some("Field.app/Contents/Resources/assets/badge.svg".to_string()))?
+    assert_eq(
+        plan.providers.get(&"accesskit".to_string()).unwrap().file.as_str(),
+        "Field.app/Contents/Frameworks/libaccesskit-0.24.0.dylib",
+    )?
+    assert(extra_macos_library("Extra.DYLIB"))?
+    assert(!extra_macos_library("LIBWGPU_NATIVE.DYLIB"))?
+    assert(!extra_macos_library("libharfbuzz.0.DYLIB"))?
+    let conflicting_name = MACOS_SAMPLE.replace("name = \"Field\"", "name = \"RuN\"")
+    assert(plan_project(conflicting_name.as_str(), "macos-x86_64", "unused").is_err())?
+
+    let mut launcher_bytes = String.new()
+    for line in [
+        "#!/bin/sh",
+        "set -eu",
+        "case \"$0\" in */*) here=${{0%/*}} ;; *) here=. ;; esac",
+        "root=$(CDPATH= cd -P -- \"$here/../\" && pwd -P)",
+        "case \"$root\" in *:*|*';'*) echo 'Invalid loader path' >&2; exit 1 ;; esac",
+        "lib=\"$root/Frameworks\"",
+        "export DYLD_LIBRARY_PATH=\"$lib\" RADISH_RESOURCES=\"$root/Resources\"",
+        "export RADISH_BUNDLE_MANIFEST=\"$root/../../bundle.json\"",
+        "export CARROT_WGPU_LIBRARY=\"$lib/libwgpu_native.dylib\"",
+        "export CARROT_ACCESSKIT_LIBRARY=\"$lib/libaccesskit-0.24.0.dylib\"",
+        "unset CARROT_HARFBUZZ_LIBRARY",
+        "unset CARROT_FREETYPE_LIBRARY",
+        "exec \"$root/MacOS/Field\" \"$@\"",
+    ] {
+        launcher_bytes.push_str(line)
+        launcher_bytes.push('\n')
+    }
+    assert_eq(macos_launcher(&plan), launcher_bytes)?
+    let mut plist_bytes = String.new()
+    for line in [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+        "<plist version=\"1.0\">",
+        "<dict>",
+        "\t<key>CFBundleDisplayName</key>",
+        "\t<string>Poppy &amp; &lt;Co&gt; \"Docs\" 'Lab' 🥕</string>",
+        "\t<key>CFBundleExecutable</key>",
+        "\t<string>run</string>",
+        "\t<key>CFBundleIdentifier</key>",
+        "\t<string>org.example.field</string>",
+        "\t<key>CFBundleName</key>",
+        "\t<string>Field</string>",
+        "\t<key>CFBundlePackageType</key>",
+        "\t<string>APPL</string>",
+        "\t<key>CFBundleShortVersionString</key>",
+        "\t<string>1.2.3</string>",
+        "\t<key>CFBundleVersion</key>",
+        "\t<string>1.2.3</string>",
+        "</dict>",
+        "</plist>",
+    ] {
+        plist_bytes.push_str(line)
+        plist_bytes.push('\n')
+    }
+    assert_eq(macos_info_plist(&plan), plist_bytes)?
+    let mut untitled = plan_project(MACOS_SAMPLE, "macos-aarch64", "unused").unwrap_or_else(|why| panic(why.as_str()))
+    untitled.title = Option.None
+    assert(!macos_info_plist(&untitled).as_str().contains("CFBundleDisplayName"))?
+    assert(macos_launcher(&untitled).as_str().contains("export CARROT_HARFBUZZ_LIBRARY=\"$lib/libharfbuzz.0.dylib\""))?
+}
+
+#[only_if(os: "linux")]
+test "macOS native staging preserves the outer manifest and both Mach-O architectures on Linux" {
+    let dir = TempDir.new().unwrap()
+    let manifest = dir.join("carrot.toml")
+    fs.write(manifest.as_str(), MACOS_SAMPLE.as_bytes()).unwrap()
+    fs.write(dir.join("NOTICE").as_str(), "license fixture".as_bytes()).unwrap()
+    fs.write(dir.join("icon.svg").as_str(), "<svg/>".as_bytes()).unwrap()
+    for (target, cpu, exe, access, extra) in [
+        ("macos-x86_64", 7 as u8, "x64-app.bin", "x64-access.bin", "x64-extra.bin"),
+        ("macos-aarch64", 12 as u8, "arm-app.bin", "arm-access.bin", "arm-extra.bin"),
+    ] {
+        let app = fixture_macho(cpu, 2)
+        let dylib = fixture_macho(cpu, 6)
+        fs.write(dir.join(exe).as_str(), app[0..48]).unwrap()
+        fs.write(dir.join(access).as_str(), dylib[0..48]).unwrap()
+        fs.write(dir.join(extra).as_str(), dylib[0..48]).unwrap()
+        let output = dir.join(target)
+        let staged = stage_project(manifest.as_str(), output.as_str(), target, dir.join(exe).as_str()).unwrap_or_else(
+            |why| panic(why.as_str()),
+        )
+        assert_eq(staged.entrypoint.as_str(), "Field.app/Contents/MacOS/run")?
+        let verified = verify_stage(output.as_str(), staged.manifest_sha256.as_str()).unwrap()
+        assert_eq(verified.resources.as_str(), "Field.app/Contents/Resources")?
+        assert_eq(verified.binary.as_str(), "Field.app/Contents/MacOS/Field")?
+        let root = Path.unix(output.as_str())
+        assert_eq(fs.read(root.join(verified.binary.as_str()).as_str()).unwrap(), app[0..48].to_list())?
+        let launcher = fs.metadata(root.join(verified.entrypoint.as_str()).as_str()).unwrap()
+        let plist = fs.metadata(root.join("Field.app/Contents/Info.plist").as_str()).unwrap()
+        assert_eq(launcher.mode & 0o777, 0o755)?
+        assert_eq(plist.mode & 0o777, 0o644)?
+        assert(fs.exists(root.join("bundle.json").as_str()))?
+        assert(!fs.exists(root.join("Field.app/Contents/bundle.json").as_str()))?
+    }
+    let invalid = dir.join("wrong-mach-o")
+    assert(
+        stage_project(manifest.as_str(), invalid.as_str(), "macos-aarch64", dir.join("x64-app.bin").as_str()).is_err(),
+    )?
+    assert(!fs.exists(invalid.as_str()))?
+}

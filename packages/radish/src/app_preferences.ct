@@ -1,10 +1,13 @@
-//! Discover where a desktop app can keep preferences without changing the filesystem.
+//! Per-user storage paths and explicit, failure-safe saving for desktop apps.
 
 priv use std.env
+priv use std.io.{IoError, IoErrorKind}
 priv use std.path.Path
 priv use std.target.{Os, os}
 
-/// Why a per-user settings path could not be resolved.
+priv use tempfile.TempFile
+
+/// Why a per-user app storage path could not be resolved.
 ///
 /// ```
 /// # use radish.{PreferencesError, preferences_dir}
@@ -13,7 +16,22 @@ priv use std.target.{Os, os}
 /// ```
 error enum PreferencesError : Copy, Clone, Eq, Debug {
     InvalidIdentifier "Use a lower-case reverse-DNS application identifier, such as org.example.notes",
-    MissingRoot "No absolute per-user settings directory is configured",
+    MissingRoot "No absolute per-user storage directory is configured",
+}
+
+/// Which kind of app-owned data determines the root and retention policy.
+enum StorageKind : Copy, Clone, Eq, Debug {
+    Config,
+    Data,
+    Cache,
+}
+
+/// Errors from explicitly creating a storage directory or reading a settings file.
+error enum StorageError : Clone, Eq, Debug {
+    Resolve { reason: PreferencesError } "{reason}",
+    File { reason: IoError } "{reason}",
+    TooLarge { limit: usize } "Settings exceed the {limit}-byte limit",
+    InvalidText "Settings are not valid UTF-8",
 }
 
 priv fn alpha_numeric(value: u8): bool {
@@ -98,36 +116,66 @@ priv fn unix_root(value: str): Option<Path> {
     Option.None
 }
 
-// The only inputs are explicit path strings, so all desktop path rules can
-// be tested on one host. A relative XDG_CONFIG_HOME counts as unset.
-priv fn resolve_preferences(system: Os, id: str, config: str, home: str): Result<Path, PreferencesError> {
+// Inputs are explicit path strings so desktop resolution rules can be tested
+// on any host. Relative XDG roots count as unset, never relative to the app.
+priv fn resolve_storage(system: Os, kind: StorageKind, id: str, configured: str, home: str): Result<
+    Path,
+    PreferencesError,
+> {
     if !valid_identifier(id) {
         return Result.Err(PreferencesError.InvalidIdentifier)
     }
-    let base = match system {
+    let root = match system {
         Os.Linux => {
-            if let Option.Some(root) = unix_root(config) {
+            if let Option.Some(root) = unix_root(configured) {
                 return Result.Ok(root.join(id))
             }
-            unix_root(home).map(|root| root.join(".config"))
+            unix_root(home).map(|root| match kind {
+                StorageKind.Config => root.join(".config"),
+                StorageKind.Data => root.join(".local").join("share"),
+                StorageKind.Cache => root.join(".cache"),
+            })
         }
-        Os.MacOs => unix_root(home).map(|root| root.join("Library").join("Application Support")),
-        Os.Windows => windows_root(config),
+        Os.MacOs => unix_root(home).map(|root| {
+            let subtree = if kind == StorageKind.Cache { "Caches" } else { "Application Support" }
+            root.join("Library").join(subtree)
+        }),
+        Os.Windows => windows_root(configured),
     }
-    match base {
-        Option.Some(root) => Result.Ok(root.join(id)),
-        Option.None => Result.Err(PreferencesError.MissingRoot),
+    if let Option.Some(base) = root {
+        let app = base.join(id)
+        if kind == StorageKind.Data && (system == Os.MacOs || system == Os.Windows) {
+            return Result.Ok(app.join("Data"))
+        }
+        if kind == StorageKind.Cache && system == Os.Windows {
+            return Result.Ok(app.join("Cache"))
+        }
+        return Result.Ok(app)
     }
+    Result.Err(PreferencesError.MissingRoot)
 }
 
-/// Resolve the path for this user's settings, without creating directories or
-/// checking for a file. Use at least two dot-separated labels. Each starts
-/// and ends with a lower-case ASCII letter or digit; internal hyphens are
-/// allowed. The limit is 128 bytes. Keep the ID stable across versions.
-///
-/// Linux uses absolute XDG_CONFIG_HOME, otherwise absolute HOME/.config.
-/// macOS uses HOME/Library/Application Support; Windows uses roaming APPDATA.
-/// A missing or relative root never falls back to the working directory.
+/// Resolve an absolute per-user app directory without creating anything. IDs
+/// have at least two lower-case ASCII labels with optional internal hyphens.
+/// Linux prefers each absolute XDG root. macOS uses Library subdirectories.
+/// Windows configuration uses roaming AppData; data/cache use local AppData.
+/// A missing root never falls back to the working directory.
+fn storage_dir(app_id: str, kind: StorageKind = StorageKind.Config): Result<Path, PreferencesError> {
+    let variable = match (os, kind) {
+        (Os.Linux, StorageKind.Config) => "XDG_CONFIG_HOME",
+        (Os.Linux, StorageKind.Data) => "XDG_DATA_HOME",
+        (Os.Linux, StorageKind.Cache) => "XDG_CACHE_HOME",
+        (Os.Windows, StorageKind.Config) => "APPDATA",
+        (Os.Windows, _) => "LOCALAPPDATA",
+        _ => "",
+    }
+    let configured = if variable.is_empty() { String.new() } else { env.get(variable) orelse String.new() }
+    let home = if os == Os.Windows { String.new() } else { env.get("HOME") orelse String.new() }
+    resolve_storage(os, kind, app_id, configured.as_str(), home.as_str())
+}
+
+/// Resolve the same config directory as `storage_dir(app_id, StorageKind.Config)`.
+/// Does not create it or inspect any files.
 ///
 /// ```
 /// # use radish.preferences_dir
@@ -138,26 +186,123 @@ priv fn resolve_preferences(system: Os, id: str, config: str, home: str): Result
 /// }
 /// ```
 fn preferences_dir(app_id: str): Result<Path, PreferencesError> {
-    if os == Os.Windows {
-        let roaming = env.get("APPDATA") orelse String.new()
-        return resolve_preferences(os, app_id, roaming.as_str(), "")
+    storage_dir(app_id, StorageKind.Config)
+}
+
+/// Explicitly create the chosen app directory and any missing parents. An
+/// existing directory is success. Existing files are never removed to make room.
+fn create_storage_dir(app_id: str, kind: StorageKind = StorageKind.Config): Result<Path, StorageError> {
+    let path = storage_dir(app_id, kind).map_err(|reason| StorageError.Resolve { reason })?
+    if let Result.Err(reason) = fs.create_dir_all(path.as_str()) {
+        // Another process may have created the directory between the two
+        // operations in create_dir_all. Only accept that actual directory.
+        if let Result.Ok(info) = fs.metadata(path.as_str()) {
+            if info.is_dir() {
+                return Result.Ok(path)
+            }
+        }
+        return Result.Err(StorageError.File { reason })
     }
-    let home = env.get("HOME") orelse String.new()
-    let config = if os == Os.Linux { env.get("XDG_CONFIG_HOME") orelse String.new() } else { String.new() }
-    resolve_preferences(os, app_id, config.as_str(), home.as_str())
+    Result.Ok(path)
+}
+
+/// Save the whole value with a synced same-directory replacement. The parent
+/// must exist; use `create_storage_dir` or create an app-chosen directory first.
+/// A relative filename is resolved against its parent just once, before the
+/// temporary file is created. If saving fails, the previous file is unchanged.
+/// A successful save means the replacement was made; it does not promise that
+/// a new directory entry survives power loss. Use paths you own and trust.
+///
+/// ```
+/// # use radish.{load_settings_text, save_atomic}
+/// # use tempfile.TempDir
+/// let dir = TempDir.new().unwrap()
+/// let path = dir.join("settings.toml")
+/// save_atomic(path.as_str(), "show_hints = true".as_bytes()).unwrap()
+/// assert_eq(load_settings_text(path.as_str()).unwrap().unwrap().as_str(), "show_hints = true")
+/// ```
+fn save_atomic(path: str, bytes: [u8]): Result<(), IoError> {
+    if path.contains("\0") {
+        return Result.Err(IoError.InvalidInput)
+    }
+    let requested = Path.new(path)
+    let name = requested.file_name() orelse return Result.Err(IoError.InvalidInput)
+    let parent = requested.parent() orelse return Result.Err(IoError.InvalidInput)
+    // Path.file_name normally skips final separators and dot components. Do
+    // not silently turn a caller's directory-shaped path into a file target.
+    if !path.ends_with(name.as_str()) {
+        return Result.Err(IoError.InvalidInput)
+    }
+    if os == Os.Windows {
+        if name.as_str().contains(":") || name.as_str().ends_with(".") || name.as_str().ends_with(" ") {
+            return Result.Err(IoError.InvalidInput)
+        }
+        if requested.is_absolute() {
+            if windows_root(parent.as_str()).is_none() {
+                return Result.Err(IoError.InvalidInput)
+            }
+        } else if requested.drive().is_some() || path.starts_with("\\") || path.starts_with("/") {
+            return Result.Err(IoError.InvalidInput)
+        }
+    }
+    let source_dir = if parent.as_str().is_empty() { "." } else { parent.as_str() }
+    // Stabilize the destination directory before staging, not the output file
+    // itself (which need not exist). One resolution covers both pathnames.
+    let directory = fs.canonicalize(source_dir)?
+    let target = Path.new(directory.as_str()).join(name.as_str())
+    let mut staged = TempFile.new_in(directory.as_str())?
+    staged.write_all(bytes)?
+    staged.persist_closed(target.as_str())
+}
+
+/// Read at most `max_bytes` of UTF-8 settings, plus one byte to detect oversize.
+/// Missing is `None`; invalid data and other I/O failures remain distinguishable
+/// so apps can choose defaults without silently overwriting the old contents.
+fn load_settings_text(path: str, max_bytes: usize = 65536): Result<Option<String>, StorageError> {
+    if path.contains("\0") {
+        return Result.Err(StorageError.File { reason: IoError.InvalidInput })
+    }
+    let mut file = match fs.File.open(path) {
+        Result.Ok(open) => open,
+        Result.Err(reason) if reason.kind() == IoErrorKind.NotFound => return Result.Ok(Option.None),
+        Result.Err(reason) => return Result.Err(StorageError.File { reason }),
+    }
+    let budget = max_bytes.saturating_add(1)
+    let mut data = List<u8>.with_capacity(budget.min(4096))
+    while data.len() < budget {
+        let count = (budget - data.len()).min(8192)
+        match file.read(&mut data, count) {
+            Result.Ok(0) => break,
+            Result.Ok(_) => (),
+            Result.Err(reason) => return Result.Err(StorageError.File { reason }),
+        }
+    }
+    if data.len() > max_bytes {
+        return Result.Err(StorageError.TooLarge { limit: max_bytes })
+    }
+    if let Result.Ok(value) = str.from_utf8(data.as_slice()) {
+        return Result.Ok(Option.Some(value.to_string()))
+    }
+    Result.Err(StorageError.InvalidText)
 }
 
 test "Radish settings use the host's absolute per-user config root without touching the filesystem" {
     let app = "org.example.tea-notes"
-    let linux = resolve_preferences(Os.Linux, app, "/scheme/équipe", "/ignored").unwrap()
+    let linux = resolve_storage(Os.Linux, StorageKind.Config, app, "/scheme/équipe", "/ignored").unwrap()
     assert_eq(linux.as_str(), "/scheme/équipe/org.example.tea-notes")?
-    let fallback = resolve_preferences(Os.Linux, app, "relative", "/home/Zoë").unwrap()
+    let fallback = resolve_storage(Os.Linux, StorageKind.Config, app, "relative", "/home/Zoë").unwrap()
     assert_eq(fallback.as_str(), "/home/Zoë/.config/org.example.tea-notes")?
-    let mac = resolve_preferences(Os.MacOs, app, "/ignored", "/Users/Zoë").unwrap()
+    let mac = resolve_storage(Os.MacOs, StorageKind.Config, app, "/ignored", "/Users/Zoë").unwrap()
     assert_eq(mac.as_str(), "/Users/Zoë/Library/Application Support/org.example.tea-notes")?
-    let win = resolve_preferences(Os.Windows, app, "C:\\Users\\Zoë\\AppData\\Roaming", "/ignored").unwrap()
+    let win = resolve_storage(
+        Os.Windows,
+        StorageKind.Config,
+        app,
+        "C:\\Users\\Zoë\\AppData\\Roaming",
+        "/ignored",
+    ).unwrap()
     assert_eq(win.as_str(), "C:\\Users\\Zoë\\AppData\\Roaming\\org.example.tea-notes")?
-    let unc = resolve_preferences(Os.Windows, app, "\\\\server\\share\\équipe", "").unwrap()
+    let unc = resolve_storage(Os.Windows, StorageKind.Config, app, "\\\\server\\share\\équipe", "").unwrap()
     assert_eq(unc.as_str(), "\\\\server\\share\\équipe\\org.example.tea-notes")?
 }
 
@@ -186,13 +331,13 @@ test "Radish settings reject relative roots, invalid UNC roots and unsafe identi
         "lpt9.notes",
     ] {
         assert_eq(
-            resolve_preferences(Os.Linux, value, "/tmp", "").err(),
+            resolve_storage(Os.Linux, StorageKind.Config, value, "/tmp", "").err(),
             Option.Some(PreferencesError.InvalidIdentifier),
         )?
     }
     let long = "app.".repeat(40)
     assert_eq(
-        resolve_preferences(Os.Linux, long.as_str(), "/tmp", "").err(),
+        resolve_storage(Os.Linux, StorageKind.Config, long.as_str(), "/tmp", "").err(),
         Option.Some(PreferencesError.InvalidIdentifier),
     )?
     for root in [
@@ -207,16 +352,22 @@ test "Radish settings reject relative roots, invalid UNC roots and unsafe identi
         "\\\\server\\.\\prefs",
     ] {
         assert_eq(
-            resolve_preferences(Os.Windows, id, root, "/ignored").err(),
+            resolve_storage(Os.Windows, StorageKind.Config, id, root, "/ignored").err(),
             Option.Some(PreferencesError.MissingRoot),
         )?
     }
     assert_eq(
-        resolve_preferences(Os.Windows, id, "C:\\Remote\0drive", "").err(),
+        resolve_storage(Os.Windows, StorageKind.Config, id, "C:\\Remote\0drive", "").err(),
         Option.Some(PreferencesError.MissingRoot),
     )?
-    assert_eq(resolve_preferences(Os.Linux, id, "", "relative").err(), Option.Some(PreferencesError.MissingRoot))?
-    assert_eq(resolve_preferences(Os.MacOs, id, "", "").err(), Option.Some(PreferencesError.MissingRoot))?
+    assert_eq(
+        resolve_storage(Os.Linux, StorageKind.Config, id, "", "relative").err(),
+        Option.Some(PreferencesError.MissingRoot),
+    )?
+    assert_eq(
+        resolve_storage(Os.MacOs, StorageKind.Config, id, "", "").err(),
+        Option.Some(PreferencesError.MissingRoot),
+    )?
 }
 
 priv use tempfile.TempDir
@@ -242,4 +393,130 @@ test "Radish settings discovery follows the process environment and never writes
     assert_eq(before.as_str(), after.as_str())?
     assert(before.as_str().starts_with(root.as_str()))?
     assert(!fs.exists(root.as_str()))?
+}
+
+test "Radish storage separates durable data from cache using each platform's own absolute roots" {
+    let id = "org.example.notes"
+    let xdg = resolve_storage(Os.Linux, StorageKind.Data, id, "/persist/équipe", "/ignored").unwrap()
+    assert_eq(xdg.as_str(), "/persist/équipe/org.example.notes")?
+    let data = resolve_storage(Os.Linux, StorageKind.Data, id, "relative", "/home/Zoë").unwrap()
+    assert_eq(data.as_str(), "/home/Zoë/.local/share/org.example.notes")?
+    let cache = resolve_storage(Os.Linux, StorageKind.Cache, id, "", "/home/Zoë").unwrap()
+    assert_eq(cache.as_str(), "/home/Zoë/.cache/org.example.notes")?
+    let mac_data = resolve_storage(Os.MacOs, StorageKind.Data, id, "/ignored", "/Users/Zoë").unwrap()
+    assert_eq(mac_data.as_str(), "/Users/Zoë/Library/Application Support/org.example.notes/Data")?
+    let mac_cache = resolve_storage(Os.MacOs, StorageKind.Cache, id, "", "/Users/Zoë").unwrap()
+    assert_eq(mac_cache.as_str(), "/Users/Zoë/Library/Caches/org.example.notes")?
+    let win_data = resolve_storage(Os.Windows, StorageKind.Data, id, "C:\\Users\\Zoë\\AppData\\Local", "").unwrap()
+    assert_eq(win_data.as_str(), "C:\\Users\\Zoë\\AppData\\Local\\org.example.notes\\Data")?
+    let win_cache = resolve_storage(Os.Windows, StorageKind.Cache, id, "\\\\server\\share\\équipe", "").unwrap()
+    assert_eq(win_cache.as_str(), "\\\\server\\share\\équipe\\org.example.notes\\Cache")?
+    assert_eq(
+        resolve_storage(Os.Windows, StorageKind.Data, id, "", "C:\\Users\\Zoë").err(),
+        Option.Some(PreferencesError.MissingRoot),
+    )?
+}
+
+priv fn remove_empty_owned_parents(path: Path, boundary: str) {
+    let mut at = path
+    loop {
+        let current = at.as_str().to_string()
+        if current.as_str() == boundary || !current.as_str().starts_with(boundary) {
+            return
+        }
+        if fs.remove_dir(current.as_str()).is_err() {
+            return
+        }
+        at = at.parent() orelse return
+    }
+}
+
+test "Radish storage resolution is read-only and explicit directory creation preserves existing files" {
+    let scratch = TempDir.new().unwrap()
+    let home = scratch.join("home")
+    let local = scratch.join("local")
+    let config = scratch.join("config")
+    if os == Os.Windows {
+        env.set("LOCALAPPDATA", local.as_str()).unwrap()
+        env.set("APPDATA", config.as_str()).unwrap()
+    } else {
+        env.set("HOME", home.as_str()).unwrap()
+        if os == Os.Linux {
+            env.set("XDG_DATA_HOME", local.as_str()).unwrap()
+            env.set("XDG_CACHE_HOME", "relative-cache").unwrap()
+            env.set("XDG_CONFIG_HOME", config.as_str()).unwrap()
+        }
+    }
+    let app = "org.example.storage"
+    let data = storage_dir(app, StorageKind.Data).unwrap()
+    let cache = storage_dir(app, StorageKind.Cache).unwrap()
+    let preferences = storage_dir(app).unwrap()
+    assert_eq(preferences.as_str(), preferences_dir(app).unwrap().as_str())?
+    assert(!fs.exists(data.as_str()) && !fs.exists(cache.as_str()) && !fs.exists(preferences.as_str()))?
+    assert(!fs.exists(home.as_str()) && !fs.exists(local.as_str()) && !fs.exists(config.as_str()))?
+    assert_eq(create_storage_dir(app, StorageKind.Data).unwrap().as_str(), data.as_str())?
+    assert_eq(create_storage_dir(app, StorageKind.Data).unwrap().as_str(), data.as_str())?
+    assert(fs.metadata(data.as_str()).unwrap().is_dir())?
+    assert(!fs.exists(cache.as_str()))?
+
+    let parent = cache.parent().unwrap()
+    fs.create_dir_all(parent.as_str()).unwrap()
+    fs.write(cache.as_str(), "keep my file".as_bytes()).unwrap()
+    assert(create_storage_dir(app, StorageKind.Cache).is_err())?
+    assert_eq(io.read_to_string(cache.as_str()).unwrap().as_str(), "keep my file")?
+    fs.remove_file(cache.as_str()).unwrap()
+    assert_eq(create_storage_dir(app, StorageKind.Cache).unwrap().as_str(), cache.as_str())?
+    assert(fs.metadata(cache.as_str()).unwrap().is_dir())?
+    assert_eq(
+        create_storage_dir("../bad", StorageKind.Cache).err(),
+        Option.Some(StorageError.Resolve { reason: PreferencesError.InvalidIdentifier }),
+    )?
+    remove_empty_owned_parents(data, scratch.path())
+    remove_empty_owned_parents(cache, scratch.path())
+}
+
+test "Radish atomic settings keep the old bytes until a Unicode replacement commits" {
+    let root = TempDir.new().unwrap()
+    let folder = root.join("設定🌱")
+    let target = Path.new(folder.as_str()).join("prefs🥕.toml")
+    let missing = save_atomic(target.as_str(), "no parent".as_bytes()).err().unwrap()
+    assert_eq(missing.kind(), IoErrorKind.NotFound)?
+    assert(!fs.exists(folder.as_str()))?
+    fs.create_dir(folder.as_str()).unwrap()
+    save_atomic(target.as_str(), "old = true".as_bytes()).unwrap()
+    let mut partial = TempFile.new_in(folder.as_str()).unwrap()
+    partial.write_all("partial =".as_bytes()).unwrap()
+    partial.sync_all().unwrap()
+    drop(partial)
+    let invalid = format("{}\0alias", target.as_str())
+    assert_eq(save_atomic(invalid.as_str(), "bad".as_bytes()), Result.Err(IoError.InvalidInput))?
+    let invalid = format("{}/.", target.as_str())
+    assert_eq(save_atomic(invalid.as_str(), "bad".as_bytes()), Result.Err(IoError.InvalidInput))?
+    assert_eq(load_settings_text(target.as_str()).unwrap().unwrap().as_str(), "old = true")?
+    let elsewhere = root.join("elsewhere")
+    fs.create_dir(elsewhere.as_str()).unwrap()
+    let prior = env.current_dir().unwrap()
+    env.set_current_dir(elsewhere.as_str()).unwrap()
+    let saved = save_atomic(target.as_str(), "fresh = true".as_bytes())
+    env.set_current_dir(prior.as_str()).unwrap()
+    saved.unwrap()
+    assert_eq(load_settings_text(target.as_str()).unwrap().unwrap().as_str(), "fresh = true")?
+    fs.remove_file(target.as_str()).unwrap()
+    fs.remove_dir(folder.as_str()).unwrap()
+    fs.remove_dir(elsewhere.as_str()).unwrap()
+}
+
+test "Radish settings text distinguishes missing, bounded complete and non-UTF8 input" {
+    let root = TempDir.new().unwrap()
+    let path = root.join("bounded.json")
+    assert_eq(load_settings_text(path.as_str(), 2), Result.Ok(Option.None))?
+    save_atomic(path.as_str(), r"{}".as_bytes()).unwrap()
+    assert_eq(load_settings_text(path.as_str(), 1), Result.Err(StorageError.TooLarge { limit: 1 }))?
+    assert_eq(load_settings_text(path.as_str(), 2).unwrap().unwrap().as_str(), r"{}")?
+    let bytes: [u8; 1] = [255]
+    save_atomic(path.as_str(), bytes[0..1]).unwrap()
+    assert_eq(load_settings_text(path.as_str(), 1), Result.Err(StorageError.InvalidText))?
+    save_atomic(path.as_str(), "".as_bytes()).unwrap()
+    assert_eq(load_settings_text(path.as_str(), 0).unwrap().unwrap().as_str(), "")?
+    fs.remove_file(path.as_str()).unwrap()
 }

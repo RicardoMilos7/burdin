@@ -260,6 +260,95 @@ fn a_root_use_is_a_reexport() {
 }
 
 #[test]
+fn explicit_public_reexports_keep_definition_links_without_browsing_internals() {
+    let lib = "//! Public library.
+//! <!-- carrot-doc: public-reexports -->
+use drawing.{Surface}
+use tools
+priv use verify.{helper}
+";
+    let drawing = "//! Internal rendering namespace.
+/// Visible drawing surface.
+struct Surface {}
+/// Not part of the package interface.
+fn debug_draw() {}
+";
+    let tools = "//! Public tools.
+use detail.{tool}
+";
+    let detail = "/// Public through tools.
+fn tool() {}
+fn unpublished() {}
+";
+    let verify = "//! Test internals [missing].
+fn helper() {}
+";
+    let f = Fixture::new(&[
+        ("lib", lib),
+        ("drawing", drawing),
+        ("tools", tools),
+        ("tools.detail", detail),
+        ("verify", verify),
+    ]);
+    let (api, diags) = f.api(false);
+    assert_eq!(diags, "");
+    assert!(api.reexports_only);
+    assert!(api.item(&["drawing".into()], "Surface").is_some());
+    assert!(api.item(&["drawing".into()], "debug_draw").is_none());
+    assert!(api.item(&["tools".into(), "detail".into()], "tool").is_some());
+    assert!(api.module(&["verify".into()]).is_none());
+    assert!(!api.module(&["drawing".into()]).unwrap().listed);
+    assert!(api.module(&["tools".into()]).unwrap().listed);
+
+    let pages = html::render(&api);
+    let overview = &pages.iter().find(|p| p.path == "index.html").unwrap().text;
+    let item_url = html::item_page(&["drawing".into()], Kind::Struct, "Surface");
+    assert!(overview.contains(&item_url));
+    assert!(pages.iter().any(|page| page.path == item_url));
+    assert!(!overview.contains(&html::module_page(&["drawing".into()])));
+    assert!(overview.contains(&html::module_page(&["tools".into()])));
+    let search = &pages.iter().find(|p| p.path == html::INDEX_PATH).unwrap().text;
+    assert!(!search.contains("debug_draw"));
+    assert!(!search.contains("Internal rendering namespace"));
+    assert!(search.contains("pkg.Surface"));
+
+    let (private, _) = f.api(true);
+    assert!(!private.reexports_only);
+    assert!(private.module(&["verify".into()]).is_some());
+    assert!(private.item(&["drawing".into()], "debug_draw").is_some());
+}
+
+#[test]
+fn search_indexes_public_root_reexports_and_aliases() {
+    let source = "use widgets.Choice as ComboChoice\nuse widgets.{text_input, Effect, Driver}\nuse widgets.Badge as StatusBadge\n\
+                  use widgets as controls\npriv use widgets.private_helper as HiddenAlias\n";
+    let widgets = "/// Choose one.\nstruct Choice {}\nfn text_input() {}\nenum Effect { Idle }\n\
+                   struct Driver {}\nstruct Badge {}\nfn private_helper() {}\n";
+    for public_only in [false, true] {
+        let marker = if public_only { "//! <!-- carrot-doc: public-reexports -->\n" } else { "" };
+        let lib = format!("{marker}{source}");
+        let fixture = Fixture::new(&[("lib", &lib), ("widgets", widgets)]);
+        let (api, _) = fixture.api(false);
+        let pages = html::render(&api);
+        let index = &pages.iter().find(|page| page.path == html::INDEX_PATH).unwrap().text;
+        for (name, kind, url) in [
+            ("ComboChoice", "struct", "widgets/struct.Choice.html"),
+            ("text_input", "function", "widgets/fn.text_input.html"),
+            ("Effect", "enum", "widgets/enum.Effect.html"),
+            ("Driver", "struct", "widgets/struct.Driver.html"),
+            ("StatusBadge", "struct", "widgets/struct.Badge.html"),
+            ("controls", "module", "widgets/index.html"),
+        ] {
+            let entry = format!(r#""n":"{name}","p":"pkg.{name}","k":"{kind}","u":"{url}""#);
+            assert_eq!(index.matches(&entry).count(), 1, "{entry} in {index}");
+            assert!(pages.iter().any(|page| page.path == url), "{url}");
+        }
+        assert!(!index.contains("HiddenAlias"));
+        assert!(index.contains("Choose one."));
+    }
+}
+
+#[test]
 fn extension_methods_say_where_they_come_from() {
     let text = "fn String.shout(self): String { self }\n";
     let main = "struct Name {}\nfn Name.twice(self): Name { self }\n";

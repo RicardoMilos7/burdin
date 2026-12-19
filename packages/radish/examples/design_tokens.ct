@@ -1,0 +1,113 @@
+//! A native, headless-capturable showcase of opt-in Radish design tokens.
+use std.env
+
+use images
+
+use radish.{
+    App,
+    DesignPreset,
+    DesignTokens,
+    Driver,
+    DriverOptions,
+    Element,
+    Intent,
+    RunOptions,
+    Style,
+    Theme,
+    column,
+    row,
+    text,
+}
+
+struct Showcase {
+    tokens: DesignTokens,
+}
+
+Showcase {
+    fn intent(&self, name: str, key: Intent): Element<i32> {
+        let colors = self.tokens.intent(key)
+        column([
+            text<i32>(name).styled(colors.solid_style().font_size(12.0)).padding(4.0).height(24.0),
+            text<i32>("Soft").styled(colors.soft_style().font_size(11.0)).padding(4.0).height(23.0),
+        ]).width(74.0).spacing(2.0)
+    }
+
+    fn surface(&self, name: str, fill: u32): Element<i32> {
+        text<i32>(name)
+            .styled(Style.new().background(fill).font_size(12.0))
+            .padding(5.0)
+            .border(1.0, self.tokens.surfaces.separator)
+            .width(93.0)
+            .height(28.0)
+    }
+}
+
+Showcase : App<i32> {
+    fn view(&self): Element<i32> {
+        let type_ = self.tokens.type_scale
+        let surfaces = self.tokens.surfaces
+        let controls = self.tokens.controls
+        column([
+            text<i32>("Radish / Design tokens").styled(Style.new().font_size(type_.title)).height(31.0),
+            text<i32>("Intents").styled(Style.new().font_size(type_.caption)).height(18.0),
+            row([
+                self.intent("Accent", Intent.Accent),
+                self.intent("Success", Intent.Success),
+                self.intent("Warning", Intent.Warning),
+                self.intent("Danger", Intent.Danger),
+                self.intent("Info", Intent.Info),
+            ]).spacing(6.0),
+            text<i32>("Surface levels").styled(Style.new().font_size(type_.caption)).height(18.0),
+            row([
+                self.surface("Panel", surfaces.panel),
+                self.surface("Raised", surfaces.raised),
+                self.surface("Overlay", surfaces.overlay),
+                self.surface("Inset", surfaces.inset),
+            ]).spacing(7.0),
+            text<i32>(format("Control heights: {} / {} / {}", controls.small, controls.medium, controls.large).as_str())
+                .styled(Style.new().font_size(type_.body))
+                .height(25.0),
+            text<i32>(
+                format(
+                    "Spacing: {} • {} • {} • {} • {}",
+                    self.tokens.spacing.xs,
+                    self.tokens.spacing.sm,
+                    self.tokens.spacing.md,
+                    self.tokens.spacing.lg,
+                    self.tokens.spacing.xl,
+                ).as_str(),
+            )
+                .styled(Style.new().font_size(type_.caption))
+                .height(18.0),
+        ]).padding(14.0).spacing(7.0)
+    }
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    let mut preset = DesignPreset.Light
+    for i in 1..args.len() {
+        preset = match args[i].as_str() {
+            "--dark" => DesignPreset.Dark,
+            "--contrast" => DesignPreset.HighContrastDark,
+            "--compact" => DesignPreset.CompactLight,
+            _ => preset,
+        }
+    }
+    let tokens = DesignTokens.preset(preset)
+    let theme: Theme = tokens.theme
+    if args.len() >= 3 && args[1].as_str() == "--capture" {
+        let mut options = DriverOptions.new()
+        options.theme = theme
+        options.scale = 2.0
+        let mut driver = Driver<Showcase, i32>.with_options(Showcase { tokens: tokens }, 450.0, 266.0, options)
+        images.save(&driver.screenshot().unwrap(), args[2].as_str())?
+        return Result.Ok(())
+    }
+    RunOptions<Showcase, i32>
+        .new("Radish design tokens")
+        .logical_size(450, 266)
+        .theme(theme)
+        .open(Showcase { tokens: tokens })?
+        .run()
+}

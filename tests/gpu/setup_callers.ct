@@ -1,0 +1,47 @@
+use std.env
+use std.testing
+
+// Run in a fresh process with a missing or known-good pinned provider.
+use gpu.{Backend, BufferUsage, Device, GpuError, Instance}
+
+#[track_caller]
+fn caller_line(): u32 {
+    testing.caller().line
+}
+
+fn failure<T>(result: Result<T, GpuError>): GpuError {
+    match result {
+        Result.Err(problem) => problem,
+        Result.Ok(_) => panic("expected GPU setup failure"),
+    }
+}
+
+fn expect(problem: GpuError, operation: str, line: u32, context: str) {
+    println("{problem}")
+    assert_eq(problem.operation.as_str(), operation)
+    let source = format("setup_callers.ct:{line}:")
+    assert(problem.message.as_str().contains(source.as_str()))
+    assert(problem.message.as_str().contains(context))
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args[1].as_str() == "missing" {
+        let line = caller_line()
+        let failed = failure(Instance.new(Backend.Auto))
+        expect(failed, "Instance.new", line + 1, "wgpu-native not found")
+        let line = caller_line()
+        let failed = failure(Device.open(Backend.Auto))
+        expect(failed, "Device.open", line + 1, "Instance.new: wgpu-native not found")
+    } else {
+        assert_eq(args[1].as_str(), "valid")
+        let device = Device.open(Backend.Auto)?
+        assert(device.info().backend != Backend.Auto)
+        let line = caller_line()
+        let failed = failure(device.buffer(3, BufferUsage.uniform()))
+        expect(failed, "Device.buffer", line + 1, "nonzero multiple of four")
+        let buffer = device.buffer(16, BufferUsage.uniform())?
+        drop(buffer)
+    }
+    Result.Ok(())
+}

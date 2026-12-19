@@ -1,0 +1,95 @@
+priv use data_table.{
+    DataTable,
+    TableCell,
+    TableColumn,
+    TableCopyError,
+    TableEvent,
+    TableRange,
+    TableRangeError,
+    TableRow,
+}
+
+test "app-owned table range follows sorted and filtered rows without losing its ordered corners" {
+    let columns = List<TableColumn>.from([TableColumn.new("Crop", 90.0), TableColumn.new("Type", 120.0)])
+    let mut table = DataTable.new(columns, 28.0)
+    assert(table.push(TableRow.new("a", ["A", "Root"])))?
+    assert(table.push(TableRow.new("z", ["Z", "Fruit"])))?
+    assert(table.push(TableRow.new("b", ["B", "Leaf"])))?
+    assert(table.push(TableRow.new("c", ["C", "Root"])))?
+    let a = TableCell.new(table.source_id("a").unwrap(), 0)
+    let z = TableCell.new(table.source_id("z").unwrap(), 1)
+    let b = TableCell.new(table.source_id("b").unwrap(), 1)
+    let c = TableCell.new(table.source_id("c").unwrap(), 1)
+    let range = TableRange.new(c, a)
+    assert_eq(range.shape(&table).unwrap(), (4 as usize, 2 as usize))?
+    assert(range.contains(&table, z).unwrap())?
+    assert(table.sort(0, false))?
+    assert_eq(range.shape(&table).unwrap(), (3 as usize, 2 as usize))?
+    assert(!range.contains(&table, z).unwrap())?
+    // The viewport is a single row, but membership includes offscreen rows.
+    assert(range.contains(&table, b).unwrap())?
+    assert_eq(table.export_range_tsv(range.anchor, range.head)?.as_str(), "A\tRoot\nB\tLeaf\nC\tRoot")?
+    assert(table.sort(0, true))?
+    assert_eq(range.shape(&table).unwrap(), (3 as usize, 2 as usize))?
+    assert_eq(table.export_range_tsv(range.anchor, range.head)?.as_str(), "C\tRoot\nB\tLeaf\nA\tRoot")?
+    table.set_row_filter(|row: &TableRow| row.cells[1].as_str() == "Root")
+    assert_eq(range.shape(&table).unwrap(), (2 as usize, 2 as usize))?
+    assert(!range.contains(&table, b).unwrap())?
+    assert(range.contains(&table, c).unwrap())?
+    table.set_row_filter(|row: &TableRow| row.key.as_str() == "a")
+    assert_eq(range.shape(&table), Result.Err(TableRangeError.UnknownRow))?
+    assert(table.clear_row_filter())?
+    assert_eq(range.shape(&table).unwrap(), (3 as usize, 2 as usize))?
+    assert_eq(range.anchor, c)?
+    assert_eq(range.head, a)?
+}
+
+test "app-owned table range rejects retired corners and never inherits a reused key" {
+    let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 90.0)]), 28.0)
+    assert(table.push(TableRow.new("a", ["A"])))?
+    assert(table.push(TableRow.new("b", ["B"])))?
+    let a = TableCell.new(table.source_id("a").unwrap(), 0)
+    let b = TableCell.new(table.source_id("b").unwrap(), 0)
+    let range = TableRange.new(a, b)
+    assert_eq(TableRange.new(a, TableCell.new(b.source, 1)).shape(&table), Result.Err(TableRangeError.UnknownColumn))?
+    assert(!range.contains(&table, TableCell.new(b.source, 1)).unwrap())?
+    assert(table.remove_row("a"))?
+    assert(table.push(TableRow.new("a", ["New A"])))?
+    let replacement = TableCell.new(table.source_id("a").unwrap(), 0)
+    assert(replacement != a)?
+    assert_eq(range.contains(&table, replacement), Result.Err(TableRangeError.UnknownRow))?
+    assert(!TableRange.new(b, replacement).contains(&table, a).unwrap())?
+    assert_eq(TableRange.new(b, replacement).shape(&table).unwrap(), (2 as usize, 1 as usize))?
+}
+
+test "app-owned table range does not change selection or a pending draft" {
+    let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 90.0)]), 28.0)
+    assert(table.push(TableRow.new("a", ["A"])))?
+    assert(table.push(TableRow.new("b", ["B"])))?
+    let a = TableCell.new(table.source_id("a").unwrap(), 0)
+    let b = TableCell.new(table.source_id("b").unwrap(), 0)
+    assert(table.update(TableEvent.Edit(a.source, a.column)))?
+    assert(table.update(TableEvent.Input("Unsaved".to_string())))?
+    let range = TableRange.new(b, b)
+    assert_eq(range.shape(&table).unwrap(), (1 as usize, 1 as usize))?
+    assert(!range.contains(&table, a).unwrap())?
+    assert(range.contains(&table, b).unwrap())?
+    assert(table.editing())?
+    assert_eq(table.selected().unwrap().key.as_str(), "a")?
+    assert_eq(table.selected().unwrap().cells[0].as_str(), "A")?
+    assert(table.update(TableEvent.Commit))?
+    assert_eq(table.selected().unwrap().cells[0].as_str(), "Unsaved")?
+}
+
+test "app-owned table range stays valid beyond the TSV export cell cap" {
+    let mut table = DataTable.new(List<TableColumn>.from([TableColumn.new("Crop", 90.0)]), 28.0)
+    for row in 0..4097 {
+        assert(table.push(TableRow.new("row-{row}", ["Radish"])))?
+    }
+    let first = TableCell.new(table.source_id("row-0").unwrap(), 0)
+    let last = TableCell.new(table.source_id("row-4096").unwrap(), 0)
+    let range = TableRange.new(first, last)
+    assert_eq(range.shape(&table).unwrap(), (4097 as usize, 1 as usize))?
+    assert(range.contains(&table, last).unwrap())?
+    assert_eq(table.export_range_tsv(first, last), Result.Err(TableCopyError.TooLarge))?
+}

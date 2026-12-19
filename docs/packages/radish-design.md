@@ -34,8 +34,8 @@ prototypes, comparable reference pixels, and deliberately narrow CPU measurement
 
 Keep the desktop host behind a platform adapter. The existing Carrot `window`
 package provides the event vocabulary, but its synthetic handles are not suitable
-for native GPU surfaces. Use a runtime-loaded SDL3 host for real windows, input,
-IME and presentation handles. SDL3 is [zlib-licensed](https://github.com/libsdl-org/SDL/blob/main/LICENSE.txt).
+for native GPU surfaces. Use its native backends (Win32, Cocoa, Wayland, X11)
+for real windows, input, IME and presentation handles.
 Use the existing `graphics`/image packages for deterministic software
 drawing, the new `gpu` package for accelerated drawing, and the Unicode and
 font packages for cluster boundaries and glyph runs. A single ordered draw list
@@ -62,11 +62,37 @@ The native wrapper follows the official package policy: pin the ABI and audit
 the native boundary; don't download or execute arbitrary project code to
 select the software path. [wgpu-native](https://github.com/gfx-rs/wgpu-native)
 is MIT OR Apache-2.0. Any text backend or data distribution must carry the
-notices for the exact versions shipped. The windowless software renderer requires
-neither SDL3 nor wgpu-native. A desktop software window still uses its native
+notices for the exact versions shipped. The windowless software renderer does not
+require wgpu-native. A desktop software window still uses its native
 host. Keep provider libraries outside the software-only executable.
 See [first-frame budgets and measurement instructions](../../spec/ui-platform.md#budgets-and-checks)
 and the [release checklist](radish-release-checklist.md) for what to verify on each target.
+
+### Indeterminate progress timing
+
+The segmented indeterminate track is deliberately static. Its pixels do
+not depend on the clock, and the native progress role omits a numeric
+value, limits, and increment. A determinate replacement can keep the same
+key and layout.
+
+For an animated follow-up, use the existing logical clock shared by
+`Program` and `WindowSet`; do not schedule recurring application messages.
+Track only opt-in indicators, including reused spans. Admit a wake only
+for a nonempty clip in the active modal scope and an effectively enabled,
+visible window. Use a capped interval and sample current elapsed time
+once after a delayed wake. Reduced motion, disabling or unmounting the
+control, closing the panel, minimizing/hiding the host, or blocking its
+window with a native modal child must leave no progress-specific wake.
+Check the live window metrics rather than assuming an
+onscreen-size tree is visible.
+
+Pure paint ticks must not resubmit accessibility or IME geometry:
+today the runners use the same dirty frame for both. Separate paint-only
+invalidation from layout and semantic changes before enabling a toolkit
+clock for this pattern. Test idle wake deadlines and unchanged model /
+semantic snapshots alongside CPU and GPU pixel parity. No changes to
+retained transition clocks or presenter pacing are needed for the static
+version.
 
 ## Verification
 
@@ -111,3 +137,85 @@ They are not ratios for an entire Radish application and do not predict
 hardware frame rates. Run either path with
 `LP_NUM_THREADS=2 carrot run packages/gpu/benchmarks/quad_batch.ct --release -- Vulkan`
 or replace `Vulkan` with `GL` on a compatible machine.
+
+### Native host migration (#1639)
+
+The opt-in `window.NativeEventLoop` owns actual OS windows independently of
+Radish's `Runner` and `WindowSet`, which reach the same backends through the C
+bridge. It is a transport, not a second widget toolkit. Use the committed native
+window example for platform smoke checks. Keep GPU surfaces inside the lifetime
+of their native window/display. Headless tests keep the deterministic driver.
+
+#### Two-window routing foundation
+
+An application-owned native pump can register its live WindowIds in
+`WindowInputRoutes` to preserve each window's pointer position, scale,
+touch and typed text/IME event origin. Process terminal destruction for
+the bounded drained batch before routing ordinary events. If a
+`Destroyed` record exists, that native handle is already invalid even
+for a preceding resize/redraw. Drop the route and retire the app pane
+once, without querying that handle. A close request is not terminal; the
+app decides whether the live window should close.
+
+The `native_multiple_windows.ct` example owns two independent programs
+and software renderers under one event loop. Bind a nonzero app key with
+`register_keyed` to look up a live destination with `window_for_key`.
+The app can reuse a key after retirement, but its new window gets a
+fresh native ID, pointer route, tree and renderer. Treat a lookup as a
+local binding, not proof that an OS resource is still available. The
+example's `--reopen` mode demonstrates this lifecycle without adopting
+the `Runner` host.
+
+After retiring terminal windows and accepting any closes, use
+`WindowInputRoutes.route_dialog_answer` or `route_file_selection_answer`
+on the owning loop's drained replies. Each returns the app key and
+a `DesktopEvent` with the original native ID and request status. Handle the
+reply against that pane's current request ID. If a reply is queued for
+later, first recheck that the key still maps to the event's native ID;
+the replacement pane must not inherit work from an earlier lifetime. Do
+not reuse a request ID in one lifetime while an earlier reply may be
+queued. Routing neither opens a chooser nor accesses any selected path.
+
+An app-owned pump can opt into the shared model without adopting another
+presenter: use `WindowSet.new_routed`, then `mount_routed` with a fresh native
+ID and a logical viewport. Pass each drained event batch first to
+`advance_routed`. This retires reported destruction before any timers or
+other work, and applies close requests with the existing model guard.
+Route remaining translated input by ID with `dispatch_routed`; the app owns
+input translation, visibility, geometry, painting and OS services. This
+core never polls or opens a desktop window and has no native clipboard.
+
+Use `take_routed_retirements` after the event and model work to associate
+teardown with the original app key and native ID. Retire that ID from any
+external input or service routes and release its presenter resources.
+Issue a native close only for a receipt with `needs_native_close` and a
+still-live handle. A reported destruction does
+not call native operations, and a reused key never takes the old ID's
+packets. Dropping the group does not close the caller's windows. Existing
+desktop and headless constructors are unchanged.
+
+Native integration with the shared-model `WindowSet` still needs:
+
+- An integrated opt-in host/renderer selected once. Keep retaining both
+  app key and actual WindowId per pane, and leave the `Desktop`
+  presenter, host signaling and headless mounting behavior unchanged.
+- Per-pane metrics/renderer/presentation state, independent GPU retry and
+  pacing, and explicit release of all resources before native close.
+  For Cocoa, release a real Metal lease only while the owner is live.
+  Create hidden, attach AccessKit for the pane, and only then show it.
+- Wire the keyed chooser reply helpers into the group pump and check the
+  pane-local pending request. Route local AccessKit IDs only via their own
+  adapter. Refresh IME
+  geometry on that visible active pane, with focus/hidden/modal gating
+  and no synthetic clipboard fallback.
+- Keep existing owner/child guard, quit and effect cancellation semantics.
+  Call `NativeEventLoop.set_modal_parent` for real relationships, retire
+  children before owners, restore only live owner focus, and don't start
+  new work from a teardown message.
+
+Use synthetic batches to exercise equal local widget/request IDs on
+different windows, late packets and app-key reuse, accepted/rejected
+close, child-before-parent cleanup and teardown-before-timers. Check
+different DPI, focus/IME, two live GPU surfaces, resize/close churn,
+and AccessKit on Win32, AppKit, X11 and Wayland separately before any
+default transport change.

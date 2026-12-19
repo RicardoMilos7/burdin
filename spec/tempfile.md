@@ -27,6 +27,7 @@ struct TempFile : Read, Write, Seek, Drop {
     fn sync_all(&self): Result<(), IoError>
     fn set_len(&mut self, size: u64): Result<(), IoError>
     fn persist(&mut self, to: str): Result<(), IoError>
+    fn persist_closed(self, to: str): Result<(), IoError>
     fn persist_noclobber(&mut self, to: str): Result<(), IoError>
     fn keep(self): String
     fn close(self): Result<(), IoError>
@@ -77,6 +78,14 @@ are `IoError.InvalidInput`.
   descriptor is closed before the move and reopened under the name the file has afterward. A failed reopen after
   a successful move is an error, but the destination already contains the complete file. Test the result and check
   the path before retrying a write. If the move itself failed, its error takes priority over a failed reopen.
+  `persist_closed(to)` instead consumes the file, rejects empty/NUL destinations, synchronizes its contents, closes
+  the descriptor and then attempts one replacing rename. It does not reopen the destination or report an error
+  after the rename has succeeded. If sync, close, or rename fails, the previous destination is unchanged and the
+  normal drop cleanup for the temporary pathname applies. Syncing contents alone does not make the destination
+  directory entry durable after power loss. `persist_noclobber_closed(to)` has the same consuming sync/close
+  contract, but atomically refuses a destination that already exists. `TempDir.persist_noclobber(to)` moves the
+  whole directory to a new name (without replacing even an empty directory); callers close their payload files
+  before publication. It does not sync contents or directories.
 - **TMP6. I/O.** `TempFile` is a `Read`, `Write`, and `Seek` over the unbuffered descriptor (`rw.ct`), like
   `fs.File`; `sync_all` and `set_len` behave as `File`'s do.
 
@@ -84,13 +93,13 @@ are `IoError.InvalidInput`.
 
 Create the settings directory with `fs.create_dir_all`, read with
 `fs.read` or `fs.File.open`, and create the temporary file in that same
-directory. These operations, both ways of persisting, and single-file cleanup
+directory. These operations, all persist variants, and single-file cleanup
 use checked UTF-8 to UTF-16 conversion and the Win32 wide-path APIs. A name
 with an embedded NUL fails rather than acting on its prefix. Descriptor I/O
 remains binary, and synchronization still happens before the atomic move.
 The code does not depend on the user's active ANSI code page or fall back to a
-different directory. This does not change directory enumeration or legacy
-text-only convenience calls.
+different directory. The text calls `read_to_string` and `write_file` take the
+same paths. This does not change directory enumeration.
 
 ## Tests
 

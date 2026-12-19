@@ -6,6 +6,7 @@ priv use unicode
 priv use fonts.Font
 
 priv use events.{Key, Modifiers}
+priv use startup_font.StartupFace
 
 /// A replacement delta, not a snapshot of the document. The before selection
 /// is kept in its original direction, including a backwards mouse selection.
@@ -38,6 +39,9 @@ struct Editor {
     preferred_x: Option<f64>,
     upstream: bool,
     face: Font,
+    // Empty or one shared logical face. There is no per-editor native font
+    // allocation for the app's selected custom size.
+    startup_faces: List<Shared<StartupFace>>,
     native_face: bool,
     font_size: f64,
 }
@@ -89,6 +93,33 @@ priv fn replace_span(source: str, lo: usize, hi: usize, replacement: str): Strin
     next
 }
 
+// Search directly outward from the caret rather than enumerating all
+// earlier matches. Only a rejected, partial grapheme needs another probe.
+priv fn literal_range(source: str, needle: str, origin: usize, backwards: bool): Option<(usize, usize)> {
+    let mut edge = boundary(source, origin)
+    if backwards {
+        while edge >= needle.len() {
+            let start = source[0..edge].rfind_str(needle) orelse return Option.None
+            let end = start + needle.len()
+            if boundary(source, start) == start && boundary(source, end) == end {
+                return Option.Some((start, end))
+            }
+            edge = unicode.previous_grapheme(source, end)
+        }
+    } else {
+        while needle.len() <= source.len() - edge {
+            let offset = source[edge..source.len()].find_str(needle) orelse return Option.None
+            let start = edge + offset
+            let end = start + needle.len()
+            if boundary(source, start) == start && boundary(source, end) == end {
+                return Option.Some((start, end))
+            }
+            edge = unicode.next_grapheme(source, start)
+        }
+    }
+    Option.None
+}
+
 Editor {
     /// Start with the caret at the end. Single-line editors discard pasted newlines.
     fn new(text: str, multiline: bool = false): Editor {
@@ -114,6 +145,7 @@ Editor {
             preferred_x: Option.None,
             upstream: false,
             face: Font.fallback(16.0),
+            startup_faces: List<Shared<StartupFace>>.new(),
             native_face: false,
             font_size: 16.0,
         }
@@ -133,6 +165,61 @@ Editor {
         self.preferred_x = Option.None
         self.preferred_column = Option.None
         self.preedit.clear()
+    }
+
+    /// Select the next or previous case-sensitive literal match in the
+    /// model-owned editor. Matches cannot split a grapheme. Search normally
+    /// starts beyond the current selection and optionally wraps at an edge.
+    /// No match leaves the selection alone. Password and composing editors
+    /// do not search. A read-only buffer can search but cannot replace.
+    ///
+    /// ```
+    /// # use radish.Editor
+    /// let mut editor = Editor.new("Red green Red", true)
+    /// editor.select(0, 0)
+    /// assert(editor.find_literal("Red"))
+    /// assert_eq(editor.selection(), (0, 3))
+    /// assert(editor.replace_literal_selection("Red", "Orange"))
+    /// assert_eq(editor.text.as_str(), "Orange green Red")
+    /// ```
+    fn find_literal(&mut self, needle: str, backwards: bool = false, wrap: bool = true): bool {
+        if needle.is_empty() || self.secret || !self.preedit.is_empty() {
+            return false
+        }
+        let (lo, hi) = self.selection()
+        let source = self.text.as_str()
+        let mut found = literal_range(source, needle, if backwards { lo } else { hi }, backwards)
+        if found.is_none() && wrap {
+            found = literal_range(source, needle, if backwards { source.len() } else { 0 }, backwards)
+        }
+        if let Option.Some((start, end)) = found {
+            if backwards {
+                self.select(end, start)
+            } else {
+                self.select(start, end)
+            }
+            return true
+        }
+        false
+    }
+
+    /// Replace the selected literal if it still matches, preserving the
+    /// editor's validator, single-line normalization and one-step undo.
+    /// A stale or empty selection, read-only/password field, or active IME
+    /// composition leaves the document unchanged.
+    fn replace_literal_selection(&mut self, needle: str, replacement: str): bool {
+        if needle.is_empty() || self.secret || self.readonly || !self.preedit.is_empty() {
+            return false
+        }
+        let (lo, hi) = self.selection()
+        if lo == hi
+            || hi > self.text.len()
+            || boundary(self.text.as_str(), lo) != lo
+            || boundary(self.text.as_str(), hi) != hi
+            || self.text.as_str()[lo..hi] != needle {
+            return false
+        }
+        self.insert(replacement)
     }
 
     /// Select the entire document.
@@ -177,6 +264,30 @@ Editor {
             }
         }
         low
+    }
+
+    /// One-based hard-line number if `offset` is the exact start of a line.
+    /// Useful with a visible EditorLine's `start`: wrapped continuations
+    /// return None, as do single-line and password buffers. This queries the
+    /// line index without shaping, slicing, or scanning the document.
+    ///
+    /// ```
+    /// # use radish.Editor
+    /// let doc = Editor.new("one\ntwo", true)
+    /// assert_eq(doc.hard_line_number_at_start(4), Option.Some(2))
+    /// assert(doc.hard_line_number_at_start(5).is_none())
+    /// ```
+    fn hard_line_number_at_start(&self, offset: usize): Option<usize> {
+        if !self.multiline || self.secret || offset > self.text.len() {
+            return Option.None
+        }
+        let row = self.line_at(offset)
+        if let Option.Some(start) = self.line_starts.get(row) {
+            if *start == offset {
+                return Option.Some(row + 1)
+            }
+        }
+        Option.None
     }
 
     /// Byte range of a hard line, excluding CRLF or LF.
@@ -431,4 +542,63 @@ Editor {
         self.anchor = anchor
         false
     }
+}
+
+test "editor literal find wraps and never selects inside a grapheme" {
+    let mut editor = Editor.new("a\u{0301} A a 🥕 a", true)
+    editor.select(0, 0)
+    assert(editor.find_literal("a", false, false))?
+    assert_eq(editor.selection(), (6 as usize, 7 as usize))?
+    assert(editor.find_literal("a", false, false))?
+    let last = editor.selection()
+    assert(!editor.find_literal("a", false, false))?
+    assert_eq(editor.selection(), last)?
+    assert(editor.find_literal("a"))?
+    assert_eq(editor.selection(), (6 as usize, 7 as usize))?
+    assert(editor.find_literal("a", true, true))?
+    assert_eq(editor.selection(), last)?
+    assert(editor.anchor > editor.cursor)?
+    assert(editor.find_literal("a\u{0301}", true, true))?
+    assert_eq(editor.selection(), (0 as usize, 3 as usize))?
+    assert(!editor.find_literal(""))?
+
+    // A match starting at the caret is eligible even when it overlaps a
+    // different occurrence before that caret.
+    let mut overlap = Editor.new("aaaa")
+    overlap.select(1, 1)
+    assert(overlap.find_literal("aaa", false, false))?
+    assert_eq(overlap.selection(), (1 as usize, 4 as usize))?
+}
+
+test "editor literal replace uses validation and undo without disturbing composition" {
+    let mut editor = Editor.new("red red", true)
+    editor.select(7, 7)
+    assert(editor.find_literal("red", true, false))?
+    assert_eq(editor.anchor, 7 as usize)?
+    assert_eq(editor.cursor, 4 as usize)?
+    assert(!editor.replace_literal_selection("blue", "pink"))?
+    editor.validator = Option.Some(|value| !value.contains("invalid"))
+    assert(!editor.replace_literal_selection("red", "invalid"))?
+    assert(editor.history.is_empty())?
+    editor.preedit = "draft".to_string()
+    assert(!editor.find_literal("red"))?
+    assert(!editor.replace_literal_selection("red", "blue"))?
+    assert_eq(editor.preedit.as_str(), "draft")?
+    editor.preedit.clear()
+    editor.readonly = true
+    assert(editor.find_literal("red", true, false))?
+    assert(!editor.replace_literal_selection("red", "blue"))?
+    editor.readonly = false
+    editor.secret = true
+    assert(!editor.find_literal("red"))?
+    assert(!editor.replace_literal_selection("red", "blue"))?
+    editor.secret = false
+    assert(editor.replace_literal_selection("red", "blue"))?
+    assert_eq(editor.text.as_str(), "blue red")?
+    assert(editor.undo())?
+    assert_eq(editor.text.as_str(), "red red")?
+    assert_eq(editor.anchor, 3 as usize)?
+    assert_eq(editor.cursor, 0 as usize)?
+    assert(editor.redo())?
+    assert_eq(editor.text.as_str(), "blue red")?
 }

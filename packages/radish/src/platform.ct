@@ -1,24 +1,49 @@
-//! Main-thread desktop windows. Native code owns each SDL object; only IDs cross
+//! Main-thread desktop windows. Native code owns each native window object; only IDs cross
 //! the boundary. A modal child keeps its native parent alive until it closes.
 priv use std.cstring.CString
 priv use std.io.IoError
 
 priv use window.{RawWindowHandle, WindowError, WindowId}
+priv use window.CursorIcon
 
+priv use app_preferences.save_atomic
+priv use platform_control.{
+    WindowControl,
+    WindowGeometry,
+    WindowHitRegion,
+    WindowPlacement,
+    WindowPosition,
+    control_args,
+    hit_role_code,
+}
+priv use platform_control.WindowHitRole
 priv use tree.Rect
 
 extern "C" {
-    priv fn carrot_ui_open(title: CPtr<CChar>, width: i32, height: i32, parent: u32): u32
+    priv fn carrot_ui_open_styled(
+        title: CPtr<CChar>,
+        width: i32,
+        height: i32,
+        parent: u32,
+        resizable: i32,
+        space: u32,
+        decorated: i32,
+    ): u32
     priv fn carrot_ui_close(id: u32)
     priv fn carrot_ui_error(): CPtr<CChar>
     priv fn carrot_ui_metrics(id: u32, values: CPtr<f64>): i32
     priv fn carrot_ui_native(id: u32, a: CPtr<u64>, b: CPtr<u64>): i32
     priv fn carrot_ui_release_metal(id: u32)
     priv fn carrot_ui_present(id: u32, w: i32, h: i32, pixels: CPtr<u8>, length: usize): i32
+    priv fn carrot_ui_try_present(id: u32, w: i32, h: i32, pixels: CPtr<u8>, length: usize): i32
     priv fn carrot_ui_title(id: u32, title: CPtr<CChar>): i32
     priv fn carrot_ui_edit(id: u32, active: i32, x: f64, y: f64, width: f64, height: f64): i32
     priv fn carrot_ui_restore(id: u32, x: i32, y: i32, maximized: i32): i32
     priv fn carrot_ui_dark(): i32
+    priv fn carrot_ui_window_control(id: u32, action: i32, a: i32, b: i32): i32
+    priv fn carrot_ui_window_geometry(id: u32, fields: CPtr<i32>): i32
+    priv fn carrot_ui_window_icon(id: u32, size: i32, rgba: CPtr<u8>, length: usize): i32
+    priv fn carrot_ui_window_hit_regions(id: u32, regions: CPtr<i32>, count: usize): i32
 }
 
 fn last_error(): String {
@@ -30,6 +55,15 @@ fn checked(ok: i32): Result<(), WindowError> {
         return Result.Err(WindowError.BackendError(last_error()))
     }
     Result.Ok(())
+}
+
+priv fn control_result(result: i32): Result<(), WindowError> {
+    match result {
+        1 => Result.Ok(()),
+        -1 => Result.Err(WindowError.UnsupportedPlatform(last_error())),
+        -2 => Result.Err(WindowError.InvalidHandle),
+        _ => Result.Err(WindowError.BackendError(last_error())),
+    }
 }
 
 /// Persistent placement in *window* units, not physical framebuffer pixels.
@@ -83,9 +117,9 @@ WindowState {
         })
     }
 
-    /// Save to an app-chosen path. Nothing is written automatically.
+    /// Atomically save to an app-chosen file in an existing directory. Nothing is written automatically.
     fn save(&self, path: str): Result<(), IoError> {
-        fs.write(path, self.encode().as_bytes())
+        save_atomic(path, self.encode().as_bytes())
     }
 
     /// Missing, unreadable and invalid preferences all use the caller's defaults.
@@ -136,7 +170,7 @@ enum NativeSurface : Clone, Copy, Debug {
     Metal(u64),
 }
 
-/// An SDL desktop host. Create, pump and drop it on the process main thread.
+/// A native window host (packages/window). Create, pump and drop it on the process main thread.
 /// Drop a GPU surface before the window, and modal windows before their parent.
 struct Desktop {
     priv native_id: WindowId,
@@ -149,17 +183,32 @@ Desktop {
         self.native_id
     }
 
-    /// Open an independent resizable window or return a descriptive error.
+    /// Open an independent resizable window sized in logical layout pixels.
     fn open(title: str, width: i32 = 800, height: i32 = 600): Result<Desktop, WindowError> {
-        Desktop.create(title, width, height, 0)
+        Desktop.create(title, width, height, 0, true, 1)
+    }
+
+    /// Request a drawable pixel size instead of a logical layout size.
+    fn open_physical(title: str, width: i32 = 800, height: i32 = 600): Result<Desktop, WindowError> {
+        Desktop.create(title, width, height, 0, true, 2)
     }
 
     /// Restore a saved size and placement. If the saved monitor was removed,
     /// keep the window manager's default placement on a visible monitor.
     fn restore(title: str, state: WindowState): Result<Desktop, WindowError> {
-        let host = Desktop.open(title, state.width, state.height)?
+        let host = Desktop.create(title, state.width, state.height, 0, true, 0)?
         let flag: i32 = if state.maximized { 1 } else { 0 }
         checked(unsafe { carrot_ui_restore(host.number(), state.x, state.y, flag) })?
+        Result.Ok(host)
+    }
+
+    /// Restore a versioned placement. Fullscreen is an explicit app choice;
+    /// if unsupported, the new host is dropped and the error is returned.
+    fn restore_placement(title: str, placement: WindowPlacement): Result<Desktop, WindowError> {
+        let host = Desktop.restore(title, placement.state)?
+        if placement.fullscreen {
+            host.set_fullscreen(true)?
+        }
         Result.Ok(host)
     }
 
@@ -168,15 +217,66 @@ Desktop {
         if self.number() == 0 {
             return Result.Err(WindowError.InvalidHandle)
         }
-        Desktop.create(title, width, height, self.number())
+        Desktop.create(title, width, height, self.number(), true, 1)
     }
 
-    priv fn create(title: str, width: i32, height: i32, parent: u32): Result<Desktop, WindowError> {
+    /// Request a modal child sized in drawable pixels instead of layout units.
+    fn modal_physical(&self, title: str, width: i32, height: i32): Result<Desktop, WindowError> {
+        if self.number() == 0 {
+            return Result.Err(WindowError.InvalidHandle)
+        }
+        Desktop.create(title, width, height, self.number(), true, 2)
+    }
+
+    /// Open with creation-time sizing policy and, optionally, saved placement.
+    fn open_for_startup(
+        title: str,
+        width: i32,
+        height: i32,
+        resizable: bool,
+        placement: Option<WindowPlacement>,
+        physical: bool = false,
+        decorated: bool = true,
+    ): Result<Desktop, WindowError> {
+        let space: u32 = if placement.is_some() { 0 } else if physical { 2 } else { 1 }
+        let host = Desktop.create(title, width, height, 0, resizable, space, decorated)?
+        if let Option.Some(saved) = placement {
+            let flag: i32 = if saved.state.maximized { 1 } else { 0 }
+            checked(unsafe { carrot_ui_restore(host.number(), saved.state.x, saved.state.y, flag) })?
+            if saved.fullscreen {
+                host.set_fullscreen(true)?
+            }
+        }
+        Result.Ok(host)
+    }
+
+    priv fn create(
+        title: str,
+        width: i32,
+        height: i32,
+        parent: u32,
+        resizable: bool,
+        space: u32,
+        decorated: bool = true,
+    ): Result<
+        Desktop,
+        WindowError,
+    > {
         if title.contains("\0") {
             return Result.Err(WindowError.CreationFailed("Title contains a null byte".to_string()))
         }
         let name = CString.from(title)
-        let raw = unsafe { carrot_ui_open(name.as_ptr(), width, height, parent) }
+        let raw = unsafe {
+            carrot_ui_open_styled(
+                name.as_ptr(),
+                width,
+                height,
+                parent,
+                if resizable { 1 } else { 0 },
+                space,
+                if decorated { 1 } else { 0 },
+            )
+        }
         if raw == 0 {
             return Result.Err(WindowError.CreationFailed(last_error()))
         }
@@ -216,6 +316,146 @@ Desktop {
         })
     }
 
+    /// Request a platform window change. Success is acceptance by the native
+    /// window host, not synchronous completion by the window manager. Keep pumping events.
+    fn control(&self, command: WindowControl): Result<(), WindowError> {
+        let (action, a, b) = control_args(command)
+        let result = unsafe { carrot_ui_window_control(self.number(), action, a, b) }
+        control_result(result)
+    }
+
+    /// Current client size and desktop flags, separate from saved placement
+    /// and physical framebuffer metrics. Wayland has no global position.
+    fn geometry(&self): Result<WindowGeometry, WindowError> {
+        let mut fields: [i32; 5] = [0; 5]
+        let result = unsafe { carrot_ui_window_geometry(self.number(), (&mut fields[0]) as CPtr<i32>) }
+        control_result(result)?
+        let flags = fields[4]
+        let position = if (flags & 1) != 0 {
+            Option.Some(WindowPosition { x: fields[2], y: fields[3] })
+        } else {
+            Option.None
+        }
+        Result.Ok(WindowGeometry {
+            width: fields[0],
+            height: fields[1],
+            position,
+            minimized: (flags & 2) != 0,
+            maximized: (flags & 4) != 0,
+            fullscreen: (flags & 8) != 0,
+            always_on_top: (flags & 16) != 0,
+            decorated: (flags & 32) != 0,
+        })
+    }
+
+    /// Snapshot the restorable rectangle and opt-in fullscreen state. This
+    /// does not write to disk and never restores a minimized window.
+    fn saved_placement(&self): Result<WindowPlacement, WindowError> {
+        let geometry = self.geometry()?
+        let metrics = self.metrics()?
+        Result.Ok(WindowPlacement { state: metrics.state, fullscreen: geometry.fullscreen })
+    }
+
+    /// Request a new client size in native window units, not framebuffer pixels.
+    fn set_size(&self, width: i32, height: i32): Result<(), WindowError> {
+        self.control(WindowControl.Resize(width, height))
+    }
+
+    /// Request an absolute virtual desktop position. Negative values are
+    /// allowed; Wayland and non-positioning hosts return UnsupportedPlatform.
+    fn set_position(&self, x: i32, y: i32): Result<(), WindowError> {
+        self.control(WindowControl.Move(x, y))
+    }
+
+    /// Request minimum client dimensions; zero clears that axis's limit.
+    fn set_minimum_size(&self, width: i32, height: i32): Result<(), WindowError> {
+        self.control(WindowControl.MinimumSize(width, height))
+    }
+
+    /// Request maximum client dimensions; zero clears that axis's limit.
+    fn set_maximum_size(&self, width: i32, height: i32): Result<(), WindowError> {
+        self.control(WindowControl.MaximumSize(width, height))
+    }
+
+    /// Request borderless desktop fullscreen, not an exclusive display mode.
+    fn set_fullscreen(&self, enabled: bool): Result<(), WindowError> {
+        self.control(WindowControl.Fullscreen(enabled))
+    }
+
+    /// Request native maximization.
+    fn maximize(&self): Result<(), WindowError> {
+        self.control(WindowControl.Maximize)
+    }
+
+    /// Request native minimization without disturbing saved placement.
+    fn minimize(&self): Result<(), WindowError> {
+        self.control(WindowControl.Minimize)
+    }
+
+    /// Restore from maximized or minimized. Leave fullscreen separately.
+    fn restore_normal(&self): Result<(), WindowError> {
+        self.control(WindowControl.Restore)
+    }
+
+    /// Request stacking/activation; desktop focus-stealing policy remains in effect.
+    fn raise_window(&self): Result<(), WindowError> {
+        self.control(WindowControl.Raise)
+    }
+
+    /// Request the always-on-top role on hosts that expose it.
+    fn set_always_on_top(&self, enabled: bool): Result<(), WindowError> {
+        self.control(WindowControl.AlwaysOnTop(enabled))
+    }
+
+    /// Set this window's pointer shape. Other windows keep their own shape.
+    fn set_cursor(&self, icon: CursorIcon): Result<(), WindowError> {
+        self.control(WindowControl.Cursor(icon))
+    }
+
+    /// Show or hide OS title bar and frame decorations.
+    fn set_decorations(&self, enabled: bool): Result<(), WindowError> {
+        self.control(WindowControl.Decorations(enabled))
+    }
+
+    /// Set a square straight RGBA8 window icon, 1 to 512 pixels per side.
+    /// A platform without per-window icons returns UnsupportedPlatform.
+    fn set_icon(&self, size: i32, rgba: [u8]): Result<(), WindowError> {
+        if self.number() == 0 {
+            return Result.Err(WindowError.InvalidHandle)
+        }
+        if size < 1 || size > 512 || rgba.len() != ((size as usize) * (size as usize) * 4) {
+            return Result.Err(
+                WindowError.BackendError("A window icon must be square RGBA8, 1 to 512 pixels per side".to_string()),
+            )
+        }
+        let result = unsafe { carrot_ui_window_icon(self.number(), size, (&rgba[0]) as CPtr<u8>, rgba.len()) }
+        control_result(result)
+    }
+
+    /// Replace up to 16 native custom frame regions, or clear with an empty
+    /// slice. The first matching region wins. An unsupported replacement
+    /// leaves the map intact; a clear always retires the app-owned hit map.
+    fn set_hit_regions(&self, regions: [WindowHitRegion]): Result<(), WindowError> {
+        if self.number() == 0 {
+            return Result.Err(WindowError.InvalidHandle)
+        }
+        if regions.len() > 16 {
+            return Result.Err(WindowError.BackendError("Window hit tests accept at most 16 regions".to_string()))
+        }
+        let mut fields: [i32; 80] = [0; 80]
+        for i in 0..regions.len() {
+            let region = regions[i]
+            let offset = i * 5
+            fields[offset] = region.x
+            fields[offset + 1] = region.y
+            fields[offset + 2] = region.width
+            fields[offset + 3] = region.height
+            fields[offset + 4] = hit_role_code(region.role)
+        }
+        let result = unsafe { carrot_ui_window_hit_regions(self.number(), (&fields[0]) as CPtr<i32>, regions.len()) }
+        control_result(result)
+    }
+
     /// Whether the system has requested a dark theme.
     fn dark(&self): bool {
         unsafe { carrot_ui_dark() != 0 }
@@ -236,6 +476,20 @@ Desktop {
             return Result.Err(WindowError.BackendError("Empty frame".to_string()))
         }
         checked(unsafe { carrot_ui_present(self.number(), width, height, (&rgba[0]) as CPtr<u8>, rgba.len()) })
+    }
+
+    // The managed loops can recover a stale snapshot by querying metrics and
+    // rebuilding the frame. Retain the strict direct-presentation API above.
+    priv fn present_snapshot(&self, width: i32, height: i32, rgba: [u8]): Result<bool, WindowError> {
+        if rgba.is_empty() {
+            return Result.Err(WindowError.BackendError("Empty frame".to_string()))
+        }
+        let status = unsafe { carrot_ui_try_present(self.number(), width, height, (&rgba[0]) as CPtr<u8>, rgba.len()) }
+        if status < 0 {
+            return Result.Ok(false)
+        }
+        checked(status)?
+        Result.Ok(true)
     }
 
     /// Query real platform handles. Keep this window alive until all
@@ -285,7 +539,7 @@ test "desktop placement preserves negative coordinates and rejects malformed sta
     assert(WindowState.parse("v1,0,0,800,600").is_none())?
 }
 
-test "desktop invalid requests need no SDL installation" {
+test "desktop rejects invalid requests before opening a window" {
     assert(Desktop.open("bad\0title").is_err())?
     assert(Desktop.open("bad size", 0, 100).is_err())?
 }
@@ -306,4 +560,13 @@ test "desktop placement file loading is bounded and rejects bad bytes" {
     }
     fs.write(path, bytes.as_slice()).unwrap()
     assert(WindowState.load(path).is_none())?
+}
+
+test "window control rejects icons and hit regions for a retired host" {
+    let host = Desktop { native_id: WindowId.new(0) }
+    let rgba: [u8; 4] = [255, 0, 0, 255]
+    let hit = WindowHitRegion { x: 0, y: 0, width: 100, height: 24, role: WindowHitRole.Drag }
+    let regions: [WindowHitRegion; 1] = [hit]
+    assert_eq(host.set_icon(1, rgba[0..4]), Result.Err(WindowError.InvalidHandle))?
+    assert_eq(host.set_hit_regions(regions[0..1]), Result.Err(WindowError.InvalidHandle))?
 }

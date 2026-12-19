@@ -1,0 +1,257 @@
+priv use audio.{PcmSpec, WaveError, decode_wave_pcm16, encode_wave_pcm16}
+priv use wave.{WAVE_BYTE_LIMIT, WAVE_CHUNK_LIMIT, WAVE_HEADER_BYTES, wave_output_size}
+
+// Independent little-endian fixture: 48 kHz stereo with two known frames.
+priv fn known_stereo(): List<u8> {
+    List<u8>.from([
+        82,
+        73,
+        70,
+        70,
+        44,
+        0,
+        0,
+        0,
+        87,
+        65,
+        86,
+        69,
+        102,
+        109,
+        116,
+        32,
+        16,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2,
+        0,
+        128,
+        187,
+        0,
+        0,
+        0,
+        238,
+        2,
+        0,
+        4,
+        0,
+        16,
+        0,
+        100,
+        97,
+        116,
+        97,
+        8,
+        0,
+        0,
+        0,
+        0,
+        128,
+        255,
+        127,
+        52,
+        18,
+        254,
+        255,
+    ])
+}
+
+priv fn set_riff_extent(bytes: &mut List<u8>) {
+    let length = ((bytes.len() - 8) as u32).to_le_bytes()
+    for i in 0..length.len() {
+        bytes[4 + i] = length[i]
+    }
+}
+
+test "WAVE PCM16 matches independent stereo bytes including signed extrema" {
+    let known = known_stereo()
+    let decoded = decode_wave_pcm16(known.as_slice())?
+    assert_eq(decoded.spec(), PcmSpec.new(48000, 2)?)?
+    assert_eq(decoded.frame_count(), 2)?
+    assert_eq(decoded.samples().to_list(), List<i16>.from([i16.MIN, i16.MAX, 0x1234, -2]))?
+    assert_eq(encode_wave_pcm16(decoded.spec(), decoded.samples())?, known)?
+}
+
+test "WAVE PCM16 round-trips mono at both supported rate boundaries and empty data" {
+    let samples = List<i16>.from([100, -100, 0])
+    let rates: [u32; 2] = [8000, 192000]
+    for rate in rates {
+        let pcm = PcmSpec.new(rate, 1)?
+        let encoded = encode_wave_pcm16(pcm, samples.as_slice())?
+        assert_eq(encoded.len(), 50)?
+        assert_eq(encoded[44], 100)?
+        assert_eq(encoded[46], 156)?
+        let decoded = decode_wave_pcm16(encoded.as_slice())?
+        assert_eq(decoded.spec(), pcm)?
+        assert_eq(decoded.frame_count(), 3)?
+        assert_eq(decoded.samples().to_list(), samples.clone())?
+    }
+    let empty = List<i16>.new()
+    let encoded = encode_wave_pcm16(PcmSpec.new(48000, 2)?, empty.as_slice())?
+    assert_eq(encoded.len(), 44)?
+    let decoded = decode_wave_pcm16(encoded.as_slice())?
+    assert_eq(decoded.frame_count(), 0)?
+    assert(decoded.samples().is_empty())?
+}
+
+test "WAVE PCM16 skips word-padded metadata and a harmless zero format extension" {
+    let bytes = List<u8>.from([
+        // RIFF/WAVE extent includes every chunk header and pad byte.
+        82,
+        73,
+        70,
+        70,
+        68,
+        0,
+        0,
+        0,
+        87,
+        65,
+        86,
+        69,
+        // JUNK is one byte, plus one alignment byte.
+        74,
+        85,
+        78,
+        75,
+        1,
+        0,
+        0,
+        0,
+        42,
+        0,
+        // fmt has an 18-byte body whose WAVEFORMATEX cbSize is zero.
+        102,
+        109,
+        116,
+        32,
+        18,
+        0,
+        0,
+        0,
+        1,
+        0,
+        2,
+        0,
+        128,
+        187,
+        0,
+        0,
+        0,
+        238,
+        2,
+        0,
+        4,
+        0,
+        16,
+        0,
+        0,
+        0,
+        100,
+        97,
+        116,
+        97,
+        8,
+        0,
+        0,
+        0,
+        0,
+        128,
+        255,
+        127,
+        52,
+        18,
+        254,
+        255,
+        // Validate a LIST/INFO chunk after data too, without parsing its contents.
+        76,
+        73,
+        83,
+        84,
+        4,
+        0,
+        0,
+        0,
+        73,
+        78,
+        70,
+        79,
+    ])
+    let decoded = decode_wave_pcm16(bytes.as_slice())?
+    assert_eq(decoded.frame_count(), 2)?
+    assert_eq(encode_wave_pcm16(decoded.spec(), decoded.samples())?, known_stereo())?
+}
+
+test "WAVE PCM16 rejects short reads, missing pad, trailing bytes and required chunk errors" {
+    let known = known_stereo()
+    let cuts: [usize; 6] = [0, 8, 11, 12, 43, 51]
+    for cut in cuts {
+        let truncated = decode_wave_pcm16(known.as_slice()[0..cut])
+        assert_eq(truncated.err(), Option.Some(WaveError.Truncated))?
+    }
+    let mut trailing = known.clone()
+    trailing.push(0)
+    assert_eq(decode_wave_pcm16(trailing.as_slice()).err(), Option.Some(WaveError.InvalidContainer))?
+
+    let mut missing_data = known.clone()
+    missing_data.truncate(36)
+    set_riff_extent(&mut missing_data)
+    assert_eq(decode_wave_pcm16(missing_data.as_slice()).err(), Option.Some(WaveError.MissingChunk))?
+
+    let extra = List<u8>.from([100, 97, 116, 97, 0, 0, 0, 0])
+    let mut duplicated = known.clone()
+    duplicated.extend_from_slice(extra.as_slice())
+    set_riff_extent(&mut duplicated)
+    assert_eq(decode_wave_pcm16(duplicated.as_slice()).err(), Option.Some(WaveError.ChunkOrder))?
+
+    let mut no_pad = known
+    let odd = List<u8>.from([74, 85, 78, 75, 1, 0, 0, 0, 42])
+    no_pad.extend_from_slice(odd.as_slice())
+    set_riff_extent(&mut no_pad)
+    assert_eq(decode_wave_pcm16(no_pad.as_slice()).err(), Option.Some(WaveError.Truncated))?
+}
+
+test "WAVE PCM16 rejects unsupported formats and inconsistent or partial PCM frames" {
+    let known = known_stereo()
+    let mut compressed = known.clone()
+    compressed[20] = 3 // Not the integer PCM format tag.
+    assert_eq(decode_wave_pcm16(compressed.as_slice()).err(), Option.Some(WaveError.UnsupportedFormat))?
+    let mut wider = known.clone()
+    wider[34] = 24
+    assert_eq(decode_wave_pcm16(wider.as_slice()).err(), Option.Some(WaveError.UnsupportedFormat))?
+    let mut bad_align = known.clone()
+    bad_align[32] = 2
+    assert_eq(decode_wave_pcm16(bad_align.as_slice()).err(), Option.Some(WaveError.InvalidFormat))?
+    let mut wrong_rate = known.clone()
+    wrong_rate[28] = 1
+    assert_eq(decode_wave_pcm16(wrong_rate.as_slice()).err(), Option.Some(WaveError.InvalidFormat))?
+    let mut partial = known
+    partial.truncate(50)
+    partial[40] = 6
+    set_riff_extent(&mut partial)
+    assert_eq(decode_wave_pcm16(partial.as_slice()).err(), Option.Some(WaveError.PartialFrame))?
+    let single_sample = List<i16>.from([10])
+    let stereo = PcmSpec.new(48000, 2)?
+    assert_eq(encode_wave_pcm16(stereo, single_sample.as_slice()).err(), Option.Some(WaveError.PartialFrame))?
+}
+
+test "WAVE PCM16 enforces byte and chunk budgets before sample allocation" {
+    let max_samples = (WAVE_BYTE_LIMIT - WAVE_HEADER_BYTES) / 2
+    assert_eq(wave_output_size(max_samples)?, WAVE_BYTE_LIMIT)?
+    assert_eq(wave_output_size(max_samples + 1).err(), Option.Some(WaveError.SizeLimit))?
+    assert_eq(wave_output_size(usize.MAX).err(), Option.Some(WaveError.SizeLimit))?
+    let mut bytes = known_stereo()
+    let junk = List<u8>.from([74, 85, 78, 75, 0, 0, 0, 0])
+    for _ in 0..WAVE_CHUNK_LIMIT - 2 {
+        bytes.extend_from_slice(junk.as_slice())
+    }
+    set_riff_extent(&mut bytes)
+    let at_limit = decode_wave_pcm16(bytes.as_slice())?
+    assert_eq(at_limit.frame_count(), 2)?
+    bytes.extend_from_slice(junk.as_slice())
+    set_riff_extent(&mut bytes)
+    assert_eq(decode_wave_pcm16(bytes.as_slice()).err(), Option.Some(WaveError.ChunkLimit))?
+}

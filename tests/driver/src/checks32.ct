@@ -380,14 +380,14 @@ fn check_platform_support(_args: &List<String>): i32 {
         &mut checker,
         root.as_str(),
         "crates/carrot_codegen/src/runtime.rs",
-        "b\"rb\\0\"",
+        "open_stream(cpath, \"rb\")",
         "files are opened in binary mode",
     )
     ps_claim(
         &mut checker,
         root.as_str(),
         "crates/carrot_codegen/src/runtime.rs",
-        "b\"wb\\0\"",
+        "open_stream(cpath, \"wb\")",
         "files are written in binary mode",
     )
     ps_claim(

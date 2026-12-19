@@ -1,0 +1,17 @@
+//! Read staged identity without opening a desktop or loading a provider.
+use radish.bundle_metadata
+
+fn main(): Result<()> {
+    match bundle_metadata() {
+        Result.Ok(Option.Some(app)) => {
+            println(app.name.as_str())
+            println(app.identifier.as_str())
+            println(app.version.as_str())
+            println(app.target.as_str())
+            println(app.display_name())
+        }
+        Result.Ok(Option.None) => println("Development run: no staged identity"),
+        Result.Err(reason) => return Result.Err(reason),
+    }
+    Result.Ok(())
+}

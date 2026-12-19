@@ -1,7 +1,9 @@
 //! Compose owned child views without adding indirection to ordinary elements.
 
-priv use events.Input
-priv use tree.Element
+priv use editor_submit.map_submit
+priv use events.{EventHandler, Input}
+priv use reveal.DeferredView
+priv use tree.{Element, Rect}
 
 Element<M> {
     /// Lift an owned child view into a parent message type, preserving local keys,
@@ -41,20 +43,49 @@ priv fn map_handler<A, M, N>(handler: Option<Fn(A): M>, route: &Shared<Fn(M): N>
     Option.None
 }
 
-priv fn map_event<M, N>(handler: Option<Fn(Input): Option<M>>, route: &Shared<Fn(M): N>): Option<Fn(Input): Option<N>> {
+priv fn map_event<M, N>(handler: Option<EventHandler<M>>, route: &Shared<Fn(M): N>): Option<EventHandler<N>> {
     if let Option.Some(callback) = handler {
         let owner = (*route).clone()
-        return Option.Some(|input: Input| map_optional(callback(input), &owner))
+        return match callback {
+            EventHandler.Window(callback) => {
+                let mapped: Fn(Input): Option<N> = |input: Input| map_optional(callback(input), &owner)
+                Option.Some(EventHandler.Window(mapped))
+            }
+            EventHandler.Local(callback) => {
+                let mapped: Fn(Input, Rect): Option<N> = |input: Input, area: Rect| map_optional(
+                    callback(input, area),
+                    &owner,
+                )
+                Option.Some(EventHandler.Local(mapped))
+            }
+            EventHandler.Bounds(callback) => {
+                let mapped: Fn(Input, Rect): Option<N> = |input: Input, bounds: Rect| map_optional(
+                    callback(input, bounds),
+                    &owner,
+                )
+                Option.Some(EventHandler.Bounds(mapped))
+            }
+            EventHandler.Submit(policy) => Option.Some(
+                EventHandler.Submit(Shared.new(map_submit(policy.get(), &owner))),
+            ),
+        }
     }
     Option.None
 }
 
-priv fn map_deferred<M, N>(builder: Option<FnOnce(): List<Element<M>>>, route: &Shared<Fn(M): N>): Option<
-    FnOnce(): List<Element<N>>,
+priv fn map_deferred<M, N>(builder: Option<FnOnce(): DeferredView<M>>, route: &Shared<Fn(M): N>): Option<
+    FnOnce(): DeferredView<N>,
 > {
     if let Option.Some(build) = builder {
         let owner = (*route).clone()
-        let deferred: FnOnce(): List<Element<N>> = || map_list(build(), &owner)
+        let deferred: FnOnce(): DeferredView<N> = || {
+            let view = build()
+            let children = match view.children {
+                Option.Some(items) => Option.Some(map_list(items, &owner)),
+                Option.None => Option.None,
+            }
+            DeferredView<N> { children, reveal: view.reveal, entrance: view.entrance }
+        }
         return Option.Some(deferred)
     }
     Option.None
@@ -80,6 +111,8 @@ priv fn map_item<M, N>(item: Element<M>, route: &Shared<Fn(M): N>): Element<N> {
         field_error: item.field_error,
         placeholder: item.placeholder,
         secret: item.secret,
+        show_line_numbers: item.show_line_numbers,
+        reject_line_breaks: item.reject_line_breaks,
         validator: item.validator,
         enabled: item.enabled,
         focusable: item.focusable,
@@ -87,10 +120,13 @@ priv fn map_item<M, N>(item: Element<M>, route: &Shared<Fn(M): N>): Element<N> {
         selectable: item.selectable,
         live: item.live,
         ellipsis: item.ellipsis,
+        paragraph: item.paragraph,
         value: item.value,
         style: item.style,
         motion: item.motion,
         fit_mode: item.fit_mode,
+        asset_icon: item.asset_icon,
+        progress_indeterminate: item.progress_indeterminate,
         spans: item.spans,
         border_width: item.border_width,
         border_color: item.border_color,

@@ -6,7 +6,7 @@ version = 1
 name = "compress"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:9412b07c6728cdb41751973c19333319e2d3a1df18bc0beb9617158a0d0f76cc"
+checksum = "sha256:514b693840f927f33e73c010a240ea12ba793801b3ce6e1417430c964d87e22f"
 dependencies = []
 
 [[package]]
@@ -18,14 +18,14 @@ dependencies = ["images", "math", "xml"]
 name = "images"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:8db0d29cfd56c8d8821e0c629659101e84dc1b2623635fc66c628ff635093556"
+checksum = "sha256:c17cdab4100d1b19ca231c0346e3bef456cffac358bfce94c1a84c614e4da503"
 dependencies = ["compress"]
 
 [[package]]
 name = "math"
 version = "0.1.0"
 source = "official"
-checksum = "sha256:1b6e0cc78869561945ea8d30e0f0e70b8ed1927df4830c157194b16ca9699c8b"
+checksum = "sha256:48729cd2b1e893a10e5bdfc499202d0ad2d01fd4f21a351df008d7eb6c88b8a9"
 dependencies = []
 
 [[package]]

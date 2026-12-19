@@ -72,6 +72,18 @@ html[data-theme='dark'] body.radish-site {
     --ui-selection: rgba(255, 155, 179, 0.28);
     color-scheme: dark;
 }
+/* The skip link must paint above the sticky header, in either palette. */
+.radish-site .skip {
+    z-index: 30;
+    inset-inline-start: 1rem;
+    border-radius: 0.35rem;
+    background: var(--ui-paper);
+    color: var(--ui-ink);
+}
+.radish-site .skip:focus-visible {
+    outline: 3px solid var(--ui-accent);
+    outline-offset: 4px;
+}
 .radish-site ::selection {
     background: var(--ui-selection);
     color: var(--ui-ink-strong);

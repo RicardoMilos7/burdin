@@ -809,6 +809,7 @@ priv struct CssRule : Clone {
 priv struct SvgRenderContext {
     ids: List<xml.Element>,
     rules: List<CssRule>,
+    allow_raster_images: bool,
 }
 
 priv fn parse_declarations(text: str): List<CssDecl> {
@@ -1723,8 +1724,11 @@ priv fn render_image(
     el: &xml.Element,
     style: &SvgStyle,
     local: Transform,
-    _rctx: &SvgRenderContext,
+    rctx: &SvgRenderContext,
 ): Result<(), GraphicsError> {
+    if !rctx.allow_raster_images {
+        return Result.Err(GraphicsError.InvalidSvg("standalone SVG assets do not resolve image references".to_string()))
+    }
     let href = match el.attr("href") {
         Option.Some(v) => v,
         Option.None => match el.attr("xlink:href") {
@@ -2337,6 +2341,7 @@ priv fn render_svg_internal(
     text: str,
     explicit_w: Option<u32>,
     explicit_h: Option<u32>,
+    allow_raster_images: bool,
 ): Result<Image, GraphicsError> {
     let doc = match xml.parse(text) {
         Result.Ok(d) => d,
@@ -2352,7 +2357,7 @@ priv fn render_svg_internal(
     collect_ids(&root, &mut ids)
     let mut css = String.new()
     collect_css(&root, &mut css)
-    let rctx = SvgRenderContext { ids: ids, rules: parse_css_rules(css.as_str()) }
+    let rctx = SvgRenderContext { ids, rules: parse_css_rules(css.as_str()), allow_raster_images }
     let base = view_box_transform(&size)
     let empty_anc = List<xml.Element>.new()
     render_element(
@@ -2389,7 +2394,7 @@ priv fn render_svg_internal(
 /// assert_eq(image.get_pixel(4, 4).unwrap(), graphics.Rgba.rgb(255, 0, 0))
 /// ```
 fn render_svg(text: str): Result<Image, GraphicsError> {
-    render_svg_internal(text, Option.None, Option.None)
+    render_svg_internal(text, Option.None, Option.None, true)
 }
 
 /// Parses and renders an SVG document into an image of exactly `width` by `height` pixels.
@@ -2405,5 +2410,22 @@ fn render_svg_with_size(text: str, width: u32, height: u32): Result<Image, Graph
     if width == 0 || height == 0 {
         return Result.Err(GraphicsError.InvalidCanvas("SVG output size must be non-zero".to_string()))
     }
-    render_svg_internal(text, Option.Some(width), Option.Some(height))
+    render_svg_internal(text, Option.Some(width), Option.Some(height), true)
+}
+
+/// Render a self-contained SVG at an explicit pixel size. Document geometry,
+/// gradients and internal references work normally; raster image references
+/// are rejected rather than reading another file or decoding an embedded image.
+///
+/// ```
+/// # use graphics
+/// let source = "<svg viewBox=\"0 0 4 4\"><circle cx=\"2\" cy=\"2\" r=\"1\"/></svg>"
+/// let icon = graphics.render_svg_standalone_with_size(source, 16, 16).unwrap()
+/// assert_eq(icon.width(), 16)
+/// ```
+fn render_svg_standalone_with_size(text: str, width: u32, height: u32): Result<Image, GraphicsError> {
+    if width == 0 || height == 0 {
+        return Result.Err(GraphicsError.InvalidCanvas("SVG output size must be non-zero".to_string()))
+    }
+    render_svg_internal(text, Option.Some(width), Option.Some(height), false)
 }

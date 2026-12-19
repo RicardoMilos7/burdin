@@ -35,7 +35,7 @@ navigation, and a native window as you need them.
 | [Style and inspect](./styling/) | Theme tokens, local styles, motion, the inspector, popovers, menus, and notices. |
 | [Drawing and custom widgets](./rendering/) | Canvas drawing, color glyphs, custom widgets, caching, and performance probes. |
 | [Test and capture](./testing/) | Headless drivers, accessibility assertions, image comparison, and snapshot baselines. |
-| [Run on the desktop](./desktop/) | Render modes, SDL3, GPU providers, file dialogs, drag and drop, and app staging. |
+| [Run on the desktop](./desktop/) | Render modes, window backends, GPU providers, file dialogs, drag and drop, and app staging. |
 | [Connect to a service](./full-stack/) | Harvest Sync: a typed client, background HTTP requests, and SQLite. |
 | [Support status](./status/) | What automated checks cover and what still needs real desktop hardware. |
 
@@ -175,7 +175,7 @@ from the repository root with:
 carrot run website/native-examples/radish-counter.ct
 ```
 
-It needs SDL3 for desktop windows. Automatic mode tries the GPU provider and
+It needs a desktop session. Automatic mode tries the GPU provider and
 uses software if it cannot initialize; headless tests need neither provider.
 
 ## Return work from an update
@@ -203,6 +203,12 @@ query. Clearing the field cancels both the timer and the reply.
 > **Cancellation stops delivery, not side effects.** Task and timer keys are
 > independent. Cancelling a task doesn't roll back its side effects or
 > forcibly stop a worker already running.
+
+For headless scheduling tests, advance a `Program` by a logical time delta
+instead of sleeping. A periodic `Timer` coalesces missed ticks while preserving
+its phase. A `Subscription` belongs to the program and is polled without waiting;
+use a keyed request to replace an older one-shot reply. The
+[API reference](/api/) has runnable examples under `Timer` and `Subscription`.
 
 ### Give each child its own work
 
@@ -264,7 +270,7 @@ The original task runs on its worker; only the UI thread wraps its reply.
 
 ### Run two copies of a search pane
 
-The [native dual-search capture](../#dui-screens-title) shows two instances of
+The [dual-search software capture](../#capture-dual-search) shows two instances of
 one `Pane`. Each builds an editor called `"query"` and debounces a timer called
 `"filter"`. The parent uses `Element.map` and `Effect.map` with matching
 instance IDs. The filtering itself is local, so no network or worker is needed.
@@ -405,3 +411,49 @@ inspector and theme workflow.
 
 To load, save, and refresh durable data without blocking the window, try
 [Harvest Sync](./full-stack/), a desktop client and Carrot HTTP service.
+
+## Share typed inputs across reusable views
+
+Group read-only view dependencies in a `ViewContext<T>`, where `T` is an
+app-defined type such as locale, direction, theme tokens, and typed command
+messages. Pass that bundle to the component instead of threading each field
+through every view. Use `providing` for a lexical subtree override and
+`select` to project only the inputs a smaller component needs. A component
+that requires context takes a `&ViewContext<T>` argument; if the provider is
+optional at runtime, resolve it with `ViewContext.required` before building.
+
+Builders execute immediately and still return owned elements. Capture owned
+strings or message values in event handlers, not a reference into the
+context. Keep effects and mutations in the Elm update path. A context
+projection or override carries its parent's revision; no observer or global
+state tracks changes. If you use `.memo` or `.lazy_children`, pass a model
+revision that changes whenever **any** input to that cached view changes,
+including local overrides. Use the same rule for memoized descendants.
+
+```shell
+carrot run packages/radish/examples/context_panes.ct
+```
+
+The example shows independent command bundles and per-pane appearance,
+stable keyed panes after reorder, and a model revision that refreshes one
+pane's localized label without moving keyboard focus.
+
+## Localize notices and command palettes
+
+Store a `UiLocale` in the model (or put it in a `ViewContext`). Supply
+translated `UiText` entries with `locale.set`, then use
+`NoticeQueue.view_localized`, `CommandPalette.view_localized`, or
+`SpinBox.view_localized`. Missing entries fall back individually to English;
+`clear` removes one override. A locale change does not replace the
+underlying notice, command palette, or keyed text field. App-owned field
+names, content, and action labels remain the app's responsibility.
+
+Notices and command palettes honor `locale.direction`. Call
+`.mirrored(locale.rtl())` on your own layouts where appropriate. Layout order
+is independent of Unicode bidi text rendering; translating spin-box strings
+does not itself reorder its buttons. The catalog does not format dates,
+numbers, or plurals.
+
+```shell
+carrot run packages/radish/examples/localized_ui.ct
+```

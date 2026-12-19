@@ -1,0 +1,72 @@
+//! An original vector-icon gallery. Use --capture to make a real Radish screenshot.
+use std.env
+
+use images
+
+use radish.{
+    App,
+    BuiltinIcon,
+    Driver,
+    DriverOptions,
+    Element,
+    RunOptions,
+    Style,
+    Theme,
+    builtin_icon,
+    column,
+    row_of,
+    text,
+}
+
+struct Gallery {}
+
+fn palette(): Theme {
+    let mut theme = Theme.light()
+    theme.background = 0xfff9faff
+    theme.text = 0x5a1832ff
+    theme
+}
+
+fn gallery_row(offset: usize): Element<i32> {
+    let icons = BuiltinIcon.all()
+    let mut cells = List<Element<i32>>.new()
+    for i in offset..offset + 4 {
+        let glyph = icons[i]
+        let mut caption = Style.new().foreground(0x63253eff)
+        caption.font_size = 11.0
+        cells.push(column([
+                builtin_icon<i32>(glyph, 22.0),
+                text<i32>(glyph.name()).styled(caption).height(16.0),
+            ]).spacing(2.0).padding(5.0).width(100.0).height(52.0).styled(Style.new().background(0xf6e3ebff).rounded(8.0)))
+    }
+    row_of(cells).spacing(7.0)
+}
+
+Gallery : App<i32> {
+    fn view(&self): Element<i32> {
+        let mut heading = Style.new()
+        heading.font_size = 21.0
+        let mut subtitle = Style.new()
+        subtitle.font_size = 12.0
+        column([
+            text<i32>("Radish / Vector icons").styled(heading).height(27.0),
+            text<i32>("12 vector icons. No fonts or external assets.").styled(subtitle).height(18.0),
+            gallery_row(0),
+            gallery_row(4),
+            gallery_row(8),
+        ]).padding(14.0).spacing(7.0)
+    }
+}
+
+fn main(): Result<()> {
+    let args = env.args()
+    if args.len() == 3 && args[1].as_str() == "--capture" {
+        let mut options = DriverOptions.new()
+        options.theme = palette()
+        options.scale = 2.0
+        let mut driver = Driver<Gallery, i32>.with_options(Gallery {}, 450.0, 266.0, options)
+        images.save(&driver.screenshot().unwrap(), args[2].as_str())?
+        return Result.Ok(())
+    }
+    RunOptions<Gallery, i32>.new("Radish vector icons").logical_size(450, 266).theme(palette()).open(Gallery {})?.run()
+}

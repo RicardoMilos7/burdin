@@ -8,12 +8,15 @@ priv use unicode
 priv use window.WindowError
 
 priv use data_list.VirtualList
+priv use desktop_keys.{IntoShortcutKey, normalize_key, shortcut_wire, typing_key}
 priv use editor_widget.text_input
 priv use events.{Input, Key, Modifiers}
+priv use menu_mark.{MenuMark, MenuMarks}
 priv use platform.Desktop
 priv use platform_menu.{MenuBar, MenuCommand, MenuPlacement, MenuSection, MenuSignal, valid_label}
 priv use render_style.Style
 priv use tree.{Align, Element, Kind, Semantic, column, text}
+priv use ui_locale.{UiLocale, UiText}
 priv use widgets.dialog
 
 /// A typed application message with the same stable ID and accelerator as
@@ -51,17 +54,18 @@ AppCommand<M> {
     }
 
     /// Register a platform-appropriate Cmd or Ctrl shortcut.
-    fn primary(self, key: char): AppCommand<M> {
+    fn primary<K: IntoShortcutKey>(self, key: K): AppCommand<M> {
         let mut mods = Modifiers.none()
         mods.meta = os == Os.MacOs
         mods.ctrl = !mods.meta
         self.shortcut(key, mods)
     }
 
-    /// Bind an ASCII letter or digit with at least Ctrl, Alt or Meta.
-    fn shortcut(self, key: char, mods: Modifiers): AppCommand<M> {
+    /// Bind a named key or printable char. Typing keys require Ctrl, Alt or
+    /// Meta so the command does not intercept ordinary text entry.
+    fn shortcut<K: IntoShortcutKey>(self, key: K, mods: Modifiers): AppCommand<M> {
         let mut out = self
-        out.item.key = Option.Some(key.to_ascii_lowercase())
+        out.item.key = Option.Some(normalize_key(key.into_shortcut_key()))
         out.item.modifiers = mods
         out
     }
@@ -98,20 +102,20 @@ enum CommandEvent : Clone, Eq, Debug {
 }
 
 priv struct Binding : Copy, Clone {
-    key: char,
+    key: Key,
     mods: Modifiers,
     id: u32,
 }
 
-priv fn valid_binding(key: char, mods: Modifiers): bool {
-    ((key >= 'a' && key <= 'z') || (key >= '0' && key <= '9')) && (mods.ctrl || mods.alt || mods.meta)
+priv fn valid_binding(key: Key, mods: Modifiers): bool {
+    shortcut_wire(key) != 0 && (!typing_key(key) || mods.ctrl || mods.alt || mods.meta)
 }
 
-priv fn find_binding(bindings: &List<Binding>, key: char, mods: Modifiers): Option<u32> {
-    let ch = key.to_ascii_lowercase()
+priv fn find_binding(bindings: &List<Binding>, key: Key, mods: Modifiers): Option<u32> {
+    let target = normalize_key(key)
     for i in 0..bindings.len() {
         let item = bindings[i]
-        if item.key == ch && item.mods == mods {
+        if item.key == target && item.mods == mods {
             return Option.Some(item.id)
         }
     }
@@ -162,6 +166,7 @@ priv const RECENT_LIMIT: usize = 16
 struct CommandPalette<M> {
     highlight: Style,
     priv commands: List<AppCommand<M>>,
+    priv marks: MenuMarks,
     priv ids: Map<u32, usize>,
     priv bindings: List<Binding>,
     priv opener: Binding,
@@ -190,9 +195,10 @@ CommandPalette<M> where M: Clone {
         rows.overscan = 0
         CommandPalette<M> {
             commands: List<AppCommand<M>>.new(),
+            marks: MenuMarks.new(),
             ids: Map<u32, usize>.new(),
             bindings: List<Binding>.new(),
-            opener: Binding { key: 'k', mods: primary.modifiers, id: 0 },
+            opener: Binding { key: Key.Letter('k'), mods: primary.modifiers, id: 0 },
             normalized: List<String>.new(),
             matches: List<usize>.new(),
             recent_ids: List<u32>.new(),
@@ -262,8 +268,8 @@ CommandPalette<M> where M: Clone {
     }
 
     /// Reserve a non-typing chord for opening the palette.
-    fn set_opener(&mut self, key: char, mods: Modifiers): Result<(), CommandError> {
-        let ch = key.to_ascii_lowercase()
+    fn set_opener<K: IntoShortcutKey>(&mut self, key: K, mods: Modifiers): Result<(), CommandError> {
+        let ch = normalize_key(key.into_shortcut_key())
         if !valid_binding(ch, mods) {
             return Result.Err(CommandError.InvalidShortcut)
         }
@@ -286,7 +292,8 @@ CommandPalette<M> where M: Clone {
         if !valid_label(command.item.label.as_str()) || !valid_label(command.group_name.as_str()) {
             return Result.Err(CommandError.InvalidLabel)
         }
-        if let Option.Some(ch) = command.item.key {
+        if let Option.Some(key) = command.item.key {
+            let ch = normalize_key(key)
             let mods = command.item.modifiers
             if !valid_binding(ch, mods) {
                 return Result.Err(CommandError.InvalidShortcut)
@@ -332,6 +339,7 @@ CommandPalette<M> where M: Clone {
         }
         let index = self.ids.remove(&id) orelse return false
         self.recent_ids.retain(|recent| *recent != id)
+        let _ = self.marks.set(id, MenuMark.None)
         let _ = self.commands.remove(index)
         let _ = self.normalized.remove(index)
         for i in index..self.commands.len() {
@@ -367,6 +375,17 @@ CommandPalette<M> where M: Clone {
         true
     }
 
+    /// Set model-owned state for a registered command without changing its
+    /// activation, filtering, result selection, or accelerator.
+    fn set_mark(&mut self, id: u32, mark: MenuMark): bool {
+        self.ids.contains_key(&id) && self.marks.set(id, mark)
+    }
+
+    /// Read marks for the current registry, for example to render a custom bar.
+    fn menu_marks(&self): &MenuMarks {
+        &self.marks
+    }
+
     /// Resolve a current command by ID, never by its position in old results.
     fn invoke(&self, id: u32): Option<M> {
         let command = self.get(id) orelse return Option.None
@@ -378,6 +397,8 @@ CommandPalette<M> where M: Clone {
 
     /// Build a menu from the same authoritative command records. This is
     /// separate from view so large registries need not build a menu per key.
+    /// For a client-area view, pass menu_marks() to the resulting bar's
+    /// view_marked(), or use client_menu() directly.
     fn menu_bar(&self): MenuBar {
         let mut bar = MenuBar.new()
         let mut sections = Map<String, usize>.new()
@@ -403,7 +424,7 @@ CommandPalette<M> where M: Clone {
 
     /// In client-menu mode include this inside the content passed to view.
     fn client_menu<T>(&self, wrap: Fn(CommandEvent): T): Element<T> {
-        self.menu_bar().view<T>(|signal| wrap(CommandEvent.Menu(signal)))
+        self.menu_bar().view_marked<T>(&self.marks, |signal| wrap(CommandEvent.Menu(signal)))
     }
 
     /// Report whether the palette owns the current modal scope.
@@ -598,20 +619,25 @@ CommandPalette<M> where M: Clone {
 }
 
 CommandPalette<M> where M: Clone {
-    priv fn row<T>(&self, i: usize, route: &Shared<Fn(CommandEvent): T>): Element<T> {
+    priv fn row<T>(&self, i: usize, route: &Shared<Fn(CommandEvent): T>, prefix: str): Element<T> {
         let c = &self.commands[self.matches[i]]
         let send = route.get()
         let id = c.item.id
         let caption = c.item.caption()
         let recent = i < self.recent_count
-        let name = if recent { "Recent: {c.group_name}: {caption}" } else { "{c.group_name}: {caption}" }
-        let label = if recent { "Recent · {caption}" } else { caption }
+        let name = if recent { "{prefix}: {c.group_name}: {caption}" } else { "{c.group_name}: {caption}" }
+        let label = if recent { "{prefix} · {caption}" } else { caption }
         let selected = self.cursor == Option.Some(i)
+        let semantic = if self.marks.is_empty() {
+            Semantic.ComboOption(selected)
+        } else {
+            Semantic.MarkedComboOption(selected, self.marks.get(id))
+        }
         let choose = send(CommandEvent.Choose(id))
         let mut row = text<T>(label.as_str())
             .key(id.to_string().as_str())
             .named(name.as_str())
-            .semantic(Semantic.ComboOption(selected))
+            .semantic(semantic)
             .on_press(choose)
             .disabled(!c.item.enabled)
             .padding(4.0)
@@ -624,7 +650,7 @@ CommandPalette<M> where M: Clone {
         row
     }
 
-    priv fn panel<T>(&self, width: f64, route: &Shared<Fn(CommandEvent): T>): Element<T> {
+    priv fn panel<T>(&self, width: f64, route: &Shared<Fn(CommandEvent): T>, locale: &UiLocale): Element<T> {
         let w = width.min(520.0).max(1.0)
         let fit =
             self.fit
@@ -637,8 +663,11 @@ CommandPalette<M> where M: Clone {
             }
         let inner = (w - 2.0 * fit.inset).max(1.0)
         let input_route = (*route).clone()
-        let editor = text_input<T>(self.query.as_str(), "Search commands")
-            .named("Search commands")
+        let search = locale.text(UiText.SearchCommands)
+        let title = locale.text(UiText.CommandsTitle)
+        let prefix = locale.text(UiText.RecentCommands)
+        let editor = text_input<T>(self.query.as_str(), search)
+            .named(search)
             .autofocus()
             .key("search")
             .height(fit.field)
@@ -649,14 +678,14 @@ CommandPalette<M> where M: Clone {
             })
         let wheel = (*route).clone()
         let results = if self.matches.is_empty() {
-            text<T>("No matching commands").live_region().width(inner).height(fit.results.min(28.0))
+            text<T>(locale.text(UiText.NoCommands)).live_region().width(inner).height(fit.results.min(28.0))
         } else {
             self.viewport
-                .view(inner, |i: usize| self.row(i, route), |delta| {
+                .view(inner, |i: usize| self.row(i, route, prefix), |delta| {
                     let send = wheel.get()
                     send(CommandEvent.Scroll(delta))
                 })
-                .named("Commands")
+                .named(title)
         }
         let body = column([editor, results]).width(inner).spacing(fit.gap).align_children(Align.Stretch)
         let keyboard = (*route).clone()
@@ -668,18 +697,18 @@ CommandPalette<M> where M: Clone {
             // Keep the editor at the same tree path through compact/normal
             // transitions. Its focus, selection and IME session belong to it.
             let heading = if fit.heading {
-                text<T>("Commands").height(20.0)
+                text<T>(title).height(20.0)
             } else {
                 Element<T>.new(Kind.Spacer).height(0.0)
             }
             let content = column([heading, body])
                 .spacing(if fit.heading { 12.0 } else { 0.0 })
                 .align_children(Align.Stretch)
-            Element<T>.new(Kind.Dialog).named("Commands").child(content).padding(fit.inset).on_dismiss(dismiss)
+            Element<T>.new(Kind.Dialog).named(title).child(content).padding(fit.inset).on_dismiss(dismiss)
         } else {
-            dialog<T>("Commands", body, dismiss)
+            dialog<T>(title, body, dismiss)
         }
-        let surface = panel.width(w).key("command-palette").at(left, 8.0).scope()
+        let surface = panel.width(w).key("command-palette").at(left, 8.0).scope().mirrored(locale.rtl())
         surface.on_event(|input: Input|: Option<T> {
             if let Input.KeyDown(key, mods) = input {
                 if mods != Modifiers.none() {
@@ -690,7 +719,7 @@ CommandPalette<M> where M: Clone {
                     Key.Up | Key.Down | Key.PageUp | Key.PageDown => {
                         return Option.Some(emit(CommandEvent.Navigate(key)))
                     }
-                    Key.Enter => {
+                    Key.Enter | Key.KeypadEnter => {
                         if let Option.Some(id) = selection {
                             return Option.Some(emit(CommandEvent.Choose(id)))
                         }
@@ -706,11 +735,19 @@ CommandPalette<M> where M: Clone {
     /// so the invoking control keeps its identity. The overlay uses only the
     /// rows that intersect the configured result viewport.
     fn view<T>(&self, content: Element<T>, width: f64, wrap: Fn(CommandEvent): T): Element<T> {
+        self.view_localized(content, width, &UiLocale.english(), wrap)
+    }
+
+    /// Localize the palette's built-in chrome without resetting its editor,
+    /// recent items, selection, or the app's registered command labels.
+    fn view_localized<T>(&self, content: Element<T>, width: f64, locale: &UiLocale, wrap: Fn(CommandEvent): T): Element<
+        T,
+    > {
         let mut layers = List<Element<T>>.with_capacity(2)
         layers.push(content)
         let route = Shared.new(wrap)
         if self.opened {
-            layers.push(self.panel(width, &route))
+            layers.push(self.panel(width, &route, locale))
         }
         let root = Element<T>.group(Kind.Stack, layers).align_children(Align.Stretch)
         if self.opened {
@@ -721,9 +758,10 @@ CommandPalette<M> where M: Clone {
         // of bindings is bounded by the available distinct key chords.
         let bindings = self.bindings.clone()
         root.on_event(|input: Input|: Option<T> {
-            if let Input.KeyDown(Key.Letter(ch), mods) = input {
+            if let Input.KeyDown(key, mods) = input {
+                let ch = normalize_key(key)
                 let send = route.get()
-                if ch.to_ascii_lowercase() == opener.key && mods == opener.mods {
+                if ch == opener.key && mods == opener.mods {
                     return Option.Some(send(CommandEvent.Open))
                 }
                 if let Option.Some(id) = find_binding(&bindings, ch, mods) {

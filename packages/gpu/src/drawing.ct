@@ -1,5 +1,7 @@
+priv use commands.{Buffer, MapMode}
 use ffi
 use gpu.{Device, GpuError, Handle, Queue, checked, handle, invalid, wait}
+priv use render.{Compare, compare_id}
 
 /// Portable two-dimensional color and depth formats.
 ///
@@ -14,7 +16,119 @@ enum TextureFormat : Copy, Clone, Eq, Debug {
     Depth24PlusStencil8,
 }
 
-/// A 2D color or depth attachment, or a straight-alpha image/atlas.
+priv fn texture_format_id(format: TextureFormat): u32 {
+    match format {
+        TextureFormat.Rgba8Unorm => 0,
+        TextureFormat.Bgra8Unorm => 2,
+        TextureFormat.Depth24Plus => 3,
+        TextureFormat.Depth24PlusStencil8 => 4,
+    }
+}
+
+/// How color RGB channels are stored. This does not change the texture
+/// format or convert custom shader output. Depth textures have no alpha.
+///
+/// ```
+/// use gpu.TextureAlpha
+/// assert(TextureAlpha.Straight != TextureAlpha.Premultiplied)
+/// ```
+enum TextureAlpha : Copy, Clone, Eq, Debug {
+    Premultiplied,
+    Straight,
+}
+
+/// Explicit capabilities for a portable 2D texture. Only the requested
+/// capabilities are enabled, so a copy-only texture has no view.
+///
+/// ```
+/// use gpu.TextureUsage
+/// let usage = TextureUsage.render_attachment().combine(TextureUsage.texture_binding())
+/// assert(usage.contains(TextureUsage.texture_binding()))
+/// ```
+struct TextureUsage : Copy, Clone, Eq, Debug {
+    priv flags: u32,
+}
+
+TextureUsage {
+    /// Source of a device copy or packed color readback.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let _ = TextureUsage.copy_src()
+    /// ```
+    fn copy_src(): TextureUsage {
+        TextureUsage { flags: 1 }
+    }
+
+    /// Destination of a device copy or CPU upload.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let _ = TextureUsage.copy_dst()
+    /// ```
+    fn copy_dst(): TextureUsage {
+        TextureUsage { flags: 2 }
+    }
+
+    /// Sample a color texture with a sprite batch or a shader binding.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let _ = TextureUsage.texture_binding()
+    /// ```
+    fn texture_binding(): TextureUsage {
+        TextureUsage { flags: 4 }
+    }
+
+    /// Bind one RGBA8Unorm image for write-only compute access. May be
+    /// combined with copy source and destination, but not sampled or rendered.
+    /// Storage images have one mip, one sample and one 2D layer.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let usage = TextureUsage.storage_binding().combine(TextureUsage.copy_src())
+    /// assert(usage.contains(TextureUsage.storage_binding()))
+    /// ```
+    fn storage_binding(): TextureUsage {
+        TextureUsage { flags: 8 }
+    }
+
+    /// Attach the texture to a render pass.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let _ = TextureUsage.render_attachment()
+    /// ```
+    fn render_attachment(): TextureUsage {
+        TextureUsage { flags: 16 }
+    }
+
+    /// Enable all capabilities in both operands.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// let _ = TextureUsage.copy_src().combine(TextureUsage.copy_dst())
+    /// ```
+    fn combine(&self, other: TextureUsage): TextureUsage {
+        TextureUsage { flags: self.flags | other.flags }
+    }
+
+    /// Whether all requested capabilities are enabled.
+    ///
+    /// ```
+    /// use gpu.TextureUsage
+    /// assert(!TextureUsage.copy_src().contains(TextureUsage.copy_dst()))
+    /// ```
+    fn contains(&self, requested: TextureUsage): bool {
+        self.flags & requested.flags == requested.flags
+    }
+}
+
+priv fn image_usage(): TextureUsage {
+    TextureUsage.texture_binding().combine(TextureUsage.copy_src()).combine(TextureUsage.copy_dst())
+}
+
+/// One 2D texture with a pixel format and explicit texture usage.
 ///
 /// ```
 /// use gpu.Device
@@ -26,10 +140,49 @@ struct Texture {
     priv handle: Handle,
     priv w: u32,
     priv h: u32,
+    priv levels: u32,
     priv kind: TextureFormat,
+    priv usages: TextureUsage,
+    priv encoding: TextureAlpha,
 }
 
-/// An independently owned reference suitable for a texture binding.
+/// An owned four-sample color attachment. Use it as the source of a resolve
+/// pass, not as a regular Texture for bindings, copying or presentation.
+struct MultisampledColor {
+    priv handle: Handle,
+    priv w: u32,
+    priv h: u32,
+    priv kind: TextureFormat,
+    priv encoding: TextureAlpha,
+}
+
+MultisampledColor {
+    /// Dimensions in physical pixels.
+    fn width(&self): u32 {
+        self.w
+    }
+
+    fn height(&self): u32 {
+        self.h
+    }
+
+    /// The resolve target must have the same format and alpha encoding.
+    fn format(&self): TextureFormat {
+        self.kind
+    }
+
+    fn alpha(&self): TextureAlpha {
+        self.encoding
+    }
+
+    /// Four samples per pixel on the portable color resolve path.
+    fn sample_count(&self): u32 {
+        4
+    }
+}
+
+/// An independently owned whole-texture view spanning all mip levels.
+/// Sampling or write-only compute access requires the matching texture usage.
 ///
 /// ```
 /// use gpu.Device
@@ -41,7 +194,88 @@ struct TextureView {
     priv handle: Handle,
 }
 
-/// Clamp-to-edge sampler.
+/// How an ordinary texture is sampled outside its normalized coordinates.
+enum SamplerAddress : Copy, Clone, Eq, Debug {
+    ClampToEdge,
+    Repeat,
+    MirrorRepeat,
+}
+
+/// Texture and mipmap interpolation mode.
+enum SamplerFilter : Copy, Clone, Eq, Debug {
+    Nearest,
+    Linear,
+}
+
+/// Configures ordinary or depth-comparison sampling. Single-level textures ignore mip
+/// interpolation; anisotropy is a request, not guaranteed adapter support.
+struct SamplerConfig : Copy, Clone, Debug {
+    address_u: SamplerAddress,
+    address_v: SamplerAddress,
+    address_w: SamplerAddress,
+    min_filter: SamplerFilter,
+    mag_filter: SamplerFilter,
+    mip_filter: SamplerFilter,
+    lod_min: f32,
+    lod_max: f32,
+    anisotropy: u16,
+    compare: Option<Compare>,
+}
+
+SamplerConfig {
+    /// Nearest sampling with edge clamping and the legacy default LOD range.
+    fn new(): SamplerConfig {
+        SamplerConfig {
+            address_u: SamplerAddress.ClampToEdge,
+            address_v: SamplerAddress.ClampToEdge,
+            address_w: SamplerAddress.ClampToEdge,
+            min_filter: SamplerFilter.Nearest,
+            mag_filter: SamplerFilter.Nearest,
+            mip_filter: SamplerFilter.Nearest,
+            lod_min: 0.0,
+            lod_max: 32.0,
+            anisotropy: 1,
+            compare: Option.None,
+        }
+    }
+
+    /// Reject portable configuration errors before contacting the GPU.
+    fn validate(&self): Result<(), GpuError> {
+        if !self.lod_min.is_finite() || !self.lod_max.is_finite() || self.lod_min < 0.0 || self.lod_max < self.lod_min {
+            return Result.Err(invalid("Device.sampler_with", "LOD clamps must be finite, nonnegative and ordered"))
+        }
+        if self.anisotropy < 1 || self.anisotropy > 16 {
+            return Result.Err(invalid("Device.sampler_with", "anisotropy must be between 1 and 16"))
+        }
+        if self.anisotropy > 1
+            && (
+                self.min_filter != SamplerFilter.Linear
+                    || self.mag_filter != SamplerFilter.Linear
+                    || self.mip_filter != SamplerFilter.Linear
+            ) {
+            return Result.Err(invalid("Device.sampler_with", "anisotropy above 1 requires all filters to be linear"))
+        }
+        Result.Ok(())
+    }
+}
+
+priv fn address_id(mode: SamplerAddress): u32 {
+    match mode {
+        SamplerAddress.ClampToEdge => 0,
+        SamplerAddress.Repeat => 1,
+        SamplerAddress.MirrorRepeat => 2,
+    }
+}
+
+priv fn sampler_filter_id(mode: SamplerFilter): u32 {
+    if mode == SamplerFilter.Linear {
+        1
+    } else {
+        0
+    }
+}
+
+/// An ordinary or comparison sampler.
 ///
 /// ```
 /// use gpu.Device
@@ -78,7 +312,7 @@ Texture {
         self.h
     }
 
-    /// The attachment's texel format.
+    /// The texture's texel format.
     ///
     /// ```
     /// use gpu.Device
@@ -88,6 +322,43 @@ Texture {
     /// ```
     fn format(&self): TextureFormat {
         self.kind
+    }
+
+    /// The enabled texture capabilities.
+    ///
+    /// ```
+    /// use gpu.{Texture, TextureUsage}
+    /// fn sampleable(texture: &Texture): bool {
+    ///     texture.usage().contains(TextureUsage.texture_binding())
+    /// }
+    /// ```
+    fn usage(&self): TextureUsage {
+        self.usages
+    }
+
+    /// Number of allocated mip levels, including the original image.
+    fn mip_count(&self): u32 {
+        self.levels
+    }
+
+    /// The width and height at this mip level, or None outside the chain.
+    fn mip_extent(&self, level: u32): Option<(u32, u32)> {
+        if level >= self.levels {
+            return Option.None
+        }
+        Option.Some(((self.w >> level).max(1), (self.h >> level).max(1)))
+    }
+
+    /// The declared color encoding. Ignore this for depth attachments.
+    ///
+    /// ```
+    /// use gpu.{Texture, TextureAlpha}
+    /// fn is_straight(texture: &Texture): bool {
+    ///     texture.alpha() == TextureAlpha.Straight
+    /// }
+    /// ```
+    fn alpha(&self): TextureAlpha {
+        self.encoding
     }
 
     /// A process-unique identity for renderer caches. Not a native address.
@@ -102,7 +373,8 @@ Texture {
         unsafe { ffi.cgp_id(self.handle.ptr) }
     }
 
-    /// Reference the entire texture for a bind group.
+    /// Reference the entire texture. A copy-only texture has no view. Use
+    /// texture_binding for sampling or storage_binding for write-only compute.
     ///
     /// ```
     /// use gpu.Device
@@ -130,15 +402,47 @@ Device {
     }
 
     #[track_caller]
-    priv fn allocate_texture(&self, width: u32, height: u32, format: TextureFormat, kind: u32): Result<
-        Texture,
-        GpuError,
-    > {
-        let ptr = unsafe { handle(ffi.cgp_texture(self.handle.ptr, width, height, kind), "Device.texture") }?
-        Result.Ok(Texture { handle: ptr, w: width, h: height, kind: format })
+    priv fn allocate_texture(
+        &self,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        usage: TextureUsage,
+        alpha: TextureAlpha,
+        operation: str,
+    ): Result<Texture, GpuError> {
+        let encoding: u32 = match alpha {
+            TextureAlpha.Premultiplied => 0,
+            TextureAlpha.Straight => 1,
+        }
+        let native = unsafe {
+            handle(
+                ffi.cgp_texture_config(
+                    self.handle.ptr,
+                    width,
+                    height,
+                    texture_format_id(format),
+                    usage.flags,
+                    encoding,
+                ),
+                operation,
+            )
+        }?
+        Result.Ok(
+            Texture {
+                handle: native,
+                w: width,
+                h: height,
+                levels: 1,
+                kind: format,
+                usages: usage,
+                encoding: alpha,
+            },
+        )
     }
 
-    /// Create a sampleable render target or a depth/stencil attachment.
+    /// Create a sampleable, premultiplied color render target with both
+    /// copy capabilities, or a render-only depth/stencil attachment.
     ///
     /// ```
     /// use gpu.{Device, TextureFormat}
@@ -148,13 +452,85 @@ Device {
     /// ```
     #[track_caller]
     fn texture(&self, width: u32, height: u32, format: TextureFormat): Result<Texture, GpuError> {
-        let kind: u32 = match format {
-            TextureFormat.Rgba8Unorm => 0,
-            TextureFormat.Bgra8Unorm => 2,
-            TextureFormat.Depth24Plus => 3,
-            TextureFormat.Depth24PlusStencil8 => 4,
+        let render = TextureUsage.render_attachment()
+        let usage = match format {
+            TextureFormat.Rgba8Unorm | TextureFormat.Bgra8Unorm => render.combine(image_usage()),
+            TextureFormat.Depth24Plus | TextureFormat.Depth24PlusStencil8 => render,
         }
-        self.allocate_texture(width, height, format, kind)
+        self.allocate_texture(width, height, format, usage, TextureAlpha.Premultiplied, "Device.texture")
+    }
+
+    /// Create a texture with exactly the supplied usages and color encoding.
+    /// Choose Straight if uploads and custom passes will store unassociated
+    /// RGB. Depth24Plus can also be sampled; Depth24PlusStencil8 is render-only.
+    /// Storage usage is limited to RGBA8Unorm, one mip and sample, and may only
+    /// combine with copies. It requires a device storage slot, and is capped
+    /// at 16,384 pixels per axis and 16 Mi texels, within device limits.
+    ///
+    /// ```
+    /// use gpu.{Device, TextureFormat, TextureUsage}
+    /// if let Result.Ok(device) = Device.open() {
+    ///     let reuse = TextureUsage.render_attachment().combine(TextureUsage.texture_binding())
+    ///     let _ = device.texture_with_usage(16, 16, TextureFormat.Rgba8Unorm, reuse)
+    /// }
+    /// ```
+    #[track_caller]
+    fn texture_with_usage(
+        &self,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        usage: TextureUsage,
+        alpha: TextureAlpha = TextureAlpha.Premultiplied,
+    ): Result<Texture, GpuError> {
+        self.allocate_texture(width, height, format, usage, alpha, "Device.texture_with_usage")
+    }
+
+    /// Allocate a four-sample RGBA8/BGRA8 attachment with no sampling or
+    /// copy capability. Resolve it into a matching ordinary color texture.
+    /// Unsupported provider configurations return a GpuError.
+    #[track_caller]
+    fn multisampled_color(
+        &self,
+        width: u32,
+        height: u32,
+        format: TextureFormat = TextureFormat.Rgba8Unorm,
+        alpha: TextureAlpha = TextureAlpha.Premultiplied,
+    ): Result<MultisampledColor, GpuError> {
+        let encoding: u32 = if alpha == TextureAlpha.Straight { 1 } else { 0 }
+        let native = unsafe {
+            handle(
+                ffi.cgp_multisampled_color(self.handle.ptr, width, height, texture_format_id(format), encoding),
+                "Device.multisampled_color",
+            )
+        }?
+        Result.Ok(MultisampledColor { handle: native, w: width, h: height, kind: format, encoding: alpha })
+    }
+
+    /// Allocate a sampleable, copyable RGBA8 mip chain. Upload each level
+    /// explicitly before sampling; this does not generate downsampled images
+    /// or allow rendering into those views.
+    #[track_caller]
+    fn rgba_mip_chain(
+        &self,
+        width: u32,
+        height: u32,
+        levels: u32,
+        alpha: TextureAlpha = TextureAlpha.Straight,
+    ): Result<Texture, GpuError> {
+        let encoding: u32 = if alpha == TextureAlpha.Straight { 1 } else { 0 }
+        let native = unsafe {
+            handle(ffi.cgp_texture_mips(self.handle.ptr, width, height, levels, encoding), "Device.rgba_mip_chain")
+        }?
+        Result.Ok(Texture {
+            handle: native,
+            w: width,
+            h: height,
+            levels,
+            kind: TextureFormat.Rgba8Unorm,
+            usages: image_usage(),
+            encoding: alpha,
+        })
     }
 
     /// Allocate an RGBA8 target for drawing with premultiplied source-over blending.
@@ -171,6 +547,7 @@ Device {
     }
 
     /// Upload a tightly packed, straight-alpha RGBA8 image, top row first.
+    /// This shorthand creates a sampleable, copyable image without render usage.
     ///
     /// ```
     /// use gpu.Device
@@ -187,12 +564,21 @@ Device {
             || (bytes.len() / 4) as u64 != width as u64 * height as u64 {
             return Result.Err(invalid("Device.rgba_texture", "expected four RGBA bytes per pixel"))
         }
-        let tex = self.allocate_texture(width, height, TextureFormat.Rgba8Unorm, 1)?
+        let tex = self.allocate_texture(
+            width,
+            height,
+            TextureFormat.Rgba8Unorm,
+            image_usage(),
+            TextureAlpha.Straight,
+            "Device.rgba_texture",
+        )?
         self.update_rgba(&tex, bytes)?
         Result.Ok(tex)
     }
 
-    /// Update an existing straight-alpha image without rebuilding its bind group.
+    /// Replace base-level bytes of an RGBA8 copy destination, top row first.
+    /// Supply bytes in the texture's declared alpha convention. This does
+    /// not invalidate a cached bind group or convert pixels.
     ///
     /// ```
     /// use gpu.Device
@@ -212,9 +598,23 @@ Device {
         checked(status, "Device.update_rgba")
     }
 
-    /// Update a nonempty part of a straight-alpha image, without copying
-    /// unaffected pixels. Start bytes at the first source pixel. Stride is
-    /// the byte distance between consecutive source rows (0 = tightly packed).
+    /// Replace a complete RGBA8 mip level with tightly packed top-first
+    /// rows in the texture's declared alpha convention.
+    #[track_caller]
+    fn update_rgba_mip(&self, texture: &Texture, level: u32, bytes: [u8]): Result<(), GpuError> {
+        if bytes.is_empty() {
+            return Result.Err(invalid("Device.update_rgba_mip", "empty mip upload"))
+        }
+        let status = unsafe {
+            ffi.cgp_upload_mip(self.handle.ptr, texture.handle.ptr, level, (&bytes[0]) as CPtr<u8>, bytes.len())
+        }
+        checked(status, "Device.update_rgba_mip")
+    }
+
+    /// Update part of the base level of an RGBA8 copy destination in its declared alpha
+    /// convention, without copying unaffected pixels. Start bytes at the
+    /// first source pixel. Stride is the byte distance between consecutive
+    /// source rows (0 = tightly packed).
     ///
     /// ```
     /// use gpu.{Device, Texture}
@@ -252,8 +652,11 @@ Device {
         checked(status, "Device.update_rgba_region")
     }
 
-    /// Read a color texture to straight-alpha RGBA8, with padding and channel order removed.
-    /// This waits for the GPU. Use surface presentation instead on the frame path.
+    /// Read a color copy source’s base level to straight-alpha RGBA8. Premultiplied
+    /// textures are unpremultiplied, with black RGB at alpha zero. Straight
+    /// textures retain their original channel values. Use read_rgba_raw
+    /// to ignore the declared alpha convention and get exact channels.
+    /// Readback waits for the GPU; use surface presentation on the frame path.
     ///
     /// ```
     /// use gpu.Device
@@ -272,6 +675,41 @@ Device {
         Result.Ok(bytes)
     }
 
+    /// Read tightly packed, top-row-first RGBA8 without alpha conversion.
+    /// Preserve channel values, including RGB under zero alpha. BGRA textures
+    /// are reordered to RGBA; use copy_texture_to_buffer for native byte order
+    /// and row padding. Requires copy-source usage on a color texture. This waits for
+    /// the GPU, like read_rgba.
+    ///
+    /// ```
+    /// use gpu.Device
+    /// if let Result.Ok(device) = Device.open() {
+    ///     let image: [u8; 4] = [128, 64, 0, 0]
+    ///     let texture = device.rgba_texture(1, 1, image[0..4]).unwrap()
+    ///     let raw = device.read_rgba_raw(&texture).unwrap()
+    ///     assert_eq(raw[0], 128)
+    ///     assert_eq(raw[3], 0)
+    /// }
+    /// ```
+    #[track_caller]
+    fn read_rgba_raw(&self, texture: &Texture): Result<List<u8>, GpuError> {
+        // Same validated texture copy, one padded map, no extra GPU submission.
+        let owner = unsafe { handle(ffi.cgp_download(self.handle.ptr, texture.handle.ptr), "Device.read_rgba_raw") }?
+        let pitch = texture.row_pitch() as usize
+        let height = texture.h as usize
+        let mut staging = Buffer.unmapped(owner, (pitch as u64) * (height as u64))
+        staging.map_async(MapMode.Read)?
+        let pixels = raw_color_rows(
+            staging.mapped_range(),
+            texture.w as usize * 4,
+            height,
+            pitch,
+            texture.kind == TextureFormat.Bgra8Unorm,
+        )
+        staging.unmap()?
+        Result.Ok(pixels)
+    }
+
     /// Create a nearest or bilinear sampler, clamped to image edges.
     ///
     /// ```
@@ -285,6 +723,55 @@ Device {
         let ptr = unsafe { handle(ffi.cgp_sampler(self.handle.ptr, if linear { 1 } else { 0 }), "Device.sampler") }?
         Result.Ok(Sampler { handle: ptr })
     }
+    /// Create a sampler with explicit addressing, LOD limits and filters.
+    /// The provider may reduce a requested level of anisotropy.
+    #[track_caller]
+    fn sampler_with(&self, config: &SamplerConfig): Result<Sampler, GpuError> {
+        config.validate()?
+        let compare = if let Option.Some(value) = config.compare { compare_id(value) } else { 0 }
+        let wire: [u32; 8] = [
+            address_id(config.address_u),
+            address_id(config.address_v),
+            address_id(config.address_w),
+            sampler_filter_id(config.min_filter),
+            sampler_filter_id(config.mag_filter),
+            sampler_filter_id(config.mip_filter),
+            config.anisotropy as u32,
+            compare,
+        ]
+        let ptr = unsafe {
+            handle(
+                ffi.cgp_sampler_config(
+                    self.handle.ptr,
+                    (&wire[0]) as CPtr<u32>,
+                    wire.len(),
+                    config.lod_min,
+                    config.lod_max,
+                ),
+                "Device.sampler_with",
+            )
+        }?
+        Result.Ok(Sampler { handle: ptr })
+    }
+}
+
+// Only active row bytes are copied. The mapped handle and its view stay alive
+// for the entire bulk copy, and the final List does not borrow GPU memory.
+priv fn raw_color_rows(source: [u8], row: usize, height: usize, pitch: usize, bgra: bool): List<u8> {
+    let mut pixels = List<u8>.new()
+    pixels.resize(row * height, 0)
+    for y in 0..height {
+        let mut line = pixels[y * row..(y + 1) * row]
+        line.copy_from_slice(source[y * pitch..y * pitch + row])
+        if bgra {
+            let mut x: usize = 0
+            while x < row {
+                line.swap(x, x + 2)
+                x += 4
+            }
+        }
+    }
+    pixels
 }
 
 Queue {
@@ -353,6 +840,14 @@ priv const QUAD_LAYOUT: () = if Quad.size() == 64
     panic("unexpected GPU command layout")
 }
 
+/// How a whole quad batch composites over its premultiplied RGBA8 target.
+enum QuadBlend : Copy, Clone, Eq, Debug {
+    /// Default premultiplied source-over composition.
+    SourceOver,
+    /// Add premultiplied color and alpha independently, clamped to 1.
+    Additive,
+}
+
 /// A reusable, painter-ordered list of solid and textured quads. Coordinates
 /// are physical pixels, top left origin. Colors use straight 0xRRGGBBAA.
 ///
@@ -367,6 +862,8 @@ struct QuadBatch {
     priv runs: List<AtlasRun>,
     priv selected: usize,
     priv clip_bounds: [f32; 4],
+    priv filter: u32,
+    priv blend: u32,
 }
 
 priv fn unclipped(): [f32; 4] {
@@ -387,6 +884,39 @@ QuadBatch {
             runs: List<AtlasRun>.new(),
             selected: 0,
             clip_bounds: unclipped(),
+            filter: 0,
+            blend: 0,
+        }
+    }
+
+    /// Select nearest or bilinear sampling for all images in the batch.
+    /// The default is nearest. This setting persists when clear() is called.
+    /// Bilinear atlas tiles should have padded borders to avoid sampling
+    /// adjacent tiles. Alpha encoding and painter order do not change.
+    fn set_filter(&mut self, filter: SamplerFilter) {
+        self.filter = match filter {
+            SamplerFilter.Nearest => 0,
+            SamplerFilter.Linear => 1,
+        }
+    }
+
+    /// Select a blend for the entire batch. SourceOver is the default.
+    /// Additive sums shader-premultiplied RGB and alpha on the target, making
+    /// it useful for light and particle overlays. This also applies to
+    /// append and damage draws; it does not change how damage is cleared.
+    /// The setting survives clear() and does not create extra draw runs.
+    ///
+    /// ```
+    /// use gpu.{QuadBatch, QuadBlend}
+    /// let mut batch = QuadBatch.new()
+    /// batch.set_blend(QuadBlend.Additive)
+    /// batch.rect(0.0, 0.0, 8.0, 8.0, 0.0, 0xff800040)
+    /// assert_eq(batch.draw_count(), 1)
+    /// ```
+    fn set_blend(&mut self, blend: QuadBlend) {
+        self.blend = match blend {
+            QuadBlend.SourceOver => 0,
+            QuadBlend.Additive => 1,
         }
     }
 
@@ -488,7 +1018,7 @@ QuadBatch {
         })
     }
 
-    /// Nearest sampling from normalized atlas UV edges, multiplied by a tint.
+    /// Sample normalized atlas UV edges with the batch's filter, multiplied by a tint.
     ///
     /// ```
     /// use gpu.QuadBatch
@@ -534,22 +1064,46 @@ Device {
         }
         let status = unsafe {
             let ptr: CPtr<CVoid> = if batch.len() == 0 { CPtr.null() } else { &batch.items[0] as CPtr<CVoid> }
-            ffi.cgp_draw(
-                self.handle.ptr,
-                target.handle.ptr,
-                atlas.handle.ptr,
-                ptr,
-                batch.len(),
-                background,
-                if clear { 1 } else { 0 },
-            )
+            if batch.blend == 0 {
+                ffi.cgp_draw_filtered(
+                    self.handle.ptr,
+                    target.handle.ptr,
+                    atlas.handle.ptr,
+                    ptr,
+                    batch.len(),
+                    background,
+                    if clear { 1 } else { 0 },
+                    batch.filter,
+                )
+            } else {
+                // Match the single-atlas path without allocating an atlas table.
+                let atlases = [atlas.handle.ptr]
+                ffi.cgp_paint_regions_blended(
+                    self.handle.ptr,
+                    target.handle.ptr,
+                    &atlases[0] as CPtr<CPtr<CVoid>>,
+                    1,
+                    CPtr.null(),
+                    0,
+                    ptr,
+                    batch.len(),
+                    background,
+                    if clear { 1 } else { 0 },
+                    CPtr.null(),
+                    0,
+                    batch.filter,
+                    batch.blend,
+                )
+            }
         }
         checked(status, operation)
     }
 
-    /// Draw an ordered multi-atlas batch in one pass and one queue submission.
-    /// Each bind index names an entry in textures. Supply slot zero even for
-    /// an all-solid frame. Pass clear=false to preserve the previous target.
+    /// Draw an ordered multi-atlas batch into a premultiplied RGBA8 target
+    /// in one pass and one queue submission. Sources can be sampleable RGBA8
+    /// or BGRA8 textures with either alpha convention, but not the current
+    /// target. Supply slot zero even for an all-solid frame. Pass clear=false
+    /// to preserve the previous target.
     ///
     /// ```
     /// use gpu.{Device, QuadBatch, Texture}
@@ -666,7 +1220,7 @@ Device {
             let runs: CPtr<CVoid> = if batch.runs.is_empty() { CPtr.null() } else { &batch.runs[0] as CPtr<CVoid> }
             let items: CPtr<CVoid> = if batch.items.is_empty() { CPtr.null() } else { &batch.items[0] as CPtr<CVoid> }
             let areas: CPtr<CVoid> = if partial { &regions[0] as CPtr<CVoid> } else { CPtr.null() }
-            ffi.cgp_paint_regions(
+            ffi.cgp_paint_regions_blended(
                 self.handle.ptr,
                 target.handle.ptr,
                 &self.atlas_table[0] as CPtr<CPtr<CVoid>>,
@@ -679,6 +1233,8 @@ Device {
                 if clear { 1 } else { 0 },
                 areas,
                 regions.len(),
+                batch.filter,
+                batch.blend,
             )
         }
         self.atlas_table.clear()
