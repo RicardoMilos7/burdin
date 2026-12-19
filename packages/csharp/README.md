@@ -9,7 +9,7 @@ The two directions have different boundaries: a process and a native C ABI.
 ### Carrot → C#
 
 Compile a small .NET 8 console adapter and explicitly register its callable
-methods. Add the checked-in [Dispatcher.cs](managed/Dispatcher.cs) to your
+methods. Add the checked-in [Dispatcher.cs](https://github.com/RicardoMilos7/carrot/blob/main/packages/csharp/managed/Dispatcher.cs) to your
 project; it has no NuGet dependencies.
 
 ```csharp
@@ -52,7 +52,7 @@ starts a fresh process, so it does not share mutable managed state.
 
 ### C# → Carrot
 
-Add [CarrotModule.cs](managed/CarrotModule.cs) to your project, then give
+Add [CarrotModule.cs](https://github.com/RicardoMilos7/carrot/blob/main/packages/csharp/managed/CarrotModule.cs) to your project, then give
 `CarrotModule` the absolute path to the compiled Carrot export runner. A
 request DTO names the method's Carrot arguments; the result type names the
 expected output. You do not read or write protocol files:
