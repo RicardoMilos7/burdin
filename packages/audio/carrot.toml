@@ -3,5 +3,5 @@ name = "audio"
 version = "0.1.0"
 edition = "2027"
 
-[target.'cfg(windows)'.link]
-libs = ["winmm"]
+[target.windows.link]
+libs = ["winmm", "ole32"]

@@ -75,11 +75,17 @@ fn main() {
 
 | Backend | Platform | Status |
 | --- | --- | --- |
-| `BackendKind.WinMm` | Windows | Live playback and capture via `windows.winmm` (`winmm.dll`, `CALLBACK_EVENT`). |
-| `BackendKind.PulseAudio` | Linux | Live playback and capture over the native `AF_UNIX` socket protocol (works with PulseAudio and `pipewire-pulse`). |
+| `BackendKind.Wasapi` | Windows | Live (default on Windows) event-driven playback, capture, and endpoint discovery via `windows.wasapi` COM vtables. |
+| `BackendKind.WinMm` | Windows | Live fallback playback and capture via `windows.winmm` (`winmm.dll`, `CALLBACK_EVENT`). |
+| `BackendKind.PulseAudio` | Linux | Live (default when PulseAudio/PipeWire socket is present) playback and capture over the native `AF_UNIX` socket protocol. |
+| `BackendKind.Alsa` | Linux | Live playback and capture loading `libasound.so.2` dynamically via `std.dylib.Library` (zero build-time link dependency) plus `/proc/asound/pcm` discovery. |
+| `BackendKind.CoreAudio` | macOS | Live (default on macOS) `AudioQueue` playback, capture, and HAL discovery loading `AudioToolbox`/`CoreAudio` dynamically via `std.dylib.Library`. |
 | `BackendKind.Null` | All | Paced OS-thread virtual backend for headless apps and CI. |
-| `BackendKind.Wasapi` | Windows | Bindings and `negotiate_wasapi_params`; live streams return `AudioError.Unsupported` until Carrot's C bridge supports indirect COM vtable calls. |
-| `BackendKind.Alsa` | Linux | Bindings, `/proc/asound/pcm` discovery, and `negotiate_alsa_params`; live streams return `AudioError.Unsupported` because `packages/audio` does not link `libasound`. |
-| `BackendKind.CoreAudio` | macOS | Bindings and `negotiate_coreaudio_params`; live streams return `AudioError.Unsupported` until Carrot's C bridge supports C function-pointer callbacks. |
 
 For low-level platform constants, structs, and declarations, see [platform bindings](/guide/platform-bindings/).
+
+## Bounded PCM16 helpers
+
+The earlier in-memory PCM16 API (`PcmSpec`, `pcm16`, `PcmCursor`, `decode_wave_pcm16`, and `encode_wave_pcm16`) remains
+available for bounded, zero-I/O 16-bit mixing and frame-indexed looping navigation (up to 16 MiB per buffer and 16384
+frames per block).

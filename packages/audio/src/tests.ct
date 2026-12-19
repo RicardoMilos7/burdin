@@ -670,7 +670,7 @@ test "PulseAudio frame header, TagWriter/TagReader, and scripted client handshak
 test "Backend discovery, /proc/asound/pcm parsing, and negotiation helpers" {
     let kind = detect_backend()
     if os == Os.Windows {
-        assert_eq(kind, BackendKind.WinMm)?
+        assert_eq(kind, BackendKind.Wasapi)?
         let n_out = unsafe { waveOutGetNumDevs() }
         let n_in = unsafe { waveInGetNumDevs() }
         assert(n_out < 1024 && n_in < 1024)?
@@ -693,16 +693,54 @@ test "Backend discovery, /proc/asound/pcm parsing, and negotiation helpers" {
     let cp = negotiate_coreaudio_params(&cfg, StreamDirection.Output)?
     assert_eq(cp.asbd.mChannelsPerFrame, 2)?
 
-    // Honest Unsupported errors on C-bridge-limited backends
-    let mut cfg_wasapi = StreamConfig.new(48000, 2, 256)
-    cfg_wasapi.backend = Option.Some(BackendKind.Wasapi)
-    assert(OutputStream.open_ring(cfg_wasapi, RingBuffer.new(512)).is_err())?
-    let mut cfg_ca = StreamConfig.new(48000, 2, 256)
-    cfg_ca.backend = Option.Some(BackendKind.CoreAudio)
-    assert(OutputStream.open_ring(cfg_ca, RingBuffer.new(512)).is_err())?
-    let mut cfg_alsa = StreamConfig.new(48000, 2, 256)
-    cfg_alsa.backend = Option.Some(BackendKind.Alsa)
-    assert(OutputStream.open_ring(cfg_alsa, RingBuffer.new(512)).is_err())?
+    // Live WASAPI on Windows (accepts DeviceError on headless hosts without an audio endpoint).
+    if os == Os.Windows {
+        let mut cfg_wasapi = StreamConfig.new(48000, 2, 480)
+        cfg_wasapi.backend = Option.Some(BackendKind.Wasapi)
+        match OutputStream.open_ring(cfg_wasapi, RingBuffer.new(4096)) {
+            Result.Ok(mut stream) => {
+                assert_eq(stream.backend(), BackendKind.Wasapi)?
+                assert_eq(stream.state(), StreamState.Running)?
+                stream.set_volume(0.0)
+                sleep(Duration.from_millis(40))
+                let st = stream.stats()
+                assert(st.callback_count >= 1)?
+                assert(st.frames_processed >= 480)?
+                stream.pause()
+                assert_eq(stream.state(), StreamState.Paused)?
+                stream.resume()
+                assert_eq(stream.state(), StreamState.Running)?
+                stream.stop()
+                assert_eq(stream.state(), StreamState.Closed)?
+            }
+            Result.Err(AudioError.DeviceError(_)) => {}
+            Result.Err(e) => { assert(false, "unexpected WASAPI error: {e}")? }
+        }
+    }
+    if os != Os.MacOs {
+        let mut cfg_ca = StreamConfig.new(48000, 2, 256)
+        cfg_ca.backend = Option.Some(BackendKind.CoreAudio)
+        match OutputStream.open_ring(cfg_ca.clone(), RingBuffer.new(512)) {
+            Result.Err(AudioError.Unsupported(_)) => {}
+            _ => { assert(false, "expected CoreAudio output to return Unsupported off macOS")? }
+        }
+        match InputStream.open_ring(cfg_ca, RingBuffer.new(512)) {
+            Result.Err(AudioError.Unsupported(_)) => {}
+            _ => { assert(false, "expected CoreAudio input to return Unsupported off macOS")? }
+        }
+    }
+    if os != Os.Linux {
+        let mut cfg_alsa = StreamConfig.new(48000, 2, 256)
+        cfg_alsa.backend = Option.Some(BackendKind.Alsa)
+        match OutputStream.open_ring(cfg_alsa.clone(), RingBuffer.new(512)) {
+            Result.Err(AudioError.Unsupported(_)) => {}
+            _ => { assert(false, "expected ALSA output to return Unsupported off Linux")? }
+        }
+        match InputStream.open_ring(cfg_alsa, RingBuffer.new(512)) {
+            Result.Err(AudioError.Unsupported(_)) => {}
+            _ => { assert(false, "expected ALSA input to return Unsupported off Linux")? }
+        }
+    }
 }
 
 test "Null OutputStream and InputStream open_ring lifecycle" {

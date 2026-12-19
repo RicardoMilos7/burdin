@@ -29,6 +29,8 @@ const kAudioDevicePropertyStreamConfiguration: u32 = 0x736C6179
 const kAudioDevicePropertyNominalSampleRate: u32 = 0x6E737274
 const kAudioDevicePropertyAvailableNominalSampleRates: u32 = 0x6E737223
 const kAudioDevicePropertyBufferFrameSize: u32 = 0x6673697A
+/// Core Audio `AudioQueueParameterID` for linear output volume (`kAudioQueueParam_Volume`).
+const kAudioQueueParam_Volume: u32 = 1
 /// Core Audio OSStatus success constant.
 const noErr: i32 = 0
 /// Platform type alias `AudioObjectID`.
@@ -167,6 +169,38 @@ priv const AUDIO_TIMESTAMP_SIZE_CHECK: () = if AudioTimeStamp.size() == 64 {} el
     panic("`AudioTimeStamp` must have size 64, as in CoreAudioTypes.h")
 }
 
+/// C ABI struct `AudioQueueBuffer` (56 bytes, align 8 on 64-bit Darwin).
+///
+/// ```carrot
+/// use macos.coreaudio.AudioQueueBuffer
+/// assert(AudioQueueBuffer.size() == 56)
+/// ```
+struct AudioQueueBuffer : Copy repr(C) {
+    mAudioDataBytesCapacity: u32,
+    mAudioData: CPtr<CVoid>,
+    mAudioDataByteSize: u32,
+    mUserData: CPtr<CVoid>,
+    mPacketDescriptionCapacity: u32,
+    mPacketDescriptions: CPtr<CVoid>,
+    mPacketDescriptionCount: u32,
+}
+
+priv const AUDIO_QUEUE_BUFFER_SIZE_CHECK: () = if AudioQueueBuffer.size() == 56 {} else {
+    panic("`AudioQueueBuffer` must have size 56, as in AudioQueue.h")
+}
+
+/// AudioQueue output buffer callback signature (`AudioQueueOutputCallback`).
+type AudioQueueOutputCallback = extern "C" fn(CPtr<CVoid>, CPtr<CVoid>, CPtr<AudioQueueBuffer>)
+/// AudioQueue input buffer callback signature (`AudioQueueInputCallback`).
+type AudioQueueInputCallback = extern "C" fn(
+    CPtr<CVoid>,
+    CPtr<CVoid>,
+    CPtr<AudioQueueBuffer>,
+    CPtr<AudioTimeStamp>,
+    u32,
+    CPtr<CVoid>,
+)
+
 /// Builds a packed interleaved linear PCM `AudioStreamBasicDescription`.
 ///
 /// ```carrot
@@ -215,6 +249,39 @@ extern "C" {
     ): OSStatus
     /// Raw C binding to `AudioObjectHasProperty`.
     fn AudioObjectHasProperty(inObjectID: AudioObjectID, inAddress: CPtr<AudioObjectPropertyAddress>): u8
+    /// Raw C binding to `AudioQueueNewOutput`.
+    fn AudioQueueNewOutput(
+        inFormat: CPtr<AudioStreamBasicDescription>,
+        inCallbackProc: AudioQueueOutputCallback,
+        inUserData: CPtr<CVoid>,
+        inCallbackRunLoop: CPtr<CVoid>,
+        inCallbackRunLoopMode: CPtr<CVoid>,
+        inFlags: u32,
+        outAQ: CPtr<CPtr<CVoid>>,
+    ): OSStatus
+    /// Raw C binding to `AudioQueueNewInput`.
+    fn AudioQueueNewInput(
+        inFormat: CPtr<AudioStreamBasicDescription>,
+        inCallbackProc: AudioQueueInputCallback,
+        inUserData: CPtr<CVoid>,
+        inCallbackRunLoop: CPtr<CVoid>,
+        inCallbackRunLoopMode: CPtr<CVoid>,
+        inFlags: u32,
+        outAQ: CPtr<CPtr<CVoid>>,
+    ): OSStatus
+    /// Raw C binding to `AudioQueueAllocateBuffer`.
+    fn AudioQueueAllocateBuffer(
+        inAQ: CPtr<CVoid>,
+        inBufferByteSize: u32,
+        outBuffer: CPtr<CPtr<AudioQueueBuffer>>,
+    ): OSStatus
+    /// Raw C binding to `AudioQueueEnqueueBuffer`.
+    fn AudioQueueEnqueueBuffer(
+        inAQ: CPtr<CVoid>,
+        inBuffer: CPtr<AudioQueueBuffer>,
+        inNumPacketDescs: u32,
+        inPacketDescs: CPtr<CVoid>,
+    ): OSStatus
     /// Raw C binding to `AudioQueueStart`.
     fn AudioQueueStart(inAQ: CPtr<CVoid>, inStartTime: CPtr<AudioTimeStamp>): OSStatus
     /// Raw C binding to `AudioQueuePause`.

@@ -26,11 +26,11 @@ enum StreamState : Copy, Clone, Eq, Debug {
 enum BackendKind : Copy, Clone, Eq, Debug {
     /// Windows Multimedia (`winmm.dll`) waveform I/O (live playback & capture on Windows).
     WinMm,
-    /// Windows Audio Session API (COM interface bindings and format/duration negotiation).
+    /// Windows Audio Session API (live event-driven playback, capture, and endpoint discovery).
     Wasapi,
-    /// macOS Core Audio / AudioToolbox (ASBD, property addresses, and format negotiation).
+    /// macOS Core Audio / AudioToolbox (live `AudioQueue` playback and capture via dynamic framework load).
     CoreAudio,
-    /// Linux ALSA (`libasound` bindings, hw-param negotiation, and `/proc/asound/pcm` discovery).
+    /// Linux ALSA (live playback and capture via dynamic `libasound.so.2` load and `/proc/asound/pcm` discovery).
     Alsa,
     /// Linux PulseAudio / PipeWire native UNIX socket protocol client.
     PulseAudio,
@@ -541,22 +541,20 @@ RingBuffer {
         n
     }
 
-    /// Pops up to `dst.len()` samples into an `RtBuffer`, zero-padding any shortfall (zero allocation).
-    fn pop_into_rt(&self, dst: &mut RtBuffer): usize {
+    /// Pops up to `want` samples into `dst`, zero-padding any shortfall (zero allocation, callback-safe).
+    fn pop_into_ptr(&self, dst: CPtr<f32>, want: usize): usize {
         let inner = self.inner.get()
         let head = inner.head.load()
         let tail = inner.tail.load()
         let avail = tail.wrapping_sub(head)
-        let want = dst.len()
         let n = if avail < want { avail } else { want }
-        let out_ptr = unsafe { dst.as_ptr() }
         let mut i: usize = 0
         while i < n {
-            unsafe { *(out_ptr + i) = *(inner.ptr + ((head.wrapping_add(i)) & inner.mask)) }
+            unsafe { *(dst + i) = *(inner.ptr + ((head.wrapping_add(i)) & inner.mask)) }
             i = i + 1
         }
         while i < want {
-            unsafe { *(out_ptr + i) = 0.0 }
+            unsafe { *(dst + i) = 0.0 }
             i = i + 1
         }
         if n > 0 {
@@ -565,25 +563,33 @@ RingBuffer {
         n
     }
 
-    /// Pushes samples from an `RtBuffer` into the ring buffer (zero allocation).
-    fn push_from_rt(&self, src: &RtBuffer): usize {
+    /// Pushes up to `want` samples from `src` into the ring buffer (zero allocation, callback-safe).
+    fn push_from_ptr(&self, src: CPtr<f32>, want: usize): usize {
         let inner = self.inner.get()
         let tail = inner.tail.load()
         let head = inner.head.load()
         let used = tail.wrapping_sub(head)
         let free: usize = if used >= inner.cap { 0 } else { inner.cap - used }
-        let want = src.len()
         let n = if want < free { want } else { free }
-        let in_ptr = unsafe { src.as_ptr() }
         let mut i: usize = 0
         while i < n {
-            unsafe { *(inner.ptr + ((tail.wrapping_add(i)) & inner.mask)) = *(in_ptr + i) }
+            unsafe { *(inner.ptr + ((tail.wrapping_add(i)) & inner.mask)) = *(src + i) }
             i = i + 1
         }
         if n > 0 {
             inner.tail.store(tail.wrapping_add(n))
         }
         n
+    }
+
+    /// Pops up to `dst.len()` samples into an `RtBuffer`, zero-padding any shortfall (zero allocation).
+    fn pop_into_rt(&self, dst: &mut RtBuffer): usize {
+        self.pop_into_ptr(unsafe { dst.as_ptr() }, dst.len())
+    }
+
+    /// Pushes samples from an `RtBuffer` into the ring buffer (zero allocation).
+    fn push_from_rt(&self, src: &RtBuffer): usize {
+        self.push_from_ptr(unsafe { src.as_ptr() }, src.len())
     }
 
     /// Reads up to `max_samples` into a `List<f32>` (caller-side non-RT convenience).

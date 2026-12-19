@@ -20,12 +20,19 @@ use wasapi.{
     AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
     PROPERTYKEY,
+    PROPVARIANT_LPWSTR,
     REFTIMES_PER_SEC,
+    RPC_E_CHANGED_MODE,
+    STGM_READ,
+    VT_LPWSTR,
     WAVEFORMATEXTENSIBLE_PACKED,
     clsid_mm_device_enumerator,
+    com_release,
     encode_waveformatextensible,
     iid_iaudio_client,
     ksdataformat_subtype_ieee_float,
+    pkey_device_friendly_name,
+    vtable_slot,
 }
 use winmm.{
     CALLBACK_EVENT,
@@ -66,6 +73,8 @@ test "windows struct layouts" {
     assert(WAVEINCAPSW.size() == 80)?
     assert(MMTIME.size() == 12)?
     assert(PROPERTYKEY.size() == 20)?
+    assert(PROPVARIANT_LPWSTR.size() == 24)?
+    assert(PROPVARIANT_LPWSTR.align() == 8)?
 }
 
 test "windows constants" {
@@ -97,6 +106,10 @@ test "windows constants" {
     assert(REFTIMES_PER_SEC == 10000000)?
     assert(clsid_mm_device_enumerator().Data1 == 0xBCDE0395)?
     assert(iid_iaudio_client().Data1 == 0x1CB9AD4C)?
+    assert(pkey_device_friendly_name().pid == 14)?
+    assert(STGM_READ == 0)?
+    assert(VT_LPWSTR == 31)?
+    assert(RPC_E_CHANGED_MODE == -2147417850)?
     let wfx = encode_waveformatex(WAVE_FORMAT_PCM, 2, 48000, 16, 0)
     assert(wfx.bytes[0] == 1 && wfx.bytes[2] == 2 && wfx.bytes[12] == 4 && wfx.bytes[14] == 16)?
     let ext = encode_waveformatextensible(2, 48000, 32, 32, 3, ksdataformat_subtype_ieee_float())
@@ -109,5 +122,24 @@ test "windows live calls" {
         let tid = unsafe { GetCurrentThreadId() }
         assert(pid > 0)?
         assert(tid > 0)?
+    }
+}
+
+priv extern "C" fn fake_com_release(_self: CPtr<CVoid>): u32 {
+    42
+}
+
+test "wasapi COM vtable helpers" {
+    unsafe {
+        let mut vtbl: [CPtr<CVoid>; 3] = [
+            fake_com_release as CPtr<CVoid>,
+            fake_com_release as CPtr<CVoid>,
+            fake_com_release as CPtr<CVoid>,
+        ]
+        let mut obj: CPtr<CPtr<CVoid>> = (&mut vtbl[0]) as CPtr<CPtr<CVoid>>
+        let slot = vtable_slot((&mut obj) as CPtr<CVoid>, 2) as extern "C" fn(CPtr<CVoid>): u32
+        assert(slot((&mut obj) as CPtr<CVoid>) == 42)?
+        assert(com_release((&mut obj) as CPtr<CVoid>) == 42)?
+        assert(com_release(CPtr.null()) == 0)?
     }
 }

@@ -67,9 +67,22 @@ const SPEAKER_BACK_RIGHT: u32 = 0x20
 const SPEAKER_SIDE_LEFT: u32 = 0x200
 /// Channel mask constant `SPEAKER_SIDE_RIGHT`.
 const SPEAKER_SIDE_RIGHT: u32 = 0x400
+/// WASAPI `HRESULT` `RPC_E_CHANGED_MODE` (`0x80010106`).
+const RPC_E_CHANGED_MODE: i32 = -2147417850
+/// WASAPI `HRESULT` `AUDCLNT_E_DEVICE_INVALIDATED` (`0x88890004`).
+const AUDCLNT_E_DEVICE_INVALIDATED: i32 = -2004287484
+/// WASAPI `HRESULT` `AUDCLNT_E_UNSUPPORTED_FORMAT` (`0x88890008`).
+const AUDCLNT_E_UNSUPPORTED_FORMAT: i32 = -2004287480
+/// Storage access mode `STGM_READ`.
+const STGM_READ: u32 = 0
+/// `VARENUM` tag for UTF-16 null-terminated string pointer (`VT_LPWSTR`).
+const VT_LPWSTR: u16 = 31
+/// `IUnknown` COM vtable slot indices.
+const VTBL_IUNKNOWN_RELEASE: usize = 2
 /// `IMMDeviceEnumerator` COM vtable slot indices (after `IUnknown` slots 0..2).
 const VTBL_IMMDEVICE_ENUM_ENUM_AUDIO_ENDPOINTS: usize = 3
 const VTBL_IMMDEVICE_ENUM_GET_DEFAULT_ENDPOINT: usize = 4
+const VTBL_IMMDEVICE_ENUM_GET_DEVICE: usize = 5
 /// `IMMDeviceCollection` COM vtable slot indices.
 const VTBL_IMMDEVICE_COLL_GET_COUNT: usize = 3
 const VTBL_IMMDEVICE_COLL_ITEM: usize = 4
@@ -78,6 +91,8 @@ const VTBL_IMMDEVICE_ACTIVATE: usize = 3
 const VTBL_IMMDEVICE_OPEN_PROPERTY_STORE: usize = 4
 const VTBL_IMMDEVICE_GET_ID: usize = 5
 const VTBL_IMMDEVICE_GET_STATE: usize = 6
+/// `IPropertyStore` COM vtable slot indices.
+const VTBL_IPROPERTYSTORE_GET_VALUE: usize = 5
 /// `IAudioClient` COM vtable slot indices.
 const VTBL_IAUDIO_CLIENT_INITIALIZE: usize = 3
 const VTBL_IAUDIO_CLIENT_GET_BUFFER_SIZE: usize = 4
@@ -119,6 +134,82 @@ priv const PROPERTYKEY_SIZE_CHECK: () = if PROPERTYKEY.size() == 20 {} else {
 
 priv const PROPERTYKEY_ALIGN_CHECK: () = if PROPERTYKEY.align() == 4 {} else {
     panic("`PROPERTYKEY` must have alignment 4, as in the Windows SDK")
+}
+
+/// C ABI layout of `PROPVARIANT` on 64-bit Windows (24 bytes, align 8) for reading `VT_LPWSTR`.
+///
+/// ```carrot
+/// use windows.wasapi.PROPVARIANT_LPWSTR
+/// assert(PROPVARIANT_LPWSTR.size() == 24)
+/// ```
+struct PROPVARIANT_LPWSTR : Copy repr(C) {
+    vt: u16,
+    wReserved1: u16,
+    wReserved2: u16,
+    wReserved3: u16,
+    pwszVal: CPtr<u16>,
+    extra: u64,
+}
+
+priv const PROPVARIANT_LPWSTR_SIZE_CHECK: () = if PROPVARIANT_LPWSTR.size() == 24 {} else {
+    panic("`PROPVARIANT_LPWSTR` must have size 24, as in the Windows SDK")
+}
+
+/// `PKEY_Device_FriendlyName` (`{A45C254E-DF1C-4EFD-8020-67D146A850E0}`, pid `14`).
+///
+/// ```carrot
+/// use windows.wasapi.pkey_device_friendly_name
+/// assert(pkey_device_friendly_name().pid == 14)
+/// ```
+fn pkey_device_friendly_name(): PROPERTYKEY {
+    PROPERTYKEY {
+        fmtid: GUID {
+            Data1: 0xA45C254E,
+            Data2: 0xDF1C,
+            Data3: 0x4EFD,
+            Data4: [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0],
+        },
+        pid: 14,
+    }
+}
+
+/// Reads method pointer `index` from a COM interface object's vtable.
+///
+/// ```carrot
+/// use windows.wasapi.vtable_slot
+/// extern "C" fn stub(_self: CPtr<CVoid>): u32 { 7 }
+/// unsafe {
+///     let mut vtbl: [CPtr<CVoid>; 1] = [stub as CPtr<CVoid>]
+///     let mut obj: CPtr<CPtr<CVoid>> = (&mut vtbl[0]) as CPtr<CPtr<CVoid>>
+///     let slot = vtable_slot((&mut obj) as CPtr<CVoid>, 0) as extern "C" fn(CPtr<CVoid>): u32
+///     assert_eq(slot((&mut obj) as CPtr<CVoid>), 7)
+/// }
+/// ```
+unsafe fn vtable_slot(obj: CPtr<CVoid>, index: usize): CPtr<CVoid> {
+    let vtbl_ptr = obj as CPtr<CPtr<CPtr<CVoid>>>
+    let vtbl = *vtbl_ptr
+    *(vtbl + index)
+}
+
+/// Calls `IUnknown::Release` (vtable slot 2) on a non-null COM interface pointer.
+///
+/// ```carrot
+/// use windows.wasapi.com_release
+/// unsafe {
+///     assert_eq(com_release(CPtr.null()), 0)
+/// }
+/// ```
+unsafe fn com_release(obj: CPtr<CVoid>): u32 {
+    if obj.is_null() {
+        return 0
+    }
+    let release_fn = vtable_slot(obj, VTBL_IUNKNOWN_RELEASE) as extern "C" fn(CPtr<CVoid>): u32
+    release_fn(obj)
+}
+
+extern "C" {
+    /// Raw C binding to `PropVariantClear` (`ole32.dll`).
+    fn PropVariantClear(pvar: CPtr<PROPVARIANT_LPWSTR>): i32
 }
 
 /// Packed 40-byte Win32 `WAVEFORMATEXTENSIBLE` layout matching `pshpack1.h`.

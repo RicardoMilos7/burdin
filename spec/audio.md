@@ -38,21 +38,35 @@ the `windows`, `linux`, and `macos` platform binding packages.
 - **AUD8 (Real-time safety):** `RtBuffer` owns a pre-allocated aligned sample buffer freed on `Drop`. `RingBuffer` is a
   lock-free SPSC queue backed by `Shared<RingInner>` (freed on `Drop`) and `AtomicUsize` cursors. Audio callbacks
   invoked by `OutputStream`, `InputStream`, and `OfflineRenderer` perform zero heap allocation on the callback path.
-- **AUD9 (Platform backends and honest C-bridge limits):**
-  - `BackendKind.WinMm` provides live Windows playback and capture via `windows.winmm` (`winmm.dll`, `CALLBACK_EVENT`).
-  - `BackendKind.PulseAudio` provides live Linux playback and capture over the native PulseAudio `AF_UNIX` socket
-    protocol (`linux.sockets`/`linux.files`), compatible with PulseAudio and `pipewire-pulse` with zero extra native
-    link dependencies.
+- **AUD9 (Platform backends):**
+  - `BackendKind.Wasapi` (Windows default) provides live event-driven shared-mode playback, capture, and endpoint
+    discovery via `windows.wasapi` COM vtable dispatch on a dedicated MTA worker thread, with automatic `F32` fallback
+    when `AUTOCONVERTPCM` rejects the requested format (`AUDCLNT_E_UNSUPPORTED_FORMAT`).
+  - `BackendKind.WinMm` provides live Windows fallback playback and capture via `windows.winmm` (`winmm.dll`,
+    `CALLBACK_EVENT`).
+  - `BackendKind.PulseAudio` (Linux default when `PULSE_SERVER` or `$XDG_RUNTIME_DIR/pulse/native` exists) provides live
+    playback and capture over the native PulseAudio `AF_UNIX` socket protocol (`linux.sockets`/`linux.files`),
+    compatible with PulseAudio and `pipewire-pulse` with zero extra native link dependencies.
+  - `BackendKind.Alsa` provides live Linux playback and capture by loading `libasound.so.2` dynamically at run time via
+    `std.dylib.Library` (zero build-time `libasound` link dependency), with xrun recovery (`snd_pcm_recover`),
+    pause/resume (`snd_pcm_pause`), and `/proc/asound/pcm` discovery.
+  - `BackendKind.CoreAudio` (macOS default) provides live `AudioQueue` playback, capture, and HAL discovery by loading
+    `AudioToolbox` (and `CoreAudio`/`CoreFoundation`) dynamically via `std.dylib.Library`, bridging zero-allocation,
+    lock-free `extern "C"` callbacks to Carrot worker threads through `RingBuffer`.
   - `BackendKind.Null` provides a paced OS-thread virtual backend on all platforms; `OfflineRenderer` runs callbacks
     synchronously and deterministically.
-  - `BackendKind.Wasapi` (`windows.wasapi`), `BackendKind.Alsa` (`linux.alsa`), and `BackendKind.CoreAudio`
-    (`macos.coreaudio`) ship platform bindings, device parsing (`parse_proc_asound_pcm`), and stream parameter
-    negotiation (`negotiate_wasapi_params`, `negotiate_alsa_params`, `negotiate_coreaudio_params`). Opening live
-    streams on those three backends returns `AudioError.Unsupported` explaining the exact limitation (indirect COM
-    vtable calls for WASAPI, C function-pointer callbacks for Core Audio, and unlinked `libasound` for ALSA).
+  - Parameter negotiation helpers (`negotiate_wasapi_params`, `negotiate_alsa_params`, `negotiate_coreaudio_params`)
+    and `parse_proc_asound_pcm` remain available on all hosts; requesting a backend on an unsupported OS (or when
+    `libasound.so.2` / `AudioToolbox` is absent) returns `AudioError.Unsupported`.
 - **AUD10 (Platform bindings):** Platform audio declarations live in `packages/windows/src/winmm.ct`,
   `packages/windows/src/wasapi.ct`, `packages/linux/src/alsa.ct`, `packages/linux/src/pulse.ct`, and
-  `packages/macos/src/coreaudio.ct`. `packages/audio/carrot.toml` links only `winmm` on Windows.
+  `packages/macos/src/coreaudio.ct`. `packages/audio/carrot.toml` links only `winmm` and `ole32` on Windows
+  (`[target.windows.link]`). Linux and macOS require no build-time audio library link dependencies.
+- **AUD11 (Retained bounded PCM16 API):** `PcmSpec`, `pcm16`, `PcmCursor`, `PcmCursorError`, `WaveError`,
+  `WavePcm16`, `decode_wave_pcm16`, and `encode_wave_pcm16` (along with the `AudioError.{InvalidFormat, PartialFrame,
+  BlockTooLarge, UnequalBlocks}` variants) remain supported for bounded in-memory PCM16 mixing, frame-indexed looping
+  navigation, and classic canonical 16-bit little-endian WAVE encoding/decoding (max 16 MiB, 4096 chunks, 16384 frames
+  per block).
 
 ## Tests
 

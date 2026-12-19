@@ -26,6 +26,7 @@ fn main() {
   - Planar/interleaved helpers (`deinterleave`, `interleave`) and ITU-R BS.775 channel remixing (`remix_channels`).
   - Offline `resample()` and stateful streaming `Resampler` with `Linear`, `Cubic`, and Blackman-windowed sinc (`WindowedSinc`) quality modes.
 - **DSP & synthesis:** `ToneGenerator`, `BiquadFilter` (RBJ EQ cookbook), `AdsrEnvelope`, `fft_radix2`, `dominant_frequency`, `db_to_linear`/`linear_to_db`, and `AudioBuffer` editing utilities (`normalize`, `fade_in`, `fade_out`, `mix_in`, `reverse`, `to_mono`, `to_stereo`).
+- **Bounded PCM16 helpers (retained API):** `PcmSpec`, `pcm16`, `PcmCursor`, `decode_wave_pcm16`, and `encode_wave_pcm16` remain available for fixed-limit in-memory PCM16 mixing, looping cursor navigation, and classic 16-bit WAVE bytes (up to 16 MiB).
 - **Real-time-safe callback API:**
   - `RtBuffer` pre-allocated sample view and lock-free SPSC `RingBuffer` (`Send + Sync`, atomic cursors, zero heap allocation in `pop_into_rt`/`push_from_rt`/`push_one`/`pop_one`).
   - `OutputStream.open` / `open_with` / `open_ring` and `InputStream.open` / `open_with` / `open_ring`.
@@ -35,16 +36,16 @@ fn main() {
 
 | Backend | Platform | Status in pure Carrot |
 | --- | --- | --- |
-| `BackendKind.WinMm` | Windows | **Live** playback and capture via `windows.winmm` (`winmm.dll`, `CALLBACK_EVENT`) |
-| `BackendKind.PulseAudio` | Linux | **Live** playback and capture over native `AF_UNIX` socket protocol (works with PulseAudio and `pipewire-pulse`, zero extra link deps) |
+| `BackendKind.Wasapi` | Windows | **Live** (default on Windows) event-driven playback, capture, and endpoint discovery via `windows.wasapi` COM vtables |
+| `BackendKind.WinMm` | Windows | **Live** fallback playback and capture via `windows.winmm` (`winmm.dll`, `CALLBACK_EVENT`) |
+| `BackendKind.PulseAudio` | Linux | **Live** (default when PulseAudio/PipeWire socket is present) playback and capture over native `AF_UNIX` socket protocol |
+| `BackendKind.Alsa` | Linux | **Live** playback and capture loading `libasound.so.2` dynamically via `std.dylib.Library` (zero build-time link dependency) plus `/proc/asound/pcm` discovery |
+| `BackendKind.CoreAudio` | macOS | **Live** (default on macOS) `AudioQueue` playback, capture, and HAL discovery loading `AudioToolbox`/`CoreAudio` dynamically via `std.dylib.Library` |
 | `BackendKind.Null` | All | **Live** paced OS-thread virtual backend for headless rendering and CI |
-| `BackendKind.Wasapi` | Windows | Bindings (`windows.wasapi`) and `negotiate_wasapi_params`; `open*` returns `AudioError.Unsupported` because Carrot's C bridge does not yet call indirect COM vtable function pointers |
-| `BackendKind.Alsa` | Linux | Bindings (`linux.alsa`), `/proc/asound/pcm` parsing, and `negotiate_alsa_params`; `open*` returns `AudioError.Unsupported` because `packages/audio` avoids linking `libasound` |
-| `BackendKind.CoreAudio` | macOS | Bindings (`macos.coreaudio`) and `negotiate_coreaudio_params`; `open*` returns `AudioError.Unsupported` because Carrot's C bridge does not yet pass Carrot closures as C render callbacks |
 
 ## Platform linking
 
-`packages/audio/carrot.toml` links only `winmm` on Windows (`[target.'cfg(windows)'.link] libs = ["winmm"]`). Linux and macOS require no extra native audio libraries.
+`packages/audio/carrot.toml` links only `winmm` and `ole32` on Windows (`[target.windows.link] libs = ["winmm", "ole32"]`). Linux and macOS require no build-time native audio link dependencies; `libasound.so.2` and Apple's `AudioToolbox`/`CoreAudio` frameworks are loaded dynamically at run time with `std.dylib.Library`.
 
 ## Verification
 
