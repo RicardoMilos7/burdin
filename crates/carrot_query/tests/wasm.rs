@@ -49,6 +49,8 @@ priv fn native_only() {
 fn main() {
     if arch != Arch.Wasm32 {
         native_only()
+        let handle = thread.spawn(|| 1)
+        let _ = handle
     }
     time.sleep(time.Duration.from_nanos(1))
     let _ = fs.read("local.txt")

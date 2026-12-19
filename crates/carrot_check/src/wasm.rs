@@ -70,6 +70,8 @@ pub fn check(program: &tir::Program, modules: &[Module], sources: &SourceMap, ta
         closures: vec![false; program.closures.len()],
         types: HashSet::new(),
         emitted: HashSet::new(),
+        locals: &[],
+        bindings: Vec::new(),
         origin: None,
     };
     for root in program
@@ -90,15 +92,17 @@ pub fn check(program: &tir::Program, modules: &[Module], sources: &SourceMap, ta
         walk.function(tir::FuncId(i), f.span);
     }
     while let Some((body, origin)) = walk.pending.pop() {
-        let f = match body {
-            Body::Function(i) => &program.functions[i],
-            Body::Closure(i) => &program.closures[i].func,
+        let (f, captures) = match body {
+            Body::Function(i) => (&program.functions[i], &[][..]),
+            Body::Closure(i) => (&program.closures[i].func, program.closures[i].captures.as_slice()),
         };
         walk.origin = origin;
-        // Visit explicit calls first: if the result type needs an unsupported drop too, keep the actionable call span.
+        walk.locals = &f.locals;
+        // A folded-out conditional leaves its locals in the slots table. Only surviving bindings, types in
+        // evaluated expressions, and the function's parameters and captures can require implicit operations.
         walk.block(&f.body);
-        for local in &f.locals {
-            walk.ty(&local.ty, local.span);
+        for id in f.params.iter().copied().chain(captures.iter().map(|c| c.local)) {
+            walk.local(id);
         }
     }
 }
@@ -114,6 +118,8 @@ struct Walk<'a> {
     closures: Vec<bool>,
     types: HashSet<(bool, usize)>,
     emitted: HashSet<(Feature, FileId, u32)>,
+    locals: &'a [tir::Local],
+    bindings: Vec<tir::LocalId>,
     /// For operations reached through the standard library, prefer its nearest user-side call site.
     origin: Option<Span>,
 }
@@ -157,6 +163,11 @@ impl Walk<'_> {
             let origin = if module.is_std() { self.origin.or(Some(call)) } else { None };
             self.pending.push((Body::Function(id.0), origin));
         }
+    }
+
+    fn local(&mut self, id: tir::LocalId) {
+        let local = &self.locals[id.0];
+        self.ty(&local.ty, local.span);
     }
 
     /// The implicit calls that code generation can make for allocators, destructors and derived operations.
@@ -242,5 +253,12 @@ impl Visit for Walk<'_> {
         }
         self.ty(&e.ty, e.span);
         visit::walk_expr(self, e);
+    }
+
+    fn pat(&mut self, pat: &tir::Pat) {
+        visit::pat_locals(pat, &mut self.bindings);
+        while let Some(id) = self.bindings.pop() {
+            self.local(id);
+        }
     }
 }
